@@ -7,11 +7,8 @@ of every step, the cache, and the URL guard on every URL a remote names.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.oauth.discovery import (
@@ -22,25 +19,9 @@ from tai42_skeleton.connectors.oauth.discovery import (
     same_issuer,
 )
 
-from .oauth_fakes import FakeOAuthServer, Reply, serve
+from .oauth_fakes import FakeOAuthServer, Reply
 
-
-@pytest.fixture(autouse=True)
-def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    reset_all_settings()
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> Iterator[None]:
-    discovery.reset_discovery_cache()
-    yield
-    discovery.reset_discovery_cache()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache")
 
 
 def _prm(fake: FakeOAuthServer, path: str, resource: str, servers: list[str], **extra) -> None:

@@ -25,6 +25,7 @@ import pytest
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.pending_asks import pending_ids
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
@@ -219,7 +220,7 @@ async def test_tool_route_cancel_expr_withdraws_a_parked_run_quietly(
     # the run — the door is delivered the run's ``withdrawn`` terminal, so nothing is said.
     from tai42_e2e import wait_absent_async, wait_for_async
 
-    from ._bridge_support import ERROR_ANSWER_TEXT, wait_probe_record
+    from ._bridge_support import ERROR_ANSWER_TEXT
 
     identity = uniq("dccancel-site").replace("_", "-")
     route_name = uniq("dccancel-route").replace("_", "-")
@@ -251,7 +252,7 @@ async def test_tool_route_cancel_expr_withdraws_a_parked_run_quietly(
     # Turn 1 parks silently; the probe records the parked interaction under its marker.
     marker = uniq("dccancel-marker")
     assert (await web.send(marker)).status_code == 200
-    parked = await wait_probe_record(bridge, f"tool_target_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"tool_target_park:{marker}", deadline=20.0)
     assert len(parked) == 1, parked
 
     interaction_id = parked[0]["interaction_id"]

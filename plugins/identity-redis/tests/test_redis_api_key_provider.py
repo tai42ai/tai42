@@ -20,6 +20,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import AuthIdentity
 from tai42_kit.access_control.registry import get_identity_provider_factory
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_identity_redis import redis_api_key_provider as provider_module
@@ -29,7 +30,7 @@ from tai42_identity_redis.redis_api_key_provider import (
     RedisApiKeyProvider,
 )
 
-from .conftest import FakeRedis, make_client_ctx
+from .conftest import FakeRedis
 
 _KEY_PREFIX = "ac:key:"
 _REVERSE_PREFIX = "ac:management:key:"
@@ -46,7 +47,7 @@ class _OwnSettings:
 def _provider(fake: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> RedisApiKeyProvider:
     # The provider reads its OWN settings (not the injected object), so drive its
     # behaviour by patching the plugin's cached settings accessor.
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(provider_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(provider_module, "redis_identity_settings", _OwnSettings)
     return RedisApiKeyProvider(object())
 

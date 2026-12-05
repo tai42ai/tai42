@@ -14,16 +14,15 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.agent.base import PresetSpec
 
-import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
-from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from .._fakes.recording_monitoring import RecordingMonitoring
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from ..versioning.conftest import FakeVersioningPg
+from .conftest import register_deployment_preset
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
@@ -51,79 +50,10 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
 
 
-class _SpyStore:
-    def __init__(self) -> None:
-        self.starts: list[dict] = []
-        self.terminals: list[dict] = []
-
-    async def insert_start(
-        self,
-        run_id,
-        *,
-        kind,
-        door,
-        principal,
-        key,
-        tool_name,
-        preset_name,
-        preset_version,
-        trace_id,
-        interaction_id,
-        started_at,
-    ):
-        self.starts.append(
-            {
-                "run_id": run_id,
-                "preset_name": preset_name,
-                "preset_version": preset_version,
-                "interaction_id": interaction_id,
-                "trace_id": trace_id,
-                "kind": kind,
-                "door": door,
-                "principal": principal,
-                "key": key,
-            }
-        )
-
-    async def update_outcome(
-        self,
-        run_id,
-        outcome,
-        ended_at,
-        *,
-        trace_id=None,
-        interaction_id=None,
-        resumed_interactions=None,
-        attempts=None,
-        connections=None,
-        usage=None,
-    ):
-        self.terminals.append({"run_id": run_id, "outcome": outcome, "interaction_id": interaction_id, "usage": usage})
-
-
-async def _register(name: str, base_tool: str, fixed_kwargs: dict) -> None:
-    await app.presets.store.create_preset(
-        PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs=fixed_kwargs),
-        extensions=[],
-        ownership=DEPLOYMENT_PRESET,
-    )
-    body = await app.presets.store.get_active_body(name)
-    await app.preset_manager.register(name, body.base_tool, body.fixed_kwargs, body.extensions, body.description)
-
-
-@pytest.fixture
-def spy_store(monkeypatch) -> _SpyStore:
-    store = _SpyStore()
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: store)
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: "trace-x")
-    return store
-
-
-def test_outermost_preset_dispatch_writes_one_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_outermost_preset_dispatch_writes_one_row(versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore):
     async def run():
         async with app.app_context(_manifest()):
-            await _register("inner", "leaf", {"city": "paris"})
+            await register_deployment_preset("inner", "leaf", {"city": "paris"})
             assert await app.tools.run_tool("inner", {}) == {"city": "paris"}
 
     asyncio.run(run())
@@ -132,11 +62,13 @@ def test_outermost_preset_dispatch_writes_one_row(pg: FakeVersioningPg, spy_stor
     assert [t["outcome"] for t in spy_store.terminals] == ["success"]
 
 
-def test_nested_sub_preset_dispatch_writes_only_one_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_nested_sub_preset_dispatch_writes_only_one_row(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     async def run():
         async with app.app_context(_manifest()):
-            await _register("inner", "leaf", {"city": "paris"})
-            await _register("outer", "redispatch", {"target": "inner"})
+            await register_deployment_preset("inner", "leaf", {"city": "paris"})
+            await register_deployment_preset("outer", "redispatch", {"target": "inner"})
             # ``outer`` dispatches ``redispatch``, whose body re-enters run_tool on
             # ``inner`` — a nested preset dispatch.
             assert await app.tools.run_tool("outer", {}) == {"city": "paris"}
@@ -147,7 +79,9 @@ def test_nested_sub_preset_dispatch_writes_only_one_row(pg: FakeVersioningPg, sp
     assert len(spy_store.terminals) == 1
 
 
-def test_a_plain_tool_call_writes_one_row_with_no_preset(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_a_plain_tool_call_writes_one_row_with_no_preset(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     async def run():
         async with app.app_context(_manifest()):
             assert await app.tools.run_tool("leaf", {"city": "x"}) == {"city": "x"}
@@ -166,7 +100,9 @@ def _figures(terminal: dict) -> tuple[object, object, object]:
     return (usage.input_tokens, usage.output_tokens, usage.cost_usd)
 
 
-def test_the_usage_a_tool_reports_is_written_on_its_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_the_usage_a_tool_reports_is_written_on_its_row(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     async def run():
         async with app.app_context(_manifest()):
             await app.tools.run_tool("report_usage", {"input_tokens": 7, "output_tokens": 3})
@@ -176,7 +112,9 @@ def test_the_usage_a_tool_reports_is_written_on_its_row(pg: FakeVersioningPg, sp
     assert _figures(terminal) == (7, 3, None)
 
 
-def test_a_nested_dispatchs_usage_is_summed_on_the_outermost_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_a_nested_dispatchs_usage_is_summed_on_the_outermost_row(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     async def run():
         async with app.app_context(_manifest()):
             await app.tools.run_tool("report_usage_and_redispatch", {})
@@ -186,7 +124,9 @@ def test_a_nested_dispatchs_usage_is_summed_on_the_outermost_row(pg: FakeVersion
     assert _figures(terminal) == (15, 6, 0.25)
 
 
-def test_a_run_that_reports_no_usage_writes_no_figures(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_a_run_that_reports_no_usage_writes_no_figures(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     async def run():
         async with app.app_context(_manifest()):
             await app.tools.run_tool("leaf", {"city": "x"})
@@ -197,7 +137,7 @@ def test_a_run_that_reports_no_usage_writes_no_figures(pg: FakeVersioningPg, spy
 
 
 def test_the_rows_id_is_deposited_for_the_dispatch_and_read_the_same_inside_a_nested_one(
-    pg: FakeVersioningPg, spy_store: _SpyStore
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
 ):
     async def run():
         async with app.app_context(_manifest()):
@@ -218,7 +158,9 @@ def deployment_bind(monkeypatch) -> None:
 
 
 @pytest.mark.usefixtures("deployment_bind")
-def test_a_reaction_inside_an_open_dispatch_names_that_dispatchs_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_a_reaction_inside_an_open_dispatch_names_that_dispatchs_row(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     # The MCP shape: the reaction runs nested in the outermost dispatch, so its saves name that row.
     async def run():
         async with app.app_context(_manifest()):
@@ -230,7 +172,9 @@ def test_a_reaction_inside_an_open_dispatch_names_that_dispatchs_row(pg: FakeVer
 
 
 @pytest.mark.usefixtures("deployment_bind")
-def test_a_reaction_outside_any_dispatch_names_its_own_row(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_a_reaction_outside_any_dispatch_names_its_own_row(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     # The HTTP shape: the reaction's dispatch is the outermost one and opens its own row.
     from tests.presets._run_index_fixtures import react_as_a_parked_run
 
@@ -243,7 +187,9 @@ def test_a_reaction_outside_any_dispatch_names_its_own_row(pg: FakeVersioningPg,
     assert seen == {"own": start["run_id"]}
 
 
-def test_resume_origin_deposit_reaches_the_start_row_through_run_tool(pg: FakeVersioningPg, spy_store: _SpyStore):
+def test_resume_origin_deposit_reaches_the_start_row_through_run_tool(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
     # The lifecycle-correlation seam end-to-end: a preset dispatched under the
     # ambient ``resume_origin`` deposit (what the interactions continuation drive
     # lays around its ``run_tool`` re-entry) records that interaction id on its
@@ -252,7 +198,7 @@ def test_resume_origin_deposit_reaches_the_start_row_through_run_tool(pg: FakeVe
 
     async def run():
         async with app.app_context(_manifest()):
-            await _register("inner", "leaf", {"city": "paris"})
+            await register_deployment_preset("inner", "leaf", {"city": "paris"})
             with resume_origin("i-park-7"):
                 assert await app.tools.run_tool("inner", {}) == {"city": "paris"}
             assert await app.tools.run_tool("inner", {}) == {"city": "paris"}
@@ -261,21 +207,19 @@ def test_resume_origin_deposit_reaches_the_start_row_through_run_tool(pg: FakeVe
     assert [s["interaction_id"] for s in spy_store.starts] == ["i-park-7", None]
 
 
-def test_direct_dispatch_opens_a_root_and_populates_the_row_trace_id(pg: FakeVersioningPg, monkeypatch):
+def test_direct_dispatch_opens_a_root_and_populates_the_row_trace_id(versioning_pg: FakeVersioningPg, monkeypatch):
     # A DIRECT (no-ambient) preset dispatch through the real run_tool opens a trace ROOT
     # and the START row carries its trace id. No ``_safe_trace_id`` stub: the real ambient
     # probe reads the recording backend, so the root-open runs. This is the completeness
     # invariant at the in-process entrance — with a tracing backend active, the row is
     # born with a non-null trace_id (no linkless row).
-    store = _SpyStore()
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: store)
+    store = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     async def run():
         async with app.app_context(_manifest()):
             init_monitoring(RecordingMonitoring())
             try:
-                await _register("inner", "leaf", {"city": "paris"})
+                await register_deployment_preset("inner", "leaf", {"city": "paris"})
                 assert await app.tools.run_tool("inner", {}) == {"city": "paris"}
             finally:
                 reset_monitoring()

@@ -5,20 +5,21 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.conversations import TargetConversationConfig
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.operations.errors import NotSupportedError
 
-from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
+from .fake_config_redis import FakeConfigRedis
 
 
 @pytest.fixture
 def store(monkeypatch) -> ConversationTargetConfigStore:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeConfigRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
     built = ConversationTargetConfigStore(ConversationsSettings())
     built.fake = fake  # type: ignore[attr-defined]
     return built

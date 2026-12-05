@@ -30,6 +30,7 @@ from tai42_skeleton.states import RecordValidator
 
 from tai42_e2e import Infra
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import build_replicas_stack
 from tai42_e2e.pgwire import PgStatementTap
 from tai42_e2e.stack import TaiStack
@@ -655,7 +656,7 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
         f"a save naming two programs sent {two_references} statements carrying the state's name, "
         f"one naming a single program {one_reference}"
     )
-    hooks_before = {item["name"] for item in (await api.get("/api/hooks"))["items"]}
+    hooks_before = set(await listed_rows(api, "/api/hooks"))
     assert first in hooks_before
 
     # A reference to a template the binding neither attaches nor declares is refused, after the
@@ -666,7 +667,7 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
     assert refused.json()["error"] == (
         f"invalid hook params: template {absent!r} is not attached on state {state!r}"
     ), refused.text
-    hooks_after = {item["name"] for item in (await api.get("/api/hooks"))["items"]}
+    hooks_after = set(await listed_rows(api, "/api/hooks"))
     assert hooks_after == hooks_before
     served = await api.get(f"/api/states/{state}")
     assert [m["template"] for m in served["attachments"]] == [template]

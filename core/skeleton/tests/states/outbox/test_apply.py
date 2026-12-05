@@ -17,9 +17,13 @@ from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks, is_transient
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:

@@ -122,7 +122,7 @@ class _HandleRecorder:
 async def test_the_callback_poll_resolves_its_predecessor_through_the_lookup(monkeypatch, stub_app) -> None:
     recorder = _HandleRecorder(JobStatus.complete)
     monkeypatch.setattr(tasks, "job_handle", recorder)
-    stub_app.tools.run_tool_mock = AsyncMock(return_value="chained")
+    stub_app.tools.reply = AsyncMock(return_value="chained")
 
     callback = {"tool": "next_tool", "expr": {"content": "."}}
     await tasks.callback_job({"redis": object()}, "job-1", callback)

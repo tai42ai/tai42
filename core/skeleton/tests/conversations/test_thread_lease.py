@@ -20,6 +20,7 @@ import pytest
 from fakeredis import FakeServer, aioredis
 from tai42_contract.conversations import ChannelConversationRoute
 from tai42_kit.clients.impl.redis import KitAsyncPubSub
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import UnknownOwnedSettingError
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -35,8 +36,8 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 
 from .._fakes.kit_redis import KitFakeRedis
-from .conftest import durable_manager, fixed_settings
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import durable_manager, fixed_settings, hold_thread_turn
+from .fake_record_redis import FakeRecordRedis
 
 _THREAD = "bridge:line:+15550002222"
 
@@ -96,7 +97,7 @@ class _FakeMonotonic:
 
 
 def _wire(monkeypatch, fake: FakeRecordRedis) -> None:
-    ctx = make_record_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
     monkeypatch.setattr(thread_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
@@ -234,17 +235,9 @@ async def test_crash_steal_lost_lease_cancels_the_turn(fake, monkeypatch):
     source = fixed_settings(ConversationsSettings())
     worker_a, worker_b = TurnCaps(source), TurnCaps(source)
     memory: dict[str, list[str]] = {"messages": []}
-    stuck = _aio.Event()
     a_in = _aio.Event()
 
-    async def _stalled_a() -> None:
-        worker_a.reserve_thread_slot(_THREAD)
-        async with worker_a.run_reserved(_THREAD):
-            a_in.set()
-            await stuck.wait()  # never set: A only leaves by the lost-lease cancel
-            memory["messages"].append("A")
-
-    ta = _aio.create_task(_stalled_a())
+    ta = _aio.create_task(_stall_until_the_lease_is_lost(worker_a, memory, a_in))
     await _aio.wait_for(a_in.wait(), 1)
 
     # A's heartbeat is never granted a tick (crashed); its lease lapses.
@@ -294,16 +287,8 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
     worker_a, worker_b = TurnCaps(source), TurnCaps(source)
     memory: dict[str, list[str]] = {"messages": []}
     a_in = _aio.Event()
-    stuck = _aio.Event()
 
-    async def _stalled_a() -> None:
-        worker_a.reserve_thread_slot(_THREAD)
-        async with worker_a.run_reserved(_THREAD):
-            a_in.set()
-            await stuck.wait()  # never set: A only leaves by the lost-lease cancel
-            memory["messages"].append("A")
-
-    ta = _aio.create_task(_stalled_a())
+    ta = _aio.create_task(_stall_until_the_lease_is_lost(worker_a, memory, a_in))
     await _aio.wait_for(a_in.wait(), 1)
 
     # One second in: the refresh raises, but the lease is still under its full TTL, so the
@@ -399,35 +384,24 @@ async def test_release_is_token_guarded(fake):
 # cross-worker lease. Each door reaches the lease through ``run_reserved``.
 
 
-class _RecordingSaver:
-    def __init__(self) -> None:
-        self.deleted: list[str] = []
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        self.deleted.append(thread_id)
-
-
-class _FakeCheckpointRegistry:
-    def __init__(self, saver: _RecordingSaver) -> None:
-        self._saver = saver
-
-    async def get_checkpointer(self, provider: str, conn_string: str | None) -> _RecordingSaver:
-        return self._saver
+async def _stall_until_the_lease_is_lost(worker: TurnCaps, memory: dict[str, list[str]], entered: _aio.Event) -> None:
+    """Worker A's turn that never finishes its body: it leaves only by the lost-lease cancel."""
+    worker.reserve_thread_slot(_THREAD)
+    async with worker.run_reserved(_THREAD):
+        entered.set()
+        await _aio.Event().wait()
+        memory["messages"].append("A")
 
 
-class _FakeProviderSettings:
-    checkpoint = "memory"
-    checkpoint_conn_string = None
+def _lapse_at_the_wait_end(client, key: str, waits: list[float]):
+    """A release wait whose holder never releases: it runs its full length, recorded in ``waits``,
+    and the lease lapses at its end."""
 
+    async def _lapse(woken: _aio.Event, seconds: float) -> None:
+        waits.append(seconds)
+        await client.delete(key)
 
-def _stub_checkpoint(monkeypatch) -> _RecordingSaver:
-    import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
-    import tai42_kit.llm.settings as settings_mod
-
-    saver = _RecordingSaver()
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _FakeCheckpointRegistry(saver))
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _FakeProviderSettings())
-    return saver
+    return _lapse
 
 
 @asynccontextmanager
@@ -436,13 +410,7 @@ async def _lease_held_by_a(thread_id: str):
     worker_a = TurnCaps(fixed_settings(ConversationsSettings()))
     holding, release = _aio.Event(), _aio.Event()
 
-    async def _hold() -> None:
-        worker_a.reserve_thread_slot(thread_id)
-        async with worker_a.run_reserved(thread_id):
-            holding.set()
-            await release.wait()
-
-    task = _aio.create_task(_hold())
+    task = _aio.create_task(hold_thread_turn(worker_a, thread_id, holding, release))
     await _aio.wait_for(holding.wait(), 1)
     caps_module._CAPS_CACHE.clear()  # the door builds a fresh singleton, distinct from worker A
     try:
@@ -480,8 +448,7 @@ async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
             await send
 
 
-async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch):
-    saver = _stub_checkpoint(monkeypatch)
+async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkpoint_saver):
     manager = durable_manager()
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
     thread_id = "bridge:chat:+15550001111"
@@ -490,15 +457,14 @@ async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch):
         delete = _aio.create_task(ops.delete_conversation_thread("chat", thread_id))
         await _aio.sleep(0.1)
         assert not delete.done()
-        assert saver.deleted == []  # nothing torn down while it waits on the lease
+        assert checkpoint_saver.deleted == []  # nothing torn down while it waits on the lease
 
     result = await _aio.wait_for(delete, 2)
     assert result == {"removed": 0, "route_name": "chat", "thread_id": thread_id, "states_erased": 0}
-    assert saver.deleted == [thread_id]
+    assert checkpoint_saver.deleted == [thread_id]
 
 
-async def test_door_person_gone_branch_serializes_behind_a_turn(fake, monkeypatch):
-    saver = _stub_checkpoint(monkeypatch)
+async def test_door_person_gone_branch_serializes_behind_a_turn(fake, monkeypatch, checkpoint_saver):
     # No person row is seeded: the erase takes its person-gone branch.
     manager = durable_manager()
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
@@ -508,11 +474,11 @@ async def test_door_person_gone_branch_serializes_behind_a_turn(fake, monkeypatc
         delete = _aio.create_task(ops.delete_conversation_person("PID1"))
         await _aio.sleep(0.1)
         assert not delete.done()  # the person-gone checkpoint delete waits under the lease too
-        assert saver.deleted == []
+        assert checkpoint_saver.deleted == []
 
     result = await _aio.wait_for(delete, 2)
     assert result == {"person_id": "PID1", "removed": 0, "erased": False, "states_erased": 0, "absorbed_person_ids": []}
-    assert saver.deleted == [thread_id]
+    assert checkpoint_saver.deleted == [thread_id]
 
 
 # -- the lease handed over by notification ------------------------------------------------
@@ -730,12 +696,7 @@ async def test_a_holder_that_dies_is_taken_over_when_its_lease_ends(lua, monkeyp
     await lua.client.set(key, "crashed-holder", px=60_000)
     waits: list[float] = []
 
-    async def _lapse(woken: _aio.Event, seconds: float) -> None:
-        # The holder never releases: the wait runs its full length, and the lease lapses at its end.
-        waits.append(seconds)
-        await lua.client.delete(key)
-
-    monkeypatch.setattr(thread_lease_module, "_wait_for_release", _lapse)
+    monkeypatch.setattr(thread_lease_module, "_wait_for_release", _lapse_at_the_wait_end(lua.client, key, waits))
     lease = ThreadTurnLease(lambda: settings)
     async with lease.held(_THREAD):
         assert await lua.client.get(key) != "crashed-holder"
@@ -749,11 +710,7 @@ async def test_a_lease_without_expiry_is_waited_for_one_lease_length(lua, monkey
     await lua.client.set(key, "holder-without-expiry")
     waits: list[float] = []
 
-    async def _lapse(woken: _aio.Event, seconds: float) -> None:
-        waits.append(seconds)
-        await lua.client.delete(key)
-
-    monkeypatch.setattr(thread_lease_module, "_wait_for_release", _lapse)
+    monkeypatch.setattr(thread_lease_module, "_wait_for_release", _lapse_at_the_wait_end(lua.client, key, waits))
     async with ThreadTurnLease(lambda: settings).held(_THREAD):
         pass
     assert waits == [settings.thread_lease_seconds]

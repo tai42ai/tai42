@@ -16,14 +16,12 @@ the storage section, and the fleet op a sibling worker applies.
 from __future__ import annotations
 
 import base64
-import mimetypes
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.ownership import RecordOutOfReachError
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import TemplateNotFoundError
 
 import tai42_skeleton.operations.storage as storage_ops
@@ -37,13 +35,14 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
 from .._fakes.listing import keys_under
+from .._fakes.memory_storage import PathTypedStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
 
-class _Store(Storage):
+class _Store(PathTypedStorage):
     """An in-memory provider holding text and bytes, with directory semantics."""
 
     def __init__(self, items: dict[str, str]) -> None:
@@ -71,13 +70,6 @@ class _Store(Storage):
         if path not in self.items:
             raise FileNotFoundError(path)
         del self.items[path]
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, items: dict[str, str], bus: FakeBus) -> tuple[ResourceManager, _Store]:

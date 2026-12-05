@@ -40,19 +40,12 @@ from tai42_e2e.catalog_seed import assert_zeta_ranges_bracket_running_contract, 
 from tai42_e2e.fixture_catalog import ZETA_INCOMPAT_VERSION, ZETA_PACKAGE, ZETA_REF, ZETA_TOOLS_MODULE
 from tai42_e2e.manifests import build_marketplace_quarantine_stack, build_marketplace_stack
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_payload, installed_refs
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
 from tai42_e2e.plugin_layer import lay_wheel_as_current_layer, record_install_row
 from tai42_e2e.stack import TaiStack
 
-from ._market_support import (
-    compat_block,
-    installed_payload,
-    installed_refs,
-    layer_holds,
-    outcomes_by_ref,
-    run_rebuild,
-    stack_plugins_dir,
-)
+from ._market_support import compat_block, layer_holds, outcomes_by_ref, run_rebuild, stack_plugins_dir
 
 pytestmark = [
     pytest.mark.backendless,
@@ -195,7 +188,7 @@ async def test_a_core_upgrade_strands_the_plugin_until_rebuild(strand_recovery: 
     # The stack then starts and serves, with zeta still recorded but not in the layer.
     stack = strand_recovery.stack
     assert not layer_holds(stack, ZETA_PACKAGE)
-    assert ZETA_REF in await installed_refs(stack)
+    assert ZETA_REF in await installed_refs(stack.api())
 
 
 async def test_incompatible_installed_manifest_plugin_aborts_boot(quarantine_boot_stack: TaiStack) -> None:
@@ -217,7 +210,7 @@ async def test_upgrade_all_reports_no_compatible_version(strand_recovery: Strand
     # — no published zeta version supports the running contract in this module's registry —
     # so it says so per ref instead of failing the batch or silently skipping the row.
     stranded_stack = strand_recovery.stack
-    before = await installed_payload(stranded_stack)
+    before = await installed_payload(stranded_stack.api())
     row = {r["ref"]: r for r in before["installed"]}[ZETA_REF]
     assert row["version"] == ZETA_INCOMPAT_VERSION
     compat = compat_block(row)
@@ -231,7 +224,7 @@ async def test_upgrade_all_reports_no_compatible_version(strand_recovery: Strand
     assert outcomes[ZETA_REF]["detail"]
 
     # The sweep touched nothing: the row and its incompatible verdict are unchanged.
-    after = await installed_payload(stranded_stack)
+    after = await installed_payload(stranded_stack.api())
     after_row = {r["ref"]: r for r in after["installed"]}[ZETA_REF]
     assert after_row["version"] == ZETA_INCOMPAT_VERSION
     assert compat_block(after_row)["status"] == "incompatible"

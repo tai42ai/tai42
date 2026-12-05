@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from tai42_skeleton.interactions.settings import InteractionsSettings
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
 
 
 def test_defaults():

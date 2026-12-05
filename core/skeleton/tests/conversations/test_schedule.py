@@ -29,6 +29,7 @@ from .conftest import (
     EchoAgent,
     FakeChannel,
     FakeManager,
+    _accepting_callback,
     _api_route,
     _channel_route,
     _intake_lease,
@@ -55,7 +56,7 @@ class _RunContextProbeAgent(EchoAgent):
         return await super().run(**kwargs)
 
 
-async def test_the_turn_task_runs_in_a_fresh_root_context(env, monkeypatch):
+async def test_the_turn_task_runs_in_a_fresh_root_context(conversations_env, monkeypatch):
     # A turn is a NEW root of execution: scheduled from a caller carrying a run's context (a
     # ContextVar and an ambient RunDelivery from an outer frame), its task inherits none of it.
     # At the turn's start the caller var reads its default and no run delivery is ambient; the
@@ -103,7 +104,7 @@ async def test_the_turn_task_runs_in_a_fresh_root_context(env, monkeypatch):
     assert record.answer == "echo: hi"
 
 
-async def test_intake_resolution_runs_in_a_fresh_root_context(env, monkeypatch):
+async def test_intake_resolution_runs_in_a_fresh_root_context(conversations_env, monkeypatch):
     # The stranded-intake resolution is a root too: spawned from a caller carrying a ContextVar,
     # its task reads the var's default rather than the caller's value.
     seen: dict = {}
@@ -123,7 +124,7 @@ async def test_intake_resolution_runs_in_a_fresh_root_context(env, monkeypatch):
     assert seen["probe"] == "default"
 
 
-async def test_record_delivery_status_confirms_provisional(env, monkeypatch):
+async def test_record_delivery_status_confirms_provisional(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "3600")  # keep it provisional
     caps_module._CAPS_CACHE.clear()
     channel = FakeChannel()
@@ -160,7 +161,7 @@ async def test_record_delivery_status_confirms_provisional(env, monkeypatch):
         await delivery_module.record_delivery_status("twilio", "nope", DeliveryReceipt.DELIVERED)
 
 
-async def test_redrive_resumes_a_stranded_pending_record(env, monkeypatch):
+async def test_redrive_resumes_a_stranded_pending_record(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
     # Simulate a record persisted before a crash: pending_delivery, never sent.
@@ -216,7 +217,7 @@ def _set_grace_deadline(fake: FakeRecordRedis, message_id: str, deadline: float)
     fake._hashes[ConversationsSettings().keyspace.record_key(message_id)]["grace_deadline"] = str(deadline)
 
 
-async def test_redrive_confirms_a_provisional_record_whose_grace_elapsed(env, monkeypatch):
+async def test_redrive_confirms_a_provisional_record_whose_grace_elapsed(conversations_env, monkeypatch):
     # Provisional with its grace already elapsed: boot confirms it and must NOT re-send
     # an answer the medium already took.
     channel = FakeChannel()
@@ -224,7 +225,7 @@ async def test_redrive_confirms_a_provisional_record_whose_grace_elapsed(env, mo
     store = _store()
     await create_record(store, _answered_channel_record("prov-elapsed"))
     await store.mark_provisional("prov-elapsed", sent("out-1"), 1, time.time(), "tok")
-    _set_grace_deadline(env, "prov-elapsed", time.time() - 1)
+    _set_grace_deadline(conversations_env, "prov-elapsed", time.time() - 1)
 
     await delivery_module.redrive_pending()
     await _settle()
@@ -235,7 +236,7 @@ async def test_redrive_confirms_a_provisional_record_whose_grace_elapsed(env, mo
     assert channel.sends == []
 
 
-async def test_redrive_reschedules_only_the_remaining_grace_of_a_provisional_record(env, monkeypatch):
+async def test_redrive_reschedules_only_the_remaining_grace_of_a_provisional_record(conversations_env, monkeypatch):
     # Still inside its window: the fallback is rebuilt for what is LEFT of the grace,
     # not a fresh full window. Redrive reads a frozen clock so the deadline is
     # deterministically in the future when boot inspects the record, and the rescheduled
@@ -249,7 +250,7 @@ async def test_redrive_reschedules_only_the_remaining_grace_of_a_provisional_rec
     monkeypatch.setattr(delivery_module, "time", types.SimpleNamespace(time=lambda: now))
     await create_record(store, _answered_channel_record("prov-young"))
     await store.mark_provisional("prov-young", sent("out-1"), 1, now, "tok")
-    _set_grace_deadline(env, "prov-young", now + 0.05)
+    _set_grace_deadline(conversations_env, "prov-young", now + 0.05)
 
     await delivery_module.redrive_pending()
     still_provisional = await store.get_record("prov-young")
@@ -264,15 +265,11 @@ async def test_redrive_reschedules_only_the_remaining_grace_of_a_provisional_rec
     assert channel.sends == []
 
 
-async def test_redrive_races_executor_delivers_once(env, monkeypatch):
+async def test_redrive_races_executor_delivers_once(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_api_route()))
     posted: list = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
     now = time.time()
 
     record = ConversationRecord(
@@ -314,17 +311,13 @@ async def test_redrive_races_executor_delivers_once(env, monkeypatch):
     assert delivered.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(env, monkeypatch):
+async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(conversations_env, monkeypatch):
     # The wait path is held between taking its claim and writing the terminal state —
     # the window where only the lease stands between the record and a second delivery.
     _wire(monkeypatch, FakeManager(_api_route()))
     posted: list = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
     now = time.time()
 
     await create_record(
@@ -374,7 +367,7 @@ async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(env, mo
     assert posted == []
 
 
-async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(env, monkeypatch):
+async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(conversations_env, monkeypatch):
     # The supported multi-worker shape: a sibling worker boots while this one is mid-turn.
     # The record's intake lease is LIVE, so the re-drive must not terminally fail a message
     # that is being answered correctly.
@@ -416,7 +409,7 @@ async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(env, monk
     assert [n.message for n in channel.sends] == ["echo: hi"]
 
 
-async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expiry(env, monkeypatch):
+async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expiry(conversations_env, monkeypatch):
     # A turn longer than one lease stays live only because it heartbeats: without the
     # refresh its lease lapses and the next boot reaps it mid-flight.
     monkeypatch.setenv("CONVERSATIONS_INTAKE_CLAIM_LEASE_SECONDS", "2")
@@ -438,11 +431,11 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
         reply_to_medium_message_id=None,
     )
     await asyncio.wait_for(agent.entered.wait(), 2)
-    at_accept = await _intake_lease(env, message_id)
+    at_accept = await _intake_lease(conversations_env, message_id)
 
     # Past the lease the accept wrote, so only a refresh can still be holding it.
     await asyncio.sleep(2.3)
-    assert await _intake_lease(env, message_id) != at_accept
+    assert await _intake_lease(conversations_env, message_id) != at_accept
 
     await turn_module.redrive_accepted()
     await asyncio.sleep(0)
@@ -457,10 +450,10 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
     assert record is not None
     assert record.answer == "echo: hi"
     # The lease is released with the outcome, not left behind on the record.
-    assert await _intake_lease(env, message_id) == ""
+    assert await _intake_lease(conversations_env, message_id) == ""
 
 
-async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(env, monkeypatch):
+async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(conversations_env, monkeypatch):
     # A turn waiting on the per-thread FIFO or the global ceiling has not started yet but is
     # every bit as owned as a running one. Its lease must heartbeat while it waits, or a
     # busy worker's own backlog is reaped out from under it and answered with an error.

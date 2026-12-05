@@ -6,22 +6,16 @@ fails is a loud error outcome. Pairing turns stay live under manual mode.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
 import pytest
-from pydantic import BaseModel
 from tai42_contract.agent import Agent
 from tai42_contract.conversations import (
-    ApiConversationRoute,
     ChannelConversationRoute,
-    ConversationRoute,
     TargetConversationConfig,
 )
 from tai42_contract.template import TemplatedText
-from tests._helpers import AddressingChannel
+from tai42_kit.clients.testing import client_ctx_yielding
 from tests.agent._memoryless import MemorylessTestAgent
 
-from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -36,7 +30,6 @@ from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
@@ -47,48 +40,22 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 from tai42_skeleton.conversations.turn import target as target_module
 
 from .._fakes.ownership_check import admit_every_use
-from .conftest import FakeManager, _connected, _settle, create_record, rendered_user_message
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
-
-
-class _EchoInput(BaseModel):
-    user_message: str = ""
-
-
-class ManualAgent(MemorylessTestAgent):
-    tool_name = "echo"
-    ToolInput = _EchoInput
-
-    def __init__(self, *, append_fails: bool = False) -> None:
-        self.runs: list[tuple[str, str | None]] = []
-        self.appended: list[tuple[str, list[dict[str, str]]]] = []
-        self._append_fails = append_fails
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        self.runs.append((text, thread_id))
-        return f"echo: {text}"
-
-    async def append_thread_messages(self, *, thread_id: str, messages, **kwargs) -> None:
-        if self._append_fails:
-            raise RuntimeError("checkpoint write refused")
-        self.appended.append((thread_id, messages))
-
-
-class MemorylessAgent(MemorylessTestAgent):
-    """An agent that leaves ``append_thread_messages`` the ABC default (raises
-    ``NotImplementedError`` if ever called), so it holds no thread memory to feed."""
-
-    tool_name = "echo"
-    ToolInput = _EchoInput
-
-    def __init__(self) -> None:
-        self.runs: list[tuple[str, str | None]] = []
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        self.runs.append((text, thread_id))
-        return f"echo: {text}"
+from .conftest import (
+    EchoAgent,
+    FakeChannel,
+    FakeManager,
+    ThreadAppendingAgent,
+    _api_route,
+    _channel_route,
+    _connected,
+    _EchoInput,
+    _fake_bind,
+    _FakeApp,
+    _settle,
+    _store,
+    create_record,
+)
+from .fake_record_redis import FakeRecordRedis
 
 
 class ContextModeAgent(MemorylessTestAgent):
@@ -110,68 +77,6 @@ class ContextModeAgent(MemorylessTestAgent):
         return None
 
 
-class FakeChannel(AddressingChannel):
-    # A neutral fixture channel declares its OWN outbound split cap through the generic
-    # ``max_message_chars`` seam, read off the channel by the conversation-delivery machine.
-    max_message_chars = 1600
-
-    def __init__(self) -> None:
-        self.sends: list = []
-
-    async def notify(self, notification):
-        self.sends.append(notification)
-        return self.outcome(notification, [f"out-{len(self.sends)}"])
-
-
-class _FakeApp:
-    def __init__(self, channel: FakeChannel) -> None:
-        self.channels = _FakeChannels(channel)
-
-
-class _FakeChannels:
-    def __init__(self, channel: FakeChannel) -> None:
-        self._channel = channel
-
-    def get(self, name: str) -> FakeChannel:
-        return self._channel
-
-
-def _channel_route(initial_mode: str = "agent", *, target_kind: str = "agent") -> ConversationRoute:
-    return ChannelConversationRoute(
-        owner="svc",
-        route_name="line",
-        door="channel:twilio",
-        target_kind=target_kind,  # pyright: ignore[reportArgumentType]
-        target_name="echo",
-        start_expr=None,
-        reply_expr=None,
-        runs_as="svc",
-        our_identity="+15550001111",
-        initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        runs_as_fingerprint="fp-1",
-    )
-
-
-def _api_route(initial_mode: str = "manual") -> ConversationRoute:
-    return ApiConversationRoute(
-        owner="svc",
-        route_name="chat",
-        door="api:conversations-messages",
-        target_kind="agent",
-        target_name="echo",
-        runs_as="svc",
-        callback_url="https://cb.example/x",
-        callback_secret="sec-1",
-        initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        runs_as_fingerprint="fp-1",
-    )
-
-
-@asynccontextmanager
-async def _fake_bind(runs_as, *, bound_fingerprint, door, owner=None):
-    yield CallerIdentity(user_id=runs_as)
-
-
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
@@ -188,7 +93,7 @@ def env(monkeypatch):
         throttle_module,
         thread_lease_module,
     ):
-        monkeypatch.setattr(module, "client_ctx", make_record_client_ctx(fake))
+        monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
 
@@ -197,10 +102,6 @@ def env(monkeypatch):
 
     monkeypatch.setattr(agent_turn_module, "authorize_execution_agent_run", _allow)
     return fake
-
-
-def _store() -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
 
 
 def _wire(monkeypatch, manager: FakeManager, agent: Agent | None = None, channel: FakeChannel | None = None) -> None:
@@ -219,7 +120,7 @@ def _wire(monkeypatch, manager: FakeManager, agent: Agent | None = None, channel
 
 
 async def test_manual_channel_agent_appends_the_inbound_and_runs_no_turn(env, monkeypatch):
-    agent = ManualAgent()
+    agent = ThreadAppendingAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
 
@@ -236,7 +137,7 @@ async def test_manual_channel_agent_appends_the_inbound_and_runs_no_turn(env, mo
     await _settle()
 
     # No agent turn ran; the inbound was appended as a user message to the thread's memory.
-    assert agent.runs == []
+    assert agent.calls == []
     assert agent.appended == [("bridge:line:+15550002222", [{"role": "user", "content": "help"}])]
     # The record is terminal silent and nothing was sent on the channel.
     record = await _store().get_record(message_id)
@@ -281,7 +182,7 @@ async def test_manual_channel_memoryless_agent_appends_nothing_and_records_silen
     # Manual is valid for EVERY target: a memoryless agent (leaves append_thread_messages the
     # ABC default) has no thread memory to feed, so its manual-mode inbound records silently —
     # no append is attempted (the ABC default would raise), and there is NO error outcome.
-    agent = MemorylessAgent()
+    agent = EchoAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
 
@@ -297,7 +198,7 @@ async def test_manual_channel_memoryless_agent_appends_nothing_and_records_silen
     )
     await _settle()
 
-    assert agent.runs == []
+    assert agent.calls == []
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
@@ -350,7 +251,7 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
         initial_mode="manual",
         runs_as_fingerprint="fp-1",
     )
-    agent = MemorylessAgent()
+    agent = EchoAgent()
     manager = FakeManager(_channel_route(initial_mode="agent"), line_b)
     _wire(monkeypatch, manager, agent)
     route = _channel_route(initial_mode="agent")
@@ -374,7 +275,7 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
     # The folded manual mode suppressed the turn; the memoryless target fed nothing and the
     # record is terminal silent, never an error.
     assert completed.delivery_status is DeliveryStatus.SILENT
-    assert agent.runs == []
+    assert agent.calls == []
     stored = await _store().get_record("pm1")
     assert stored is not None
     assert stored.delivery_status is DeliveryStatus.SILENT
@@ -382,7 +283,7 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
 
 
 async def test_manual_mode_via_a_thread_override_over_an_agent_default_route(env, monkeypatch):
-    agent = ManualAgent()
+    agent = ThreadAppendingAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent")), agent, channel)
     # The route defaults to agent, but a per-thread override flips this one thread to manual.
@@ -400,14 +301,14 @@ async def test_manual_mode_via_a_thread_override_over_an_agent_default_route(env
     )
     await _settle()
 
-    assert agent.runs == []
+    assert agent.calls == []
     assert len(agent.appended) == 1
     assert channel.sends == []
 
 
 async def test_agent_default_route_still_runs_the_turn(env, monkeypatch):
     # The default is agent mode: the turn runs and answers.
-    agent = ManualAgent()
+    agent = ThreadAppendingAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent")), agent, channel)
 
@@ -423,13 +324,13 @@ async def test_agent_default_route_still_runs_the_turn(env, monkeypatch):
     )
     await _settle()
 
-    assert agent.runs == [("help", "bridge:line:+15550002222")]
+    assert agent.calls == [("help", "bridge:line:+15550002222")]
     assert agent.appended == []
     assert channel.sends[0].message == "echo: help"
 
 
 async def test_manual_channel_append_failure_is_a_loud_error_outcome(env, monkeypatch):
-    agent = ManualAgent(append_fails=True)
+    agent = ThreadAppendingAgent(append_fails=True)
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
 
@@ -458,7 +359,7 @@ async def test_manual_channel_append_failure_is_a_loud_error_outcome(env, monkey
 
 
 async def test_manual_api_agent_delivers_the_silent_marker(env, monkeypatch):
-    agent = ManualAgent()
+    agent = ThreadAppendingAgent()
     _wire(monkeypatch, FakeManager(_api_route(initial_mode="manual")), agent)
 
     result = await turn_module.submit_api_message(
@@ -471,7 +372,7 @@ async def test_manual_api_agent_delivers_the_silent_marker(env, monkeypatch):
     assert result.answer is not None
     assert result.answer.status == "silent"
     assert result.answer.answer is None
-    assert agent.runs == []
+    assert agent.calls == []
     assert agent.appended == [(result.thread_id, [{"role": "user", "content": "help"}])]
 
 
@@ -481,7 +382,7 @@ async def test_manual_api_agent_delivers_the_silent_marker(env, monkeypatch):
 async def test_manual_mode_keeps_a_pairing_turn_live(env, monkeypatch):
     # A /link on a multichannel target still mints a code and replies, even in manual mode:
     # pairing is a platform control turn, dispatched on its own path, never the target turn.
-    agent = ManualAgent()
+    agent = ThreadAppendingAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
     # Seed the multichannel config row (the record fake carries no config put Lua).
@@ -500,7 +401,7 @@ async def test_manual_mode_keeps_a_pairing_turn_live(env, monkeypatch):
     await _settle()
 
     # The pairing reply went out (a code was minted and sent), and the target turn never ran.
-    assert agent.runs == []
+    assert agent.calls == []
     assert len(channel.sends) == 1
     assert "pairing code" in channel.sends[0].message.lower()
 

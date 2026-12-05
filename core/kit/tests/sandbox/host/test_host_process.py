@@ -23,9 +23,11 @@ from tai42_contract.sandbox import (
     SandboxStreamExit,
 )
 
+from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import HostProcess, anchored_exec, run_host_process
 from tai42_kit.sandbox.host_process import _OUTPUT_HIGH_WATER, _PipeProtocol
 
+from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
 from .children import (
     GROUP_SURVIVOR,
     HOLD_ENDED,
@@ -36,16 +38,13 @@ from .children import (
     STDIN_CLOSED,
     STDIN_CUT,
     STDIN_HOLDER,
-    collect,
-    drain,
+    drain_process,
     exec_handle,
     exited,
     first_pid,
     group_becomes,
     group_members,
     holding_descendant,
-    is_gone,
-    kill_pid,
     open_the_loops_own_fds,
     recorded_killpg,
     spawn,
@@ -57,7 +56,7 @@ OUTPUT_UNBOUNDED = 1 << 40
 
 async def test_output_chunks_are_tallied_and_end_after_the_exit() -> None:
     process = await spawn("sh", "-c", "printf out; printf errs >&2; exit 3")
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert b"".join(c.data for c in chunks if c.stream == "stdout") == b"out"
     assert b"".join(c.data for c in chunks if c.stream == "stderr") == b"errs"
     assert (process.stdout_len, process.stderr_len) == (3, 4)
@@ -79,7 +78,7 @@ async def test_a_child_whose_output_nobody_reads_blocks_until_it_is_read() -> No
         await asyncio.sleep(1.0)
         assert process.stdout_len + process.stderr_len == taken < size
         assert process.returncode is None
-        chunks = await drain(process)
+        chunks = await drain_process(process)
     finally:
         await process.kill()
     assert sum(len(c.data) for c in chunks if c.stream == "stdout") == size
@@ -91,7 +90,7 @@ async def test_written_stdin_reaches_the_child_until_it_is_closed() -> None:
     process = await spawn("cat", stdin=True)
     await process.write(b"hello")
     process.close_stdin()
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert b"".join(c.data for c in chunks) == b"hello"
     assert process.exit_code() == 0
     with pytest.raises(SandboxError, match="stdin is closed or the exec has exited"):
@@ -110,7 +109,7 @@ async def test_a_child_spawned_without_stdin_reads_eof_not_the_host_stdin() -> N
         os.dup2(saved_stdin, 0)
         os.close(saved_stdin)
         os.close(read_end)
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert b"".join(c.data for c in chunks) == b""
     assert process.exit_code() == 0
 
@@ -131,7 +130,7 @@ async def test_a_write_larger_than_the_pipe_waits_for_the_child_to_read_it() -> 
     process = await spawn("sh", "-c", "wc -c", stdin=True)
     await process.write(data)
     process.close_stdin()
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert int(b"".join(c.data for c in chunks)) == len(data)
 
 
@@ -205,7 +204,7 @@ async def test_a_child_is_running_until_it_exits_with_no_process_left_holding_it
     await exited(process)
     # Output the child wrote is still unread: the child is over all the same.
     assert not process.running
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert sum(len(chunk.data) for chunk in chunks) == _PAST_THE_BUFFER
 
 
@@ -306,9 +305,9 @@ async def test_kill_after_the_child_exited_stops_what_it_left_running_in_its_gro
     try:
         await exited(process)
         await process.kill()
-        assert await is_gone(survivor_pid), "the kill left the child's group member running"
+        assert await process_is_gone(survivor_pid), "the kill left the child's group member running"
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
 
 
 async def test_a_kill_after_the_anchor_was_killed_from_outside_sends_nothing_to_the_group_and_warns(
@@ -320,23 +319,23 @@ async def test_a_kill_after_the_anchor_was_killed_from_outside_sends_nothing_to_
     try:
         await exited(process)
         for other in group_members(pid) - {survivor_pid}:
-            kill_pid(other)
+            kill_process(other)
         assert await group_becomes(pid, {survivor_pid})
         with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
             await process.kill()
         assert calls == []
         assert HOLD_ENDED.format(pid=pid) in caplog.messages
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
 
 
 async def test_a_kill_after_the_group_emptied_never_signals_a_process_that_reused_the_pgid() -> None:
     process = await spawn("true")
     handle = exec_handle(process, timeout_seconds=PROMPT_SECONDS)
-    assert await collect(handle.output) == [SandboxStreamExit(exit_code=0)]
+    assert await drain(handle.output) == [SandboxStreamExit(exit_code=0)]
     pid = process._transport.get_pid()
     for other in group_members(pid):
-        kill_pid(other)
+        kill_process(other)
     assert await group_becomes(pid, set())
     # The group is empty, so its id is free: the next process started with that pid, as its
     # own group leader, is no part of the exec.
@@ -373,9 +372,9 @@ async def test_a_kill_still_reaches_what_survived_the_commands_own_group_signal(
         await exited(process)
         assert process.exit_code() == 0
         await process.kill()
-        assert await is_gone(survivor_pid), "the kill left the command's TERM-proof survivor running"
+        assert await process_is_gone(survivor_pid), "the kill left the command's TERM-proof survivor running"
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
 
 
 async def test_no_process_keeps_the_exec_group_after_a_kill_or_a_completed_run() -> None:
@@ -386,7 +385,7 @@ async def test_no_process_keeps_the_exec_group_after_a_kill_or_a_completed_run()
         await killed.kill()
         assert await group_becomes(killed._transport.get_pid(), set())
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
     completed = await spawn("true")
     await run_host_process(completed, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED)
     assert await group_becomes(completed._transport.get_pid(), set())
@@ -403,8 +402,8 @@ async def test_a_kill_after_the_anchor_ended_still_kills_the_running_command_alo
     process = await spawn("sleep", "30")
     pid = process._transport.get_pid()
     [anchor] = group_members(pid) - {pid}
-    kill_pid(anchor)
-    assert await is_gone(anchor)
+    kill_process(anchor)
+    assert await process_is_gone(anchor)
     with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
         await asyncio.wait_for(process.kill(), timeout=PROMPT_SECONDS)
     assert process.returncode == -signal.SIGKILL

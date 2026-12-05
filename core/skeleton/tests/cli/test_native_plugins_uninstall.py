@@ -15,7 +15,6 @@ import pytest
 from click.testing import CliRunner, Result
 from tai42_cli import app as app_module
 from tests.marketplace._specs import make_spec
-from tests.marketplace.test_installer import Harness, layer_inputs
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.cli.native import plugins_uninstall
@@ -24,6 +23,8 @@ from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
 from tai42_skeleton.marketplace.errors import PipFailedError
 from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
+
+from ..marketplace._installer_fakes import Harness, layer_inputs
 
 _REF = "tai42/toolbox"
 _TOOL = {"kind": "tool", "name": "gen-uuid", "module": "pkg.tools.uuid", "description": "d"}

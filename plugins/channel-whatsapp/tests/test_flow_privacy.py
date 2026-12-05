@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 
-import httpx
 import pytest
 from tai42_contract.interactions.models import FormData, FormOption, FormPage, FormReactions
 
@@ -30,21 +29,23 @@ from .conftest import (
     ALLOWED_A,
     ALLOWED_B,
     PHONE_NUMBER_ID,
+    WABA_ID,
     FakeHttpx,
     FakeRedis,
     _accepted,
-    expected_flow_identity,
+    _flow_cache_key,
+    _flow_created,
+    _published,
     expected_flow_name,
     flow_list_page,
+    form_delivery,
     listed_flow,
     make_delivery,
-    response,
 )
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
-_WABA_ID = "WABA-100"
-_FLOWS_URL = f"https://graph.facebook.com/v23.0/{_WABA_ID}/flows"
+_FLOWS_URL = f"https://graph.facebook.com/v23.0/{WABA_ID}/flows"
 _MESSAGES_URL = f"https://graph.facebook.com/v23.0/{PHONE_NUMBER_ID}/messages"
 
 # A form schema with a text field (a label/title), a choice field and a date field, so the
@@ -67,32 +68,6 @@ _REACT_SCHEMA = {
 }
 
 
-@pytest.fixture
-def waba_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_kit.settings import reset_all_settings
-
-    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", _WABA_ID)
-    reset_all_settings()
-
-
-def _flow_created(flow_id: str = "flow-1") -> httpx.Response:
-    return response(200, json={"id": flow_id})
-
-
-def _published() -> httpx.Response:
-    return response(200, json={"success": True})
-
-
-def _flow_cache_key(schema_hash: str, endpoint_uri: str | None = None) -> str:
-    return f"channel:whatsapp:flow:{_WABA_ID}:{expected_flow_identity(schema_hash, endpoint_uri)}"
-
-
-def _form_delivery(**overrides):
-    fields = {"answer_format": "form", "schema": _SCHEMA, "question": "Please fill this in."}
-    fields.update(overrides)
-    return make_delivery(**fields)
-
-
 # --- REUSE: one published Flow across recipients, create runs once ----------------------
 
 
@@ -108,8 +83,8 @@ async def test_same_form_to_different_recipients_publishes_one_flow(
     fake_httpx.responses.append(_accepted("wamid.ONE"))
     fake_httpx.responses.append(_accepted("wamid.TWO"))
 
-    await WhatsAppChannel().deliver(_form_delivery(recipient=ALLOWED_A, interaction_id="int-1"))
-    await WhatsAppChannel().deliver(_form_delivery(recipient=ALLOWED_B, interaction_id="int-2"))
+    await WhatsAppChannel().deliver(form_delivery(_SCHEMA, recipient=ALLOWED_A, interaction_id="int-1"))
+    await WhatsAppChannel().deliver(form_delivery(_SCHEMA, recipient=ALLOWED_B, interaction_id="int-2"))
 
     urls = [call["url"] for call in fake_httpx.calls]
     assert urls.count(_FLOWS_URL) == 1  # exactly one create across the two sends
@@ -161,7 +136,7 @@ async def test_published_flow_carries_no_recipient_identifier(waba_env, fake_red
     fake_httpx.responses.append(_published())
     fake_httpx.responses.append(_accepted("wamid.FORM"))
 
-    await WhatsAppChannel().deliver(_form_delivery(recipient=recipient_phone, interaction_id=interaction_id))
+    await WhatsAppChannel().deliver(form_delivery(_SCHEMA, recipient=recipient_phone, interaction_id=interaction_id))
 
     artefact = _published_artefact(fake_httpx)
     assert recipient_phone not in artefact  # the recipient's phone number never reaches the published Flow
@@ -300,7 +275,7 @@ async def test_published_flow_with_prefill_and_options_carries_no_recipient_iden
     fake_httpx.responses.append(_accepted("wamid.ONE"))
 
     await WhatsAppChannel().deliver(
-        _form_delivery(schema=schema, data=data, pages=pages, recipient=recipient_phone, interaction_id=interaction_id)
+        form_delivery(schema=schema, data=data, pages=pages, recipient=recipient_phone, interaction_id=interaction_id)
     )
 
     artefact = _published_artefact(fake_httpx)

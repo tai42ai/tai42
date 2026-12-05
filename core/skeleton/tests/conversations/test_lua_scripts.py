@@ -13,11 +13,11 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 
 import pytest
 from fakeredis import aioredis
 from tai42_contract.conversations import DeliveryReceipt
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import records as records_module
@@ -44,11 +44,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
     # the routing row every record here names stands from the start.
     await client.set(ConversationsSettings().keyspace.route_key("line"), "{}")
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield client
-
-    monkeypatch.setattr(records_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
     try:
         yield client
     finally:
@@ -802,20 +798,6 @@ async def test_a_turn_completing_after_a_route_delete_never_resurrects_the_route
 
     assert await lua_redis.exists(settings.keyspace.route_threads_key("line")) == 0
     assert await lua_redis.exists(settings.keyspace.thread_index_key("line", intake.thread_id)) == 0
-
-
-async def test_a_completion_still_stamps_the_route_index_of_a_live_thread(store, lua_redis):
-    """The flip side of the guard: the ordinary completion is what moves a thread to the top
-    of the operator listing, so it must still stamp a thread that still has members."""
-    settings = ConversationsSettings()
-    intake = _record("m1", status=DeliveryStatus.ACCEPTED)
-    await create_record(store, intake, intake_token="worker-1")
-
-    completed = ConversationRecord.model_validate(_record("m1").model_dump() | {"updated_at": intake.created_at + 42})
-    assert await store.complete_turn(completed) == 1
-    assert await lua_redis.zscore(settings.keyspace.route_threads_key("line"), intake.thread_id) == pytest.approx(
-        intake.created_at + 42
-    )
 
 
 async def test_the_prune_step_reports_what_the_thread_index_still_holds(store, lua_redis):

@@ -16,9 +16,13 @@ from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls, spawn_tracked
 from tai42_skeleton.states.outbox.drain import current_applying_save
 
-from .conftest import OutboxBed, ProbeKind, execute, set_states_env
+from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
+from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 def _ctx(key: str = "A") -> StateContext:

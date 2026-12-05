@@ -21,7 +21,6 @@ import time
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -34,13 +33,15 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.bus.ops import CarryRoll
 from tai42_skeleton.app.graceful_exit import leave_when_settled
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
 from tai42_skeleton.config import roll_handoff, roll_holds
 
+from .._coroutine_running import turn_the_loop
 from .._fakes.bus import FakeBus
-from .fake_pipeline import _reset_settings_after, _with_bus  # noqa: F401  — autouse fixture, active on import
+from .._fakes.hanging_call import hang_signalling
+from .._worker_bus import enable_bus
+from ..app._lifecycle_without_server import LifecycleWithoutServer
 
 tai42_app.bind(instance.app)
 
@@ -50,21 +51,10 @@ _MEMBER = "backend-writer"
 _ROLL = "roll-1"
 
 
-class _Lifecycle(TaiMCPLifecycleMixin):
-    """Concrete-enough lifecycle for the fleet-op handlers: no server, no config manager."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.preset_manager = cast("Any", type("_Presets", (), {"reconcile_bases": AsyncMock()})())
-
-    def _mcp_tools(self, config: Any, tools: Any, preset_names: frozenset[str]) -> None:  # pragma: no cover - unused
-        return None
-
-
 @pytest.fixture
-def member(monkeypatch: pytest.MonkeyPatch) -> tuple[_Lifecycle, FakeBus]:
-    _with_bus(monkeypatch)
-    lifecycle = _Lifecycle()
+def member(monkeypatch: pytest.MonkeyPatch) -> tuple[LifecycleWithoutServer, FakeBus]:
+    enable_bus(monkeypatch)
+    lifecycle = LifecycleWithoutServer()
     bus = FakeBus(origin=_MEMBER, remotes=["serve-b"])
     bus._identity = WorkerIdentity(name=_MEMBER, kind=WorkerKind.backend, pid=1, generation=3)
     lifecycle._bus = cast("Any", bus)
@@ -109,16 +99,11 @@ def _recycled() -> RecycleReport:
     return RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
 
 
-async def _carried(lifecycle: _Lifecycle) -> None:
+async def _carried(lifecycle: LifecycleWithoutServer) -> None:
     await asyncio.wait_for(asyncio.gather(*lifecycle._carried_roll_tasks), timeout=5)
 
 
-async def _settle() -> None:
-    for _ in range(20):
-        await asyncio.sleep(0)
-
-
-async def _accept_and_release(lifecycle: _Lifecycle, op: CarryRoll) -> dict[str, str]:
+async def _accept_and_release(lifecycle: LifecycleWithoutServer, op: CarryRoll) -> dict[str, str]:
     """Accept ``op`` as the in-process door does, then release it as its run's bound exit does; return the answer."""
     answer = await lifecycle.accept_carried_roll(op, answers_within=None)
     if op.roll in lifecycle._held_rolls:
@@ -127,7 +112,7 @@ async def _accept_and_release(lifecycle: _Lifecycle, op: CarryRoll) -> dict[str,
 
 
 async def test_the_member_answers_holds_the_roll_until_released_and_departs_last_after_a_converged_roll(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, bus = member
     seen: list[str | None] = []
@@ -137,7 +122,7 @@ async def test_the_member_answers_holds_the_roll_until_released_and_departs_last
 
     assert answer == {"carrying": _CHANGE}
     # Answered, and held: the roll waits for the run's release, the member's exit held for the change.
-    await _settle()
+    await turn_the_loop()
     assert seen == []
     assert bus.exit_deferred == _CHANGE
     assert lifecycle._release_carried_roll(_ROLL, _CHANGE) == {"started": _CHANGE}
@@ -150,7 +135,7 @@ async def test_the_member_answers_holds_the_roll_until_released_and_departs_last
 
 @pytest.mark.parametrize(("writer_keys", "writer_exits"), [([], True), ([_KEY], False)], ids=["clean", "no-exit"])
 async def test_a_converged_roll_departs_nothing_when_the_writer_owes_no_exit(
-    member: tuple[_Lifecycle, FakeBus],
+    member: tuple[LifecycleWithoutServer, FakeBus],
     monkeypatch: pytest.MonkeyPatch,
     writer_keys: list[str],
     writer_exits: bool,
@@ -168,7 +153,7 @@ async def test_a_converged_roll_departs_nothing_when_the_writer_owes_no_exit(
 
 
 async def test_a_stopped_roll_is_logged_and_departs_nothing(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     lifecycle, bus = member
     stopped = RecycleReport(
@@ -188,7 +173,7 @@ async def test_a_stopped_roll_is_logged_and_departs_nothing(
 
 
 async def test_a_recycle_op_reaching_the_member_mid_roll_is_deferred_to_the_roll(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, bus = member
     answers: list[dict[str, Any]] = []
@@ -212,17 +197,12 @@ async def test_a_recycle_op_reaching_the_member_mid_roll_is_deferred_to_the_roll
 
 
 async def test_shutdown_cancels_a_carried_roll_with_an_error_line(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     lifecycle, bus = member
     rolling = asyncio.Event()
 
-    async def orchestrate(_bus: Any, **_kwargs: Any) -> RecycleReport:
-        rolling.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
-
-    monkeypatch.setattr(carried_roll_module, "orchestrate_recycle", orchestrate)
+    monkeypatch.setattr(carried_roll_module, "orchestrate_recycle", hang_signalling(rolling))
     await _accept_and_release(lifecycle, _op(writer_keys=[_KEY]))
     await asyncio.wait_for(rolling.wait(), timeout=5)
 
@@ -236,7 +216,7 @@ async def test_shutdown_cancels_a_carried_roll_with_an_error_line(
 
 
 async def test_shutdown_cancels_a_held_roll_gives_its_exit_hold_back_and_logs_it(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     lifecycle, bus = member
     rolled: list[str | None] = []
@@ -244,7 +224,7 @@ async def test_shutdown_cancels_a_held_roll_gives_its_exit_hold_back_and_logs_it
 
     await lifecycle.accept_carried_roll(_op(writer_keys=[_KEY]), answers_within=None)
     # The answer was given and the roll is held, waiting for a release that has not come.
-    await _settle()
+    await turn_the_loop()
     assert bus.exit_deferred == _CHANGE
     with caplog.at_level(logging.ERROR):
         await lifecycle._cancel_bus_subscription()
@@ -258,7 +238,7 @@ async def test_shutdown_cancels_a_held_roll_gives_its_exit_hold_back_and_logs_it
 
 
 async def test_a_carried_roll_cancelled_before_its_first_step_fails_the_answer_waiting_on_its_holds(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, bus = member
     _rolls(monkeypatch, [], bus)
@@ -277,7 +257,7 @@ async def test_a_carried_roll_cancelled_before_its_first_step_fails_the_answer_w
 
 
 async def test_an_acceptance_cancelled_once_the_holds_are_taken_keeps_the_roll_and_the_release_starts_it(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The caller is cancelled in the step the carried task took the holds: the answer reads its
     # cancellation, and the roll stays held for the run's release, which starts it.
@@ -299,7 +279,7 @@ async def test_an_acceptance_cancelled_once_the_holds_are_taken_keeps_the_roll_a
         callers.append(asyncio.create_task(lifecycle.carry_roll(op)))
         with pytest.raises(asyncio.CancelledError):
             await callers[0]
-        await _settle()
+        await turn_the_loop()
         assert op.roll in lifecycle._held_rolls
         assert lifecycle._release_carried_roll(op.roll, op.change) == {"started": _CHANGE}
         await _carried(lifecycle)
@@ -328,7 +308,7 @@ def _register_holds(monkeypatch: pytest.MonkeyPatch, events: list[str], *, refus
 
 
 async def test_the_member_enters_the_op_s_holds_before_answering_and_exits_them_once_the_roll_ended(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, bus = member
     events: list[str] = []
@@ -353,7 +333,7 @@ async def test_the_member_enters_the_op_s_holds_before_answering_and_exits_them_
 
 @pytest.mark.parametrize("refuse", ["second", "unregistered"])
 async def test_a_hold_the_member_cannot_take_leaves_the_op_unapplied_and_carries_nothing(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, refuse: str
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, refuse: str
 ) -> None:
     lifecycle, bus = member
     events: list[str] = []
@@ -373,7 +353,7 @@ async def test_a_hold_the_member_cannot_take_leaves_the_op_unapplied_and_carries
 
 
 async def test_a_member_already_leaving_carries_nothing(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, bus = member
     seen: list[str | None] = []
@@ -389,7 +369,7 @@ async def test_a_member_already_leaving_carries_nothing(
 
 
 async def test_a_carry_reaching_a_member_that_decided_to_leave_for_its_writer_answers_already_leaving(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, bus = member
     seen: list[str | None] = []
@@ -412,7 +392,7 @@ async def test_a_carry_reaching_a_member_that_decided_to_leave_for_its_writer_an
 
 
 async def test_a_carry_reaching_a_member_that_decided_to_leave_for_a_recycle_op_answers_already_leaving(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, bus = member
     seen: list[str | None] = []
@@ -433,7 +413,7 @@ async def test_a_carry_reaching_a_member_that_decided_to_leave_for_a_recycle_op_
 
 
 async def test_a_change_in_the_member_off_its_serving_loop_hands_and_releases_the_roll_onto_that_loop(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lifecycle, _bus = member
     loops: list[asyncio.AbstractEventLoop] = []
@@ -464,7 +444,7 @@ async def test_a_change_in_the_member_off_its_serving_loop_hands_and_releases_th
 
 
 async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is_released_at_its_bounds_exit(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A job on a backend worker's private task loop hands its roll to the member it runs in; the
     # serving loop accepted it, and the job was cut before it read the answer. Its bound's exit
@@ -531,7 +511,7 @@ async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is
         callers[0].get_loop().call_soon_threadsafe(callers[0].cancel)
         job_loop_may_run.set()
         await asyncio.to_thread(thread.join, 5)
-        await _settle()
+        await turn_the_loop()
         assert ends == ["cancelled"]
         assert roll.released.is_set()
         await _carried(lifecycle)
@@ -582,7 +562,7 @@ class _GatedHold:
             await self.exit_may_run.wait()
 
 
-def _released_in_this_process(monkeypatch: pytest.MonkeyPatch, lifecycle: _Lifecycle) -> asyncio.Event:
+def _released_in_this_process(monkeypatch: pytest.MonkeyPatch, lifecycle: LifecycleWithoutServer) -> asyncio.Event:
     """Return an event set on the serving loop once an in-process release of a roll was processed there."""
     processed = asyncio.Event()
     release = lifecycle._release_in_this_process
@@ -595,7 +575,7 @@ def _released_in_this_process(monkeypatch: pytest.MonkeyPatch, lifecycle: _Lifec
     return processed
 
 
-async def _carried_tasks_ended(lifecycle: _Lifecycle) -> None:
+async def _carried_tasks_ended(lifecycle: LifecycleWithoutServer) -> None:
     """Wait for every carried task to end, however it ends, and for its done-callbacks to have run."""
     tasks = set(lifecycle._carried_roll_tasks)
     if tasks:
@@ -626,7 +606,7 @@ def _handing_off_under_a_bound(bus: FakeBus, *, holds: tuple[str, ...]) -> Calla
 
 
 async def test_a_run_on_the_serving_loop_cut_before_the_member_took_the_holds_logs_that_no_roll_started(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A turn on the member's serving loop hands its roll to its own app and is cut while the
     # carried task takes the holds: the roll is given up, and the release the bound's exit
@@ -657,7 +637,7 @@ async def test_a_run_on_the_serving_loop_cut_before_the_member_took_the_holds_lo
 
 
 async def test_a_run_off_the_serving_loop_cut_before_the_member_took_the_holds_logs_that_no_roll_started(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A job on a backend worker's private task loop hands its roll to the member it runs in and
     # is cut while the serving loop's carried task takes the holds; the hold's exit waits until
@@ -699,7 +679,7 @@ async def test_a_run_off_the_serving_loop_cut_before_the_member_took_the_holds_l
 
 
 async def test_a_release_reaching_a_worker_stopping_while_it_held_the_roll_logs_that_no_roll_started(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The member holds the roll, waiting for its release, when the worker stops; the run's
     # in-process release reaches the serving loop while the holds are still unwinding.
@@ -736,7 +716,7 @@ class _ChildSender(FakeBus):
     handlers included), and a raise there reads as the op's ``failed`` row.
     """
 
-    def __init__(self, lifecycle: _Lifecycle) -> None:
+    def __init__(self, lifecycle: LifecycleWithoutServer) -> None:
         super().__init__(origin=f"{_MEMBER}/fork-9", remotes=["serve-b"])
         self._identity = WorkerIdentity(
             name=f"{_MEMBER}/fork-9", kind=WorkerKind.backend, pid=9, generation=0, member=False
@@ -755,7 +735,7 @@ class _ChildSender(FakeBus):
 
 
 async def test_a_carry_op_failed_by_a_post_apply_handler_after_the_member_took_the_roll_is_released_at_the_exit(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A raising ``on_fleet_op_applied`` handler fails the op once the member took the roll: the
     # sender reads its start as unknown, and its run's bound still releases the roll at its exit,
@@ -785,7 +765,7 @@ async def test_a_carry_op_failed_by_a_post_apply_handler_after_the_member_took_t
                     addressed=None,
                 )
             # The member holds the roll until the run ended.
-            await _settle()
+            await turn_the_loop()
             assert seen == []
         await _carried(lifecycle)
 
@@ -801,7 +781,7 @@ async def test_a_carry_op_failed_by_a_post_apply_handler_after_the_member_took_t
 
 
 async def test_a_bus_door_roll_with_no_release_by_answers_within_starts_with_an_error_line_and_reads_started(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # No release from the run that handed the roll over the bus comes by its bound: the member
     # starts the roll then; a release coming after reads that.
@@ -833,7 +813,7 @@ async def test_a_bus_door_roll_with_no_release_by_answers_within_starts_with_an_
 
 @pytest.mark.parametrize(("door", "deadline"), [("bus", 30.0), ("in-process", None)])
 async def test_only_the_bus_door_arms_a_deadline_on_the_held_roll(
-    member: tuple[_Lifecycle, FakeBus], monkeypatch: pytest.MonkeyPatch, door: str, deadline: float | None
+    member: tuple[LifecycleWithoutServer, FakeBus], monkeypatch: pytest.MonkeyPatch, door: str, deadline: float | None
 ) -> None:
     # A run in this process releases its roll at its bound's exit itself, so the in-process door
     # holds the roll with no deadline; a run in another process can end with no word.
@@ -853,14 +833,14 @@ async def test_only_the_bus_door_arms_a_deadline_on_the_held_roll(
     else:
         lifecycle.bind_serving_loop()
         await lifecycle.carry_roll(op)
-    await _settle()
+    await turn_the_loop()
 
     assert armed == [deadline]
     lifecycle._release_carried_roll(op.roll, op.change)
     await _carried(lifecycle)
 
 
-async def test_a_release_naming_no_held_roll_raises(member: tuple[_Lifecycle, FakeBus]) -> None:
+async def test_a_release_naming_no_held_roll_raises(member: tuple[LifecycleWithoutServer, FakeBus]) -> None:
     lifecycle, _bus = member
 
     with pytest.raises(LookupError, match=f"holds no roll roll-9 for {_CHANGE} to release"):
@@ -868,21 +848,21 @@ async def test_a_release_naming_no_held_roll_raises(member: tuple[_Lifecycle, Fa
 
 
 async def test_an_in_process_release_of_a_roll_no_longer_held_is_logged_on_the_serving_loop(
-    member: tuple[_Lifecycle, FakeBus], caplog: pytest.LogCaptureFixture
+    member: tuple[LifecycleWithoutServer, FakeBus], caplog: pytest.LogCaptureFixture
 ) -> None:
     lifecycle, _bus = member
     lifecycle.bind_serving_loop()
 
     with caplog.at_level(logging.ERROR):
         lifecycle.release_carried_roll("roll-9", _CHANGE)
-        await _settle()
+        await turn_the_loop()
 
     messages = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
     assert messages == [_NO_ROLL_HELD]
 
 
 async def test_an_in_process_release_on_a_worker_with_no_serving_loop_raises(
-    member: tuple[_Lifecycle, FakeBus],
+    member: tuple[LifecycleWithoutServer, FakeBus],
 ) -> None:
     lifecycle, _bus = member
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
 
 import pytest
 from fastmcp.server.context import Context
@@ -22,9 +21,14 @@ from tai42_contract.tools import ClientToolError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import sampling_bridge
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
+from .conftest import client_tool_handle
+
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 class _FakeModel:
@@ -38,18 +42,6 @@ class _FakeModel:
         from langchain_core.messages import AIMessage
 
         return AIMessage(content=self.reply)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 def test_client_tool_strips_injected_ctx_and_runs_via_bridge(monkeypatch, caplog):
@@ -157,11 +149,6 @@ _PAYLOAD_SCHEMA = {
 }
 
 
-async def _handle(name: str) -> Any:
-    [client_tool] = await app.tools.get_client_tools([name])
-    return client_tool
-
-
 def test_a_preset_handle_enforces_the_presets_output_schema(preset_manager_restored):
     async def run() -> None:
         async with app.app_context(_preset_manifest()):
@@ -171,7 +158,7 @@ def test_a_preset_handle_enforces_the_presets_output_schema(preset_manager_resto
                 ClientToolError,
                 match=r"^Error calling tool 'strict': preset 'strict' output does not match its output_schema: ",
             ):
-                await (await _handle("strict")).invoke({"city": "x"})
+                await (await client_tool_handle("strict")).invoke({"city": "x"})
 
     asyncio.run(run())
 
@@ -183,7 +170,7 @@ def test_an_input_schema_preset_handle_routes_the_object_with_its_fixed_values(p
                 "routed", "payload_echo", {"tag": "t9"}, [], "d", input_schema=_PAYLOAD_SCHEMA
             )
 
-            handle = await _handle("routed")
+            handle = await client_tool_handle("routed")
             assert handle.input_schema == _PAYLOAD_SCHEMA
             assert await handle.invoke({"where": "xy", "n": 2}) == "xy:2:t9"
 
@@ -195,7 +182,7 @@ def test_an_output_map_preset_handle_returns_the_mapped_value(preset_manager_res
         async with app.app_context(_preset_manifest()):
             await app.preset_manager.register("city_only", "weather", {}, [], "d", output_map=".city")
 
-            assert await (await _handle("city_only")).invoke({"city": "x"}) == "x"
+            assert await (await client_tool_handle("city_only")).invoke({"city": "x"}) == "x"
 
     asyncio.run(run())
 
@@ -205,7 +192,7 @@ def test_a_preset_handle_over_a_failed_connector_returns_the_error_envelope(pres
         async with app.app_context(_preset_manifest()):
             await app.preset_manager.register("fc", "failing_connector", {"query": "q"}, [], "d")
 
-            value = await (await _handle("fc")).invoke({})
+            value = await (await client_tool_handle("fc")).invoke({})
             assert value["isError"] is True
             assert value["content"][0]["text"] == "hub-err:upstream down for q"
 
@@ -222,7 +209,7 @@ def test_a_wrapper_branch_of_a_preset_enforces_and_advertises_its_output_schema(
                 ClientToolError,
                 match=r"^Error calling tool 'strict_exta': preset 'strict' output does not match its output_schema: ",
             ):
-                await (await _handle("strict_exta")).invoke({"city": "x"})
+                await (await client_tool_handle("strict_exta")).invoke({"city": "x"})
 
     asyncio.run(run())
 
@@ -234,8 +221,8 @@ def test_the_handles_of_an_input_schema_preset_and_its_branch_run_the_preset(pre
                 "routed", "payload_echo", {"tag": "t1"}, [["exta"]], "d", input_schema=_PAYLOAD_SCHEMA
             )
 
-            assert await (await _handle("routed")).invoke({"where": "xy"}) == "xy:3:t1"
-            branch = await _handle("routed_exta")
+            assert await (await client_tool_handle("routed")).invoke({"where": "xy"}) == "xy:3:t1"
+            branch = await client_tool_handle("routed_exta")
             assert await branch.invoke({"where": "xy"}) == "xy:3:t1|a"
             with pytest.raises(
                 ClientToolError,

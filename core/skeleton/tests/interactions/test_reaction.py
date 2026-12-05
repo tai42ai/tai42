@@ -40,6 +40,9 @@ from tai42_skeleton.interactions.reaction import (
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.states.context import current_state_context
 
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import bind_no_identity
+
 _SCHEMA = {
     "type": "object",
     "properties": {
@@ -53,7 +56,7 @@ _SCHEMA = {
 
 @pytest.fixture(autouse=True)
 def _configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @pytest.fixture
@@ -317,13 +320,8 @@ async def test_react_never_touches_the_durable_record(wired, monkeypatch):
 # --- the handler run: deadline + raise surface loudly ---------------------------------
 
 
-@asynccontextmanager
-async def _fake_bind(identity, *, bound_fingerprint="", door, owner=None):
-    yield
-
-
 async def _run_with_tool(monkeypatch, run_tool, *, deadline):
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
     monkeypatch.setattr(reaction_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=run_tool)))
     return await reaction_module._run_reaction(
         reaction_tool="react_tool",

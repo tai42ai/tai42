@@ -31,7 +31,7 @@ from tai42_contract.states.rendered import (
     RenderedTemplateDeclarations,
     RenderedTemplateJq,
 )
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -46,6 +46,7 @@ from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
+from .._fakes.template_renderer import FakeTemplateRenderer
 from ..app._fixtures.reload import reload_with
 from .conftest import FakeStatesPg
 
@@ -53,27 +54,6 @@ _ORIGIN = WriteOrigin(consumer="probe")
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 
 _STORED = {"stored-count": "(.items // []) | length", "stored-check": "true"}
-
-
-class _StubManager:
-    """The resource-manager surface the states service renders through, counting every render."""
-
-    def __init__(self, *, epoch: int = 1, cache_enabled: bool = True) -> None:
-        self.epoch = epoch
-        self.generation = 0
-        self.cache_enabled = cache_enabled
-        self.renders: list[str] = []
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        self.renders.append(text.id or text.content or "")
-        if text.id is not None:
-            if text.id not in _STORED:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _STORED[text.id]
-        assert text.content is not None
-        return text.content
 
 
 class _App:
@@ -115,12 +95,12 @@ def _stored(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def manager() -> _StubManager:
-    return _StubManager()
+def manager() -> FakeTemplateRenderer:
+    return FakeTemplateRenderer(_STORED)
 
 
 @pytest.fixture
-def svc(pg: FakeStatesPg, manager: _StubManager, monkeypatch: pytest.MonkeyPatch):
+def svc(states_pg: FakeStatesPg, manager: FakeTemplateRenderer, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         yield StatesService(store=PostgresStatesStore())
@@ -165,11 +145,11 @@ def _token(prefix: str) -> str:
     return f"{prefix}:{rendered_digest(_expected_template('candidate'))}"
 
 
-async def test_a_consumer_reads_the_rendered_attachments(svc: StatesService, pg: FakeStatesPg) -> None:
+async def test_a_consumer_reads_the_rendered_attachments(svc: StatesService, states_pg: FakeStatesPg) -> None:
     await _setup(svc)
     rendered = await svc.rendered_attachments("alerts")
-    decl_version = pg.declarations["alerts"]["version"]
-    template_version = pg.templates["probe"]["version"]
+    decl_version = states_pg.declarations["alerts"]["version"]
+    template_version = states_pg.templates["probe"]["version"]
     assert rendered == [
         RenderedAttachment(
             state="alerts",
@@ -182,9 +162,9 @@ async def test_a_consumer_reads_the_rendered_attachments(svc: StatesService, pg:
     ]
 
 
-async def test_get_rendered_template_and_absent(svc: StatesService, pg: FakeStatesPg) -> None:
+async def test_get_rendered_template_and_absent(svc: StatesService, states_pg: FakeStatesPg) -> None:
     await _setup(svc)
-    expected = _expected_template(_token(f"{pg.templates['probe']['version']}:1.0"))
+    expected = _expected_template(_token(f"{states_pg.templates['probe']['version']}:1.0"))
     assert await svc.get_rendered_template("probe") == expected
     assert await svc.get_rendered_template("absent") is None
 
@@ -194,13 +174,13 @@ async def test_rendered_attachments_refuses_an_undeclared_state(svc: StatesServi
         await svc.rendered_attachments("absent")
 
 
-async def test_render_template_renders_a_candidate_uncached(svc: StatesService, manager: _StubManager) -> None:
+async def test_render_template_renders_a_candidate_uncached(svc: StatesService, manager: FakeTemplateRenderer) -> None:
     doc = StateTemplateDocument.model_validate(_PROBE)
     first = await svc.render_template(doc)
     assert first == _expected_template("candidate")
-    renders = len(manager.renders)
+    renders = len(manager.rendered)
     await svc.render_template(doc)
-    assert len(manager.renders) > renders  # a candidate is never served from the cache
+    assert len(manager.rendered) > renders  # a candidate is never served from the cache
 
 
 async def test_render_template_refuses_an_invalid_candidate(svc: StatesService) -> None:
@@ -217,12 +197,12 @@ async def _evaluate(svc: StatesService, n: int) -> None:
         assert result.value == 3
 
 
-async def test_n_evaluations_render_each_body_once(svc: StatesService, manager: _StubManager) -> None:
+async def test_n_evaluations_render_each_body_once(svc: StatesService, manager: FakeTemplateRenderer) -> None:
     await _setup(svc)
-    manager.renders.clear()
+    manager.rendered.clear()
     await _evaluate(svc, 5)
     # One render of the three program bodies and the check, then every evaluation is a hit.
-    assert sorted(manager.renders) == sorted(
+    assert sorted(text.id or text.content or "" for text in manager.rendered) == sorted(
         [
             "tjq_count({}) + $parameters.cap",
             "stored-count",
@@ -247,43 +227,45 @@ async def test_the_input_order_is_computed_once_per_version(
     assert len(calls) == 1
 
 
-async def test_a_row_write_rerenders_once(svc: StatesService, manager: _StubManager) -> None:
+async def test_a_row_write_rerenders_once(svc: StatesService, manager: FakeTemplateRenderer) -> None:
     await _setup(svc)
     await _evaluate(svc, 2)
-    manager.renders.clear()
+    manager.rendered.clear()
     await svc.put_template(StateTemplateDocument.model_validate({**_PROBE, "description": "v2"}), replace=True)
-    manager.renders.clear()  # the save renders its by-id bodies to compile them
+    manager.rendered.clear()  # the save renders its by-id bodies to compile them
     await _evaluate(svc, 3)
-    assert len(manager.renders) == 4  # one fresh render of every body and the check
+    assert len(manager.rendered) == 4  # one fresh render of every body and the check
 
 
 async def test_a_generation_bump_rerenders_once_and_changes_the_token(
-    svc: StatesService, manager: _StubManager
+    svc: StatesService, manager: FakeTemplateRenderer
 ) -> None:
     await _setup(svc)
     before = (await svc.rendered_attachments("alerts"))[0].version
     await _evaluate(svc, 1)
-    manager.renders.clear()
+    manager.rendered.clear()
     manager.generation += 1
     await _evaluate(svc, 3)
-    assert len(manager.renders) == 4
+    assert len(manager.rendered) == 4
     assert (await svc.rendered_attachments("alerts"))[0].version != before
 
 
-async def test_a_disabled_manager_cache_disables_this_one(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_disabled_manager_cache_disables_this_one(
+    states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    manager = _StubManager(cache_enabled=False)
+    manager = FakeTemplateRenderer(_STORED, cache_enabled=False)
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         svc = StatesService(store=PostgresStatesStore())
         await _setup(svc)
-        manager.renders.clear()
+        manager.rendered.clear()
         await _evaluate(svc, 2)
-        assert len(manager.renders) == 8
+        assert len(manager.rendered) == 8
         assert len(svc._rendered_cache) == 0
 
 
 async def test_an_expired_ttl_rerenders(
-    svc: StatesService, manager: _StubManager, monkeypatch: pytest.MonkeyPatch
+    svc: StatesService, manager: FakeTemplateRenderer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tai42_skeleton.states.service import rendered as rendered_mod
     from tai42_skeleton.states.service import templates as templates_mod
@@ -294,18 +276,18 @@ async def test_an_expired_ttl_rerenders(
     monkeypatch.setattr(templates_mod.time, "monotonic", lambda: clock[0])
     await _setup(svc)
     await _evaluate(svc, 1)
-    manager.renders.clear()
+    manager.rendered.clear()
     clock[0] += 59
     await _evaluate(svc, 1)
-    assert manager.renders == []
+    assert manager.rendered == []
     clock[0] += 2
     await _evaluate(svc, 1)
-    assert len(manager.renders) == 4
+    assert len(manager.rendered) == 4
 
 
 @pytest.mark.parametrize("cache_enabled", [True, False])
 async def test_a_rerender_with_new_text_changes_the_token(
-    pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, cache_enabled: bool
+    states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, cache_enabled: bool
 ) -> None:
     from tai42_skeleton.states.service import rendered as rendered_mod
     from tai42_skeleton.states.service import templates as templates_mod
@@ -316,7 +298,7 @@ async def test_a_rerender_with_new_text_changes_the_token(
     monkeypatch.setattr(rendered_mod.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(templates_mod.time, "monotonic", lambda: clock[0])
     monkeypatch.setitem(_STORED, "stored-count", "1")
-    manager = _StubManager(cache_enabled=cache_enabled)
+    manager = FakeTemplateRenderer(_STORED, cache_enabled=cache_enabled)
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         svc = StatesService(store=PostgresStatesStore())
         await _setup(svc)
@@ -339,7 +321,7 @@ async def test_a_rerender_with_new_text_changes_the_token(
 
 
 async def test_no_ttl_never_expires_by_age(
-    svc: StatesService, manager: _StubManager, monkeypatch: pytest.MonkeyPatch
+    svc: StatesService, manager: FakeTemplateRenderer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tai42_skeleton.states.service import rendered as rendered_mod
     from tai42_skeleton.states.service import templates as templates_mod
@@ -350,14 +332,14 @@ async def test_no_ttl_never_expires_by_age(
     monkeypatch.setattr(templates_mod.time, "monotonic", lambda: clock[0])
     await _setup(svc)
     await _evaluate(svc, 1)
-    manager.renders.clear()
+    manager.rendered.clear()
     clock[0] += 10**9
     await _evaluate(svc, 1)
-    assert manager.renders == []
+    assert manager.rendered == []
 
 
 async def test_a_failed_render_is_not_cached_and_the_next_call_renders_again(
-    svc: StatesService, manager: _StubManager
+    svc: StatesService, manager: FakeTemplateRenderer
 ) -> None:
     await _setup(svc)
     _STORED.pop("stored-count")
@@ -367,13 +349,13 @@ async def test_a_failed_render_is_not_cached_and_the_next_call_renders_again(
         assert len(svc._rendered_cache) == 0
     finally:
         _STORED["stored-count"] = "(.items // []) | length"
-    manager.renders.clear()
+    manager.rendered.clear()
     await _evaluate(svc, 1)
-    assert len(manager.renders) == 4
+    assert len(manager.rendered) == 4
 
 
 async def test_a_real_manager_eviction_seam_each_rerender_once(
-    pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
+    states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     manager = ResourceManager(
@@ -402,7 +384,9 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
             assert len(renders) == 3  # every program body once
 
 
-def test_a_reload_rerenders_through_the_rebuilt_manager(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_reload_rerenders_through_the_rebuilt_manager(
+    states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     renders: list[int] = []
     real_render = ResourceManager.render_templated_text

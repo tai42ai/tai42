@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, cast
@@ -20,7 +19,8 @@ from tai42_skeleton.marketplace import locks
 from tai42_skeleton.marketplace.errors import LocalStateError, UnrunRollError
 from tai42_skeleton.marketplace.operation_roll import guarded_operation
 
-from .test_installer import FakeFleetHold, FakeFleetLock
+from .._http_responses import response_json
+from ._installer_fakes import FakeFleetHold, FakeFleetLock
 
 _WRITER = WorkerIdentity(name="serve-writer", kind=WorkerKind.serve, pid=1, generation=1)
 
@@ -175,7 +175,7 @@ async def test_a_fleet_broadcast_failure_of_the_body_carries_its_landed_roll_wit
     assert [call["writer_exits"] for call in svc.calls] == [True]
     assert raised.value.roll is outcome
     response = await fleet_broadcast_error_handler(cast("Any", None), raised.value)
-    body = json.loads(bytes(response.body))
+    body = response_json(response)
     assert body["error"] == "plugin 'acme-tools' cannot load: its module failed to import"
     assert (body["recycle"], body["awaiting_respawn"], body["roll_deferred"], body["roll_deferred_to"]) == (
         None,

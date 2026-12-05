@@ -18,7 +18,6 @@ import anyio
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
-from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -30,9 +29,12 @@ from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2, install, make_discovered_descriptor
 from .credential_path import job_loop
 from .credential_path import owner_loop as serving_stand_in
-from .oauth_fakes import FakeOAuthServer, Reply, serve
+from .oauth_fakes import FakeOAuthServer, Reply
 
 APP = "app-1"
+
+
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache", "fresh_refresh_owner")
 
 
 def _token(record) -> str:
@@ -71,22 +73,6 @@ class _Wiring:
         self.stores: dict[str, _Store] = {}
         self.lock_gates: dict[str, threading.Event] = {}
         self.lock_waiting: dict[str, threading.Event] = {}
-
-
-@pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    reset_all_settings()
-    discovery.reset_discovery_cache()
-    refresh_owner.reset()
-    yield
-    discovery.reset_discovery_cache()
-    refresh_owner.reset()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
 
 
 @pytest.fixture

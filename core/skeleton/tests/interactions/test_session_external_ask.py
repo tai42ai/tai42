@@ -16,7 +16,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.interactions.ask.delivery import build_delivery_frame
 from tai42_skeleton.interactions.ask.validate import validate_ask_arguments
 
-from .._helpers import AddressingChannel
+from .._fakes.addressing_channels import AddressingChannel
 
 _LINK = "https://ext.example/consent?return={callback_url}"
 _BINDING = {"verifier": "prov", "config": {"secret_env": "WH"}}

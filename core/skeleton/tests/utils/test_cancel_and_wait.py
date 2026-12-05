@@ -41,6 +41,17 @@ async def test_a_task_already_done_is_only_waited_on() -> None:
     assert not task.cancelled()
 
 
+async def test_a_task_already_ended_with_an_error_raises_that_error() -> None:
+    async def fails() -> None:
+        raise RuntimeError("failed before the stop")
+
+    task = asyncio.create_task(fails())
+    await asyncio.wait((task,))
+
+    with pytest.raises(RuntimeError, match="failed before the stop"):
+        await cancel_and_wait(task)
+
+
 async def test_a_cancellation_of_the_caller_while_the_task_winds_down_propagates() -> None:
     winding_down = asyncio.Event()
     wound_down = asyncio.Event()

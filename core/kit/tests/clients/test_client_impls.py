@@ -23,6 +23,8 @@ from tai42_kit.clients.impl import mcp as mcp_mod
 from tai42_kit.clients.settings import PostgresConnectionSettings, RedisConnectionSettings
 from tai42_kit.settings.cache_registry import reset_all_settings
 
+from ._postgres_probe import FakeProbe
+
 if TYPE_CHECKING:
     # Type-only: the runtime handle comes from the importorskip helper below, and
     # a module-level variable is not a valid type expression.
@@ -707,18 +709,7 @@ async def test_pg_create_proves_connection_then_opens_pool_and_close(monkeypatch
     captured = {}
     order = []
 
-    class _FakeProbe:
-        def __init__(self):
-            self.closed = False
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            self.closed = True
-            return False
-
-    probe = _FakeProbe()
+    probe = FakeProbe()
 
     async def _fake_connect(conninfo):
         order.append(("probe", conninfo))

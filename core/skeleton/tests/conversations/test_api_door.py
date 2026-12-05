@@ -38,16 +38,26 @@ from .conftest import (
 )
 
 
-async def test_api_wait_fast_returns_answer_and_suppresses_callback(env, monkeypatch):
+class _SlowAgent(MemorylessTestAgent):
+    """Echoes the message once ``release`` is set."""
+
+    tool_name = "slow"
+    ToolInput = _EchoInput
+
+    def __init__(self, release: asyncio.Event) -> None:
+        self._release = release
+
+    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
+        await self._release.wait()
+        text = rendered_user_message(user_message)
+        return f"echo: {text}"
+
+
+async def test_api_wait_fast_returns_answer_and_suppresses_callback(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_api_route()))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     posted: list = []
-
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=5, client_connected=_connected
@@ -64,7 +74,7 @@ async def test_api_wait_fast_returns_answer_and_suppresses_callback(env, monkeyp
     assert posted == []
 
 
-async def test_an_api_error_outcome_carries_the_route_reply_texts_error(env, monkeypatch):
+async def test_an_api_error_outcome_carries_the_route_reply_texts_error(conversations_env, monkeypatch):
     # An api-door error surfaces the route's ``reply_texts.error`` in the sync-wait
     # ConversationAnswer: the caller sees the custom reply, not the built-in default.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
@@ -95,16 +105,16 @@ async def test_an_api_error_outcome_carries_the_route_reply_texts_error(env, mon
     assert "tool blew up" in record.error
 
 
-async def test_api_no_wait_returns_202_then_posts_signed_callback(env, monkeypatch):
+async def test_api_no_wait_returns_202_then_posts_signed_callback(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_api_route()))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     posted: list = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append((url, signature))
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(
+        delivery_module,
+        "_post_callback",
+        _accepting_callback(posted, record=lambda url, body, signature: (url, signature)),
+    )
 
     result = await turn_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=0, client_connected=_connected
@@ -120,30 +130,16 @@ async def test_api_no_wait_returns_202_then_posts_signed_callback(env, monkeypat
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_api_slow_wait_returns_202_then_posts_the_callback(env, monkeypatch):
+async def test_api_slow_wait_returns_202_then_posts_the_callback(conversations_env, monkeypatch):
     # A turn that does NOT finish inside the wait window falls back to 202 and its answer
     # is delivered by exactly one callback — the timeout arm of the wait, then the
     # not-yet-done arm of _deliver_when_done, with no double-fire against the sweep.
     _wire(monkeypatch, FakeManager(_api_route()))
     release = asyncio.Event()
 
-    class _SlowAgent(MemorylessTestAgent):
-        tool_name = "slow"
-        ToolInput = _EchoInput
-
-        async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-            await release.wait()
-            text = rendered_user_message(user_message)
-            return f"echo: {text}"
-
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _SlowAgent()})
+    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _SlowAgent(release)})
     posted: list = []
-
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=1, client_connected=_connected
@@ -159,7 +155,7 @@ async def test_api_slow_wait_returns_202_then_posts_the_callback(env, monkeypatc
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callback(env, monkeypatch):
+async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callback(conversations_env, monkeypatch):
     # A poll-only api route (no callback declared): a turn that outruns the wait falls back
     # to 202, its answer is served terminal-readable from the poll door, and NO callback is
     # ever attempted — the exact path a caller using only sync/poll takes.
@@ -178,23 +174,9 @@ async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callba
 
     release = asyncio.Event()
 
-    class _SlowAgent(MemorylessTestAgent):
-        tool_name = "slow"
-        ToolInput = _EchoInput
-
-        async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-            await release.wait()
-            text = rendered_user_message(user_message)
-            return f"echo: {text}"
-
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _SlowAgent()})
+    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _SlowAgent(release)})
     posted: list = []
-
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=1, client_connected=_connected
@@ -221,7 +203,7 @@ async def _gone() -> bool:
     return False
 
 
-async def test_api_wait_gone_client_falls_to_the_signed_callback(env, monkeypatch):
+async def test_api_wait_gone_client_falls_to_the_signed_callback(conversations_env, monkeypatch):
     # The turn finishes inside the window but the client has hung up (probe False): the inline
     # claim is NOT taken, so the response carries no inline answer and the answer is delivered
     # by exactly one signed callback — never a write to a closed socket.
@@ -229,11 +211,11 @@ async def test_api_wait_gone_client_falls_to_the_signed_callback(env, monkeypatc
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     posted: list = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append((url, signature))
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(
+        delivery_module,
+        "_post_callback",
+        _accepting_callback(posted, record=lambda url, body, signature: (url, signature)),
+    )
 
     result = await turn_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=5, client_connected=_gone
@@ -248,7 +230,7 @@ async def test_api_wait_gone_client_falls_to_the_signed_callback(env, monkeypatc
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_nothing(env, monkeypatch):
+async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_nothing(conversations_env, monkeypatch):
     # A gone client on a poll-only route (no callback declared): the answer is not written inline
     # and no callback is POSTed; the record is driven terminal and served back off the poll door.
     from types import SimpleNamespace
@@ -265,12 +247,7 @@ async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_not
     monkeypatch.setattr(ops_module, "resolve_caller", _caller)
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     posted: list = []
-
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=5, client_connected=_gone
@@ -287,7 +264,7 @@ async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_not
     assert view["delivery_status"] == DeliveryStatus.DELIVERED.value
 
 
-async def test_api_wait_zero_never_evaluates_the_probe(env, monkeypatch):
+async def test_api_wait_zero_never_evaluates_the_probe(conversations_env, monkeypatch):
     # The pure-async path has no sync wait to gate, so it must never touch the probe.
     _wire(monkeypatch, FakeManager(_api_route()))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
@@ -307,7 +284,7 @@ async def test_api_wait_zero_never_evaluates_the_probe(env, monkeypatch):
     await _settle()
 
 
-async def test_api_wait_probe_that_raises_propagates(env, monkeypatch):
+async def test_api_wait_probe_that_raises_propagates(conversations_env, monkeypatch):
     # A probe that raises is a real fault, never a silent "connected": it propagates.
     _wire(monkeypatch, FakeManager(_api_route()))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
@@ -328,7 +305,7 @@ async def test_api_wait_probe_that_raises_propagates(env, monkeypatch):
     await _settle()
 
 
-async def test_api_callback_retries_then_fails(env, monkeypatch):
+async def test_api_callback_retries_then_fails(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_MAX_ATTEMPTS", "2")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.01")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.01")
@@ -353,7 +330,7 @@ async def test_api_callback_retries_then_fails(env, monkeypatch):
     assert record.delivery_status is DeliveryStatus.FAILED
 
 
-async def test_a_caller_cannot_reach_another_callers_thread_by_naming_its_end_user(env, monkeypatch):
+async def test_a_caller_cannot_reach_another_callers_thread_by_naming_its_end_user(conversations_env, monkeypatch):
     # The api door's end-user id is caller-asserted, so the thread it keys must also carry
     # the AUTHENTICATED caller: otherwise one caller reads another's conversation memory
     # back out of the agent's own answer.
@@ -394,7 +371,7 @@ def test_the_api_address_join_is_unambiguous_for_every_principal():
     assert compose("a:b", "c") != compose("a", "b:c")
 
 
-async def test_an_api_caller_cannot_outrun_its_cap_by_varying_the_end_user_id(env, monkeypatch):
+async def test_an_api_caller_cannot_outrun_its_cap_by_varying_the_end_user_id(conversations_env, monkeypatch):
     # The cap keys on the caller, not on the caller-chosen end-user id, so minting a fresh
     # id per message buys no extra turns.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "2")
@@ -419,7 +396,7 @@ async def test_an_api_caller_cannot_outrun_its_cap_by_varying_the_end_user_id(en
     assert len(await _all_record_ids(store)) == 3
 
 
-async def test_an_api_caller_cannot_drain_a_channel_addresss_bucket(env, monkeypatch):
+async def test_an_api_caller_cannot_drain_a_channel_addresss_bucket(conversations_env, monkeypatch):
     # The api door's bucket names the caller and the channel door's names the route and
     # the provider-attested address, so an authed caller cannot spend a phone user's budget.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
@@ -454,7 +431,7 @@ async def test_an_api_caller_cannot_drain_a_channel_addresss_bucket(env, monkeyp
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_two_routes_sharing_an_address_have_independent_buckets(env, monkeypatch):
+async def test_two_routes_sharing_an_address_have_independent_buckets(conversations_env, monkeypatch):
     # The bucket key carries the route, so draining one route's budget for an address
     # leaves the same address on another route fully funded.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
@@ -511,7 +488,7 @@ async def test_two_routes_sharing_an_address_have_independent_buckets(env, monke
     assert record.thread_id == "bridge:line-b:+15550002222"
 
 
-async def test_two_addresses_sharing_a_cap_key_share_one_turn_bucket(env, monkeypatch):
+async def test_two_addresses_sharing_a_cap_key_share_one_turn_bucket(conversations_env, monkeypatch):
     # The bridge half of the web rotate-reset defense: two DIFFERENT conversation
     # identities that name the SAME accountable cap key share ONE turn bucket, so a
     # second identity minted under that key cannot buy itself a fresh budget.
@@ -558,7 +535,7 @@ async def test_two_addresses_sharing_a_cap_key_share_one_turn_bucket(env, monkey
     assert shed_record.client_address == "visitor-B"
 
 
-async def test_two_api_routes_give_a_caller_independent_buckets(env, monkeypatch):
+async def test_two_api_routes_give_a_caller_independent_buckets(conversations_env, monkeypatch):
     # The api bucket key carries the route, so a caller draining its cap on one route
     # still has a full budget on another — the route qualifier the caller-scoped fix added.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
@@ -580,7 +557,7 @@ async def test_two_api_routes_give_a_caller_independent_buckets(env, monkeypatch
     assert result.answer.answer == "echo: hi"
 
 
-async def test_an_api_route_override_raises_the_cap_and_the_503_quotes_it(env, monkeypatch):
+async def test_an_api_route_override_raises_the_cap_and_the_503_quotes_it(conversations_env, monkeypatch):
     # A route carrying ``turns_per_hour_override`` runs its callers at that rate, above the
     # global cap of 1, and the refusal names the EFFECTIVE (override) rate, not the global.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
@@ -599,7 +576,7 @@ async def test_an_api_route_override_raises_the_cap_and_the_503_quotes_it(env, m
         await turn_module.submit_api_message("chat", "u-3", "hi", "alice", 0, client_connected=_connected)
 
 
-async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(env, monkeypatch):
+async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(conversations_env, monkeypatch):
     # The channel door honours ``turns_per_hour_override`` the same way the api door does: an
     # address on an overridden channel route is admitted beyond the global budget, and the
     # paid slow-down reply fires only once the OVERRIDE budget (not the global one) is spent.
@@ -647,7 +624,7 @@ async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(e
 
 
 @pytest.mark.parametrize("principal", [None, "", "   "])
-async def test_an_api_message_without_an_authenticated_caller_is_refused(env, monkeypatch, principal):
+async def test_an_api_message_without_an_authenticated_caller_is_refused(conversations_env, monkeypatch, principal):
     # Keying a thread or a bucket on an absent principal would pool every anonymous caller
     # into one shared conversation, so the door refuses instead.
     agent = EchoAgent()
@@ -663,7 +640,7 @@ async def test_an_api_message_without_an_authenticated_caller_is_refused(env, mo
     assert caps_module.get_turn_caps()._thread_waiters == {}
 
 
-async def test_api_callback_signature_verifies_under_the_row_secret(env, monkeypatch):
+async def test_api_callback_signature_verifies_under_the_row_secret(conversations_env, monkeypatch):
     import hashlib
     import hmac
 
@@ -671,11 +648,11 @@ async def test_api_callback_signature_verifies_under_the_row_secret(env, monkeyp
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     captured: list[tuple[bytes, str]] = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        captured.append((body, signature))
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(
+        delivery_module,
+        "_post_callback",
+        _accepting_callback(captured, record=lambda url, body, signature: (body, signature)),
+    )
 
     await turn_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=0, client_connected=_connected

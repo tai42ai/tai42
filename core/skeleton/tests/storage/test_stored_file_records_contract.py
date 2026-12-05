@@ -8,7 +8,6 @@ at a live Postgres; the baseline migration is applied first.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
@@ -29,8 +28,8 @@ from tai42_skeleton.storage.ownership import (
 from tai42_skeleton.storage.provider_records import ProviderStoredFileOwnership
 
 from .._fakes.local_storage import install_local_storage
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 # Long enough that a lock wait is told apart from scheduling noise.
 HOLD_SECONDS = 0.5
 
@@ -48,10 +47,7 @@ async def records(
         install_local_storage(monkeypatch, tmp_path)
         yield ProviderStoredFileOwnership(), token
         return
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres ownership records are opt-in: set {_OPT_IN_ENV}=1 and the TAI_DATABASE_DEFAULT_PG_*"
-        )
+    require_real_pg("the ownership records' table")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     yield PostgresStoredFileOwnership(), token

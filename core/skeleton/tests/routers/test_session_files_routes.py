@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,6 +11,7 @@ from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.sessions.session_files import WorkspaceRead
 from tai42_skeleton.routers import sessions as router
 
+from .._http_responses import response_json
 from .interactions._harness import make_request
 
 _PARAMS = {"session_id": "s1", "path": "dir/a.txt"}
@@ -48,7 +48,7 @@ def files(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 async def test_a_put_writes_the_body_and_a_tar_body_as_a_directory(files: dict[str, Any]) -> None:
     response = await router.put_session_file(make_request("PUT", path_params=_PARAMS, body=b"abc"))
-    assert json.loads(bytes(response.body)) == {"data": {"path": "dir/a.txt", "bytes": 3}}
+    assert response_json(response) == {"data": {"path": "dir/a.txt", "bytes": 3}}
     assert files["put"] == ("s1", "dir/a.txt", b"abc", False)
     headers = {"content-type": "application/x-tar"}
     await router.put_session_file(make_request("PUT", path_params=_PARAMS, body=b"t", headers=headers))
@@ -58,13 +58,13 @@ async def test_a_put_writes_the_body_and_a_tar_body_as_a_directory(files: dict[s
 async def test_a_refusal_answers_its_status(files: dict[str, Any]) -> None:
     files["raise"] = ConflictError("session s1 is closed")
     response = await router.put_session_file(make_request("PUT", path_params=_PARAMS, body=b"a"))
-    assert (response.status_code, json.loads(bytes(response.body))) == (409, {"error": "session s1 is closed"})
+    assert (response.status_code, response_json(response)) == (409, {"error": "session s1 is closed"})
 
 
 async def test_a_directory_verb_the_provider_lacks_answers_501_with_its_text(files: dict[str, Any]) -> None:
     files["raise"] = NotSupportedError("get_file(directory=True): not supported by SomeSandbox")
     response = await router.get_session_file(make_request("GET", path_params={**_PARAMS, "path": "dir"}))
-    assert (response.status_code, json.loads(bytes(response.body))) == (
+    assert (response.status_code, response_json(response)) == (
         501,
         {"error": "get_file(directory=True): not supported by SomeSandbox"},
     )
@@ -73,7 +73,7 @@ async def test_a_directory_verb_the_provider_lacks_answers_501_with_its_text(fil
 async def test_a_put_under_a_file_answers_409_with_its_text(files: dict[str, Any]) -> None:
     files["raise"] = ConflictError("path 'dir/a.txt' lies under a file")
     response = await router.put_session_file(make_request("PUT", path_params=_PARAMS, body=b"a"))
-    assert (response.status_code, json.loads(bytes(response.body))) == (
+    assert (response.status_code, response_json(response)) == (
         409,
         {"error": "path 'dir/a.txt' lies under a file"},
     )
@@ -87,4 +87,4 @@ async def test_a_get_answers_a_file_a_directory_s_tar_or_a_listing(files: dict[s
     listing = await router.get_session_file(
         make_request("GET", path_params=_PARAMS, headers={"accept": "application/json"})
     )
-    assert json.loads(bytes(listing.body)) == {"data": {"entries": [{"name": "a.txt"}]}}
+    assert response_json(listing) == {"data": {"entries": [{"name": "a.txt"}]}}

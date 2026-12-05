@@ -31,61 +31,14 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 
+from ._asgi_dispatch import asgi_get
+from ._stored_config import stub_stored_config
+
 _HEADLINE_ROUTER = "tests.app._fixtures.headline_router"
 _HEADLINE_PATH = "/api/headline-probe"
 
 
-@pytest.fixture(autouse=True)
-def _restore_process_env():
-    """A successful build+swap leaves its applied env live in ``os.environ``. Snapshot
-    and restore it around each test, and drop any route the reload added to the
-    process-global route registry so it never leaks into another suite's gates."""
-    from tai42_skeleton.app import applied_env
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    routes_before = dict(route_registry._routes)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
-    for key in list(route_registry._routes):
-        if key not in routes_before:
-            del route_registry._routes[key]
-
-
-async def _dispatch_get(serving_app, path: str) -> tuple[int, bytes]:
-    scope = {
-        "type": "http",
-        "http_version": "1.1",
-        "method": "GET",
-        "path": path,
-        "raw_path": path.encode(),
-        "query_string": b"",
-        "headers": [],
-        "scheme": "http",
-        "server": ("testserver", 80),
-        "client": ("testclient", 1),
-        "root_path": "",
-    }
-    sent: list[dict] = []
-
-    async def receive() -> dict:
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    async def send(message: dict) -> None:
-        sent.append(message)
-
-    await serving_app(scope, receive, send)
-    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
-    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
-    return status, body
-
-
-def _patch_reload(monkeypatch, *, manifest: dict, env: dict[str, str]) -> None:
-    monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: manifest)
-    monkeypatch.setattr(app.config.config_manager, "read_env", lambda: env)
+pytestmark = pytest.mark.usefixtures("process_env_restored", "route_registry_restored")
 
 
 def _committed_registry_snapshots() -> dict[str, dict]:
@@ -99,8 +52,8 @@ def _committed_registry_snapshots() -> dict[str, dict]:
     return {
         "connector": dict(connector_registry._GENERATION.committed()),
         "identity": dict(identity_registry._PROVIDERS._generation.committed()),
-        "accounts": dict(accounts_registry._PROVIDERS._generation.committed()),
-        "operation": dict(operation_registry._generation.committed()),
+        "accounts": dict(accounts_registry.iter_accounts_provider_factories()),
+        "operation": {metadata.name: metadata for metadata in operation_registry.all()},
     }
 
 
@@ -114,7 +67,7 @@ def test_failed_build_leaves_the_four_registries_bit_identical(monkeypatch):
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({"default_routers": "none"})):
-            _patch_reload(monkeypatch, manifest=good, env=reload_env)
+            stub_stored_config(monkeypatch, manifest=good, env=reload_env)
             await reload_gate.run(app.admin.reload_config, reimports=True)
 
             live = current_epoch()
@@ -124,7 +77,9 @@ def test_failed_build_leaves_the_four_registries_bit_identical(monkeypatch):
             failed_before = dict(app._failed_mcps)
             bound_before = {t: set(v) for t, v in app._mcp_bound_tools.items()}
 
-            _patch_reload(monkeypatch, manifest=broken, env={"ACCESS_CONTROL_ENABLE": "false", "TAI_EPOCH_NEW": "x"})
+            stub_stored_config(
+                monkeypatch, manifest=broken, env={"ACCESS_CONTROL_ENABLE": "false", "TAI_EPOCH_NEW": "x"}
+            )
             with pytest.raises(Exception, match="totally_bogus_pkg_xyz"):
                 await reload_gate.run(app.admin.reload_config, reimports=True)
 
@@ -139,7 +94,7 @@ def test_failed_build_leaves_the_four_registries_bit_identical(monkeypatch):
             assert {t: set(v) for t, v in app._mcp_bound_tools.items()} == bound_before
 
             # The old surface keeps serving, and the proposed env never lingered.
-            status, body = await _dispatch_get(current_epoch().serving_app, _HEADLINE_PATH)
+            status, body = await asgi_get(current_epoch().serving_app, _HEADLINE_PATH)
             assert status == 200, (status, body)
             assert json.loads(body) == {"served": True}
             assert "TAI_EPOCH_NEW" not in os.environ
@@ -174,7 +129,9 @@ def test_reload_with_open_loop_bound_checkpoint_does_not_raise(monkeypatch):
             await reg.get_checkpointer("memory", "c1")
             assert reg.has_live_resources is True
 
-            _patch_reload(monkeypatch, manifest={"default_routers": "none"}, env={"ACCESS_CONTROL_ENABLE": "false"})
+            stub_stored_config(
+                monkeypatch, manifest={"default_routers": "none"}, env={"ACCESS_CONTROL_ENABLE": "false"}
+            )
             # The reload MUST NOT raise with a live resource open on the current epoch's
             # registry.
             await reload_gate.run(app.admin.reload_config, reimports=True)

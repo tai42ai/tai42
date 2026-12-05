@@ -21,16 +21,10 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.states import (
-    ApplyResult,
     StateAttach,
     StateBinding,
     StateInjection,
-    StateRecord,
-    StateSubject,
     StateUpdate,
-    TemplateJqApplyResult,
-    TemplateJqResult,
-    UnitCommitResult,
 )
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
@@ -45,72 +39,16 @@ from tests._fakes.run_kind import declares_no_run_kind
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
+from .._fakes.run_index_store import RecordingRunIndexStore
+from .._fakes.states_facet_writes import RecordingStatesFacet
 
-
-class _FakeStates:
-    """Records the binding runtime's calls; PATCHED onto the real facet instance (only the
-    methods the dispatch path uses) so app startup's own facet wiring stays intact."""
-
-    def __init__(self, record: dict[str, Any] | None = None) -> None:
-        self._record = record or {}
-        self.evals: list[str] = []
-        self.applies: list[tuple[str, Any]] = []
-
-    def patch_onto(self, facet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-        # The facet is the process app's single, long-lived ``_states_facet`` instance, so the
-        # fakes go on through monkeypatch and are lifted at teardown — a raw assignment would
-        # leave them on the shared facet and answer an unrelated later test's states door.
-        monkeypatch.setattr(facet, "context", self.context)
-        monkeypatch.setattr(facet, "resolve_subject", self.resolve_subject)
-        monkeypatch.setattr(facet, "read", self.read)
-        monkeypatch.setattr(facet, "eval_template_jq", self.eval_template_jq)
-        monkeypatch.setattr(facet, "apply_template_jq", self.apply_template_jq)
-        monkeypatch.setattr(facet, "apply", self.apply)
-        monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
-
-    def context(self):
-        return None
-
-    async def resolve_subject(self, state, ref) -> StateSubject:
-        # The bindings here yield full subject objects, which the platform resolver validates as is.
-        return StateSubject.model_validate(ref)
-
-    async def read(self, state, subject):
-        return StateRecord(state=state, subject=subject, data=self._record, seq=1.0, canonical_subject=subject)
-
-    async def eval_template_jq(self, state, subject, name, params) -> TemplateJqResult:
-        self.evals.append(name)
-        return TemplateJqResult(name=name, value={"from": name})
-
-    async def apply_template_jq(self, state, subject, name, input_, *, op_id, origin) -> TemplateJqApplyResult:
-        self.applies.append((name, input_))
-        return TemplateJqApplyResult(name=name, applied=True, data={}, seq=1.0, skipped=[])
-
-    async def apply(self, state, subject, ops, *, op_id, origin) -> ApplyResult:
-        self.applies.append(("__custom__", ops))
-        return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
-
-    async def enqueue_batch(self, writes) -> UnitCommitResult:
-        # The ONE seam the door enqueues its write set through — dispatch each item to
-        # ``apply`` / ``apply_template_jq`` so the recorded ``applies`` reflect the batch.
-        results: list[ApplyResult] = []
-        for item in writes:
-            if item.ops is not None:
-                results.append(
-                    await self.apply(item.state, item.subject, item.ops, op_id=item.op_id, origin=item.origin)
-                )
-                continue
-            outcome = await self.apply_template_jq(
-                item.state, item.subject, item.template_jq, item.input, op_id=item.op_id, origin=item.origin
-            )
-            results.append(
-                ApplyResult(applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped)
-            )
-        return UnitCommitResult(results=results)
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 _SUBJECT_EXPR = TemplatedText(content='{target_kind: "agent", target_name: "a", kind: "thread", key: (.x | tostring)}')
@@ -120,18 +58,6 @@ def _attach(**kw: Any) -> StateAttach:
     kw.setdefault("state", "status")
     kw.setdefault("subject_expr", _SUBJECT_EXPR)
     return StateAttach(**kw)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 async def _register_preset(name: str, binding: StateBinding | None, seen: dict[str, Any]) -> None:
@@ -149,7 +75,7 @@ async def _register_preset(name: str, binding: StateBinding | None, seen: dict[s
 
 def test_door_and_preset_binding_merge_inject_before_and_update_after(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 1})
+    fake = RecordingStatesFacet(record={"n": 1}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -199,7 +125,7 @@ def test_door_and_preset_binding_merge_inject_before_and_update_after(monkeypatc
 
 def test_no_binding_dispatch_never_touches_the_states_facet(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-    fake = _FakeStates()
+    fake = RecordingStatesFacet(evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -219,7 +145,7 @@ def test_door_binding_applies_to_a_PLAIN_tool_target(monkeypatch: pytest.MonkeyP
     # A door binding whose target is a plain tool (NOT a registered preset) still applies
     # at the outermost dispatch — injection before, update after.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 7})
+    fake = RecordingStatesFacet(record={"n": 7}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -254,7 +180,7 @@ def test_nested_preset_dispatch_does_not_apply_its_own_binding(monkeypatch: pyte
     # A preset's own binding fires only when it is the OUTERMOST dispatch. Dispatched as a
     # sub-tool (nested), it applies nothing — no double apply.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={})
+    fake = RecordingStatesFacet(record={}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -281,54 +207,16 @@ def test_nested_preset_dispatch_does_not_apply_its_own_binding(monkeypatch: pyte
     asyncio.run(run())
 
 
-def test_in_process_park_result_applies_no_updates_but_injects_and_records_parked(monkeypatch) -> None:
+def test_in_process_park_result_applies_no_updates_but_injects_and_records_parked(
+    monkeypatch, runs: RecordingRunIndexStore
+) -> None:
     # HIGH: an async-park ``SuspendedInteraction`` returned up through the in-process
     # ``run_tool`` door is NOT a clean output. The binding's UPDATES must not apply (a park
     # writes nothing to state), while its INJECTIONS — which ran BEFORE the dispatch — stand,
     # and the run row records ``parked``. This mirrors the MCP edge's ``observe_park`` so both
     # doors share one invariant: updates run ONLY on a real output.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 4})
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyRuns:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            pass
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            terminals.append({"outcome": outcome, "interaction_id": interaction_id})
-
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyRuns())
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -357,54 +245,9 @@ def test_in_process_park_result_applies_no_updates_but_injects_and_records_parke
             # NO update applied: a park is not a clean output.
             assert fake.applies == []
             # The run row records the park by the sentinel's interaction id.
-            assert terminals == [{"outcome": "parked", "interaction_id": "i-inproc"}]
+            assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", "i-inproc")]
 
     asyncio.run(run())
-
-
-def _spy_run_terminals(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Open the runs index onto a spy that records each terminal write's outcome and interaction id."""
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyRuns:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            pass
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            terminals.append({"outcome": outcome, "interaction_id": interaction_id})
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyRuns())
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
-    return terminals
 
 
 async def _register_buffering_preset(seen: dict[str, Any]) -> None:
@@ -428,14 +271,13 @@ async def _register_buffering_preset(seen: dict[str, Any]) -> None:
 
 
 def test_in_process_resume_buffered_result_applies_no_updates_but_injects_and_records_parked(
-    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any
+    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any, runs: RecordingRunIndexStore
 ) -> None:
     # A ``ResumeBuffered`` (a resume that left sibling asks open) is a park signal, not a clean
     # output: the binding's updates do not apply, its injections stand, and the run row records
     # ``parked`` with no interaction id of its own.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 4})
-    terminals = _spy_run_terminals(monkeypatch)
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
@@ -447,19 +289,18 @@ def test_in_process_resume_buffered_result_applies_no_updates_but_injects_and_re
     assert result == ResumeBuffered(remaining_ids=["r1", "r2"])
     assert seen["injected"] == {"n": 4}
     assert fake.applies == []
-    assert terminals == [{"outcome": "parked", "interaction_id": None}]
+    assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", None)]
 
 
 def test_mcp_edge_resume_buffered_result_applies_no_updates_but_injects_and_records_parked(
-    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any
+    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any, runs: RecordingRunIndexStore
 ) -> None:
     # The MCP twin: the call answers the resume-buffered marker (not an error), no update
     # applies, and the run row records ``parked`` with no interaction id of its own.
     from fastmcp import Client
 
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 4})
-    terminals = _spy_run_terminals(monkeypatch)
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
@@ -473,7 +314,7 @@ def test_mcp_edge_resume_buffered_result_applies_no_updates_but_injects_and_reco
     assert read_resume_buffered_marker(result.structured_content) == {"remaining_ids": ["r1", "r2"]}
     assert seen["injected"] == {"n": 4}
     assert fake.applies == []
-    assert terminals == [{"outcome": "parked", "interaction_id": None}]
+    assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", None)]
 
 
 def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -490,7 +331,7 @@ def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatc
     from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 3})
+    fake = RecordingStatesFacet(record={"n": 3}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -527,7 +368,7 @@ def test_injections_run_even_when_arguments_is_None_one_invariant(monkeypatch: p
     # the binding's injections while its updates still fire — injections and updates share ONE
     # guard, both engaged over ``{}`` when the door carried none.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 2})
+    fake = RecordingStatesFacet(record={"n": 2}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -565,7 +406,7 @@ def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(mo
     from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={})
+    fake = RecordingStatesFacet(record={}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):

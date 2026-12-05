@@ -27,15 +27,10 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_contract.states import (
-    ApplyResult,
     StateAttach,
     StateBinding,
     StateInjection,
-    StateRecord,
-    StateSubject,
     StateUpdate,
-    TemplateJqApplyResult,
-    UnitCommitResult,
 )
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
@@ -44,6 +39,7 @@ from tai42_contract.tools import (
     reset_current_tool_invocation,
     set_current_tool_invocation,
 )
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
@@ -57,67 +53,19 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store.records import ContinuationDue
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as ops
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.mcp_surface import clean_server
+from .._fakes.states_facet_writes import RecordingStatesFacet
+from .._interactions_store import configure_interactions_store
 from ._continuation_support import await_continuation_tasks
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
-
-
-class _FakeStates:
-    """The states facet patched onto the real instance: records the binding runtime's writes."""
-
-    def __init__(self, record: dict[str, Any] | None = None) -> None:
-        self._record = record or {}
-        self.applies: list[tuple[str, Any]] = []
-
-    def patch_onto(self, facet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-        # The facet is the process app's single, long-lived ``_states_facet`` instance, so the
-        # fakes go on through monkeypatch and are lifted at teardown — a raw assignment would
-        # leave them on the shared facet and answer an unrelated later test's states door.
-        monkeypatch.setattr(facet, "context", self.context)
-        monkeypatch.setattr(facet, "resolve_subject", self.resolve_subject)
-        monkeypatch.setattr(facet, "read", self.read)
-        monkeypatch.setattr(facet, "apply_template_jq", self.apply_template_jq)
-        monkeypatch.setattr(facet, "apply", self.apply)
-        monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
-
-    def context(self):
-        return None
-
-    async def resolve_subject(self, state, ref) -> StateSubject:
-        # The binding here yields a full subject object, which the platform resolver validates as is.
-        return StateSubject.model_validate(ref)
-
-    async def read(self, state, subject):
-        return StateRecord(state=state, subject=subject, data=self._record, seq=1.0, canonical_subject=subject)
-
-    async def apply_template_jq(self, state, subject, name, input_, *, op_id, origin) -> TemplateJqApplyResult:
-        self.applies.append((name, input_))
-        return TemplateJqApplyResult(name=name, applied=True, data={}, seq=1.0, skipped=[])
-
-    async def apply(self, state, subject, ops, *, op_id, origin) -> ApplyResult:
-        self.applies.append(("__custom__", ops))
-        return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
-
-    async def enqueue_batch(self, writes) -> UnitCommitResult:
-        results: list[ApplyResult] = []
-        for item in writes:
-            if item.ops is not None:
-                results.append(
-                    await self.apply(item.state, item.subject, item.ops, op_id=item.op_id, origin=item.origin)
-                )
-                continue
-            outcome = await self.apply_template_jq(
-                item.state, item.subject, item.template_jq, item.input, op_id=item.op_id, origin=item.origin
-            )
-            results.append(
-                ApplyResult(applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped)
-            )
-        return UnitCommitResult(results=results)
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 _SUBJECT_EXPR = TemplatedText(content='{target_kind: "agent", target_name: "a", kind: "thread", key: (.x | tostring)}')
@@ -139,40 +87,20 @@ def _door_binding() -> StateBinding:
 
 @pytest.fixture(autouse=True)
 def _store_configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+    configure_interactions_store(monkeypatch)
 
 
 def _wire(monkeypatch, fake: FakeRedis) -> SimpleNamespace:
     settings = InteractionsSettings()
 
-    from contextlib import asynccontextmanager
-
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
+    _ctx = client_ctx_yielding(fake)
 
     for module in (ops, helper_module, continuation_module, kill_module):
         monkeypatch.setattr(module, "client_ctx", _ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     # The bound execution identity would otherwise drive run_tool through the real access-control
     # policy store; disable it so the dispatch reaches the tool without a live Redis.
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake)
 
 
@@ -211,7 +139,7 @@ async def test_in_process_park_defers_door_updates_to_the_real_terminal(monkeypa
     # A bound target whose run PARKS to ask writes NOTHING at the pause, then applies its door's
     # update ONCE at its real terminal output — the headline defect this plan closes.
     wired = _wire(monkeypatch, fake_redis)
-    fake_states = _FakeStates(record={"n": 4})
+    fake_states = RecordingStatesFacet(record={"n": 4})
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -274,7 +202,7 @@ async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatc
     from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     wired = _wire(monkeypatch, fake_redis)
-    fake_states = _FakeStates(record={"n": 4})
+    fake_states = RecordingStatesFacet(record={"n": 4})
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -399,7 +327,7 @@ async def test_reaper_redelivery_applies_the_deferred_binding(monkeypatch, fake_
     # The async-park path: the reaper's detached redelivery drives the stored continuation to its
     # terminal and applies the deferred updates — read off the self-contained continuation-due record.
     wired = _wire(monkeypatch, fake_redis)
-    fake_states = _FakeStates(record={"n": 4})
+    fake_states = RecordingStatesFacet(record={"n": 4})
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -430,7 +358,7 @@ async def test_failed_terminal_applies_no_deferred_updates(monkeypatch, fake_red
     # A run that reaches a FAILED terminal applies NO updates — exactly as the live apply runs only
     # on a clean output. The deferred binding is carried but never fired on a ``RunTerminalFailed``.
     wired = _wire(monkeypatch, fake_redis)
-    fake_states = _FakeStates(record={"n": 4})
+    fake_states = RecordingStatesFacet(record={"n": 4})
 
     async def _raise_failed(*args, **kwargs):
         raise RunTerminalFailed({"boom": True})
@@ -518,7 +446,7 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
     # stores no binding and the door's update is silently lost at the final terminal. The door update
     # must land at the FINAL terminal, once.
     wired = _wire(monkeypatch, fake_redis)
-    fake_states = _FakeStates(record={"n": 4})
+    fake_states = RecordingStatesFacet(record={"n": 4})
     deadline = datetime.now(UTC) + timedelta(hours=1)
 
     async def run() -> None:

@@ -22,7 +22,6 @@ Without the opt-in the test SKIPS VISIBLY with a clear reason (never a silent sk
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -36,18 +35,14 @@ import tai42_skeleton.tool_meta.store as tool_meta_store
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres concurrency test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs real row locking — no fake)"
-        )
+    require_real_pg("real row locking")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory
     # tool_meta fake so the offline suite never opens Postgres; this test needs the REAL
     # thing (a fake cannot exhibit the row-lock race), so restore the genuine seam.

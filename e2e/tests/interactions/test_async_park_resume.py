@@ -42,6 +42,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import single_record
 from tai42_e2e.seeding import seed_editor_key
 from tai42_e2e.stack import TaiStack
 
@@ -58,11 +59,9 @@ async def _resume_record(stack: TaiStack, interaction_id: str) -> dict | None:
     """The single continuation record for ``interaction_id`` on the probe channel, or
     ``None`` until it lands. Fails loudly if the continuation ever fires more than
     once — the exactly-once claim is the whole point of the park resolution."""
-    records = stack.records(f"async_resume:{interaction_id}")
-    if not records:
-        return None
-    assert len(records) == 1, f"the continuation fired more than once: {records}"
-    return json.loads(records[0])
+    return await single_record(
+        stack, f"async_resume:{interaction_id}", more_than_one="the continuation fired more than once"
+    )
 
 
 async def _park(
@@ -80,17 +79,6 @@ async def _park(
             {"question": question, "expiry_seconds": expiry_seconds, "on_expiry": on_expiry},
         )
     return result.data
-
-
-async def _multipark_completion(stack: TaiStack, super_step_id: str) -> dict | None:
-    """The single super-step completion record for ``super_step_id``, or ``None`` until it
-    lands. Fails loudly if the barrier ever mints more than one — exactly-once minting under
-    scrambled resolution AND a concurrent redelivery is the whole point of this leg."""
-    records = stack.records(f"multipark:{super_step_id}")
-    if not records:
-        return None
-    assert len(records) == 1, f"the super-step minted more than one completion: {records}"
-    return json.loads(records[0])
 
 
 @pytest.mark.needs("setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1")
@@ -130,8 +118,14 @@ async def test_async_multipark_super_step_resolves_once(async_park_stack: TaiSta
     answered1 = await api_a.post(f"/api/interactions/{interaction_ids[1]}/answer", json={"answer": "answer-1"})
     assert answered1["status"] == "answered"
 
+    # Exactly-once minting under scrambled resolution AND a concurrent redelivery is the
+    # whole point of this leg: a second completion record fails the read.
     completion = await wait_for_async(
-        lambda: _multipark_completion(async_park_stack, super_step_id),
+        lambda: single_record(
+            async_park_stack,
+            f"multipark:{super_step_id}",
+            more_than_one="the super-step minted more than one completion",
+        ),
         deadline=25.0,
         message="the multi-park super-step never minted its single completion",
     )

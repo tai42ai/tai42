@@ -11,21 +11,21 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.app import tai42_app
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.operations.registry import operation_registry
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_request_caller_id
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
 _FENCED_OP = "exec_probe_fenced"
@@ -53,20 +53,10 @@ def _manifest() -> Manifest:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_registries():
-    """Snapshot and restore the process-global operation/route registries around each
-    test — overriding the operations conftest's rebuild, since this suite boots a full app
-    whose start() repopulates both from the probe manifest — so the probe router's
+def _isolate_registries(unbound_with_registries_restored) -> None:
+    """Replace the package's registry rebuild with a snapshot and restore: this suite boots a full
+    app whose start() repopulates both registries from the probe manifest, so the probe router's
     operations and routes can never leak into another suite's registry view."""
-    routes_snapshot = dict(route_registry._routes)
-    ops_snapshot = dict(operation_registry._generation.committed())
-    with tai42_app.bound(None):
-        try:
-            yield
-        finally:
-            route_registry._routes = routes_snapshot
-            operation_registry._generation.committed().clear()
-            operation_registry._generation.committed().update(ops_snapshot)
 
 
 @pytest.fixture
@@ -82,10 +72,7 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg.add_route(_GRANTABLE_PATH, _PROBE_SCOPE)
     pg.add_policy("k-admin", scopes=["*"])
     pg.add_policy("k-scoped", scopes=[_PROBE_SCOPE])
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     # The route index and the grant cache are process-global; rebuild both against this
     # test's registry so no earlier boot's index or grant map leaks in.
     reset_route_index()

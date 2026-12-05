@@ -60,7 +60,9 @@ class LockTraffic:
             time.sleep(0.001)
 
 
-class _ContendedEnvManager(FileConfigManager):
+class _ContendedManager(FileConfigManager):
+    """A manager whose lock reports each arrival at it and each completion under it to ``traffic``."""
+
     def __init__(self, config_dir: str, traffic: LockTraffic) -> None:
         super().__init__(config_dir)
         self._traffic = traffic
@@ -72,25 +74,31 @@ class _ContendedEnvManager(FileConfigManager):
             yield
         self._traffic.completed()
 
+
+class _UnlockedRendezvousManager(FileConfigManager):
+    """A manager with its lock neutered, holding the ``rendezvous`` its writes meet at."""
+
+    def __init__(self, config_dir: str, rendezvous) -> None:
+        super().__init__(config_dir)
+        self._rendezvous = rendezvous
+
+    @contextmanager
+    def _file_lock(self, path: str) -> Iterator[None]:
+        yield
+
+
+class _ContendedEnvManager(_ContendedManager):
     def read_env(self) -> dict[str, str]:
         result = super().read_env()
         self._traffic.wait_until_the_other_contends()
         return result
 
 
-class _UnlockedRendezvousEnvManager(FileConfigManager):
-    def __init__(self, config_dir: str, rendezvous) -> None:
-        super().__init__(config_dir)
-        self._rendezvous = rendezvous
-
+class _UnlockedRendezvousEnvManager(_UnlockedRendezvousManager):
     def read_env(self) -> dict[str, str]:
         result = super().read_env()
         self._rendezvous.wait()
         return result
-
-    @contextmanager
-    def _file_lock(self, path: str) -> Iterator[None]:
-        yield
 
 
 def env_writer(config_dir: str, prefix: str, count: int, use_lock: bool, barrier, traffic: LockTraffic, ready) -> None:
@@ -102,18 +110,7 @@ def env_writer(config_dir: str, prefix: str, count: int, use_lock: bool, barrier
     traffic.finished()
 
 
-class _ContendedPreservedManager(FileConfigManager):
-    def __init__(self, config_dir: str, traffic: LockTraffic) -> None:
-        super().__init__(config_dir)
-        self._traffic = traffic
-
-    @contextmanager
-    def _file_lock(self, path: str) -> Iterator[None]:
-        self._traffic.arrived()
-        with super()._file_lock(path):
-            yield
-        self._traffic.completed()
-
+class _ContendedPreservedManager(_ContendedManager):
     def _load_yaml_preserved(self, path: str):
         result = super()._load_yaml_preserved(path)
         if path == self.manifest_path:
@@ -121,20 +118,12 @@ class _ContendedPreservedManager(FileConfigManager):
         return result
 
 
-class _UnlockedRendezvousPreservedManager(FileConfigManager):
-    def __init__(self, config_dir: str, rendezvous) -> None:
-        super().__init__(config_dir)
-        self._rendezvous = rendezvous
-
+class _UnlockedRendezvousPreservedManager(_UnlockedRendezvousManager):
     def _load_yaml_preserved(self, path: str):
         result = super()._load_yaml_preserved(path)
         if path == self.manifest_path:
             self._rendezvous.wait()
         return result
-
-    @contextmanager
-    def _file_lock(self, path: str) -> Iterator[None]:
-        yield
 
 
 def mutate_writer(config_dir: str, key: str, use_lock: bool, barrier, traffic: LockTraffic, ready) -> None:

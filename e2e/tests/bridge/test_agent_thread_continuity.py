@@ -25,6 +25,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
@@ -37,9 +38,8 @@ from ._bridge_support import (
     post_inbound,
     request_mentions,
     script_reply,
+    twilio_turn,
     wait_send_to,
-    wait_twilio_send,
-    wait_whatsapp_send,
 )
 
 # Scripted-LLM turns are the 'llm' mock leg; the twilio + whatsapp signed inbound the
@@ -100,23 +100,23 @@ async def test_a_fact_on_one_channel_is_known_on_the_other_only_after_pairing(
     ans_b2 = uniq("l16-b2")
     script_reply(bridge.llm_stub, ans_a1, ans_b1, ans_a2, ans_b2)
 
-    async def twilio_turn(text: str, answer: str) -> None:
-        inbound = bridge.twilio_inbound(
-            our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text=text, port=port
-        )
-        assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-        await wait_twilio_send(bridge.fake_twilio, answer)
-
     async def whatsapp_turn(text: str, answer: str) -> None:
         inbound = bridge.whatsapp_inbound(
             phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=text
         )
         assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
-        await wait_whatsapp_send(bridge.fake_whatsapp, answer)
+        await wait_one_send(bridge.fake_whatsapp, answer)
 
     # BEFORE pairing: A states a fact (LLM request 0), B asks (LLM request 1). B's turn runs
     # on its own route-keyed thread, so the fact stated on A is NOT in its request.
-    await twilio_turn(f"my secret is {pre_fact}", ans_a1)
+    await twilio_turn(
+        bridge,
+        f"my secret is {pre_fact}",
+        ans_a1,
+        our_identity=BRIDGE_TWILIO_FROM,
+        client=BRIDGE_TWILIO_CLIENT,
+        port=port,
+    )
     await whatsapp_turn("what is my secret?", ans_b1)
     assert not request_mentions(bridge.llm_stub, 1, pre_fact), (
         "the pre-pairing whatsapp turn saw the twilio thread's fact; the two channels are not isolated"
@@ -138,7 +138,14 @@ async def test_a_fact_on_one_channel_is_known_on_the_other_only_after_pairing(
     # AFTER pairing: A states a new fact (LLM request 2) on the now-shared person thread, then
     # B asks (LLM request 3) — and B's request DOES carry the fact A just stated. The two
     # channels aggregate to one history from the pairing moment forward.
-    await twilio_turn(f"remember that {post_fact}", ans_a2)
+    await twilio_turn(
+        bridge,
+        f"remember that {post_fact}",
+        ans_a2,
+        our_identity=BRIDGE_TWILIO_FROM,
+        client=BRIDGE_TWILIO_CLIENT,
+        port=port,
+    )
     await whatsapp_turn("what should you remember?", ans_b2)
     assert request_mentions(bridge.llm_stub, 3, post_fact), (
         "the post-pairing whatsapp turn did not see the twilio thread's fact; the person thread did not aggregate"

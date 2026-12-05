@@ -33,13 +33,18 @@ from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.serve_exit import arm_serve_exit
 
-from ._served_app import ADMIN_KEY, INITIALIZE_BODY, REQUEST_TIMEOUT_S, bearer, install_access_control, served
+from .._coroutine_running import turn_the_loop
+from ._served_app import (
+    ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
+    INITIALIZE_BODY,
+    REQUEST_TIMEOUT_S,
+    bearer,
+    install_access_control,
+    served,
+)
 
-pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the
-    # SSE response iterates to its end and never closes; anyio reports it when freed.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
-]
+pytestmark = [IGNORE_UNCLOSED_SSE_READER]
 
 HELD_MODULE = "tests.app._fixtures.held_tools"
 HELD_MANIFEST = {
@@ -64,13 +69,6 @@ CALL_READ_TIMEOUT_S = 5.0
 # uvicorn's graceful-shutdown cap for the served test, far above the time the stop takes, so
 # a stop that returns inside REQUEST_TIMEOUT_S needed no cancel by the cap.
 SHUTDOWN_CAP_S = 60
-# Loop turns that let every task a drain case started run until it suspends on an event.
-LOOP_TURNS = 20
-
-
-async def _turn_loop() -> None:
-    for _ in range(LOOP_TURNS):
-        await asyncio.sleep(0)
 
 
 class _StopsBegan(list[str]):
@@ -487,7 +485,7 @@ async def test_the_drain_lets_a_reload_in_progress_turn_over_before_ending_the_s
     reloading = asyncio.create_task(reload())
     await asyncio.wait_for(held.wait(), REQUEST_TIMEOUT_S)
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await _turn_loop()
+    await turn_the_loop()
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -504,14 +502,14 @@ async def test_the_drain_waits_on_a_generation_swapped_in_while_it_waited_on_the
     previous.admit()
     monkeypatch.setattr(epoch_mod, "_current", previous)
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await _turn_loop()
+    await turn_the_loop()
     assert not drain.done()
 
     swapped_in = Epoch(number=2)
     swapped_in.admit()
     epoch_mod._current = swapped_in
     previous.release()
-    await _turn_loop()
+    await turn_the_loop()
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -541,7 +539,7 @@ async def test_the_drain_waits_for_an_in_process_run_of_the_serving_generation_b
     run = _enrolled_run(monkeypatch, release, epoch=3)
 
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await _turn_loop()
+    await turn_the_loop()
     assert not drain.done()
     assert AppStatus.should_exit is False
 

@@ -14,20 +14,13 @@ VISIBLY (never a silent skip)."""
 from __future__ import annotations
 
 import base64
-import os
-import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.connectors.settings import connector_store_settings
@@ -36,61 +29,30 @@ from tai42_skeleton.connectors.store.backup import (
     import_connector_categories,
     import_connector_connections,
 )
-from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import skeleton_entry
+
+from .token_store_run import TokenStoreRun, real_token_store_run
 
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-@dataclass
-class _Fixture:
-    store: RedisPgConnectorTokenStore
-    token: str
-    cids: list[str] = field(default_factory=list)
-
-    def cid(self) -> str:
-        value = str(uuid.uuid4())
-        self.cids.append(value)
-        return value
-
 
 @pytest.fixture
-async def fix() -> AsyncIterator[_Fixture]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres connector backup round-trip is opt-in: set {_OPT_IN_ENV}=1, point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres and CONNECTOR_STORE_REDIS_URL at a live "
-            "Redis to run it (needs the UNIQUE constraint + per-row savepoint + real bytea — no fake)"
-        )
-    reset_all_settings()
-    await apply_migrations([skeleton_entry()])
-    fixture = _Fixture(store=RedisPgConnectorTokenStore(), token=f"prov-it-{uuid.uuid4().hex[:12]}")
-    await _wipe(fixture)
-    yield fixture
-    await _wipe(fixture)
-    await release_loop_bound_resources()
+async def fix() -> AsyncIterator[TokenStoreRun]:
+    async with real_token_store_run("prov-it", needs="the UNIQUE constraint + per-row savepoint + real bytea") as run:
+        await run.drop_connections()
+        await _drop_categories(run)
+        yield run
+        await _drop_categories(run)
 
 
-async def _wipe(fixture: _Fixture) -> None:
-    await execute_store_sql("DELETE FROM connector_connections WHERE connector_id = %s", (fixture.token,))
-    await execute_store_sql("DELETE FROM connector_category WHERE id LIKE %s", (f"cat-{fixture.token}%",))
-    if fixture.cids:
-        async with client_ctx(RedisClient, connector_store_settings().redis) as client:
-            for cid in fixture.cids:
-                await client.delete(fixture.store._rec_key(cid))
+async def _drop_categories(run: TokenStoreRun) -> None:
+    await execute_store_sql("DELETE FROM connector_category WHERE id LIKE %s", (f"cat-{run.token}%",))
 
 
-def _slot(token: str, owner: str) -> ConnectionSlot:
-    return ConnectionSlot(connector_id=token, owner=owner, visibility="private", single=True)
-
-
-async def test_connection_records_round_trip_verbatim(fix: _Fixture) -> None:
+async def test_connection_records_round_trip_verbatim(fix: TokenStoreRun) -> None:
     s, token = fix.store, fix.token
     first, second = fix.cid(), fix.cid()
-    await s.put(first, b"cipher-1", create_only=True, slot=_slot(token, "user:alice"))
-    await s.put(second, b"cipher-2", create_only=True, slot=_slot(token, "user:bob"))
+    await s.put(first, b"cipher-1", create_only=True, slot=fix.slot("user:alice"))
+    await s.put(second, b"cipher-2", create_only=True, slot=fix.slot("user:bob"))
 
     exported = [e for e in await export_connector_connections() if e["connector_id"] == token]
     assert len(exported) == 2
@@ -119,7 +81,7 @@ def _entry(connection_id: str, token: str, blob: bytes) -> dict[str, Any]:
     }
 
 
-async def test_a_held_slot_is_isolated_to_one_reported_error(fix: _Fixture) -> None:
+async def test_a_held_slot_is_isolated_to_one_reported_error(fix: TokenStoreRun) -> None:
     s, token = fix.store, fix.token
     good, clash = fix.cid(), fix.cid()
     # A DIFFERENT connection claiming the same private slot of a ``one`` connector: the real partial
@@ -132,7 +94,7 @@ async def test_a_held_slot_is_isolated_to_one_reported_error(fix: _Fixture) -> N
     assert await s.get(clash) is None
 
 
-async def test_category_import_creates_then_skips(fix: _Fixture) -> None:
+async def test_category_import_creates_then_skips(fix: TokenStoreRun) -> None:
     token = fix.token
     new_id = f"cat-{token}"
     payload = {
@@ -160,12 +122,12 @@ async def _category_display(category_id: str) -> str | None:
     return display
 
 
-async def test_overwrite_restore_moves_a_warm_cache_to_the_restored_version(fix: _Fixture) -> None:
+async def test_overwrite_restore_moves_a_warm_cache_to_the_restored_version(fix: TokenStoreRun) -> None:
     s, token = fix.store, fix.token
     cid = fix.cid()
-    await s.put(cid, b"original", create_only=True, slot=_slot(token, "user:alice"))
+    await s.put(cid, b"original", create_only=True, slot=fix.slot("user:alice"))
     exported = [e for e in await export_connector_connections() if e["connector_id"] == token]
-    await s.put(cid, b"rotated", slot=_slot(token, "user:alice"))
+    await s.put(cid, b"rotated", slot=fix.slot("user:alice"))
     assert await s.get(cid) == b"rotated"  # warm at the rotated version
 
     report = await import_connector_connections(exported, mode="overwrite")

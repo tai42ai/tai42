@@ -21,46 +21,30 @@ from tai42_contract.accounts.errors import LastAdminError
 from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, roles
+from tai42_skeleton.access_control import api_key_lifecycle, management, roles
 from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE, ROLE_POINTER_KEY, seed_default_roles
 from tai42_skeleton.operations import api_keys as api_keys_ops
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
-from .test_policy_store import _MemStore
-from .test_principals import _SpyProvider
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .conftest import FakeAccessControlPg, SpyApiKeyProvider
+
+# The key-minting provider a delete's owned-key revoke enumerates, and the management Redis.
+pytestmark = pytest.mark.usefixtures("provider", "redis")
 
 _ADMIN_BODY = {"scopes": ["*"], "policy_data": {}, "condition": None}
 
 
 @pytest.fixture
-def mem() -> _MemStore:
-    return _MemStore()
+def mem() -> MemoryVersionedStore:
+    return MemoryVersionedStore()
 
 
 @pytest.fixture(autouse=True)
-def _wire(monkeypatch: pytest.MonkeyPatch, mem: _MemStore) -> None:
+def _wire(monkeypatch: pytest.MonkeyPatch, mem: MemoryVersionedStore) -> None:
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-
-
-@pytest.fixture(autouse=True)
-def redis_mgmt(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
-    fake = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(fake))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(fake))
-    return fake
-
-
-@pytest.fixture(autouse=True)
-def identity_provider() -> _SpyProvider:
-    """The key-minting provider a delete's owned-key revoke enumerates."""
-    from tai42_kit.access_control import registry
-
-    spy = _SpyProvider()
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: spy
-    return spy
 
 
 def _admin(pg: FakeAccessControlPg, user_id: str, *, disabled: bool = False) -> None:
@@ -364,13 +348,13 @@ async def test_changing_an_admin_whose_policy_carries_the_disabled_marker_needs_
 
 @pytest.mark.parametrize("value", [True, False, "true"])
 async def test_mint_refuses_a_disabled_claim_and_writes_nothing(
-    pg: FakeAccessControlPg, identity_provider: _SpyProvider, value: object
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, value: object
 ) -> None:
     _admin(pg, "a")
     with pytest.raises(ValueError, match=_NOT_POLICY_CONTENT):
         await api_key_lifecycle.add_user_api_key("k1", "d", ["*"], {"disabled": value, "note": "n"}, owner_user_id="a")
     assert pg.policy("k1") is None
-    assert "k1" not in identity_provider.identities
+    assert "k1" not in provider.identities
 
 
 async def test_mint_without_a_disabled_claim_writes_an_enabled_key(pg: FakeAccessControlPg) -> None:
@@ -442,7 +426,7 @@ async def test_edit_api_key_door_refuses_the_disabled_marker_with_400(
 
 
 async def test_create_api_key_door_refuses_a_disabled_claim_with_400(
-    pg: FakeAccessControlPg, monkeypatch: pytest.MonkeyPatch, identity_provider: _SpyProvider
+    pg: FakeAccessControlPg, monkeypatch: pytest.MonkeyPatch, provider: SpyApiKeyProvider
 ) -> None:
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
@@ -452,7 +436,7 @@ async def test_create_api_key_door_refuses_a_disabled_claim_with_400(
     with pytest.raises(BadRequestError, match=_NOT_POLICY_CONTENT):
         await api_keys_ops.create_api_key("k2", "d", [], {"disabled": True}, None, None)
     assert pg.policy("k2") is None
-    assert "k2" not in identity_provider.identities
+    assert "k2" not in provider.identities
 
 
 async def test_modify_scopes_door_maps_the_refusal_to_409(

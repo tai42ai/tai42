@@ -23,6 +23,7 @@ from tai42_contract.interactions import (
     MediaTypeNotAllowedError,
 )
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.net import MediaFetchError, UrlGuardError
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
@@ -38,7 +39,6 @@ from .conftest import (
     FakeRedis,
     _params_envelope,
     _seed_pending,
-    response,
     signed_request,
 )
 
@@ -68,7 +68,7 @@ def _meta_response(
         body["sha256"] = sha256
     if file_size is not None:
         body["file_size"] = file_size
-    return response(200, json=body)
+    return queued_response(200, json=body)
 
 
 def _ingested(
@@ -438,7 +438,7 @@ async def test_inbound_media_gone_at_metadata_rejects_could_not_receive(
 ):
     # The Graph media object has expired (404) — a permanent metadata fault: notify COULD_NOT_RECEIVE
     # + ack, the bytes are never fetched.
-    fake_httpx.get_responses.append(response(404, json={"error": {"message": "not found"}}))
+    fake_httpx.get_responses.append(queued_response(404, json={"error": {"message": "not found"}}))
     _stub_stream(monkeypatch)
 
     message = {"id": _WAMID, "from": WA_ID, "type": "image", "image": {"id": "gone-1", "mime_type": "image/jpeg"}}
@@ -472,7 +472,7 @@ async def test_inbound_media_transient_metadata_fault_raises_and_does_not_mark_s
 ):
     # A Graph 5xx at metadata is transient: it RAISES so the webhook 5xx's and Meta redelivers;
     # the wamid is NOT marked seen (a redelivery must not dedupe the still-unhandled message away).
-    fake_httpx.get_responses.append(response(502, text="bad gateway"))
+    fake_httpx.get_responses.append(queued_response(502, text="bad gateway"))
     _stub_stream(monkeypatch)
 
     message = {"id": _WAMID, "from": WA_ID, "type": "image", "image": {"id": "m1", "mime_type": "image/jpeg"}}
@@ -525,7 +525,7 @@ async def test_inbound_media_redelivery_after_permanent_reject_sends_no_second_r
 ):
     # After a permanent reject marks the wamid seen, a Meta redelivery is short-circuited: exactly
     # one rejection, never a second reply.
-    fake_httpx.get_responses.append(response(404, json={"error": {"message": "gone"}}))
+    fake_httpx.get_responses.append(queued_response(404, json={"error": {"message": "gone"}}))
     _stub_stream(monkeypatch)
 
     message = {"id": _WAMID, "from": WA_ID, "type": "image", "image": {"id": "gone-1", "mime_type": "image/jpeg"}}
@@ -540,8 +540,8 @@ async def test_a_refused_media_whose_caption_bridge_fails_is_noticed_once_across
 ):
     # The caption's bridge raises a retryable fault, so Meta redelivers the message; the refusal
     # notice already went out and is not sent again, while the caption is bridged on the retry.
-    fake_httpx.get_responses.append(response(404, json={"error": {"message": "gone"}}))
-    fake_httpx.get_responses.append(response(404, json={"error": {"message": "gone"}}))
+    fake_httpx.get_responses.append(queued_response(404, json={"error": {"message": "gone"}}))
+    fake_httpx.get_responses.append(queued_response(404, json={"error": {"message": "gone"}}))
     _stub_stream(monkeypatch)
     message = {
         "id": _WAMID,

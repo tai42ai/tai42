@@ -35,19 +35,22 @@ from tai42_contract.interactions.models import (
 from tai42_channel_web import channel as channel_module
 from tai42_channel_web.channel import WebChannel
 
-from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakePipeline, FakeRedis, make_delivery, make_notification
+from .conftest import (
+    CALLBACK,
+    IDENTITY,
+    TRANSCRIPT_KEY,
+    VISITOR_ID,
+    FakePipeline,
+    FakeRedis,
+    make_delivery,
+    make_notification,
+    only_transcript_entry,
+)
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
-_TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 _QUESTION_KEY = "channel:web:question:int-1"
 _END_KEY = "channel:web:question-end:int-1"
-
-
-def _only_entry(fake: FakeRedis) -> dict:
-    entries = fake.streams[_TRANSCRIPT_KEY]
-    assert len(entries) == 1
-    return json.loads(entries[0][1]["data"])
 
 
 async def test_deliver_reserves_record_and_appends_question(fake_redis: FakeRedis):
@@ -62,7 +65,7 @@ async def test_deliver_reserves_record_and_appends_question(fake_redis: FakeRedi
         "sensitive": False,
         "restores": 0,
     }
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert payload["interaction_id"] == "int-1"
     assert payload["question"] == "Deploy to prod?"
 
@@ -79,7 +82,7 @@ async def test_deliver_reserves_before_appending(fake_redis: FakeRedis):
 )
 async def test_deliver_accepts_all_four_formats(fake_redis: FakeRedis, answer_format: str, options: list[str] | None):
     await WebChannel().deliver(make_delivery(answer_format=answer_format, options=options))
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert payload["answer_format"] == answer_format
     assert payload["options"] == options
 
@@ -90,14 +93,14 @@ async def test_deliver_keeps_the_callback_ticket_off_the_transcript(fake_redis: 
     # callback url is a bearer ticket, and only the external widget needs to open it.
     options = ["a", "b"] if answer_format == "select" else None
     await WebChannel().deliver(make_delivery(answer_format=answer_format, options=options))
-    assert "callback_url" not in _only_entry(fake_redis)
+    assert "callback_url" not in only_transcript_entry(fake_redis)
     # It is still recorded server-side, where the answer door forwards from.
     assert json.loads(fake_redis.store[_QUESTION_KEY])["callback_url"] == CALLBACK
 
 
 async def test_deliver_ships_the_callback_ticket_to_the_external_widget(fake_redis: FakeRedis):
     await WebChannel().deliver(make_delivery(answer_format="external"))
-    assert _only_entry(fake_redis)["callback_url"] == CALLBACK
+    assert only_transcript_entry(fake_redis)["callback_url"] == CALLBACK
 
 
 async def test_deliver_reserves_a_record_with_no_forward_target_for_an_external_question(fake_redis: FakeRedis):
@@ -105,12 +108,12 @@ async def test_deliver_reserves_a_record_with_no_forward_target_for_an_external_
     # through this plugin's doors; its record is held for its settle alone.
     await WebChannel().deliver(make_delivery(answer_format="external"))
     assert json.loads(fake_redis.store[_QUESTION_KEY])["callback_url"] is None
-    assert _only_entry(fake_redis)["interaction_id"] == "int-1"
+    assert only_transcript_entry(fake_redis)["interaction_id"] == "int-1"
 
 
 def _settled_frames(fake: FakeRedis) -> list[dict]:
     return [
-        json.loads(fields["data"]) for _, fields in fake.streams[_TRANSCRIPT_KEY] if fields["event"] == "chat.settled"
+        json.loads(fields["data"]) for _, fields in fake.streams[TRANSCRIPT_KEY] if fields["event"] == "chat.settled"
     ]
 
 
@@ -156,7 +159,7 @@ async def test_a_second_settle_appends_nothing(fake_redis: FakeRedis):
 async def test_settle_of_a_question_never_reserved_appends_nothing(fake_redis: FakeRedis):
     await WebChannel().settle(_settlement("withdrawn", interaction_id="int-never"))
 
-    assert _TRANSCRIPT_KEY not in fake_redis.streams
+    assert TRANSCRIPT_KEY not in fake_redis.streams
 
 
 async def test_settle_of_a_record_that_does_not_exist_writes_the_end_and_reads_in_one_batch_and_opens_no_transaction(
@@ -261,7 +264,7 @@ async def test_deliver_refuses_a_question_past_its_deadline_and_appends_nothing(
     passed = datetime.now(UTC) - timedelta(seconds=1)
     with pytest.raises(ChannelDeliveryError, match="already passed"):
         await WebChannel().deliver(make_delivery(answer_format=answer_format, timeout_at=passed))
-    assert _TRANSCRIPT_KEY not in fake_redis.streams
+    assert TRANSCRIPT_KEY not in fake_redis.streams
     assert _QUESTION_KEY not in fake_redis.store
 
 
@@ -276,7 +279,7 @@ def test_web_channel_advertises_form_delivery():
 
 async def test_deliver_ships_the_form_schema_to_the_widget(fake_redis: FakeRedis):
     await WebChannel().deliver(make_delivery(answer_format="form", options=None, schema=_FORM_SCHEMA))
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert payload["answer_format"] == "form"
     assert payload["schema"] == _FORM_SCHEMA
 
@@ -295,7 +298,7 @@ async def test_deliver_ships_the_per_send_data_and_pages_to_the_widget(fake_redi
             pages=[FormPage(title="Pick", fields=["colour"]), FormPage(title="Say", fields=["note"])],
         )
     )
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert payload["data"] == {"values": {"note": "hi"}, "options": {"colour": [{"value": "r", "label": "Red"}]}}
     assert payload["pages"] == [{"title": "Pick", "fields": ["colour"]}, {"title": "Say", "fields": ["note"]}]
 
@@ -311,7 +314,7 @@ async def test_deliver_omits_the_optional_form_option_label(fake_redis: FakeRedi
             data=FormData(values={}, options={"colour": [FormOption(value="r")]}),
         )
     )
-    assert _only_entry(fake_redis)["data"]["options"] == {"colour": [{"value": "r"}]}
+    assert only_transcript_entry(fake_redis)["data"]["options"] == {"colour": [{"value": "r"}]}
 
 
 async def test_deliver_carries_the_form_option_description(fake_redis: FakeRedis):
@@ -329,7 +332,7 @@ async def test_deliver_carries_the_form_option_description(fake_redis: FakeRedis
             ),
         )
     )
-    assert _only_entry(fake_redis)["data"]["options"] == {
+    assert only_transcript_entry(fake_redis)["data"]["options"] == {
         "colour": [{"value": "r", "label": "Red", "description": "Warm tone"}]
     }
 
@@ -345,13 +348,13 @@ async def test_deliver_omits_the_optional_form_option_description(fake_redis: Fa
             data=FormData(values={}, options={"colour": [FormOption(value="r", label="Red")]}),
         )
     )
-    assert _only_entry(fake_redis)["data"]["options"] == {"colour": [{"value": "r", "label": "Red"}]}
+    assert only_transcript_entry(fake_redis)["data"]["options"] == {"colour": [{"value": "r", "label": "Red"}]}
 
 
 async def test_deliver_omits_form_data_and_pages_when_absent(fake_redis: FakeRedis):
     # A plain form ask (no per-send enrichment, one page) carries neither key.
     await WebChannel().deliver(make_delivery(answer_format="form", options=None, schema=_FORM_SCHEMA))
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert "data" not in payload
     assert "pages" not in payload
 
@@ -368,7 +371,7 @@ async def test_deliver_ships_the_reactions_to_the_widget(fake_redis: FakeRedis):
             reactions=FormReactions(field_changed=["colour"], submitted=True, choices=["colour"]),
         )
     )
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert payload["reactions"] == {
         "field_changed": ["colour"],
         "page_advanced": [],
@@ -380,7 +383,7 @@ async def test_deliver_ships_the_reactions_to_the_widget(fake_redis: FakeRedis):
 async def test_deliver_omits_reactions_for_a_static_form(fake_redis: FakeRedis):
     # A static form (no reactions declared) carries no reactions key — today's behavior.
     await WebChannel().deliver(make_delivery(answer_format="form", options=None, schema=_FORM_SCHEMA))
-    assert "reactions" not in _only_entry(fake_redis)
+    assert "reactions" not in only_transcript_entry(fake_redis)
 
 
 async def test_deliver_ships_page_display_blocks_and_review_kind(fake_redis: FakeRedis):
@@ -405,7 +408,7 @@ async def test_deliver_ships_page_display_blocks_and_review_kind(fake_redis: Fak
             ],
         )
     )
-    assert _only_entry(fake_redis)["pages"] == [
+    assert only_transcript_entry(fake_redis)["pages"] == [
         {
             "title": "Pick",
             "fields": ["colour"],
@@ -431,7 +434,7 @@ async def test_deliver_carries_each_page_button_label_when_set_and_omits_it_when
             ],
         )
     )
-    assert _only_entry(fake_redis)["pages"] == [
+    assert only_transcript_entry(fake_redis)["pages"] == [
         {"title": "Pick", "fields": ["colour"], "button_label": "Next step"},
         {"title": "Say", "fields": ["note"]},
     ]
@@ -448,7 +451,7 @@ async def test_deliver_carries_on_property_date_and_visibility_keys_unchanged(fa
         },
     }
     await WebChannel().deliver(make_delivery(answer_format="form", options=None, schema=schema))
-    assert _only_entry(fake_redis)["schema"] == schema
+    assert only_transcript_entry(fake_redis)["schema"] == schema
 
 
 @pytest.mark.parametrize("answer_format", ["text", "confirm", "select", "external"])
@@ -457,7 +460,7 @@ async def test_deliver_keeps_the_schema_off_a_non_form_widget(fake_redis: FakeRe
     # format has none, so the key is absent from the frame.
     options = ["a", "b"] if answer_format == "select" else None
     await WebChannel().deliver(make_delivery(answer_format=answer_format, options=options))
-    assert "schema" not in _only_entry(fake_redis)
+    assert "schema" not in only_transcript_entry(fake_redis)
 
 
 async def test_deliver_carries_question_media_in_the_frame(fake_redis: FakeRedis):
@@ -473,7 +476,7 @@ async def test_deliver_carries_question_media_in_the_frame(fake_redis: FakeRedis
             ],
         )
     )
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert payload["media"] == [
         {"kind": "image", "url": "https://cdn.example/a.png", "caption": "a shot"},
         {"kind": "link", "url": "https://docs.example/p", "caption": "the doc"},
@@ -486,14 +489,14 @@ async def test_deliver_media_caption_omitted_when_absent(fake_redis: FakeRedis):
     await WebChannel().deliver(
         make_delivery(answer_format="text", media=[MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/a.png")])
     )
-    assert _only_entry(fake_redis)["media"] == [{"kind": "image", "url": "https://cdn.example/a.png"}]
+    assert only_transcript_entry(fake_redis)["media"] == [{"kind": "image", "url": "https://cdn.example/a.png"}]
 
 
 async def test_deliver_without_media_omits_the_key(fake_redis: FakeRedis):
     # No media → the key is absent from the frame (no empty-value shape); regression
     # that a plain text ask is unchanged.
     await WebChannel().deliver(make_delivery(answer_format="text"))
-    assert "media" not in _only_entry(fake_redis)
+    assert "media" not in only_transcript_entry(fake_redis)
 
 
 async def test_deliver_media_rides_a_select_question_with_its_options(fake_redis: FakeRedis):
@@ -506,7 +509,7 @@ async def test_deliver_media_rides_a_select_question_with_its_options(fake_redis
             media=[MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/a.png")],
         )
     )
-    payload = _only_entry(fake_redis)
+    payload = only_transcript_entry(fake_redis)
     assert payload["options"] == ["a", "b"]
     assert payload["media"] == [{"kind": "image", "url": "https://cdn.example/a.png"}]
 
@@ -537,7 +540,7 @@ async def test_deliver_trims_the_identity_to_the_bridge_canonical_form(fake_redi
     # The bridge trims every address, so an untrimmed identity here would key a
     # transcript nothing else ever writes to.
     await WebChannel().deliver(make_delivery(recipient=f"  {IDENTITY}  :{VISITOR_ID}"))
-    assert _TRANSCRIPT_KEY in fake_redis.streams
+    assert TRANSCRIPT_KEY in fake_redis.streams
 
 
 async def test_deliver_rejects_a_blank_identity(fake_redis: FakeRedis):
@@ -547,7 +550,7 @@ async def test_deliver_rejects_a_blank_identity(fake_redis: FakeRedis):
 
 async def test_notify_trims_the_bridge_sender_identity(fake_redis: FakeRedis):
     await WebChannel().notify(make_notification(sender_identity=f" {IDENTITY} "))
-    assert _TRANSCRIPT_KEY in fake_redis.streams
+    assert TRANSCRIPT_KEY in fake_redis.streams
 
 
 async def test_deliver_requires_recipient(fake_redis: FakeRedis):
@@ -616,7 +619,7 @@ async def test_a_cancellation_after_the_append_keeps_the_reservation(
     with pytest.raises(asyncio.CancelledError):
         await WebChannel().deliver(make_delivery())
 
-    assert _TRANSCRIPT_KEY in fake_redis.streams
+    assert TRANSCRIPT_KEY in fake_redis.streams
     assert _QUESTION_KEY in fake_redis.store
 
 
@@ -665,7 +668,7 @@ async def test_a_failed_append_of_an_external_question_releases_its_reservation(
 async def test_notify_appends_out_message_and_returns_id(fake_redis: FakeRedis):
     outcome = await WebChannel().notify(make_notification(message="Working on it."))
     assert len(outcome.message_ids) == 1
-    payload = json.loads(fake_redis.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(fake_redis.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload["direction"] == "out"
     assert payload["text"] == "Working on it."
     assert payload["id"] == outcome.message_ids[0]
@@ -677,7 +680,7 @@ async def test_notify_without_sender_identity_splits_composite_recipient(fake_re
     outcome = await WebChannel().notify(
         make_notification(sender_identity=None, recipient=f"{IDENTITY}:{VISITOR_ID}", message="No bridge.")
     )
-    payload = json.loads(fake_redis.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(fake_redis.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload["text"] == "No bridge."
     assert payload["id"] == outcome.message_ids[0]
 
@@ -698,7 +701,7 @@ async def test_notify_without_sender_identity_requires_recipient(fake_redis: Fak
 
 
 def _only_media_entry(fake: FakeRedis) -> dict:
-    entries = fake.streams[_TRANSCRIPT_KEY]
+    entries = fake.streams[TRANSCRIPT_KEY]
     assert len(entries) == 1
     assert entries[0][1]["event"] == "chat.media"
     return json.loads(entries[0][1]["data"])
@@ -934,7 +937,7 @@ async def test_notify_document_media_carries_its_filename(fake_redis: FakeRedis)
 
 
 def _only_form_entry(fake: FakeRedis) -> dict:
-    entries = fake.streams[_TRANSCRIPT_KEY]
+    entries = fake.streams[TRANSCRIPT_KEY]
     assert len(entries) == 1
     assert entries[0][1]["event"] == "chat.form"
     return json.loads(entries[0][1]["data"])
@@ -1089,7 +1092,7 @@ async def test_notify_schema_without_sender_identity_splits_composite_recipient(
     await WebChannel().notify(
         make_notification(sender_identity=None, recipient=f"{IDENTITY}:{VISITOR_ID}", schema=_FORM_SCHEMA)
     )
-    assert _TRANSCRIPT_KEY in fake_redis.streams
+    assert TRANSCRIPT_KEY in fake_redis.streams
     _, record = _only_form_record(fake_redis)
     assert record["identity"] == IDENTITY
     assert record["address"] == VISITOR_ID

@@ -11,12 +11,10 @@ Postgres; the baseline migration is applied first.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from starlette.requests import Request
@@ -42,17 +40,17 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_json
+from .._real_pg_opt_in import require_real_pg
 
 pytestmark = pytest.mark.integration
-
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 
 @pytest.fixture
 async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[Storage]:
     """A local-filesystem provider on ``tmp_path`` as the app's content store, a live skeleton database, access off."""
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(f"real-Postgres records are opt-in: set {_OPT_IN_ENV}=1 and the TAI_DATABASE_DEFAULT_PG_*")
+    require_real_pg("the stored file records' table")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     provider = install_local_storage(monkeypatch, tmp_path)
@@ -72,26 +70,13 @@ async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIter
     await release_loop_bound_resources()
 
 
-def _req(**path_params: str) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
 def _upload_req(resource_id: str, text: str) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/storage/resources", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive() -> dict[str, Any]:
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        body = json.dumps({"id": resource_id, "content_text": text}).encode()
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    body = json.dumps({"id": resource_id, "content_text": text}).encode()
+    return http_request("POST", "/api/storage/resources", body=body, after_body="disconnect")
 
 
 def _error(response: Response) -> tuple[int, Any]:
-    return response.status_code, json.loads(bytes(response.body))
+    return response.status_code, response_json(response)
 
 
 def _database_store(monkeypatch: pytest.MonkeyPatch) -> PostgresStoredFileOwnership:
@@ -118,9 +103,9 @@ async def test_a_file_stored_under_one_store_is_no_stored_file_under_the_other(
 
     then(monkeypatch)
 
-    listed = json.loads(bytes((await router.list_resources(_req())).body))["data"]["resources"]
+    listed = response_data(await router.list_resources(path_params_request()))["resources"]
     assert key not in [row["id"] for row in listed]
-    assert (await router.read_resource(_req(resource_id=key))).status_code == 404
+    assert (await router.read_resource(path_params_request(resource_id=key))).status_code == 404
     refusal = f"cannot store {key!r}: an object that is no stored file holds that key"
     assert _error(await router.upload_resource(_upload_req(key, "over"))) == (409, {"error": refusal})
     row: dict[str, Any] = {

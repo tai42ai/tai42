@@ -22,7 +22,7 @@ from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakeRedis, _deadline
 pytestmark = pytest.mark.usefixtures("web_env")
 
 _QUESTION_KEY = "channel:web:question:int-1"
-_TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
+TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 
 
 def _record(seconds: float = 600) -> QuestionRecord:
@@ -34,7 +34,7 @@ def _record(seconds: float = 600) -> QuestionRecord:
 def _settled_frames(fake: FakeRedis) -> list[dict]:
     return [
         json.loads(fields["data"])
-        for _, fields in fake.streams.get(_TRANSCRIPT_KEY, [])
+        for _, fields in fake.streams.get(TRANSCRIPT_KEY, [])
         if fields["event"] == "chat.settled"
     ]
 

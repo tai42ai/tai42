@@ -12,40 +12,27 @@ from fastmcp.utilities.types import Image
 
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.template import ContentNotLoadableError
-from tai42_skeleton.template.media import MediaBlock
 from tai42_skeleton.tools.builtin import file_loader as builtin_file_loader
 
 from ..._fakes.content_fixtures import FILES_INSTALL_LINE, LOCKED_PDF_MESSAGE, locked_pdf
 from ..._fakes.recording_storage import RecordingStorage
+from ..._fakes.resource_loader import ScriptedResourceLoader
 from ..._fakes.stored_use import EveryStoredIdUsable
 from ..._fakes.template_holders import app_held_by
 
 
-class _ResourceManager:
-    def __init__(self, *, loaded: str | MediaBlock = "", raise_exc: Exception | None = None) -> None:
-        self.load_calls: list[str] = []
-        self._loaded = loaded
-        self._raise = raise_exc
-
-    async def load_file(self, source: str) -> str | MediaBlock:
-        self.load_calls.append(source)
-        if self._raise is not None:
-            raise self._raise
-        return self._loaded
-
-
 class _Storage:
-    def __init__(self, resource_manager: _ResourceManager) -> None:
+    def __init__(self, resource_manager: ScriptedResourceLoader) -> None:
         self.resource_manager = resource_manager
 
 
 class _FakeApp:
-    def __init__(self, resource_manager: _ResourceManager) -> None:
+    def __init__(self, resource_manager: ScriptedResourceLoader) -> None:
         self.storage = _Storage(resource_manager)
 
 
 async def test_file_loader_returns_text_for_url(bind_app) -> None:
-    manager = _ResourceManager(loaded="downloaded file body")
+    manager = ScriptedResourceLoader(loaded="downloaded file body")
     bind_app(_FakeApp(manager))
 
     result = await builtin_file_loader.file_loader("https://example.com/doc.txt")
@@ -56,7 +43,7 @@ async def test_file_loader_returns_text_for_url(bind_app) -> None:
 
 async def test_file_loader_returns_media_for_resource_id(bind_app) -> None:
     block = Image(data=b"\x89PNG\r\n", format="png")
-    manager = _ResourceManager(loaded=block)
+    manager = ScriptedResourceLoader(loaded=block)
     bind_app(_FakeApp(manager))
 
     result = await builtin_file_loader.file_loader("images/logo.png")
@@ -66,7 +53,7 @@ async def test_file_loader_returns_media_for_resource_id(bind_app) -> None:
 
 
 async def test_file_loader_propagates_error(bind_app) -> None:
-    manager = _ResourceManager(raise_exc=ValueError("Unsupported file type"))
+    manager = ScriptedResourceLoader(raise_exc=ValueError("Unsupported file type"))
     bind_app(_FakeApp(manager))
 
     with pytest.raises(ValueError, match="Unsupported file type"):
@@ -80,10 +67,10 @@ async def test_file_loader_rejects_traversal_id(bind_app) -> None:
     from tai42_skeleton.template import ResourceManager
     from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
 
-    from ...template.test_resource_manager import _InMemoryStorage
+    from ..._fakes.memory_storage import InMemoryTextStorage
 
     registry = StorageRegistry()
-    registry.register_storage(_InMemoryStorage)
+    registry.register_storage(InMemoryTextStorage)
     real_manager = ResourceManager(
         registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
     )

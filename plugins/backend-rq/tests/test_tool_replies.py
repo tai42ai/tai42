@@ -10,17 +10,12 @@ from rq import Queue
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
 from tai42_kit.utils.schedule_subject import platform_schedule_write
 
-from tai42_backend_rq import schedule_store as store_module
 from tai42_backend_rq.settings import rq_settings
 
 from .conftest import (
     SCHEDULE_OWNERSHIP,
-    SCHEDULE_OWNERSHIP_JSON,
-    FakeSyncRedis,
-    _make_stateful_scheduler,
-    _StatefulScheduledJob,
-    make_client_ctx,
-    scheduler_factory,
+    bind_stored_schedules,
+    echo_schedule_job,
     stub_app,
 )
 
@@ -29,25 +24,11 @@ def _tool(name: str) -> Any:
     return stub_app.tools.registered[name]
 
 
-def _job(name: str = "sched-1") -> _StatefulScheduledJob:
-    return _StatefulScheduledJob(
-        name,
-        "tool_execution",
-        [],
-        {rq_settings().tool_name_arg: "echo"},
-        {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON},
-    )
-
-
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], dict[str, float]]:
     """One stored schedule ``sched-1`` behind a stateful fake scheduler and its zset."""
-    jobs: dict[str, Any] = {"sched-1": _job()}
-    zset: dict[str, float] = {"sched-1": 1.0}
-    monkeypatch.setattr(store_module, "scheduler_for", scheduler_factory(_make_stateful_scheduler(jobs, zset)))
-    redis = FakeSyncRedis(zsets={rq_settings().rq_scheduler_zset: zset})
-    monkeypatch.setattr(store_module, "client_ctx", make_client_ctx(redis))
-    return jobs, zset
+    jobs: dict[str, Any] = {"sched-1": echo_schedule_job()}
+    return jobs, bind_stored_schedules(monkeypatch, jobs)
 
 
 async def test_resume_of_a_stored_schedule_replies_resumed_without_a_write(store):

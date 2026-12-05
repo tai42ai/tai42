@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import mimetypes
 import time
 from typing import cast
 
@@ -23,9 +22,7 @@ from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context
 
-from .._fakes.listing import keys_under
-from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.memory_resource_manager import resource_manager_holding
 from .conftest import (
     EchoAgent,
     FakeChannel,
@@ -41,7 +38,7 @@ from .conftest import (
 )
 
 
-async def test_agent_turn_opens_the_push_frame_of_the_target_agent(env, monkeypatch):
+async def test_agent_turn_opens_the_push_frame_of_the_target_agent(conversations_env, monkeypatch):
     # The agent route opens the outermost minting frame as a PUSH of the target agent's name, so the
     # drive runs under a call chain rooted at the agent and its first ask records ``[agent]``.
     seen: dict[str, tuple[str, ...]] = {}
@@ -70,7 +67,7 @@ async def test_agent_turn_opens_the_push_frame_of_the_target_agent(env, monkeypa
     assert seen["chain"] == ("echo",)
 
 
-async def test_denied_turn_delivers_an_error_outcome(env, monkeypatch):
+async def test_denied_turn_delivers_an_error_outcome(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
@@ -103,7 +100,7 @@ async def test_denied_turn_delivers_an_error_outcome(env, monkeypatch):
     assert channel.sends  # a message went out
 
 
-async def test_agent_structured_array_final_stays_one_serialized_message(env, monkeypatch):
+async def test_agent_structured_array_final_stays_one_serialized_message(conversations_env, monkeypatch):
     # An agent whose structured final is a JSON array of strings is
     # serialized to ONE string and delivered as ONE message — NEVER split into ordered parts.
     # An agent's structured output may legitimately be a string array as DATA; only TOOL routes
@@ -141,7 +138,7 @@ async def test_agent_structured_array_final_stays_one_serialized_message(env, mo
     assert channel.sends[0].message == json.dumps(["alpha", "beta", "gamma"])
 
 
-async def test_agent_reprompt_cap_outcome_reaches_the_turn_reply(env, monkeypatch):
+async def test_agent_reprompt_cap_outcome_reaches_the_turn_reply(conversations_env, monkeypatch):
     # A capped structured-output run ends on a typed, non-fatal outcome: the conversation route
     # surfaces it to the turn's reply as the serialized typed outcome, never a generic empty-answer
     # error and never a dropped turn.
@@ -181,7 +178,7 @@ async def test_agent_reprompt_cap_outcome_reaches_the_turn_reply(env, monkeypatc
     assert len(channel.sends) == 1
 
 
-async def test_agent_target_ignores_params(env, monkeypatch):
+async def test_agent_target_ignores_params(conversations_env, monkeypatch):
     agent = EchoAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
@@ -208,7 +205,7 @@ async def test_agent_target_ignores_params(env, monkeypatch):
     assert record.answer == "echo: hi"
 
 
-async def test_a_long_answer_is_split_into_ordered_channel_sends(env, monkeypatch):
+async def test_a_long_answer_is_split_into_ordered_channel_sends(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
     # Past twilio's 1600 cap: several ordered chunks concatenating to the whole answer,
@@ -246,7 +243,7 @@ def _fixed_answer_agent(answer: str) -> Agent:
     return _Fixed()
 
 
-async def test_channel_with_no_resolvable_split_cap_is_a_loud_failure(env, monkeypatch):
+async def test_channel_with_no_resolvable_split_cap_is_a_loud_failure(conversations_env, monkeypatch):
     # A channel that declares no ``max_message_chars`` cap and has no operator override cannot be
     # split against: the record fails loudly, never a silent unbounded or truncated send.
     class _CaplessChannel(FakeChannel):
@@ -279,7 +276,7 @@ async def test_channel_with_no_resolvable_split_cap_is_a_loud_failure(env, monke
     assert got.delivery_status is DeliveryStatus.FAILED
 
 
-async def test_a_routed_channel_that_is_not_registered_is_a_loud_failure(env, monkeypatch):
+async def test_a_routed_channel_that_is_not_registered_is_a_loud_failure(conversations_env, monkeypatch):
     # An unloaded channel plugin can never be delivered by retrying, so the record
     # reaches ``failed`` instead of being re-driven by every sweep forever.
 
@@ -319,16 +316,12 @@ async def test_a_routed_channel_that_is_not_registered_is_a_loud_failure(env, mo
     assert got.attempts == 1
 
 
-async def test_channel_locale_composes_through_the_turn_into_a_rendered_variant(env, monkeypatch):
+async def test_channel_locale_composes_through_the_turn_into_a_rendered_variant(conversations_env, monkeypatch):
     """The composed participant path: a channel accepts a message with the participant's locale, the turn
     carries it onto the subject block AND the ambient state context, and the rendering layer
     resolves the per-locale template variant off that same locale — the run selects no
     language. Without a variant (and no default) the render refuses loudly."""
-    from tai42_contract.storage import ObjectStat, Storage
     from tai42_contract.template import TemplateNotFoundError
-
-    from tai42_skeleton.storage import StorageRegistry
-    from tai42_skeleton.template import ResourceManager
 
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
@@ -363,37 +356,7 @@ async def test_channel_locale_composes_through_the_turn_into_a_rendered_variant(
 
     # Context locale -> render: the store resolves the he variant off that same locale, and a
     # locale with no variant and no default refuses loudly.
-    class _InMemory(Storage):
-        def __init__(self) -> None:
-            self.items = {"welcome": "default", "welcome@he": "shalom"}
-
-        async def load(self, path: str) -> str:
-            try:
-                return self.items[path]
-            except KeyError as exc:
-                raise FileNotFoundError(path) from exc
-
-        async def list(self, directory: str | None = None) -> list[str]:
-            return keys_under(sorted(self.items), directory)
-
-        async def upload(self, path: str, content: str) -> None:
-            self.items[path] = content
-
-        async def delete(self, path: str) -> None:
-            self.items.pop(path, None)
-
-        async def stat(self, path: str) -> ObjectStat:
-            content_type, _ = mimetypes.guess_type(path)
-            return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-        async def load_range(self, path: str, start: int, length: int) -> bytes:
-            return (await self.load_bytes(path))[start : start + length]
-
-    registry = StorageRegistry()
-    registry.register_storage(_InMemory)
-    manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
-    )
+    manager = resource_manager_holding({"welcome": "default", "welcome@he": "shalom"})
 
     assert await manager.render_by_id("welcome", locale=cast(str, seen["ambient_locale"])) == "shalom"
     with pytest.raises(TemplateNotFoundError):

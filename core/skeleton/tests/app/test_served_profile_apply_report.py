@@ -14,8 +14,6 @@ roll stopped at, and no door arms the applier's own self-exit.
 from __future__ import annotations
 
 import asyncio
-import os
-from collections.abc import Iterator
 from typing import Any, cast
 
 import httpx
@@ -28,7 +26,6 @@ from tai42_contract.settings_profiles import SettingsProfileBody
 # ``bus_settings`` is imported for its registration side effect — the apply's recycle
 # classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.bus import WorkerKind, WorkerRow
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.instance import app
@@ -53,19 +50,18 @@ from .._fakes.bus import FakeBus
 from ..config.fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
 from ._served_app import (
     ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
     REQUEST_TIMEOUT_S,
     TOOL_MANIFEST_ENTRY,
     bearer,
-    install_access_control,
     served,
+    served_process,
 )
 
 pytestmark = [
+    pytest.mark.usefixtures(served_process.__name__),
     pytest.mark.usefixtures("door_context"),
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the SSE
-    # response iterates to its end and never closes; anyio reports that reader as unclosed
-    # when it is freed. A third-party resource report, matched narrowly.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
+    IGNORE_UNCLOSED_SSE_READER,
 ]
 
 PROFILE = "next"
@@ -79,26 +75,6 @@ SERVED_MANIFEST: dict[str, Any] = {
     "tools": [TOOL_MANIFEST_ENTRY],
     "api_tools": {"enabled": True, "include": ["apply_profile"]},
 }
-
-
-@pytest.fixture(autouse=True)
-def _gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_access_control(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _process_state_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Restore what a boot leaves on the process: the env it applied and the registry's records."""
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
 
 
 class _ProfileStore:

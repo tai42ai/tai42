@@ -23,8 +23,6 @@ path — never as ``tests.channels.conftest`` (that name does not resolve here).
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import uuid
 from typing import cast
@@ -40,18 +38,6 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 # ---- MCP + interactions observation helpers -----------------------------
-
-
-async def cancel_and_join(task: asyncio.Task) -> None:
-    """Cancel a still-running ask/probe task and await it, so its ``async with
-    stack.mcp(...)`` context unwinds promptly and no "task was destroyed while
-    pending" / "exception was never retrieved" warning leaks into the failure
-    output when an assertion trips before the task was awaited."""
-    if task.done():
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await task
 
 
 async def await_true(fn: object, *, deadline: float, message: str):

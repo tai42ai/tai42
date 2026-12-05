@@ -14,7 +14,9 @@ from typing import Any
 import pytest
 from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, SendOutcome
 from tai42_kit.settings import reset_all_settings
-from tests._helpers import AddressingChannel, delivery_frame, delivery_window, pending_question_store
+from tests._ask_delivery import delivery_frame, delivery_window
+from tests._fakes.addressing_channels import AddressingChannel
+from tests._interactions_store import pending_question_store
 
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.delivery import deliver_with_retry

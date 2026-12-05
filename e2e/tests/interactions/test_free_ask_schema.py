@@ -12,8 +12,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_status, submit
 
-from ._caller_support import await_status, caller_ask_id, subject, submit
+from ._caller_support import caller_ask_id, person_subject
 
 pytestmark = [
     pytest.mark.backendless,
@@ -28,7 +29,7 @@ async def test_a_resume_outside_the_free_schema_is_refused_and_a_conforming_one_
 ) -> None:
     api_a = replicas_stack.api(port=replicas_stack.port_a)
     api_b = replicas_stack.api(port=replicas_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     held = await submit(api_a, "held_run", {"marker": uniq("q"), "answer_format": "free", "schema": _INTEGER}, subj)
     await await_status(api_b, held, "parked")

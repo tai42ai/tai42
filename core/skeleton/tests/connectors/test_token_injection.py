@@ -37,6 +37,7 @@ from tai42_skeleton.connectors.token_injection import (
     is_token_expired,
 )
 
+from .._fakes.no_arguments_input_model import no_arguments_input_model
 from . import mcp_fakes
 from .conftest import (
     CID,
@@ -893,20 +894,11 @@ async def closed_pools() -> AsyncIterator[None]:
     await release_loop_bound_resources()
 
 
-def _input_model():
-    from pydantic import BaseModel
-
-    class _NoArgs(BaseModel):
-        pass
-
-    return _NoArgs
-
-
 async def _through_adapter(config: TaiMCPConfig):
     import tai42_skeleton.app.instance  # noqa: F401  (binds the app the adapter's monitoring reads)
     from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_call_wrapper
 
-    return await mcp_tool_call_wrapper(config, "ping", _input_model(), {})
+    return await mcp_tool_call_wrapper(config, "ping", no_arguments_input_model(), {})
 
 
 def _payload(result) -> dict:

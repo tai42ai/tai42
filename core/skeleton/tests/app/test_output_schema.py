@@ -14,23 +14,10 @@ import pytest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.mcp_surface import clean_server
 
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """Clear the singleton FastMCP server's tools around each test — it outlives
-    one ``app_context``, so a tool a prior test bound would collide with this
-    test's bind under ``on_duplicate="error"``."""
-
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 _BASE_SCHEMA = {

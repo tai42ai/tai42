@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
@@ -13,7 +14,8 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
-from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
+from .._fakes.state_binding_validation import record_binding_validation
+from .fake_config_redis import FakeConfigRedis
 
 
 class _FakeAgents:
@@ -55,7 +57,7 @@ def wired(monkeypatch) -> FakeConfigRedis:
     ``lookup`` registered — the standard happy-path environment."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeConfigRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
     from tai42_skeleton.app import instance
 
     monkeypatch.setattr(instance, "_app", _FakeApp({"assistant"}, {"lookup"}))
@@ -217,24 +219,10 @@ def _tool_binding():
     )
 
 
-def _patch_binding_validation(monkeypatch, error: Exception | None) -> list:
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    return calls
-
-
 async def test_set_with_a_binding_naming_an_undeclared_state_is_not_found(wired, monkeypatch):
     from tai42_contract.states.errors import StateNotFoundError
 
-    _patch_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
+    record_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid conversation config: state 'ghost' is not declared$"):
         await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     with pytest.raises(NotFoundError, match="conversation config not found"):
@@ -246,14 +234,14 @@ async def test_set_with_a_store_fault_during_the_binding_check_propagates(wired,
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    _patch_binding_validation(monkeypatch, fault)
+    record_binding_validation(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     assert caught.value is fault
 
 
 async def test_set_attaches_the_binding_before_storing(wired, monkeypatch):
-    calls = _patch_binding_validation(monkeypatch, None)
+    calls = record_binding_validation(monkeypatch, None)
     result = await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     assert result["created"] is True
     assert calls == [_tool_binding()]
@@ -261,7 +249,7 @@ async def test_set_attaches_the_binding_before_storing(wired, monkeypatch):
 
 async def test_set_on_a_target_that_does_not_exist_is_refused_before_the_binding(wired, monkeypatch):
     # Target existence is the door's own rule: it runs before the write service attaches anything.
-    calls = _patch_binding_validation(monkeypatch, None)
+    calls = record_binding_validation(monkeypatch, None)
     with pytest.raises(
         BadRequestError, match=r"^conversation config target tool 'probe-preset' is not a registered tool$"
     ):

@@ -10,59 +10,33 @@ administrator's session on the same path is admitted.
 
 from __future__ import annotations
 
-import os
-from collections.abc import Iterator
-
 import pytest
 
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.instance import app
 
 from ._served_app import (
     ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
     INITIALIZE_BODY,
     MCP_POST_HEADERS,
     TOOL_NAME,
     ResponseLog,
     bearer,
-    install_access_control,
     manifest,
     raw_request,
     served,
+    served_process,
     sse_session_tools,
     streamable_session_tools,
 )
 
 pytestmark = [
-    # The SDK answers a streamable-HTTP POST, and opens a session's GET stream, with an SSE
-    # response whose reader stream the SSE response iterates to its end and never closes
-    # (``sse_starlette`` ``EventSourceResponse._stream_response``); anyio reports that reader
-    # as unclosed when it is freed. A third-party resource report, matched narrowly.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
+    pytest.mark.usefixtures(served_process.__name__),
+    IGNORE_UNCLOSED_SSE_READER,
 ]
 
 # The outer guard's refusal of a request that carries no credential.
 AUTHENTICATION_REQUIRED = b'{"error":"Authentication required"}'
-
-
-@pytest.fixture(autouse=True)
-def _gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_access_control(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _process_state_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Restore what a boot leaves on the process: the env it applied and the registry's records."""
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
 
 
 SSE_HEADERS = {"Accept": "text/event-stream"}

@@ -16,6 +16,7 @@ import pytest
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import shutdown_drain_seconds, stop_hook_runs_sweep
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 _GRACE = 0.2
 
@@ -99,9 +100,7 @@ async def test_an_attempt_ignoring_its_cancel_is_reported_before_the_third_wait(
     finally:
         logging.getLogger("tai42_skeleton.hooks.runs.sweep").removeHandler(stamp)
         # The stand-in honours a third cancel.
-        wedged.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await wedged
+        await cancel_and_wait(wedged)
 
     # The first ERROR lands once the declared drain is spent, before the third grace begins.
     [first] = first_error_at

@@ -20,13 +20,13 @@ the spans it appended (a length diff) and correlates by a unique attribution tag
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 import pytest
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_claude_agent_stack
+from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -72,7 +72,7 @@ async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict) ->
                 "inner_arguments": {"user_message": {"content": "hi"}},
             },
         )
-    return [json.loads(rec) for rec in stack.records("monitor_spans")[before:]]
+    return decoded_records(stack, "monitor_spans")[before:]
 
 
 async def _drive_unattributed(stack: TaiStack) -> list[dict]:
@@ -81,7 +81,7 @@ async def _drive_unattributed(stack: TaiStack) -> list[dict]:
     before = len(stack.records("monitor_spans"))
     async with stack.mcp() as mcp:
         await mcp.call_tool("claude_code", {"user_message": {"content": "hi"}})
-    return [json.loads(rec) for rec in stack.records("monitor_spans")[before:]]
+    return decoded_records(stack, "monitor_spans")[before:]
 
 
 async def test_attribution_stamps_the_runs_own_span(fresh_stack, llm_stub: LlmStub, uniq: Callable[[str], str]) -> None:

@@ -7,22 +7,46 @@ import concurrent.futures
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from typing import Any
 
 import pytest
 
 from tai42_kit.backend import PrivateLoop, private_loop
+from tai42_kit.backend.testing import sleep_then
 from tai42_kit.clients import PooledClient
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 
-from .conftest import _LOGGER, _sleep_then
+from .conftest import _LOGGER
+
+
+async def _start_a_kept_task(
+    kept: list[asyncio.Task[None]], background: Callable[[], Coroutine[Any, Any, None]]
+) -> None:
+    """Start ``background`` as a task on the running loop, keep the task in ``kept`` and let it begin."""
+    kept.append(asyncio.get_running_loop().create_task(background()))
+    await asyncio.sleep(0)
+
+
+async def _leave_a_generator_and_a_task(
+    kept: list[AsyncIterator[int]],
+    generator: Callable[[], AsyncIterator[int]],
+    background: Callable[[], Coroutine[Any, Any, None]],
+) -> None:
+    """Leave on the running loop a ``generator`` suspended at its first value, kept in ``kept``, and a started
+    ``background`` task."""
+    suspended = generator()
+    kept.append(suspended)
+    await anext(suspended)
+    asyncio.get_running_loop().create_task(background())
+    await asyncio.sleep(0)
 
 
 def test_a_private_loop_runs_job_after_job_and_its_close_releases_the_kit_s_resources_on_it_then_closes_it(
     private: PrivateLoop, steps: list[tuple[str, asyncio.AbstractEventLoop]]
 ) -> None:
-    assert private.run(_sleep_then(0, 1)) == 1
-    assert private.run(_sleep_then(0, 2)) == 2
+    assert private.run(sleep_then(0, 1)) == 1
+    assert private.run(sleep_then(0, 2)) == 2
     assert steps == []
 
     private.close()
@@ -112,11 +136,7 @@ def test_a_private_loop_s_close_cancels_a_task_left_on_it_and_runs_it_to_its_end
             steps.append(("background cleanup", asyncio.get_running_loop()))
             raise
 
-    async def _starts_a_background_task() -> None:
-        kept.append(asyncio.get_running_loop().create_task(_background()))
-        await asyncio.sleep(0)
-
-    private.run(_starts_a_background_task())
+    private.run(_start_a_kept_task(kept, _background))
     private.close()
 
     assert steps == [("release", private.loop), ("background cleanup", private.loop)]
@@ -135,11 +155,7 @@ def test_an_error_a_task_left_on_the_loop_ends_with_after_close_cancels_it_is_lo
         except asyncio.CancelledError:
             raise OSError("background cleanup failed") from None
 
-    async def _starts_a_background_task() -> None:
-        kept.append(asyncio.get_running_loop().create_task(_background()))
-        await asyncio.sleep(0)
-
-    private.run(_starts_a_background_task())
+    private.run(_start_a_kept_task(kept, _background))
     with caplog.at_level(logging.ERROR, logger=_LOGGER):
         private.close()
 
@@ -207,14 +223,7 @@ def test_a_private_loop_s_close_ends_tasks_round_after_round_and_those_a_generat
         finally:
             asyncio.get_running_loop().create_task(_flush("first", then="second"))
 
-    async def _leaves_a_generator_and_a_task() -> None:
-        generator = _generator()
-        kept.append(generator)
-        await anext(generator)
-        asyncio.get_running_loop().create_task(_background())
-        await asyncio.sleep(0)
-
-    private.run(_leaves_a_generator_and_a_task())
+    private.run(_leave_a_generator_and_a_task(kept, _generator, _background))
     private.close()
 
     assert [step for step, _ in steps] == [
@@ -344,16 +353,9 @@ def test_a_failed_release_raises_once_the_tasks_left_and_the_generators_have_end
         finally:
             ended.append("background ended")
 
-    async def _leaves_a_generator_and_a_task() -> None:
-        generator = _counts()
-        kept.append(generator)
-        await anext(generator)
-        asyncio.get_running_loop().create_task(_background())
-        await asyncio.sleep(0)
-
     monkeypatch.setattr(private_loop, "release_loop_bound_resources", _fails)
     private = PrivateLoop()
-    private.run(_leaves_a_generator_and_a_task())
+    private.run(_leave_a_generator_and_a_task(kept, _counts, _background))
 
     with pytest.raises(RuntimeError, match="registry close failed"):
         private.close()

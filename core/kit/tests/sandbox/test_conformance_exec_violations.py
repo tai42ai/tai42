@@ -36,6 +36,7 @@ from tai42_kit.sandbox.conformance_exec import (
     check_one_shot_large_stdin,
     check_one_shot_unread_stdin,
 )
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -44,7 +45,6 @@ from .fakes import (
     FakeSandbox,
     FakeSandboxSession,
     fake_config,
-    with_permissive_policy,
 )
 
 

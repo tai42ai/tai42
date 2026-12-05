@@ -28,13 +28,14 @@ from tai42_contract.tools import TOOL_META_PAUSES
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.stage_frames import (
     capture_park_stages,
     drive_output_stages,
     run_stage_scope,
     stage_frame,
 )
+
+from .._fakes.mcp_surface import clean_server
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
@@ -124,19 +125,7 @@ def test_a_drive_opens_an_empty_frame_stack() -> None:
         assert capture_park_stages(()) is None
 
 
-@pytest.fixture
-def _clean_server() -> Iterator[None]:
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
-@pytest.mark.usefixtures("_clean_server")
+@pytest.mark.usefixtures(clean_server.__name__)
 async def test_sibling_preset_calls_each_classify_only_their_own_frame() -> None:
     barrier = asyncio.Barrier(2)
     schema = {"type": "object"}

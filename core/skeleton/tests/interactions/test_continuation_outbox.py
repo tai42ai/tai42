@@ -12,7 +12,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
-from ._continuation_support import async_req, configure_interactions_store, make_wired
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import async_req, make_wired
 
 
 @pytest.fixture(autouse=True)

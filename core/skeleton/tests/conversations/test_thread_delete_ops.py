@@ -16,71 +16,9 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
-from .conftest import _assert_park_cancelled, _seed_park, create_record
+from .conftest import _assert_park_cancelled, _seed_park, create_record, hold_thread_turn
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
-
-_THREAD = "bridge:chat:+15550001111"
-_PERSON_THREAD = "bridge:@person:p1"
-
-
-class _RecordingSaver:
-    """A checkpoint saver that records every thread ``adelete_thread`` was asked to forget."""
-
-    def __init__(self) -> None:
-        self.deleted: list[str] = []
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        self.deleted.append(thread_id)
-
-
-class _FakeCheckpointRegistry:
-    def __init__(self, saver: _RecordingSaver) -> None:
-        self._saver = saver
-
-    async def get_checkpointer(self, provider: str, conn_string: str | None) -> _RecordingSaver:
-        return self._saver
-
-
-class _FakeProviderSettings:
-    checkpoint = "memory"
-    checkpoint_conn_string = None
-
-
-@pytest.fixture
-def checkpoint_saver(monkeypatch) -> _RecordingSaver:
-    """Stub the checkpoint access path the thread delete reaches, capturing the thread ids it
-    asks the saver to forget — the agent's actual memory store."""
-    import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
-    import tai42_kit.llm.settings as settings_mod
-
-    saver = _RecordingSaver()
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _FakeCheckpointRegistry(saver))
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _FakeProviderSettings())
-    return saver
-
-
-async def _seed_record(*, message_id: str, route_name: str, thread_id: str) -> None:
-    """One delivered record under ``route_name`` on ``thread_id`` — a distinct message id per
-    call, so a thread spanning several routes gets a distinct record on each."""
-    now = time.time()
-    await create_record(
-        ConversationRecordStore(ConversationsSettings()),
-        ConversationRecord(
-            message_id=message_id,
-            route_name=route_name,
-            door="channel:twilio",
-            thread_id=thread_id,
-            client_address="+15550001111",
-            our_identity="+15550001111",
-            origin="client",
-            inbound_text="ask",
-            answer_status="answered",
-            answer="the answer",
-            delivery_status=DeliveryStatus.DELIVERED,
-            created_at=now,
-            updated_at=now,
-        ),
-    )
+from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
 
 
 async def _seed_accepted(*, message_id: str, route_name: str, thread_id: str) -> None:
@@ -114,25 +52,25 @@ async def test_delete_thread_clears_checkpoint_records_and_indexes(wired, record
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
     settings = ConversationsSettings()
-    assert settings.keyspace.thread_index_key("chat", _THREAD) in record_redis._zsets
+    assert settings.keyspace.thread_index_key("chat", THREAD) in record_redis._zsets
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
 
-    assert result == {"removed": 1, "route_name": "chat", "thread_id": _THREAD, "states_erased": 0}
+    assert result == {"removed": 1, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
     # a. the agent checkpoint — adelete_thread asked to forget exactly this thread.
-    assert checkpoint_saver.deleted == [_THREAD]
+    assert checkpoint_saver.deleted == [THREAD]
     # b. the answer record itself.
     assert settings.keyspace.record_key("m0") not in record_redis._hashes
     # c. both thread indexes.
-    assert settings.keyspace.thread_index_key("chat", _THREAD) not in record_redis._zsets
-    assert _THREAD not in record_redis._zsets.get(settings.keyspace.route_threads_key("chat"), {})
+    assert settings.keyspace.thread_index_key("chat", THREAD) not in record_redis._zsets
+    assert THREAD not in record_redis._zsets.get(settings.keyspace.route_threads_key("chat"), {})
     # Forgetting is absolute: a re-run of a now-empty id on its own route succeeds with
     # removed=0 and forgets the checkpoint again, never a 404.
-    rerun = await ops.delete_conversation_thread("chat", _THREAD)
-    assert rerun == {"removed": 0, "route_name": "chat", "thread_id": _THREAD, "states_erased": 0}
-    assert checkpoint_saver.deleted == [_THREAD, _THREAD]
+    rerun = await ops.delete_conversation_thread("chat", THREAD)
+    assert rerun == {"removed": 0, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
+    assert checkpoint_saver.deleted == [THREAD, THREAD]
 
 
 async def test_delete_thread_leaves_no_store_holding_a_quoted_text(wired, record_redis, checkpoint_saver):
@@ -145,11 +83,11 @@ async def test_delete_thread_leaves_no_store_holding_a_quoted_text(wired, record
         callback_url="https://example.com/cb",
     )
     store = ConversationRecordStore(ConversationsSettings())
-    for record in quoting_records("chat", _THREAD, "+15550001111", "+15550001111"):
+    for record in quoting_records("chat", THREAD, "+15550001111", "+15550001111"):
         await create_record(store, record)
     assert holds_text(record_redis, QUOTED_TEXT)
 
-    await ops.delete_conversation_thread("chat", _THREAD)
+    await ops.delete_conversation_thread("chat", THREAD)
 
     assert not holds_text(record_redis, QUOTED_TEXT)
 
@@ -202,15 +140,15 @@ async def test_delete_thread_with_a_turn_in_flight_is_a_409(wired, record_redis,
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_accepted(message_id="live", route_name="chat", thread_id=_THREAD)
+    await _seed_accepted(message_id="live", route_name="chat", thread_id=THREAD)
     settings = ConversationsSettings()
 
     with pytest.raises(ConflictError, match="turn in flight"):
-        await ops.delete_conversation_thread("chat", _THREAD)
+        await ops.delete_conversation_thread("chat", THREAD)
     # Refused before any teardown: the intake record stands and the checkpoint is untouched.
     assert checkpoint_saver.deleted == []
     assert settings.keyspace.record_key("live") in record_redis._hashes
-    assert settings.keyspace.thread_index_key("chat", _THREAD) in record_redis._zsets
+    assert settings.keyspace.thread_index_key("chat", THREAD) in record_redis._zsets
 
 
 async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, record_redis, checkpoint_saver):
@@ -229,23 +167,17 @@ async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, reco
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
 
     caps_module._CAPS_CACHE.clear()
     caps = caps_module.get_turn_caps()
     holding = asyncio.Event()
     release = asyncio.Event()
 
-    async def _hold_the_thread() -> None:
-        caps.reserve_thread_slot(_THREAD)
-        async with caps.run_reserved(_THREAD):
-            holding.set()
-            await release.wait()
-
-    holder = asyncio.create_task(_hold_the_thread())
+    holder = asyncio.create_task(hold_thread_turn(caps, THREAD, holding, release))
     await asyncio.wait_for(holding.wait(), 1.0)
 
-    delete = asyncio.create_task(ops.delete_conversation_thread("chat", _THREAD))
+    delete = asyncio.create_task(ops.delete_conversation_thread("chat", THREAD))
     # While the holder keeps the thread, the delete is blocked before any teardown: the
     # checkpoint is untouched.
     await asyncio.sleep(0.05)
@@ -257,8 +189,8 @@ async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, reco
     await holder
     result = await delete
 
-    assert result == {"removed": 1, "route_name": "chat", "thread_id": _THREAD, "states_erased": 0}
-    assert checkpoint_saver.deleted == [_THREAD]
+    assert result == {"removed": 1, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
+    assert checkpoint_saver.deleted == [THREAD]
 
 
 async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, record_redis, checkpoint_saver):
@@ -280,23 +212,17 @@ async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, reco
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
 
     caps_module._CAPS_CACHE.clear()
     caps = caps_module.get_turn_caps()
     holding = asyncio.Event()
     release = asyncio.Event()
 
-    async def _hold_the_thread() -> None:
-        caps.reserve_thread_slot(_THREAD)
-        async with caps.run_reserved(_THREAD):
-            holding.set()
-            await release.wait()
-
-    holder = asyncio.create_task(_hold_the_thread())
+    holder = asyncio.create_task(hold_thread_turn(caps, THREAD, holding, release))
     await asyncio.wait_for(holding.wait(), 1.0)
 
-    delete = asyncio.create_task(ops.delete_conversation_thread("chat", _THREAD))
+    delete = asyncio.create_task(ops.delete_conversation_thread("chat", THREAD))
     # The delete clears the outer check (no live intake yet) and blocks on the held lock: it is
     # alive and has torn nothing down.
     await asyncio.sleep(0.05)
@@ -304,7 +230,7 @@ async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, reco
     assert checkpoint_saver.deleted == []
 
     # A turn is admitted while the delete waits behind the lock.
-    await _seed_accepted(message_id="slipped-in", route_name="chat", thread_id=_THREAD)
+    await _seed_accepted(message_id="slipped-in", route_name="chat", thread_id=THREAD)
 
     release.set()
     await holder
@@ -315,7 +241,7 @@ async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, reco
     assert checkpoint_saver.deleted == []
     settings = ConversationsSettings()
     assert settings.keyspace.record_key("m0") in record_redis._hashes
-    assert settings.keyspace.thread_index_key("chat", _THREAD) in record_redis._zsets
+    assert settings.keyspace.thread_index_key("chat", THREAD) in record_redis._zsets
 
 
 async def test_delete_thread_ignores_a_live_intake_on_another_thread(wired, record_redis, checkpoint_saver):
@@ -329,12 +255,12 @@ async def test_delete_thread_ignores_a_live_intake_on_another_thread(wired, reco
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
     await _seed_accepted(message_id="elsewhere", route_name="chat", thread_id="bridge:chat:+15559990000")
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
     assert result["removed"] == 1
-    assert checkpoint_saver.deleted == [_THREAD]
+    assert checkpoint_saver.deleted == [THREAD]
 
 
 async def test_delete_thread_proceeds_when_the_target_thread_intake_lease_has_lapsed(
@@ -351,16 +277,16 @@ async def test_delete_thread_proceeds_when_the_target_thread_intake_lease_has_la
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_accepted(message_id="lapsed", route_name="chat", thread_id=_THREAD)
+    await _seed_accepted(message_id="lapsed", route_name="chat", thread_id=THREAD)
     settings = ConversationsSettings()
     # Force the stored lease expiry into the past — the way records.py reads it is
     # ``float(expiry) > now``, so a past expiry is a dead lease.
     record_redis._hashes[settings.keyspace.record_key("lapsed")]["intake_claim"] = f"tok:{time.time() - 3600}"
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
 
-    assert result == {"removed": 1, "route_name": "chat", "thread_id": _THREAD, "states_erased": 0}
-    assert checkpoint_saver.deleted == [_THREAD]
+    assert result == {"removed": 1, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
+    assert checkpoint_saver.deleted == [THREAD]
 
 
 async def test_delete_person_thread_clears_every_route_index(wired, record_redis, checkpoint_saver, monkeypatch):
@@ -396,19 +322,19 @@ async def test_delete_person_thread_clears_every_route_index(wired, record_redis
     settings = ConversationsSettings()
     record_redis.seed_route("chat-a")
     record_redis.seed_route("chat-b")
-    await _seed_record(message_id="pa", route_name="chat-a", thread_id=_PERSON_THREAD)
-    await _seed_record(message_id="pb", route_name="chat-b", thread_id=_PERSON_THREAD)
+    await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
+    await seed_delivered_record(message_id="pb", route_name="chat-b", thread_id=PERSON_THREAD)
 
     # The supplied route governs authz only; the delete spans every route the person wrote under.
-    result = await ops.delete_conversation_thread("chat-a", _PERSON_THREAD)
+    result = await ops.delete_conversation_thread("chat-a", PERSON_THREAD)
 
-    assert result == {"removed": 2, "route_name": "chat-a", "thread_id": _PERSON_THREAD, "states_erased": 0}
+    assert result == {"removed": 2, "route_name": "chat-a", "thread_id": PERSON_THREAD, "states_erased": 0}
     # One aggregated checkpoint thread, forgotten once.
-    assert checkpoint_saver.deleted == [_PERSON_THREAD]
+    assert checkpoint_saver.deleted == [PERSON_THREAD]
     # Every route index that carried the thread is reclaimed — else a member strands under one.
     for route_name in ("chat-a", "chat-b"):
-        assert settings.keyspace.thread_index_key(route_name, _PERSON_THREAD) not in record_redis._zsets
-        assert _PERSON_THREAD not in record_redis._zsets.get(settings.keyspace.route_threads_key(route_name), {})
+        assert settings.keyspace.thread_index_key(route_name, PERSON_THREAD) not in record_redis._zsets
+        assert PERSON_THREAD not in record_redis._zsets.get(settings.keyspace.route_threads_key(route_name), {})
 
 
 async def test_delete_person_thread_404s_when_the_route_is_not_the_persons(
@@ -437,7 +363,7 @@ async def test_delete_person_thread_404s_when_the_route_is_not_the_persons(
     record_redis.seed_person(person)
 
     with pytest.raises(NotFoundError):
-        await ops.delete_conversation_thread("chat-b", _PERSON_THREAD)
+        await ops.delete_conversation_thread("chat-b", PERSON_THREAD)
     assert checkpoint_saver.deleted == []
 
 
@@ -477,14 +403,14 @@ async def test_delete_person_thread_with_a_turn_in_flight_is_a_409(wired, record
     settings = ConversationsSettings()
     record_redis.seed_route("chat-a")
     record_redis.seed_route("chat-b")
-    await _seed_accepted(message_id="plive", route_name="chat-a", thread_id=_PERSON_THREAD)
+    await _seed_accepted(message_id="plive", route_name="chat-a", thread_id=PERSON_THREAD)
 
     with pytest.raises(ConflictError, match="turn in flight"):
-        await ops.delete_conversation_thread("chat-a", _PERSON_THREAD)
+        await ops.delete_conversation_thread("chat-a", PERSON_THREAD)
     # Refused before any teardown: the intake record stands, the checkpoint is untouched.
     assert checkpoint_saver.deleted == []
     assert settings.keyspace.record_key("plive") in record_redis._hashes
-    assert settings.keyspace.thread_index_key("chat-a", _PERSON_THREAD) in record_redis._zsets
+    assert settings.keyspace.thread_index_key("chat-a", PERSON_THREAD) in record_redis._zsets
 
 
 async def test_an_interrupted_thread_delete_is_finished_by_a_retry_not_404d(
@@ -501,8 +427,8 @@ async def test_an_interrupted_thread_delete_is_finished_by_a_retry_not_404d(
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="r0", route_name="chat", thread_id=_THREAD)
-    await _seed_record(message_id="r1", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="r0", route_name="chat", thread_id=THREAD)
+    await seed_delivered_record(message_id="r1", route_name="chat", thread_id=THREAD)
     settings = ConversationsSettings()
 
     inner_eval = record_redis.eval
@@ -517,19 +443,19 @@ async def test_an_interrupted_thread_delete_is_finished_by_a_retry_not_404d(
     monkeypatch.setattr(record_redis, "eval", _eval_blows_once)
 
     with pytest.raises(TimeoutError):
-        await ops.delete_conversation_thread("chat", _THREAD)
+        await ops.delete_conversation_thread("chat", THREAD)
     # The checkpoint went first, and the thread index survives holding the un-reclaimed work.
-    assert checkpoint_saver.deleted == [_THREAD]
-    assert settings.keyspace.thread_index_key("chat", _THREAD) in record_redis._zsets
+    assert checkpoint_saver.deleted == [THREAD]
+    assert settings.keyspace.thread_index_key("chat", THREAD) in record_redis._zsets
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
 
     # Not a 404: the retry finished the reclamation.
     assert result["removed"] == 2
-    assert result["thread_id"] == _THREAD
-    assert settings.keyspace.thread_index_key("chat", _THREAD) not in record_redis._zsets
+    assert result["thread_id"] == THREAD
+    assert settings.keyspace.thread_index_key("chat", THREAD) not in record_redis._zsets
     # The checkpoint delete is idempotent under the re-run.
-    assert checkpoint_saver.deleted == [_THREAD, _THREAD]
+    assert checkpoint_saver.deleted == [THREAD, THREAD]
 
 
 def test_delete_result_models_carry_a_required_states_erased_count():
@@ -552,7 +478,7 @@ async def test_delete_thread_rejects_a_blank_thread_id(wired):
 
 async def test_delete_thread_rejects_a_bad_route_slug(wired):
     with pytest.raises(BadRequestError, match="route_name"):
-        await ops.delete_conversation_thread("Chat Room", _THREAD)
+        await ops.delete_conversation_thread("Chat Room", THREAD)
 
 
 # -- the parked-ask cascade (parked-ask orphaned by thread/person deletion) --
@@ -568,16 +494,16 @@ async def test_delete_thread_cascade_cancels_a_parked_ask(wired, record_redis, c
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
-    await _seed_park(store, fake, interaction_id="i1", group_id="g1", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
+    await _seed_park(store, fake, interaction_id="i1", group_id="g1", thread_id=THREAD)
     # A park on an UNRELATED thread must survive the delete untouched.
     other_thread = "bridge:chat:+15559990000"
     await _seed_park(store, fake, interaction_id="keep", group_id="kg", thread_id=other_thread)
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
 
-    assert result == {"removed": 1, "route_name": "chat", "thread_id": _THREAD, "states_erased": 0}
-    await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=_THREAD)
+    assert result == {"removed": 1, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
+    await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=THREAD)
     # The unrelated thread's park is fully intact.
     assert await store.get_state(fake, "keep") is not None
     assert await fake.smembers(store.thread_parks_key(other_thread)) == {"keep"}
@@ -593,13 +519,13 @@ async def test_delete_thread_cascade_is_idempotent_on_rerun(wired, record_redis,
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_park(store, fake, interaction_id="i1", group_id="g1", thread_id=_THREAD)
+    await _seed_park(store, fake, interaction_id="i1", group_id="g1", thread_id=THREAD)
 
-    await ops.delete_conversation_thread("chat", _THREAD)
+    await ops.delete_conversation_thread("chat", THREAD)
     # A retry of the absolute-forget delete re-runs the cascade cleanly (a no-op second time).
-    rerun = await ops.delete_conversation_thread("chat", _THREAD)
-    assert rerun == {"removed": 0, "route_name": "chat", "thread_id": _THREAD, "states_erased": 0}
-    await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=_THREAD)
+    rerun = await ops.delete_conversation_thread("chat", THREAD)
+    assert rerun == {"removed": 0, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
+    await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=THREAD)
 
 
 async def test_delete_person_cascade_cancels_a_parked_ask(
@@ -628,10 +554,10 @@ async def test_delete_person_cascade_cancels_a_parked_ask(
 
     record_redis.seed_person(person)
     record_redis.seed_route("chat-a")
-    await _seed_record(message_id="pa", route_name="chat-a", thread_id=_PERSON_THREAD)
-    await _seed_park(store, fake, interaction_id="i1", group_id="g1", thread_id=_PERSON_THREAD)
+    await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
+    await _seed_park(store, fake, interaction_id="i1", group_id="g1", thread_id=PERSON_THREAD)
 
     result = await ops.delete_conversation_person("p1")
 
     assert result == {"person_id": "p1", "removed": 1, "erased": True, "states_erased": 0, "absorbed_person_ids": []}
-    await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=_PERSON_THREAD)
+    await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=PERSON_THREAD)

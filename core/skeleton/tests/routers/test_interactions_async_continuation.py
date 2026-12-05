@@ -19,13 +19,14 @@ from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_modul
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.routers import interactions as router
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._interactions_store import configure_interactions_store
 from ..interactions._continuation_support import make_captured
 
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @pytest.fixture

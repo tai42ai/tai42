@@ -11,6 +11,7 @@ from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.hooks import trigger_link_backup, trigger_links
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, create_trigger_link, resolve_trigger_token
 
+from .._fakes.state_binding_validation import record_binding_and_restore_validation
 from .conftest import _link_record, _wipe
 
 # -- envelope round-trip ------------------------------------------------------
@@ -649,26 +650,10 @@ def _doc(*hooks: dict) -> dict:
     return {"hooks": list(hooks), "trigger_links": [], "topic_verifiers": {}, "tombstones": []}
 
 
-def _patch_binding_validation(monkeypatch, error_for=None) -> list:
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        error = error_for(binding) if error_for is not None else None
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    monkeypatch.setattr(state_binding_module, "validate_restored_binding", _validate_and_attach)
-    return calls
-
-
 async def test_a_refused_binding_is_a_per_hook_rejection_and_a_good_binding_attaches(store, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
-    calls = _patch_binding_validation(
+    calls = record_binding_and_restore_validation(
         monkeypatch,
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
@@ -687,7 +672,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(store, m
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    _patch_binding_validation(monkeypatch, lambda b: fault)
+    record_binding_and_restore_validation(monkeypatch, lambda b: fault)
 
     with pytest.raises(type(fault), match="store down"):
         await webhooks_section._import_webhooks(_doc(_bound_hook("h", "status")))

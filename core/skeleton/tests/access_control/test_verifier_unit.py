@@ -18,14 +18,17 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import RouteRegistry
 
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
 
 
 async def _probe_handler(request: Request) -> Response:
@@ -105,15 +108,7 @@ class _MintProvider(ApiKeyIdentityProvider):
         return []
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registered_reserved_memo():
-    """Drop the module-level SPA-shell reserved-set memo around each test: it outlives any
-    single verifier instance, so a warmed or faked surface would leak into the next test."""
-    verifier_module.reset_registered_reserved_paths()
-    try:
-        yield
-    finally:
-        verifier_module.reset_registered_reserved_paths()
+pytestmark = pytest.mark.usefixtures("isolate_reserved_paths_memo")
 
 
 def _verifier(settings: AccessControlSettings | None = None, identity=None) -> AccessControlVerifier:
@@ -122,8 +117,7 @@ def _verifier(settings: AccessControlSettings | None = None, identity=None) -> A
 
 def _wire(monkeypatch, pg: FakeAccessControlPg, redis: FakeRedis | None = None) -> None:
     """Route/pattern reads → the fake PG store; the version read → the fake Redis."""
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis or FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, redis or FakeRedis())
 
 
 async def test_verify_token_returns_access_token_for_identity():
@@ -224,8 +218,7 @@ async def test_always_public_path_short_circuits_without_store_query(monkeypatch
     pg = FakeAccessControlPg()
     pg.fault = ("SELECT", RuntimeError("store must not be queried"))
     redis = FakeRedis(raise_get=RuntimeError("version must not be read"))
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     v = _verifier(settings)
     assert await v.resolve_resource_ids("/portal/form") == [settings.public_resource_id]
     assert await v.resolve_resource_ids("/portal") == [settings.public_resource_id]
@@ -451,15 +444,12 @@ async def test_route_repoint_visible_to_warm_cache_after_version_bump(monkeypatc
     """A route re-point via management is visible to a second reader the instant
     the policy version is bumped, WITHOUT waiting out the cache ttl — the verifier
     route cache is version-aware, mirroring the policy cache."""
-    from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
+    from tai42_skeleton.access_control import management
 
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
 
     await management.add_url_to_scope("weak", "/admin")
     v = _verifier(settings)
@@ -480,15 +470,12 @@ async def test_route_repoint_visible_to_warm_cache_after_version_bump(monkeypatc
 async def test_dynamic_pattern_change_visible_after_version_bump(monkeypatch):
     """The dynamic-pattern cache is version-aware too: a pattern registered after
     the cache warmed is visible once the version is bumped, without the ttl."""
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
+    from tai42_skeleton.access_control import policy_version
 
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
 
     v = _verifier(settings)
     # Warm the dynamic-pattern cache while empty.

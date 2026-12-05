@@ -37,6 +37,8 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.operations import checkpoints as checkpoints_ops
 
+from .._real_pg_opt_in import require_real_pg
+
 
 def _append(left: list[str], right: list[str]) -> list[str]:
     return [*left, *right]
@@ -93,8 +95,7 @@ def _store(request: pytest.FixtureRequest, tmp_path: Any) -> tuple[str, str | No
             pytest.skip("real-Redis consumer test is opt-in: set TAI42_SKELETON_REAL_REDIS_URL to a Redis 8 URL")
         return provider, url
     if provider == "postgres":
-        if os.environ.get("TAI42_SKELETON_REAL_PG") not in ("1", "true", "True"):
-            pytest.skip("real-Postgres consumer test is opt-in: set TAI42_SKELETON_REAL_PG=1 and the PG env")
+        require_real_pg("the consumer's real database")
         from tai42_kit.db import database_settings
 
         return provider, database_settings("default").pg_dsn

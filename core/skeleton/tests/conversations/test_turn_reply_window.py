@@ -152,7 +152,7 @@ async def test_a_member_returning_something_else_raises(monkeypatch, returned):
 # --- On the live turn -------------------------------------------------------------
 
 
-async def test_a_tool_turn_carries_the_channel_window(env, monkeypatch):
+async def test_a_tool_turn_carries_the_channel_window(conversations_env, monkeypatch):
     channel = WindowChannel(OPEN)
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -166,7 +166,7 @@ async def test_a_tool_turn_carries_the_channel_window(env, monkeypatch):
     assert channel.reads == [(CLIENT, OUR_IDENTITY)]
 
 
-async def test_a_tool_turn_on_a_channel_without_the_member_carries_none(env, monkeypatch):
+async def test_a_tool_turn_on_a_channel_without_the_member_carries_none(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
@@ -178,7 +178,7 @@ async def test_a_tool_turn_on_a_channel_without_the_member_carries_none(env, mon
     assert tools.calls[0]["arguments"]["turn"]["reply_window"] == NONE_JSON
 
 
-async def test_an_api_door_turn_carries_none(env, monkeypatch):
+async def test_an_api_door_turn_carries_none(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     monkeypatch.setattr(reply_window_module, "tai42_app", _NoChannelsApp())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -192,7 +192,7 @@ async def test_an_api_door_turn_carries_none(env, monkeypatch):
     assert tools.calls[0]["arguments"]["turn"]["reply_window"] == NONE_JSON
 
 
-async def test_an_agent_turn_reads_the_window_through_start_expr(env, monkeypatch):
+async def test_an_agent_turn_reads_the_window_through_start_expr(conversations_env, monkeypatch):
     channel = WindowChannel(OPEN)
     route = ChannelConversationRoute(
         owner="svc",
@@ -218,10 +218,10 @@ async def test_an_agent_turn_reads_the_window_through_start_expr(env, monkeypatc
     assert agent.seen[0]["window"] == OPEN_JSON
 
 
-async def test_an_event_door_turn_carries_the_channel_window(env, monkeypatch):
+async def test_an_event_door_turn_carries_the_channel_window(conversations_env, monkeypatch):
     channel = WindowChannel(CLOSED)
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    env.seed_route("tool-line")
+    conversations_env.seed_route("tool-line")
     _wire_tool(monkeypatch, lambda kw: "seed")
     await turn_module.accept(
         "twilio", OUR_IDENTITY, CLIENT, CLIENT, "hello", "SEED", medium_message_id=None, reply_to_medium_message_id=None
@@ -244,7 +244,7 @@ async def test_an_event_door_turn_carries_the_channel_window(env, monkeypatch):
     ("window", "error_class"),
     [(ConnectionError("vendor store down"), "ConnectionError"), ({"state": "open"}, "TypeError")],
 )
-async def test_a_failed_read_is_a_recorded_error_outcome(env, monkeypatch, caplog, window, error_class):
+async def test_a_failed_read_is_a_recorded_error_outcome(conversations_env, monkeypatch, caplog, window, error_class):
     channel = WindowChannel(window)
     route = _tool_channel_route()
     _wire(monkeypatch, FakeManager(route), channel)
@@ -306,7 +306,7 @@ def _agent_reply_route() -> ChannelConversationRoute:
     )
 
 
-async def test_a_late_tool_reply_reads_the_window_fresh(env, monkeypatch):
+async def test_a_late_tool_reply_reads_the_window_fresh(conversations_env, monkeypatch):
     channel = WindowChannel(CLOSED)
     route = _tool_channel_route(reply_expr="$turn.reply_window | tojson")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -331,7 +331,7 @@ async def test_a_late_tool_reply_reads_the_window_fresh(env, monkeypatch):
     assert channel.reads == [(CLIENT, OUR_IDENTITY)]
 
 
-async def test_a_late_agent_reply_reads_the_window_fresh(env, monkeypatch):
+async def test_a_late_agent_reply_reads_the_window_fresh(conversations_env, monkeypatch):
     channel = WindowChannel(CLOSED)
     route = _agent_reply_route()
     _wire(monkeypatch, FakeManager(route), channel)
@@ -357,7 +357,7 @@ async def test_a_late_agent_reply_reads_the_window_fresh(env, monkeypatch):
 
 
 @pytest.mark.parametrize("fire", ["tool", "agent"])
-async def test_a_late_read_fault_delivers_the_client_safe_notice(env, monkeypatch, caplog, fire):
+async def test_a_late_read_fault_delivers_the_client_safe_notice(conversations_env, monkeypatch, caplog, fire):
     channel = WindowChannel(ConnectionError("vendor store down"))
     if fire == "tool":
         route = _tool_channel_route(reply_expr="$turn.reply_window | tojson")

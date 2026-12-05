@@ -6,19 +6,15 @@ from collections.abc import Iterator
 
 import pytest
 from tai42_kit.settings import UnknownOwnedSettingError, refuse_unknown_owned_env
-from tai42_kit.settings import registry as registry_mod
+from tai42_kit.settings.registry import registered_only
 
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 
 
 @pytest.fixture
 def _only_the_provider_group() -> Iterator[None]:
-    saved = dict(registry_mod._REGISTRY)
-    registry_mod._clear_registry()
-    registry_mod._register(DockerSandboxSettings)
-    yield
-    registry_mod._clear_registry()
-    registry_mod._REGISTRY.update(saved)
+    with registered_only(DockerSandboxSettings):
+        yield
 
 
 def test_the_provider_exposes_its_groups_exec_default_and_reap_interval(monkeypatch: pytest.MonkeyPatch) -> None:

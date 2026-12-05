@@ -69,6 +69,48 @@ def test_generation_begin_opens_a_fresh_empty_each_time() -> None:
     assert gen.write_target() == {}
 
 
+def test_generation_committed_kept_gives_back_the_entry_generation_untouched() -> None:
+    gen: StagedGeneration[dict[str, int]] = StagedGeneration(dict)
+    gen.write_target()["kept"] = 1
+    entry = gen.committed()
+
+    with gen.committed_kept():
+        assert gen.committed() == {"kept": 1}
+        gen.write_target()["dropped"] = 2
+        gen.write_target().pop("kept")
+
+    assert gen.committed() is entry
+    assert entry == {"kept": 1}
+
+
+def test_generation_committed_kept_gives_back_the_entry_generation_over_a_commit_in_the_block() -> None:
+    gen: StagedGeneration[dict[str, int]] = StagedGeneration(dict)
+    gen.write_target()["kept"] = 1
+
+    with gen.committed_kept():
+        gen.begin()
+        gen.write_target()["staged"] = 2
+        gen.commit()
+
+    assert gen.committed() == {"kept": 1}
+
+
+def test_generation_fresh_runs_the_block_empty_with_none_staged_and_gives_both_back() -> None:
+    gen: StagedGeneration[dict[str, int]] = StagedGeneration(dict)
+    gen.write_target()["live"] = 1
+    gen.begin()
+    gen.write_target()["next"] = 2
+
+    with gen.fresh():
+        assert gen.staging is False
+        assert gen.committed() == {}
+        gen.write_target()["inside"] = 3
+
+    assert gen.staging is True
+    assert gen.write_target() == {"next": 2}
+    assert gen.committed() == {"live": 1}
+
+
 # -- StagedSlot ----------------------------------------------------------------
 
 
@@ -346,6 +388,47 @@ def test_named_before_add_runs_only_for_a_new_name(gizmos: NamedFactoryRegistry[
     with pytest.raises(ValueError, match="already registered"):
         gizmos.register("g1", lambda: 0, before_add=lambda: calls.append("collision"))
     assert calls == ["g1"]
+
+
+def test_named_registrations_kept_restores_the_committed_registrations_of_entry(
+    gizmos: NamedFactoryRegistry[Callable[[], object]],
+) -> None:
+    kept, dropped = _fresh_class(), _fresh_class()
+    gizmos.register("kept", kept)
+
+    with gizmos.registrations_kept():
+        gizmos.reset()
+        gizmos.register("dropped", dropped)
+
+    assert gizmos.items() == [("kept", kept)]
+
+
+def test_named_registrations_kept_restores_over_a_generation_committed_in_the_block(
+    gizmos: NamedFactoryRegistry[Callable[[], object]],
+) -> None:
+    kept = _fresh_class()
+    gizmos.register("kept", kept)
+
+    with gizmos.registrations_kept():
+        gizmos.begin_staging()
+        gizmos.register("staged", _fresh_class())
+        gizmos.commit_staging()
+        assert [name for name, _ in gizmos.items()] == ["staged"]
+
+    assert gizmos.items() == [("kept", kept)]
+
+
+def test_named_registrations_fresh_runs_the_block_on_an_empty_registry_and_gives_entry_back(
+    gizmos: NamedFactoryRegistry[Callable[[], object]],
+) -> None:
+    kept = _fresh_class()
+    gizmos.register("kept", kept)
+
+    with gizmos.registrations_fresh():
+        assert gizmos.items() == []
+        gizmos.register("inside", _fresh_class())
+
+    assert gizmos.items() == [("kept", kept)]
 
 
 def test_named_before_add_raise_leaves_the_registry_untouched(

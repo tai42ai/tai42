@@ -5,6 +5,7 @@ fail-safe."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastmcp.exceptions import ToolError
@@ -15,27 +16,7 @@ from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
 
-
-class _RecordingTools:
-    def __init__(self) -> None:
-        self.registered: dict[str, dict] = {}
-
-    def tool(self, *, force, name, tags, annotations, meta):
-        def decorator(func):
-            self.registered[name] = {
-                "force": force,
-                "tags": tags,
-                "annotations": annotations,
-                "func": func,
-            }
-            return func
-
-        return decorator
-
-
-class _FakeApp:
-    def __init__(self) -> None:
-        self.tools = _RecordingTools()
+from .._fakes.projected_tools import ProjectedToolsRecorder
 
 
 def _reg_with(*ops) -> OperationRegistry:
@@ -50,7 +31,7 @@ def _reg_with(*ops) -> OperationRegistry:
 
 
 def _project(reg, config):
-    app = _FakeApp()
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, config, registry=reg)
     return app, names
 
@@ -129,7 +110,7 @@ def test_destructive_included_explicitly_overrides_expose_gate():
 def test_projected_tool_reload_gate_raises_toolerror():
     reg = _reg_with(("reloady", {"reload_gated": True}))
     app, _ = _project(reg, ApiToolsConfig())
-    wrapper = app.tools.registered["reloady"]["func"]
+    wrapper = app.tools.registered["reloady"]["function"]
 
     async def run():
         async with reload_gate.driving():
@@ -147,7 +128,7 @@ def test_projected_tool_maps_operation_error_to_toolerror():
         raise ConflictError("nope")
 
     app, _ = _project(reg, ApiToolsConfig())
-    wrapper = app.tools.registered["boom"]["func"]
+    wrapper = app.tools.registered["boom"]["function"]
     with pytest.raises(ToolError, match="nope"):
         asyncio.run(wrapper())
 
@@ -169,7 +150,7 @@ def test_boot_projection_is_one_to_one_over_every_eligible_op():
             # Maximal config — include EVERY op + expose destructive — so the eligible
             # set is exactly "all ops that are not tier-1" (tier-2 becomes includable,
             # destructive is exposed).
-            fake = _FakeApp()
+            fake = SimpleNamespace(tools=ProjectedToolsRecorder())
             projected = project_operations(
                 fake, ApiToolsConfig(include=sorted(reg.names()), expose_destructive=True), registry=reg
             )

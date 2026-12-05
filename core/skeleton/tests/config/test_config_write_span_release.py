@@ -25,16 +25,9 @@ from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, Prof
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, apply_response, profile_apply_response
 
 from .._fakes.bus import FakeBus
-from .fake_pipeline import (
-    FakeConfigStore,
-    FakeReloadAdmin,
-    RecordingBus,
-    _orchestrate_spy,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-    _with_bus,
-)
-from .test_config_write_lock import _CountingSpanStore, _doors, _LoggingStore, _manifest, _World
+from .._worker_bus import enable_bus
+from ._write_lock_world import CountingSpanStore, LoggingStore, WriteLockWorld, m_server_manifest, write_doors
+from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, RecordingBus, _orchestrate_spy, _service
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -51,10 +44,10 @@ def _release_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord
     return [record for record in caplog.records if record.name == _EXCLUSION_LOGGER]
 
 
-def _failing_world(monkeypatch: pytest.MonkeyPatch) -> _World:
-    world = _World(monkeypatch)
-    world.store = _LoggingStore(
-        world.log, manifest=_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"}, fail_exit=_release_failure()
+def _failing_world(monkeypatch: pytest.MonkeyPatch) -> WriteLockWorld:
+    world = WriteLockWorld(monkeypatch)
+    world.store = LoggingStore(
+        world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"}, fail_exit=_release_failure()
     )
     return world
 
@@ -78,7 +71,7 @@ async def test_a_write_whose_span_fails_to_release_returns_its_result_after_its_
     service = world.service(admin=admin, bus=bus)
 
     with caplog.at_level(logging.ERROR, logger=_EXCLUSION_LOGGER):
-        result = await _doors(world, service)[entry]()
+        result = await write_doors(world, service)[entry]()
 
     assert _PERSISTS[entry] in world.log
     assert world.log[-1] == _PERSISTS[entry]
@@ -159,7 +152,7 @@ class _OrphaningStore(FakeConfigStore):
 async def test_an_orphan_env_write_whose_span_fails_to_release_raises_the_orphan_and_logs_that_the_write_raised(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = _OrphaningStore(manifest={"mcp": []}, fail_exit=_release_failure())
     service, admin, _bus = _service(store)
 
@@ -182,7 +175,7 @@ def _add_server(document: dict[str, Any]) -> None:
 
 
 async def test_a_failed_broadcast_after_a_failed_release_names_both_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, fail_exit=_release_failure())
     bus = RecordingBus(publish_error=RuntimeError("ResponseError: WRONGTYPE"))
     service, admin, _bus = _service(store, bus=bus)
@@ -202,7 +195,7 @@ async def test_a_failed_broadcast_after_a_failed_release_names_both_errors(monke
 async def test_a_failed_local_reload_after_a_failed_release_raises_the_reload_error_and_notes_the_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, fail_exit=_release_failure())
     admin = FakeReloadAdmin(raise_reload=RuntimeError("reload boom"))
     service, _admin, bus = _service(store, admin=admin)
@@ -224,7 +217,7 @@ async def test_a_failed_profile_broadcast_after_a_failed_release_carries_the_rel
     service = world.service(admin=FakeReloadAdmin(), bus=bus)
 
     with pytest.raises(FleetBroadcastError) as raised:
-        await _doors(world, service)["apply_replace_env"]()
+        await write_doors(world, service)["apply_replace_env"]()
 
     assert raised.value.span_release_error == _RELEASE_ERROR
     assert raised.value.report.error == (
@@ -235,9 +228,9 @@ async def test_a_failed_profile_broadcast_after_a_failed_release_carries_the_rel
 async def test_a_writer_cancelled_while_its_span_fails_to_release_stays_cancelled(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    world = _World(monkeypatch)
-    store = _CountingSpanStore(
-        world.log, manifest=_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"}, fail_exit=_release_failure()
+    world = WriteLockWorld(monkeypatch)
+    store = CountingSpanStore(
+        world.log, manifest=m_server_manifest(), env={"M_PICK": "m_a", "M_GONE": "1"}, fail_exit=_release_failure()
     )
     world.store = store
     admin = FakeReloadAdmin()
@@ -295,7 +288,7 @@ def test_the_profile_apply_response_carries_the_span_release_error() -> None:
 async def test_a_reload_that_continues_a_change_keeps_each_run_s_failed_release(
     monkeypatch: pytest.MonkeyPatch, prior_fails: bool, continued_fails: bool, expected: str
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, fail_exit=_release_failure() if prior_fails else None)
     service, _admin, _bus = _service(store)
     prior = await service.apply_change(_add_server)

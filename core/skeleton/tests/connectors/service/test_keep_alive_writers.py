@@ -3,7 +3,6 @@ loaded the record before a keep-alive put still commit after it (no ConcurrentCo
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 
 import pytest
@@ -12,19 +11,12 @@ from tai42_contract.connectors.service import FlowOperation
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth import crypto
-from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.service.connection_service import complete_connect, patch_sub_services
 
 from ..conftest import CID, make_oauth_record
 from .conftest import ORIGIN, _flow, _token_response
 
-
-@pytest.fixture(autouse=True)
-def _reset() -> Iterator[None]:
-    refresh_owner.reset()
-    refresh_mod.reset_keep_alive_stamps()
-    yield
-    refresh_mod.reset_keep_alive_stamps()
+pytestmark = pytest.mark.usefixtures("fresh_keep_alive_state")
 
 
 def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:

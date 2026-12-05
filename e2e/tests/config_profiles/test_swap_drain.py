@@ -21,7 +21,6 @@ Validated locally against the isolated infra.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -31,8 +30,10 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.mcp import McpClient
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
+
+from ._drain_probe_support import start_drain_probe, wait_drain_probe_done_pids
 
 pytestmark = pytest.mark.needs("probe-tools", "setting:one-worker-per-address")
 
@@ -240,24 +241,17 @@ async def test_hot_apply_does_not_lose_in_flight_backend_work(
     key = uniq("swapdrain")
     serve_pids = {origin.pid for origin in replicas_stack.census() if origin.kind == "serve"}
 
-    await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "e2e_drain_probe_sync_task", "arguments": {"key": key, "seconds": 10}},
-        expect=202,
-    )
-
-    def _values() -> list[str]:
-        return [json.loads(rec)["value"] for rec in replicas_stack.records(key)]
-
-    wait_for(lambda: "started" in _values(), deadline=30.0, message="the backend job never reported it was in-flight")
-    started_pid = json.loads(replicas_stack.records(key)[0])["pid"]
+    started_pid = await start_drain_probe(replicas_stack, api, "e2e_drain_probe_sync_task", key, seconds=10)
     assert started_pid not in serve_pids, f"the job ran on a serve worker ({started_pid}), not a backend"
-    assert "done" not in _values(), "the backend job completed before the swap could land mid-flight"
+    assert "done" not in record_values(replicas_stack, key), (
+        "the backend job completed before the swap could land mid-flight"
+    )
 
     # The hot apply starts while the backend job is in-flight.
     await _apply_hot_flip(replicas_stack, uniq)
 
     # The in-flight backend work completed across the swap (not lost), from the same pid.
-    wait_for(lambda: "done" in _values(), deadline=90.0, message="the in-flight backend job was LOST across the swap")
-    done_pids = {json.loads(rec)["pid"] for rec in replicas_stack.records(key) if json.loads(rec)["value"] == "done"}
+    done_pids = wait_drain_probe_done_pids(
+        replicas_stack, key, message="the in-flight backend job was LOST across the swap"
+    )
     assert started_pid in done_pids, f"'done' came from a different pid than started ({started_pid} vs {done_pids})"

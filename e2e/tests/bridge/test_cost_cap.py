@@ -20,6 +20,7 @@ from tai42_e2e.manifests import (
     BRIDGE_TWILIO_FROM,
     BRIDGE_TWILIO_FROM_B,
 )
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
@@ -29,7 +30,6 @@ from ._bridge_support import (
     post_inbound,
     script_reply,
     wait_channel_send_count,
-    wait_twilio_send,
 )
 
 # The scripted-LLM + FakeTwilio round-trips are the mock leg for BOTH the 'twilio' channel seam
@@ -102,7 +102,7 @@ async def test_over_cap_address_is_shed_with_one_slow_down_reply(
         # Every admitted message answered; the shed one delivered exactly one slow-down reply to
         # the same client (the route's own sentence when it words one) and ran no turn.
         await wait_channel_send_count(bridge.fake_twilio, marker, cap)
-        slow = await wait_twilio_send(bridge.fake_twilio, slow_down_text)
+        slow = await wait_one_send(bridge.fake_twilio, slow_down_text)
         assert slow["body"] == slow_down_text
         assert slow["to"] == client
         assert slow["from"] == identity

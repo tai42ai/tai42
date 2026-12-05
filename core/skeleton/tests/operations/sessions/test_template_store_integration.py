@@ -5,7 +5,6 @@ OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -19,18 +18,14 @@ from tests._store_sql import execute_store_sql
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
 
-pytestmark = pytest.mark.integration
+from ..._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def store() -> AsyncIterator[tuple[AgentTemplateStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres template store test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it"
-        )
+    require_real_pg("the template store's table")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     token = uuid.uuid4().hex[:12]

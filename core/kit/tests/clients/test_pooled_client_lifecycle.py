@@ -15,32 +15,7 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.clients import ClientSettings, PooledClient, advance_client_epoch, client_ctx
 from tai42_kit.clients.base import _shutdown_all_clients
 
-
-class _Conn:
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.closed = False
-
-
-def _make_client_cls(*, close_raises: bool = False):
-    class _FakeClient(PooledClient):
-        created = 0
-        closed = 0
-
-        async def _create(self, **kwargs):
-            type(self).created += 1
-            return _Conn(**kwargs)
-
-        async def _close(self, client):
-            type(self).closed += 1
-            client.closed = True
-            if close_raises:
-                raise RuntimeError("close boom")
-
-        def _disconnection_exceptions(self):
-            return (ConnectionError,)
-
-    return _FakeClient
+from ._counting_pooled_client import CountingPooledClient, FakeConnection, counting_client_class
 
 
 async def test_base_create_and_close_are_not_implemented():
@@ -75,7 +50,7 @@ def test_key_is_order_independent_json():
 
 
 async def test_disconnection_evicts_closes_and_raises_wrapped():
-    cls = _make_client_cls()
+    cls = counting_client_class()
 
     async def use_and_drop():
         async with cls().current(url="a") as conn:
@@ -98,7 +73,7 @@ async def test_disconnection_evicts_closes_and_raises_wrapped():
 async def test_disconnection_close_failure_still_raises_disconnected():
     # If closing the dead client itself fails, the close error is swallowed at
     # debug but the ClientDisconnectedError still surfaces (never masked).
-    cls = _make_client_cls(close_raises=True)
+    cls = counting_client_class(close_raises=True)
     with pytest.raises(ClientDisconnectedError):
         async with cls().current(url="a"):
             raise ConnectionError("dropped")
@@ -106,7 +81,7 @@ async def test_disconnection_close_failure_still_raises_disconnected():
 
 
 async def test_non_disconnection_error_propagates_without_eviction():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     with pytest.raises(ValueError, match="other"):
         async with cls().current(url="a"):
             raise ValueError("other")
@@ -118,7 +93,7 @@ async def test_non_disconnection_error_propagates_without_eviction():
 
 
 async def test_cancelled_error_reraises_without_eviction():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     with pytest.raises(asyncio.CancelledError):
         async with cls().current(url="a"):
             raise asyncio.CancelledError
@@ -133,18 +108,7 @@ async def test_overridden_predicate_drives_eviction():
     # current() consults _is_disconnection_error, so an impl can match a broad
     # exception type by message: only matching RuntimeErrors evict the client,
     # any other RuntimeError from caller code propagates untouched.
-    class _MsgClient(PooledClient):
-        created = 0
-        closed = 0
-
-        async def _create(self, **kwargs):
-            type(self).created += 1
-            return _Conn(**kwargs)
-
-        async def _close(self, client):
-            type(self).closed += 1
-            client.closed = True
-
+    class _MsgClient(CountingPooledClient):
         def _is_disconnection_error(self, exc: BaseException) -> bool:
             return isinstance(exc, RuntimeError) and "Event loop is closed" in str(exc)
 
@@ -160,7 +124,7 @@ async def test_overridden_predicate_drives_eviction():
 
 
 async def test_reuse_hits_cache_without_recreating():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     async with cls().current(url="a") as c1:
         pass
     # Second top-level use of the same key finds the pooled client (no rebuild).
@@ -179,7 +143,7 @@ async def test_concurrent_first_use_creates_one_client():
         async def _create(self, **kwargs):
             type(self).created += 1
             await asyncio.sleep(0.01)
-            return _Conn(**kwargs)
+            return FakeConnection(**kwargs)
 
         async def _close(self, client):
             pass
@@ -194,14 +158,14 @@ async def test_concurrent_first_use_creates_one_client():
 
 
 async def test_close_missing_key_is_noop():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     # Closing a key that was never opened does nothing and does not raise.
     await cls().close(url="never")
     assert cls.closed == 0
 
 
 async def test_facade_rejects_settings_and_kwargs_together():
-    cls = _make_client_cls()
+    cls = counting_client_class()
 
     class _S(ClientSettings):
         def client_kwargs(self):
@@ -226,19 +190,12 @@ async def test_shutdown_during_in_flight_create_does_not_orphan_client():
     started = asyncio.Event()
     release = asyncio.Event()
 
-    class _SlowClient(PooledClient):
-        created = 0
-        closed = 0
-
+    class _SlowClient(CountingPooledClient):
         async def _create(self, **kwargs):
             type(self).created += 1
             started.set()
             await release.wait()  # suspend mid-create so shutdown can interleave
-            return _Conn(**kwargs)
-
-        async def _close(self, client):
-            type(self).closed += 1
-            client.closed = True
+            return FakeConnection(**kwargs)
 
     used = {}
 
@@ -282,21 +239,14 @@ async def test_two_waiters_with_shutdown_mid_create_no_duplicate_or_orphan():
     release = asyncio.Event()
     first = {"taken": False}
 
-    class _SlowClient(PooledClient):
-        created = 0
-        closed = 0
-
+    class _SlowClient(CountingPooledClient):
         async def _create(self, **kwargs):
             type(self).created += 1
             if not first["taken"]:
                 first["taken"] = True
                 started.set()
                 await release.wait()  # suspend the FIRST creator mid-create
-            return _Conn(**kwargs)
-
-        async def _close(self, client):
-            type(self).closed += 1
-            client.closed = True
+            return FakeConnection(**kwargs)
 
     async def _use():
         async with _SlowClient().current(url="a") as c:
@@ -327,7 +277,7 @@ async def test_two_waiters_with_shutdown_mid_create_no_duplicate_or_orphan():
 
 
 async def test_shutdown_all_clients_collects_errors_into_group():
-    cls = _make_client_cls(close_raises=True)
+    cls = counting_client_class(close_raises=True)
     async with cls().current(url="a"):
         pass
     async with cls().current(url="b"):
@@ -348,10 +298,10 @@ async def test_a_pooled_client_is_created_outside_the_first_callers_context():
     # tasks its creation starts (a driver pool's workers) carry no first caller's state.
     spawned: list[asyncio.Task] = []
 
-    class _TaskOwningClient(_make_client_cls()):
+    class _TaskOwningClient(counting_client_class()):
         async def _create(self, **kwargs):
             spawned.append(asyncio.get_running_loop().create_task(asyncio.Event().wait()))
-            return _Conn(**kwargs)
+            return FakeConnection(**kwargs)
 
     async def first_caller():
         _caller_state.set("request-1")
@@ -374,7 +324,7 @@ async def test_a_first_caller_cancelled_after_creation_finished_leaves_the_clien
     # created client is still handed over (pooled under the live epoch), never dropped.
     created_signal = asyncio.Event()
 
-    class _SignallingClient(_make_client_cls()):
+    class _SignallingClient(counting_client_class()):
         async def _create(self, **kwargs):
             conn = await super()._create(**kwargs)
             created_signal.set()
@@ -407,9 +357,9 @@ async def test_a_cancelled_first_caller_closes_a_client_created_under_a_retired_
     # Cancelled in the same window while the epoch advanced under the creation: the
     # client cannot be pooled under its retired epoch, so it is closed, never orphaned.
     created_signal = asyncio.Event()
-    closed_conns: list[_Conn] = []
+    closed_conns: list[FakeConnection] = []
 
-    class _SignallingClient(_make_client_cls()):
+    class _SignallingClient(counting_client_class()):
         async def _create(self, **kwargs):
             conn = await super()._create(**kwargs)
             advance_client_epoch()
@@ -443,7 +393,7 @@ async def test_a_first_caller_cancelled_during_creation_cancels_the_creation():
     entered = asyncio.Event()
     creation_cancelled = asyncio.Event()
 
-    class _BlockingClient(_make_client_cls()):
+    class _BlockingClient(counting_client_class()):
         async def _create(self, **kwargs):
             entered.set()
             try:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import sys
 from collections.abc import Callable
@@ -11,21 +10,15 @@ from typing import Any
 import pytest
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.mcp_surface import clean_server
 
 
 @pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+def _tools_cleared_around_every_test(request: pytest.FixtureRequest) -> None:
+    """Every test of the package runs on an MCP server cleared of its tools."""
+    request.getfixturevalue(clean_server.__name__)
 
 
 def _plain_tools_manifest(*names: str) -> Manifest:

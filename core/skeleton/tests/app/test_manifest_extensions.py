@@ -20,28 +20,15 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.registry import ToolRegistry
+
+from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
 
 _EXTENDED_TOOLS = "tests.app._fixtures.extended_tools"
 _EXT_MOD = "tests.app._fixtures.ext_mod"  # registers the WRAPPER ``loud``
 _EXT_KINDS = "tests.app._fixtures.ext_kinds"  # marka/markb wrappers, backendx/backendy
 
-
-async def _clear_server() -> None:
-    provider = app._fast_mcp.local_provider
-    for tool in list(await provider.list_tools()):
-        remove_surface_tool(app._fast_mcp, tool.name)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """Clear the singleton FastMCP server's tools around each test — it outlives
-    one ``app_context``, so a tool a prior test bound would collide with this
-    test's bind under ``on_duplicate="error"``."""
-    asyncio.run(_clear_server())
-    yield
-    asyncio.run(_clear_server())
+pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 def _tools_manifest(
@@ -57,6 +44,15 @@ def _tools_manifest(
     )
 
 
+async def _bound_tool_names(m: Manifest) -> set[str]:
+    """The tool names the shared app binds on ``m``, every surface tool removed first."""
+    # A test enters app_context twice on the shared singleton server; a second bind
+    # would collide under on_duplicate="error".
+    await remove_every_surface_tool()
+    async with app.app_context(m):
+        return set(await app.tools.get_tools())
+
+
 # -- round-trip ---------------------------------------------------------------
 
 
@@ -66,14 +62,7 @@ def test_extensions_map_binds_branch_and_survives_dump_reload():
     # The derived attachment map is available on the loaded model.
     assert manifest.tool_extensions == {"shout": [["loud"]]}
 
-    async def run(m: Manifest) -> set[str]:
-        # Clear first: this test enters app_context twice on the shared singleton
-        # server, and the second bind would collide under on_duplicate="error".
-        await _clear_server()
-        async with app.app_context(m):
-            return set(await app.tools.get_tools())
-
-    tools = asyncio.run(run(manifest))
+    tools = asyncio.run(_bound_tool_names(manifest))
     assert {"shout", "shout_loud"} <= tools
 
     # Dump -> reload: the ``extensions`` config field round-trips and the derived
@@ -81,7 +70,7 @@ def test_extensions_map_binds_branch_and_survives_dump_reload():
     reloaded = Manifest.model_validate(manifest.model_dump())
     assert reloaded.tools[0].extensions == {"shout": [["loud"]]}
     assert reloaded.tool_extensions == {"shout": [["loud"]]}
-    assert {"shout", "shout_loud"} <= asyncio.run(run(reloaded))
+    assert {"shout", "shout_loud"} <= asyncio.run(_bound_tool_names(reloaded))
 
 
 # -- dynamic stays dynamic ----------------------------------------------------
@@ -93,21 +82,14 @@ def test_empty_include_with_extensions_stays_dynamic():
     # binds BARE — attaching an extension never froze selection to an allowlist.
     manifest = _tools_manifest(include=[], extensions={"shout": [["loud"]]})
 
-    async def run(m: Manifest) -> set[str]:
-        # Clear first: this test enters app_context twice on the shared singleton
-        # server, and the second bind would collide under on_duplicate="error".
-        await _clear_server()
-        async with app.app_context(m):
-            return set(await app.tools.get_tools())
-
-    tools = asyncio.run(run(manifest))
+    tools = asyncio.run(_bound_tool_names(manifest))
     assert {"shout", "shout_loud", "ping"} <= tools
     # No branch grew on the unmapped sibling.
     assert "ping_loud" not in tools
 
     # Siblings survive a dump->reload (no allowlist flip).
     reloaded = Manifest.model_validate(manifest.model_dump())
-    reloaded_tools = asyncio.run(run(reloaded))
+    reloaded_tools = asyncio.run(_bound_tool_names(reloaded))
     assert {"shout", "shout_loud", "ping"} <= reloaded_tools
 
 

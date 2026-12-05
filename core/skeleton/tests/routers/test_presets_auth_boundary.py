@@ -13,14 +13,9 @@ from starlette.routing import Route
 
 import tai42_skeleton.routers.presets as router
 
-from .._fakes.ownership_check import set_ownership_gate
 from ._auth_boundary import AUTHED, boundary_client
 
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's own principal owns every preset this module writes, as with access control off."""
-    set_ownership_gate(monkeypatch, enable=False)
+pytestmark = pytest.mark.usefixtures("ownership_gate_off")
 
 
 _ROUTES = [

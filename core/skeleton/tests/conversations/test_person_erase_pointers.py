@@ -20,30 +20,39 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import ConflictError
 
 from .conftest import Pause, pause_call
-from .linked_erase import LINE, LINE_B, LINE_IDENTITY, assert_clean, person_thread_id
-from .test_person_erase_absorbed import (
-    _P,
-    _P1,
-    _P2,
-    _Q,
-    _Q1,
-    _Q2,
-    _two_address_person,
-    world,  # noqa: F401  # the linked-erase world fixture
+from .linked_erase import (
+    LINE,
+    LINE_B,
+    LINE_IDENTITY,
+    P1,
+    P2,
+    Q1,
+    Q2,
+    R1,
+    R2,
+    S1,
+    S2,
+    P,
+    Q,
+    R,
+    S,
+    absorbed_into_pointer,
+    absorbed_into_refusal,
+    assert_clean,
+    person_parks,
+    person_thread_id,
+    person_threads,
+    states_pg,
+    two_address_person,
+    world,
 )
-from .test_person_erase_absorbed_refusals import _R, _R1, _R2, _S, _S1, _S2, _absorbed_into, _parks, _threads
-from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", world.__name__, states_pg.__name__)
 
 
-async def _pointer(world, person_id: str) -> str | None:  # noqa: F811
-    return await world.redis.get(world.settings.keyspace.person_absorbed_into_key(person_id))
-
-
-async def _snapshot(world) -> tuple:  # noqa: F811
+async def _snapshot(world) -> tuple:
     """Every conversations key with its value, the states rows and the standing parks of P and S."""
-    parks = {park: await world.park_stands(park) for park in _parks(_P, _S)}
+    parks = {park: await world.park_stands(park) for park in person_parks(P, S)}
     return await world.dump(), sorted(world.states_pg.records), parks
 
 
@@ -52,122 +61,122 @@ def _gone(person_id: str) -> dict:
 
 
 async def test_an_id_absorbed_before_the_call_is_refused_naming_its_survivor_with_nothing_touched(
-    world,  # noqa: F811
+    world,
     monkeypatch,
 ):
     await world.routes(LINE, LINE_B)
-    await _two_address_person(world, _S, _S1, _S2, age_days=2)
-    await _two_address_person(world, _P, _P1, _P2, age_days=1)
-    assert (await world.persons.merge(_P, _S)).person_id == _S
+    await two_address_person(world, S, S1, S2, age_days=2)
+    await two_address_person(world, P, P1, P2, age_days=1)
+    assert (await world.persons.merge(P, S)).person_id == S
     caps = get_turn_caps()
     reserved: list[str] = []
     monkeypatch.setattr(caps, "reserve_thread_slot", reserved.append)
     before = await _snapshot(world)
 
     with pytest.raises(ConflictError) as refused:
-        await ops.delete_conversation_person(_P)
+        await ops.delete_conversation_person(P)
 
-    assert str(refused.value) == _absorbed_into(_P, _S)
-    assert refused.value.extra == {"absorbed_into_person_id": _S}
+    assert str(refused.value) == absorbed_into_refusal(P, S)
+    assert refused.value.extra == {"absorbed_into_person_id": S}
     assert reserved == []
     assert await _snapshot(world) == before
     assert world.saver.deleted == []
     assert all(before[2].values())
 
 
-async def test_every_id_of_a_chain_points_at_its_last_survivor_until_its_erase(world):  # noqa: F811
+async def test_every_id_of_a_chain_points_at_its_last_survivor_until_its_erase(world):
     await world.routes(LINE, LINE_B)
-    p_ids = await _two_address_person(world, _P, _P1, _P2, age_days=2)
-    q_ids = await _two_address_person(world, _Q, _Q1, _Q2, age_days=1)
-    r_ids = await _two_address_person(world, _R, _R1, _R2, age_days=0)
-    assert (await world.link(_R, _Q)).person_id == _Q
-    assert (await world.link(_Q, _P)).person_id == _P
-    assert (await _pointer(world, _R), await _pointer(world, _Q)) == (_P, _P)
-    for absorbed_id in (_R, _Q):
+    p_ids = await two_address_person(world, P, P1, P2, age_days=2)
+    q_ids = await two_address_person(world, Q, Q1, Q2, age_days=1)
+    r_ids = await two_address_person(world, R, R1, R2, age_days=0)
+    assert (await world.link(R, Q)).person_id == Q
+    assert (await world.link(Q, P)).person_id == P
+    assert (await absorbed_into_pointer(world, R), await absorbed_into_pointer(world, Q)) == (P, P)
+    for absorbed_id in (R, Q):
         with pytest.raises(ConflictError) as refused:
             await ops.delete_conversation_person(absorbed_id)
         assert (str(refused.value), refused.value.extra) == (
-            _absorbed_into(absorbed_id, _P),
-            {"absorbed_into_person_id": _P},
+            absorbed_into_refusal(absorbed_id, P),
+            {"absorbed_into_person_id": P},
         )
 
-    result = await ops.delete_conversation_person(_P)
+    result = await ops.delete_conversation_person(P)
 
-    assert (result["erased"], result["absorbed_person_ids"]) == (True, [_Q, _R])
-    assert (await _pointer(world, _R), await _pointer(world, _Q)) == (None, None)
-    assert await ops.delete_conversation_person(_R) == _gone(_R)
+    assert (result["erased"], result["absorbed_person_ids"]) == (True, [Q, R])
+    assert (await absorbed_into_pointer(world, R), await absorbed_into_pointer(world, Q)) == (None, None)
+    assert await ops.delete_conversation_person(R) == _gone(R)
     await assert_clean(
         world,
-        _P,
-        _Q,
-        _R,
-        _P1,
-        _P2,
-        _Q1,
-        _Q2,
-        _R1,
-        _R2,
+        P,
+        Q,
+        R,
+        P1,
+        P2,
+        Q1,
+        Q2,
+        R1,
+        R2,
         *p_ids,
         *q_ids,
         *r_ids,
-        threads=_threads(_P, _Q, _R),
-        parks=_parks(_P, _Q, _R),
+        threads=person_threads(P, Q, R),
+        parks=person_parks(P, Q, R),
     )
 
 
 async def test_an_unlink_after_the_merge_keeps_the_pointer_and_the_fresh_person_erases_on_its_own(
-    world,  # noqa: F811
+    world,
 ):
     await world.routes(LINE, LINE_B)
-    await _two_address_person(world, _S, _S1, _S2, age_days=2)
-    await _two_address_person(world, _P, _P1, _P2, age_days=1)
-    assert (await world.link(_P, _S)).person_id == _S
-    fresh = await world.persons.detach(_S, door="channel:twilio", our_identity=LINE_IDENTITY, address=_P1)
+    await two_address_person(world, S, S1, S2, age_days=2)
+    await two_address_person(world, P, P1, P2, age_days=1)
+    assert (await world.link(P, S)).person_id == S
+    fresh = await world.persons.detach(S, door="channel:twilio", our_identity=LINE_IDENTITY, address=P1)
 
-    assert await _pointer(world, _P) == _S
+    assert await absorbed_into_pointer(world, P) == S
     with pytest.raises(ConflictError) as refused:
-        await ops.delete_conversation_person(_P)
-    assert (str(refused.value), refused.value.extra) == (_absorbed_into(_P, _S), {"absorbed_into_person_id": _S})
-    assert await _pointer(world, fresh.person_id) is None
+        await ops.delete_conversation_person(P)
+    assert (str(refused.value), refused.value.extra) == (absorbed_into_refusal(P, S), {"absorbed_into_person_id": S})
+    assert await absorbed_into_pointer(world, fresh.person_id) is None
 
     result = await ops.delete_conversation_person(fresh.person_id)
 
     assert (result["erased"], result["absorbed_person_ids"]) == (True, [])
-    assert await world.persons.get_by_id(_S) is not None
-    assert await _pointer(world, _P) == _S
+    assert await world.persons.get_by_id(S) is not None
+    assert await absorbed_into_pointer(world, P) == S
 
 
-async def test_a_stale_id_and_an_id_that_never_existed_answer_nothing_erased(world):  # noqa: F811
+async def test_a_stale_id_and_an_id_that_never_existed_answer_nothing_erased(world):
     await world.routes(LINE, LINE_B)
-    await _two_address_person(world, _P, _P1, _P2, age_days=1)
-    assert (await ops.delete_conversation_person(_P))["erased"] is True
+    await two_address_person(world, P, P1, P2, age_days=1)
+    assert (await ops.delete_conversation_person(P))["erased"] is True
     never = "z0000009"
 
-    assert await ops.delete_conversation_person(_P) == _gone(_P)
+    assert await ops.delete_conversation_person(P) == _gone(P)
     assert await ops.delete_conversation_person(never) == _gone(never)
-    for person_id in (_P, never):
+    for person_id in (P, never):
         assert await world.redis.exists(world.settings.keyspace.person_absorbed_into_key(person_id)) == 0
 
 
-async def test_a_dangling_pointer_is_loud_and_the_erase_touches_nothing(world, monkeypatch):  # noqa: F811
+async def test_a_dangling_pointer_is_loud_and_the_erase_touches_nothing(world, monkeypatch):
     await world.routes(LINE, LINE_B)
-    await _two_address_person(world, _P, _P1, _P2, age_days=1)
-    await world.redis.set(world.settings.keyspace.person_absorbed_into_key(_P), "x-gone")
-    message = re.escape(repr(_P)) + ".*" + re.escape(repr("x-gone"))
+    await two_address_person(world, P, P1, P2, age_days=1)
+    await world.redis.set(world.settings.keyspace.person_absorbed_into_key(P), "x-gone")
+    message = re.escape(repr(P)) + ".*" + re.escape(repr("x-gone"))
     with pytest.raises(RuntimeError, match=message):
-        await world.persons.read_for_erase(_P)
+        await world.persons.read_for_erase(P)
     caps = get_turn_caps()
     reserved: list[str] = []
     monkeypatch.setattr(caps, "reserve_thread_slot", reserved.append)
     before = await world.dump(), sorted(world.states_pg.records)
 
     with pytest.raises(RuntimeError, match=message):
-        await ops.delete_conversation_person(_P)
+        await ops.delete_conversation_person(P)
 
     assert (await world.dump(), sorted(world.states_pg.records)) == before
     assert reserved == []
     assert world.saver.deleted == []
-    assert await world.park_stands(f"{_P}-park-thread")
+    assert await world.park_stands(f"{P}-park-thread")
 
 
 class _HoldSpy:
@@ -186,28 +195,28 @@ class _HoldSpy:
         monkeypatch.setattr(caps, "hold_thread", _hold)
 
 
-async def _q_call_paused_after_its_pointer_read(world, monkeypatch) -> tuple[asyncio.Future, Pause]:  # noqa: F811
+async def _q_call_paused_after_its_pointer_read(world, monkeypatch) -> tuple[asyncio.Future, Pause]:
     """A ``delete-person Q`` started before Q is linked into P, paused under Q's FIFO after its pointer read."""
-    marking = pause_call(monkeypatch, world.persons, "mark_erasing", when=lambda person_id: person_id == _Q)
-    call = asyncio.ensure_future(ops.delete_conversation_person(_Q))
+    marking = pause_call(monkeypatch, world.persons, "mark_erasing", when=lambda person_id: person_id == Q)
+    call = asyncio.ensure_future(ops.delete_conversation_person(Q))
     await asyncio.wait_for(marking.reached.wait(), 10)
-    assert (await world.link(_Q, _P)).person_id == _P
+    assert (await world.link(Q, P)).person_id == P
     reading = pause_call(
-        monkeypatch, world.persons, "read_for_erase", after=True, when=lambda person_id: person_id == _Q
+        monkeypatch, world.persons, "read_for_erase", after=True, when=lambda person_id: person_id == Q
     )
     marking.go.set()
     await asyncio.wait_for(reading.reached.wait(), 10)
     return call, reading
 
 
-async def test_an_erase_waits_out_a_delete_person_call_holding_an_absorbed_thread(world, monkeypatch):  # noqa: F811
+async def test_an_erase_waits_out_a_delete_person_call_holding_an_absorbed_thread(world, monkeypatch):
     await world.routes(LINE, LINE_B)
-    p_ids = await _two_address_person(world, _P, _P1, _P2, age_days=1)
-    q_ids = await _two_address_person(world, _Q, _Q1, _Q2, age_days=0)
+    p_ids = await two_address_person(world, P, P1, P2, age_days=1)
+    q_ids = await two_address_person(world, Q, Q1, Q2, age_days=0)
     q_call, reading = await _q_call_paused_after_its_pointer_read(world, monkeypatch)
-    holding = _HoldSpy(monkeypatch, person_thread_id(_Q))
+    holding = _HoldSpy(monkeypatch, person_thread_id(Q))
 
-    erase = asyncio.ensure_future(ops.delete_conversation_person(_P))
+    erase = asyncio.ensure_future(ops.delete_conversation_person(P))
     await asyncio.wait_for(holding.reached.wait(), 10)
     await asyncio.sleep(0.2)
     assert not erase.done()
@@ -215,47 +224,47 @@ async def test_an_erase_waits_out_a_delete_person_call_holding_an_absorbed_threa
 
     with pytest.raises(ConflictError) as refused:
         await asyncio.wait_for(q_call, 10)
-    assert str(refused.value) == _absorbed_into(_Q, _P)
+    assert str(refused.value) == absorbed_into_refusal(Q, P)
     result = await asyncio.wait_for(erase, 30)
 
-    assert (result["erased"], result["absorbed_person_ids"]) == (True, [_Q])
+    assert (result["erased"], result["absorbed_person_ids"]) == (True, [Q])
     await assert_clean(
-        world, _P, _Q, _P1, _P2, _Q1, _Q2, *p_ids, *q_ids, threads=_threads(_P, _Q), parks=_parks(_P, _Q)
+        world, P, Q, P1, P2, Q1, Q2, *p_ids, *q_ids, threads=person_threads(P, Q), parks=person_parks(P, Q)
     )
 
 
 async def test_an_erase_behind_a_delete_person_call_past_the_bound_is_the_503_with_its_mark_gone(
-    world,  # noqa: F811
+    world,
     monkeypatch,
 ):
     await world.routes(LINE, LINE_B)
-    await _two_address_person(world, _P, _P1, _P2, age_days=1)
-    await _two_address_person(world, _Q, _Q1, _Q2, age_days=0)
+    await two_address_person(world, P, P1, P2, age_days=1)
+    await two_address_person(world, Q, Q1, Q2, age_days=0)
     q_call, reading = await _q_call_paused_after_its_pointer_read(world, monkeypatch)
     caps = get_turn_caps()
     current = caps.settings.model_copy(update={"sync_door_wait_seconds": 0.1})
     monkeypatch.setattr(caps, "_settings", lambda: current)
     caps.reconfigure()
 
-    with pytest.raises(ThreadBusyError, match=re.escape(person_thread_id(_Q))) as refused:
-        await asyncio.wait_for(ops.delete_conversation_person(_P), 10)
+    with pytest.raises(ThreadBusyError, match=re.escape(person_thread_id(Q))) as refused:
+        await asyncio.wait_for(ops.delete_conversation_person(P), 10)
 
     assert refused.value.status == 503
-    assert await world.redis.exists(world.settings.keyspace.person_erasing_key(_P)) == 0
-    assert await world.persons.get_by_id(_P) is not None
+    assert await world.redis.exists(world.settings.keyspace.person_erasing_key(P)) == 0
+    assert await world.persons.get_by_id(P) is not None
     reading.go.set()
     with pytest.raises(ConflictError):
         await asyncio.wait_for(q_call, 10)
 
 
 @pytest.mark.parametrize("rekeyed", ["before_the_absorbed_cancel", "between_the_cancels", "after_both_cancels"])
-async def test_a_redeems_park_rekey_during_the_survivors_erase_leaves_no_park(world, monkeypatch, rekeyed):  # noqa: F811
+async def test_a_redeems_park_rekey_during_the_survivors_erase_leaves_no_park(world, monkeypatch, rekeyed):
     await world.routes(LINE, LINE_B)
-    s_ids = await _two_address_person(world, _S, _S1, _S2, age_days=2)
-    p_ids = await _two_address_person(world, _P, _P1, _P2, age_days=1)
+    s_ids = await two_address_person(world, S, S1, S2, age_days=2)
+    p_ids = await two_address_person(world, P, P1, P2, age_days=1)
     # The redeem's merge has landed; its re-key of P's parks onto S is still to run.
-    assert (await world.persons.merge(_P, _S)).person_id == _S
-    watched = person_thread_id(_P if rekeyed == "before_the_absorbed_cancel" else _S)
+    assert (await world.persons.merge(P, S)).person_id == S
+    watched = person_thread_id(P if rekeyed == "before_the_absorbed_cancel" else S)
     cancelling = pause_call(
         monkeypatch,
         interactions_helper,
@@ -263,16 +272,16 @@ async def test_a_redeems_park_rekey_during_the_survivors_erase_leaves_no_park(wo
         after=rekeyed == "after_both_cancels",
         when=lambda thread_id, **_kwargs: thread_id == watched,
     )
-    erase = asyncio.ensure_future(ops.delete_conversation_person(_S))
+    erase = asyncio.ensure_future(ops.delete_conversation_person(S))
     await asyncio.wait_for(cancelling.reached.wait(), 10)
 
-    await rekey_park_subjects([("person", _P, _S), ("thread", person_thread_id(_P), person_thread_id(_S))])
+    await rekey_park_subjects([("person", P, S), ("thread", person_thread_id(P), person_thread_id(S))])
     cancelling.go.set()
     result = await asyncio.wait_for(erase, 30)
 
-    assert (result["erased"], result["absorbed_person_ids"]) == (True, [_P])
-    assert [park for park in _parks(_P, _S) if await world.park_stands(park)] == []
-    assert world.interaction_keys_naming(_P, _S, *_threads(_P, _S)) == []
+    assert (result["erased"], result["absorbed_person_ids"]) == (True, [P])
+    assert [park for park in person_parks(P, S) if await world.park_stands(park)] == []
+    assert world.interaction_keys_naming(P, S, *person_threads(P, S)) == []
     await assert_clean(
-        world, _S, _P, _S1, _S2, _P1, _P2, *s_ids, *p_ids, threads=_threads(_S, _P), parks=_parks(_S, _P)
+        world, S, P, S1, S2, P1, P2, *s_ids, *p_ids, threads=person_threads(S, P), parks=person_parks(S, P)
     )

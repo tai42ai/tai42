@@ -12,7 +12,8 @@ from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.routers import interactions as router
 
-from ._harness import _async_park, _json, make_request
+from ..._http_responses import response_data, response_error
+from ._harness import _async_park, make_request
 
 
 def _session_ask(store: Any, iid: str = "sa1") -> InteractionRequest:
@@ -45,7 +46,7 @@ async def _cancelled(wired: Any) -> None:
     await wired.store.add(wired.fake, _session_ask(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=3600)
     resp = await router.cancel(make_request("POST", path_params={"interaction_id": "sa1"}))
     assert resp.status_code == 200
-    assert _json(resp)["data"] == {"interaction_id": "sa1", "status": "cancelled"}
+    assert response_data(resp) == {"interaction_id": "sa1", "status": "cancelled"}
 
 
 async def test_a_cancel_withdraws_a_session_ask_and_fires_its_continuation_with_the_cancel_provenance(
@@ -69,7 +70,7 @@ async def test_an_answer_after_the_cancel_meets_the_withdrawal(wired: Any, fired
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "sa1"}, body=b'{"answer":"x"}'))
 
     assert resp.status_code == 409
-    assert _json(resp)["error"] == "ask sa1 was withdrawn (cancelled)"
+    assert response_error(resp) == "ask sa1 was withdrawn (cancelled)"
 
 
 async def test_a_second_cancel_meets_the_withdrawal(wired: Any, fired: list[tuple[str, str]]) -> None:
@@ -78,7 +79,7 @@ async def test_a_second_cancel_meets_the_withdrawal(wired: Any, fired: list[tupl
     resp = await router.cancel(make_request("POST", path_params={"interaction_id": "sa1"}))
 
     assert resp.status_code == 409
-    assert _json(resp)["error"] == "ask sa1 was withdrawn (cancelled)"
+    assert response_error(resp) == "ask sa1 was withdrawn (cancelled)"
     assert fired == [("sa1", CANCEL_ANSWERED_BY)]
 
 
@@ -88,7 +89,7 @@ async def test_a_callback_reply_after_the_cancel_meets_the_withdrawal(wired: Any
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "x"}'))
 
     assert resp.status_code == 409
-    assert _json(resp)["error"] == "ask sa1 was withdrawn (cancelled)"
+    assert response_error(resp) == "ask sa1 was withdrawn (cancelled)"
 
 
 async def test_a_session_ask_answered_first_is_not_withdrawn_by_a_cancel(

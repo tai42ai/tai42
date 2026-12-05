@@ -2,8 +2,9 @@
 
 ``owner`` set makes the caller a minted key acting as that owner (a non-administrator's owned
 key is restricted to its OWN key); ``owner=None`` an account, or an ownerless key, acting as
-itself. ``user_id=None`` binds nothing: no caller. :func:`gate_on_with_built_keys` turns the gate
-on for a door's bind without a policy store.
+itself. ``user_id=None`` binds nothing: no caller. :func:`executing_as` binds a given identity alone,
+the secret-read capability left as it is. :func:`gate_on_with_built_keys` turns the gate on for a
+door's bind without a policy store.
 """
 
 from __future__ import annotations
@@ -15,11 +16,11 @@ import pytest
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 
-from .ownership_check import set_ownership_gate
+from .access_control_gate import set_execution_gate
 
 
 def caller_identity(user_id: str, *, owner: str | None = None, is_admin: bool = False) -> CallerIdentity:
@@ -65,6 +66,16 @@ def deployment_caller() -> Iterator[CallerIdentity]:
         yield identity
 
 
+@contextmanager
+def executing_as(identity: CallerIdentity) -> Iterator[None]:
+    """Bind ``identity`` as the execution identity for the block."""
+    token = set_execution_identity(identity)
+    try:
+        yield
+    finally:
+        reset_execution_identity(token)
+
+
 def gate_on_with_built_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     """Access control ON for the execution-identity bind, each key built acting as itself with no store read."""
     from tai42_skeleton.authz import execution as execution_module
@@ -72,7 +83,5 @@ def gate_on_with_built_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _build(key: str, *, bound_fingerprint: str) -> CallerIdentity:
         return CallerIdentity(user_id=key, principal=key, key_fingerprint=bound_fingerprint)
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-
-    set_ownership_gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)

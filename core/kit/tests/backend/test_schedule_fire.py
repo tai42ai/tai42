@@ -18,6 +18,7 @@ from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.backend import fire_schedule_door
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.utils.state_context import current_state_context
 
 from .job_fakes import FakeJobInteractions
@@ -42,15 +43,9 @@ class _FakeTools:
         return {"ran": key}
 
 
-class _FakeResourceManager:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        assert text.content is not None
-        return text.content
-
-
 class _FakeApp:
     def __init__(self) -> None:
-        self.storage = SimpleNamespace(resource_manager=_FakeResourceManager())
+        self.storage = SimpleNamespace(resource_manager=StoredTemplates())
         self.tools = _FakeTools()
         self.interactions = FakeJobInteractions()
 

@@ -1,6 +1,6 @@
 """A write through an alias onto a ``person`` record takes that person's gate and admits that person.
 
-Driven against the in-memory fake Postgres (the ``pg``/``store`` fixtures in ``conftest``): a thread
+Driven against the in-memory fake Postgres (the ``states_pg``/``store`` fixtures in ``conftest``): a thread
 folded into a person resolves to the person, so every write path that resolves the alias gates and
 admits the person it writes, in the same transaction, like a direct write on the person.
 """
@@ -56,18 +56,18 @@ async def _thread_folded_into_person(
 
 
 async def test_a_replace_through_an_alias_gates_and_admits_the_person_it_writes(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    admit = await _thread_folded_into_person(pg, store, catalog)
+    admit = await _thread_folded_into_person(states_pg, store, catalog)
     await store.replace("alerts", _THREAD, {"n": 2}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=admit)
     assert admit.seen == [(_PERSON, [person_gate_key(_PERSON)])]
     assert (await store.read_record("alerts", _PERSON))[0] == {"n": 2}
 
 
 async def test_an_apply_through_an_alias_gates_and_admits_the_person_it_writes(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    admit = await _thread_folded_into_person(pg, store, catalog)
+    admit = await _thread_folded_into_person(states_pg, store, catalog)
     ops = [{"op": "set", "path": ["n"], "value": 3}]
     applied, *_ = await store.apply_ops(
         "alerts", _THREAD, ops, op_id="op-1", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=admit
@@ -77,14 +77,14 @@ async def test_an_apply_through_an_alias_gates_and_admits_the_person_it_writes(
 
 
 async def test_a_fold_into_an_alias_gates_and_admits_the_person_it_writes(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    admit = await _thread_folded_into_person(pg, store, catalog)
+    admit = await _thread_folded_into_person(states_pg, store, catalog)
     await store.replace(
         "alerts", _OTHER_THREAD, {"n": 4}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=admit
     )
     admit.seen.clear()
-    pg.shared_advisory_locks.clear()
+    states_pg.shared_advisory_locks.clear()
     await store.fold_subject(
         "alerts", _OTHER_THREAD, _THREAD, "merge", origin=_ORIGIN, catalog=catalog, validate_subjects_in_txn=admit
     )
@@ -92,9 +92,9 @@ async def test_a_fold_into_an_alias_gates_and_admits_the_person_it_writes(
 
 
 async def test_a_write_on_an_unaliased_subject_is_admitted_as_itself(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts", subject_kinds=["thread", "person"])
-    admit = _Admissions(pg)
+    states_pg.seed_declaration("alerts", subject_kinds=["thread", "person"])
+    admit = _Admissions(states_pg)
     await store.replace("alerts", _THREAD, {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=admit)
     assert admit.seen == [(_THREAD, [])]

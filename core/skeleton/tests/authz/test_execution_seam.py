@@ -17,13 +17,13 @@ from contextlib import contextmanager
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
-from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
 from tai42_contract.states import StateContext
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
+from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
@@ -32,7 +32,6 @@ from tai42_skeleton.access_control.settings import AccessControlSettings, access
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
@@ -43,10 +42,16 @@ from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.states.context import state_context
 
 from .._fakes.access_control_gate import set_access_control
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
-from ..access_control.test_policy_store import _MemStore
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context")
+pytestmark = pytest.mark.usefixtures(
+    "preset_use_admitted", "door_context", "preset_manager_restored", "unbound_with_registries_restored"
+)
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
 
@@ -74,24 +79,6 @@ def _manifest() -> Manifest:
     )
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registries(preset_manager_restored):
-    """Snapshot/restore the process-global operation and route registries around each test.
-
-    The ``tai42_app.bound(None)`` scoping is load-bearing too: an app left bound reports
-    ``effective_routers`` as the probe router alone, pinning every later ``load_*_routes()``
-    in the process to the registry restored here."""
-    routes_snapshot = dict(route_registry._routes)
-    ops_snapshot = dict(operation_registry._generation.committed())
-    with tai42_app.bound(None):
-        try:
-            yield
-        finally:
-            route_registry._routes = routes_snapshot
-            operation_registry._generation.committed().clear()
-            operation_registry._generation.committed().update(ops_snapshot)
-
-
 @pytest.fixture
 def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     """A faked policy store carrying the probe routes and the keys the matrix drives.
@@ -116,14 +103,7 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
         policy_data={OWNER_USER_ID_CLAIM: "owner", KEY_FINGERPRINT_CLAIM: "fp-k-owned"},
     )
     pg.add_policy("owner", scopes=[_PROBE_SCOPE, _KEPT_SCOPE])
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    # The key lifecycle and the version bump reach redis through their own bindings; same fake => one
-    # version counter.
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     # Route index and grant cache are process-global; rebuild against this test's registry.
     reset_route_index()
     role_grants_module.reset_role_grants_cache()
@@ -253,12 +233,9 @@ def test_a_key_that_no_longer_exists_never_reaches_a_capability_tool(ac) -> None
 def _rebuilding_operation_surface() -> Iterator[None]:
     """The window a config reload opens: the operation registry is cleared while dispatch
     continues, so a tool stays resolvable while the surface cannot say what it is."""
-    registered = dict(operation_registry._generation.committed())
-    operation_registry.clear()
-    try:
+    with operation_registry.registrations_kept():
+        operation_registry.clear()
         yield
-    finally:
-        operation_registry._generation.committed().update(registered)
 
 
 def test_a_fenced_operation_is_refused_while_the_operation_surface_rebuilds(ac) -> None:
@@ -338,14 +315,12 @@ def test_a_fire_waits_out_an_in_flight_reload_instead_of_being_dropped(ac) -> No
     # the gate and decides again; otherwise a fire landing in a reload window is lost.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            registered = dict(operation_registry._generation.committed())
 
             async def reload_window() -> None:
                 async with reload_gate.synchronized():
-                    with operation_registry.rebuilding():
+                    with operation_registry.rebuilding(), operation_registry.registrations_kept():
                         operation_registry.clear()
                         await asyncio.sleep(0.05)
-                        operation_registry._generation.committed().update(registered)
 
             window = asyncio.create_task(reload_window())
             await asyncio.sleep(0)  # let the reload take the gate before the fire dispatches
@@ -393,7 +368,7 @@ def test_one_dispatch_decides_on_one_policy_snapshot(monkeypatch: pytest.MonkeyP
     # key's policy, the owner's, the LEVEL pass's grants). One round trip is the proof that
     # the version is read once and threaded through, so all four see one snapshot.
     redis = _VersionCountingRedis()
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(redis))
 
     async def run() -> None:
         async with (
@@ -478,13 +453,10 @@ def test_a_hook_firing_a_fenced_operation_is_denied_under_a_non_admin_key(ac, ca
     # hook's own run, so one refused hook never takes its topic's siblings down with it.
     from tests._fakes.hook_runs import HookRunsHarness
 
-    from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-    from tai42_skeleton.hooks.settings import HooksSettings
-
     hook_runs = HookRunsHarness(monkeypatch)
 
     async def run() -> list[tuple[str, str]]:
-        manager = hook_runs.use(InMemoryHooksManager(HooksSettings()))
+        manager = hook_runs.use_in_memory_manager()
         async with app.app_context(_manifest()):
             from tests.authz._fixtures import execution_probe
 
@@ -609,9 +581,8 @@ def test_de_scoping_the_owner_denies_the_next_fire(ac) -> None:
 def test_rolling_the_policy_back_denies_the_next_fire(monkeypatch: pytest.MonkeyPatch, ac) -> None:
     # A second authority axis through the real door: ``rollback_policy`` re-points the
     # enforced policy at an earlier version, and the fire reads it live.
-    store = _MemStore()
+    store = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: store)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
 
     async def run() -> None:
         async with app.app_context(_manifest()):
@@ -771,9 +742,8 @@ def test_reminting_the_key_denies_the_next_OPERATION_dispatch_of_a_running_fire(
 def test_dropping_the_governing_roles_grant_denies_the_next_fire(monkeypatch: pytest.MonkeyPatch, ac) -> None:
     # A third authority axis: an owned key inherits its owner's role, so dropping that role's
     # grant to ``none`` denies the key's next fire with nothing written to the key's record.
-    store = _MemStore()
+    store = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: store)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
 
     async def run() -> None:
         async with app.app_context(_manifest()):

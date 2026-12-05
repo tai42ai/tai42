@@ -28,51 +28,15 @@ from tai42_contract.interactions import IngestedMedia, MediaItem, MediaKind, Med
 from tai42_contract.interactions.models.media import MEDIA_ROUTE_PREFIX
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import ClientsByClass
+from tai42_kit.conversations.testing import StubChannels, StubConversations
+from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_web import page, stream
 from tai42_channel_web.page import REFUSAL_CODE_META, REFUSAL_CSP
 from tai42_channel_web.session import session_cookie_name
 from tai42_channel_web.store.questions import QuestionRecord, reserve_question
-
-
-class _ClientCtx:
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    async def __aenter__(self) -> Any:
-        return self._client
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _StubClients:
-    def __init__(self) -> None:
-        self.by_class: dict[type, Any] = {}
-        self.ctx_kwargs: list[dict[str, Any]] = []
-
-    def client_ctx(self, client_cls: type, settings: Any = None, **kwargs: Any) -> _ClientCtx:
-        self.ctx_kwargs.append({"client_cls": client_cls, "settings": settings, **kwargs})
-        if client_cls not in self.by_class:
-            raise RuntimeError(f"test must set a stub client for {client_cls.__name__}")
-        return _ClientCtx(self.by_class[client_cls])
-
-
-class _StubChannels:
-    """Records channel registrations and door declarations."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-        self.declared_doors: list[tuple[str, str]] = []
-
-    def register(self, name: str, channel: Any) -> None:
-        if name in self.registered:
-            raise ValueError(f"channel {name!r} already registered")
-        self.registered[name] = channel
-
-    def declare_door(self, name: str, module: str) -> None:
-        self.declared_doors.append((name, module))
 
 
 class _StubHttp:
@@ -123,52 +87,7 @@ class _StubHttp:
         return decorator
 
 
-class _StubConversations:
-    """Records ``accept`` calls and replays a queued result or raises a queued
-    exception, so the message-door tests assert the exact facet args and drive the
-    blank/route/overflow outcomes."""
-
-    def __init__(self) -> None:
-        self.accept_calls: list[dict[str, Any]] = []
-        self.accept_result: str = "msg-stub-id"
-        self.accept_error: Exception | None = None
-
-    async def accept(
-        self,
-        channel: str,
-        our_identity: str,
-        client_address: str,
-        cap_key: str,
-        text: str,
-        provider_message_id: str,
-        medium_message_id: str | None,
-        reply_to_medium_message_id: str | None,
-        params: dict[str, str] | None = None,
-        form: dict[str, Any] | None = None,
-        attachments: list[MediaItem] | None = None,
-        locale: str | None = None,
-        form_tag: str | None = None,
-    ) -> str:
-        self.accept_calls.append(
-            {
-                "channel": channel,
-                "our_identity": our_identity,
-                "client_address": client_address,
-                "cap_key": cap_key,
-                "text": text,
-                "provider_message_id": provider_message_id,
-                "medium_message_id": medium_message_id,
-                "reply_to_medium_message_id": reply_to_medium_message_id,
-                "params": params,
-                "form": form,
-                "attachments": attachments,
-                "locale": locale,
-                "form_tag": form_tag,
-            }
-        )
-        if self.accept_error is not None:
-            raise self.accept_error
-        return self.accept_result
+_ACCEPT_OPTIONS = ("params", "form", "attachments", "locale", "form_tag")
 
 
 class _StubMedia:
@@ -219,24 +138,13 @@ class _StubInteractions:
         return self.prefix
 
 
-class _StubLifecycle:
-    """Records the startup hooks a module arms at import (the backup section's registration)."""
-
-    def __init__(self) -> None:
-        self.startup_handlers: list[Callable[[], Any]] = []
-
-    def on_startup(self, func: Callable[[], Any]) -> Callable[[], Any]:
-        self.startup_handlers.append(func)
-        return func
-
-
 class _StubApp:
     def __init__(self) -> None:
-        self.lifecycle = _StubLifecycle()
-        self.channels = _StubChannels()
-        self.clients = _StubClients()
+        self.lifecycle = RecordingLifecycle()
+        self.channels = StubChannels()
+        self.clients = ClientsByClass()
         self.http = _StubHttp()
-        self.conversations = _StubConversations()
+        self.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
         self.media = _StubMedia()
         self.interactions = _StubInteractions()
 
@@ -530,8 +438,8 @@ class FakeRedis:
 def stub_app() -> Iterator[_StubApp]:
     yield _stub_app
     _stub_app.clients.by_class.clear()
-    _stub_app.clients.ctx_kwargs.clear()
-    _stub_app.conversations = _StubConversations()
+    _stub_app.clients.openings.clear()
+    _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
     _stub_app.media = _StubMedia()
     _stub_app.interactions = _StubInteractions()
 
@@ -565,6 +473,8 @@ IDENTITY = "site-alpha"
 OTHER_IDENTITY = "site-beta"
 SESSION_TOKEN = "MZ3n-visitor_session-token-0123456789"
 VISITOR_ID = "vis-0123456789ab"
+#: The transcript stream of the visitor :data:`VISITOR_ID` on :data:`IDENTITY`.
+TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
 # The question doors' one refusal for a question the visitor may not act on, whatever the cause.
 QUESTION_GONE = {"error": QUESTION_NOT_FOUND, "code": "question_gone"}
@@ -787,6 +697,7 @@ def build_request(
     cookie_name: str = SECURE_COOKIE,
     cookie: str | None = None,
     extra_headers: list[tuple[bytes, bytes]] | None = None,
+    content_type: str = "application/json",
 ) -> Request:
     """A Starlette ``Request`` over a minimal ASGI scope with a single-message body.
 
@@ -800,7 +711,7 @@ def build_request(
         body = json.dumps(json_body).encode("utf-8")
     else:
         body = b""
-    headers = [(b"content-type", b"application/json"), (b"host", HOST.encode("ascii"))]
+    headers = [(b"content-type", content_type.encode()), (b"host", HOST.encode("ascii"))]
     if token is not None:
         headers.append((b"cookie", f"{cookie_name}={token}".encode("ascii")))
     elif cookie is not None:
@@ -831,16 +742,6 @@ def build_request(
     return Request(scope, receive)
 
 
-def response(status_code: int, *, json: Any = None, text: str | None = None) -> httpx.Response:
-    """A real ``httpx.Response`` (with a request attached) for the fake client queues."""
-    kwargs: dict[str, Any] = {"request": httpx.Request("POST", "https://queued.example/")}
-    if json is not None:
-        kwargs["json"] = json
-    if text is not None:
-        kwargs["text"] = text
-    return httpx.Response(status_code, **kwargs)
-
-
 # -- shared door helpers (the per-door test modules drive handlers the same way) --
 
 # The RELATIVE registered paths (what each module declares and ``_handler`` looks up).
@@ -855,7 +756,6 @@ _ROTATE = "/session/rotate"
 _CHAT_URL = "/api/channels/web/chat/{identity}"
 _ASSETS_URL = "/api/channels/web/assets/{file}"
 _ROTATE_URL = "/api/channels/web/session/rotate"
-_TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 _SESSION_KEY = f"channel:web:session:{SESSION_TOKEN}"
 _FOREIGN_ORIGIN = [(b"origin", b"https://evil.example")]
 # What a browser sends on a cross-site subresource load, as opposed to a navigation.
@@ -864,13 +764,12 @@ _NAVIGATION = [(b"sec-fetch-dest", b"document")]
 
 
 def _handler(stub_app: _StubApp, path: str) -> Callable[..., Awaitable[Response]]:
-    routes = [route for route in stub_app.http.routes if route.path == path]
-    assert len(routes) == 1
+    route = route_at(stub_app, path)
     # Every public route passes no explicit ``authed`` (resolved from the declaration)
     # and no action-class — the visitor session cookie is its credential.
-    assert routes[0].authed is None
-    assert routes[0].action is None
-    return routes[0].handler
+    assert route.authed is None
+    assert route.action is None
+    return route.handler
 
 
 async def _close_body(resp: StreamingResponse) -> None:
@@ -986,3 +885,19 @@ def _answer_request(
         token=token,
         **kwargs,
     )
+
+
+def only_transcript_entry(fake: FakeRedis) -> dict[str, Any]:
+    """The one entry of the transcript stream :data:`TRANSCRIPT_KEY`, decoded; anything but one entry fails."""
+    entries = fake.streams[TRANSCRIPT_KEY]
+    assert len(entries) == 1
+    return json.loads(entries[0][1]["data"])
+
+
+def route_at(stub_app: Any, path: str, method: str | None = None) -> Any:
+    """The one route registered at ``path``, for ``method`` where one is given."""
+    routes = [
+        route for route in stub_app.http.routes if route.path == path and (method is None or method in route.methods)
+    ]
+    assert len(routes) == 1
+    return routes[0]

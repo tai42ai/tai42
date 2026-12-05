@@ -6,10 +6,11 @@ from __future__ import annotations
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
+from tai42_kit.clients.testing import queued_response
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 
-from .conftest import _MESSAGES_URL, ALLOWED_A, FakeHttpx, FakeRedis, _accepted, make_delivery, response
+from .conftest import _MESSAGES_URL, ALLOWED_A, FakeHttpx, FakeRedis, _accepted, make_delivery
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
@@ -90,7 +91,9 @@ async def test_notify_partial_media_send_names_already_sent_wamids(fake_redis: F
     # delivered — partial delivery stays visible.
     fake_httpx.responses.append(_accepted("wamid.BODY"))
     fake_httpx.responses.append(_accepted("wamid.IMG1"))
-    fake_httpx.responses.append(response(400, json={"error": {"code": 131053, "message": "media download error"}}))
+    fake_httpx.responses.append(
+        queued_response(400, json={"error": {"code": 131053, "message": "media download error"}})
+    )
 
     with pytest.raises(ChannelDeliveryError, match="after delivering") as excinfo:
         await WhatsAppChannel().notify(
@@ -185,7 +188,9 @@ async def test_deliver_media_reserves_after_the_media_send(fake_redis: FakeRedis
 async def test_deliver_media_failure_raises_before_any_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A media send that fails leaves nothing reserved — the media rides ahead of the
     # reservation, so the pair stays free and the failure is loud.
-    fake_httpx.responses.append(response(400, json={"error": {"code": 131053, "message": "media download error"}}))
+    fake_httpx.responses.append(
+        queued_response(400, json={"error": {"code": 131053, "message": "media download error"}})
+    )
 
     with pytest.raises(ChannelDeliveryError, match="after delivering"):
         await WhatsAppChannel().deliver(

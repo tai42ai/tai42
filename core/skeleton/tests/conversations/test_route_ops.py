@@ -17,23 +17,20 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.template import TemplatedText
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
-from tai42_skeleton.storage import StorageRegistry
-from tai42_skeleton.template import ResourceManager
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.memory_resource_manager import resource_manager_holding
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
-from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
-from ..template.test_resource_manager import _InMemoryStorage
 from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, create_record
 
 
@@ -847,11 +844,11 @@ async def test_list_counts_an_indexed_route_with_no_row(monkeypatch):
     from tai42_skeleton.conversations.managers import redis_conversations_manager as redis_module
     from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 
-    from .conftest import FakeRedis, make_client_ctx
+    from .conftest import FakeRedis
 
     set_ownership_gate(monkeypatch, enable=False)
     fake = FakeRedis()
-    monkeypatch.setattr(redis_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(redis_module, "client_ctx", client_ctx_yielding(fake))
     manager = RedisConversationsManager(ConversationsSettings())
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
@@ -1707,20 +1704,6 @@ async def test_the_operation_refuses_each_door_rule_with_a_400(wired, overrides:
     assert wired.rows == {}
 
 
-def _real_resource_manager(resources: dict[str, str]) -> ResourceManager:
-    """A real resource manager over an in-memory store holding ``resources``."""
-
-    class _Store(_InMemoryStorage):
-        def __init__(self) -> None:
-            super().__init__(resources)
-
-    registry = StorageRegistry()
-    registry.register_storage(_Store)
-    return ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
-    )
-
-
 @pytest.mark.parametrize(
     ("start_expr", "message"),
     [
@@ -1737,7 +1720,7 @@ async def test_create_rejects_a_start_expr_that_cannot_be_rendered(wired, monkey
     from tai42_skeleton.app import instance
 
     resources = {"broken-payload": "{{ oops"}
-    monkeypatch.setattr(instance.app.storage, "resource_manager", _real_resource_manager(resources))
+    monkeypatch.setattr(instance.app.storage, "resource_manager", resource_manager_holding(resources))
     held = MappedStorage(resources)
     monkeypatch.setattr(instance.app.storage, "provider", held)
     install_stored_file_ownership(monkeypatch, HeldStoredFiles(held))

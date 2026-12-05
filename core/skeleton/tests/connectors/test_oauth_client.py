@@ -11,7 +11,6 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.oauth.client as client_mod
 from tai42_skeleton.connectors.oauth import authorization, client
@@ -30,7 +29,7 @@ from .conftest import (
     make_discovered_descriptor,
     make_oauth_descriptor,
 )
-from .oauth_fakes import FakeOAuthServer, Reply, serve
+from .oauth_fakes import FakeOAuthServer, Reply
 
 
 @pytest.fixture
@@ -502,17 +501,6 @@ def _guarded(token_endpoint: str = "https://as.example.com/token", **overrides) 
 
 def _client(method: str, *, source: str = "manual", secret: str | None = "s3cret") -> authorization.ResolvedClient:
     return authorization.ResolvedClient(client_id="c id", client_secret=secret, auth_method=method, source=source)  # type: ignore[arg-type]
-
-
-@pytest.fixture
-def fake():
-    yield from serve()
-
-
-@pytest.fixture
-def allow_loopback(monkeypatch):
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    reset_all_settings()
 
 
 def test_authorize_url_carries_resource_and_omits_an_empty_scope():

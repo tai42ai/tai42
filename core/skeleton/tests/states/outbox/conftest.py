@@ -1,4 +1,4 @@
-"""Real-Postgres scaffolding for the pending-save outbox tests: the test bed, the probe call kind, the pools.
+"""Real-Postgres scaffolding for the pending-save outbox tests: the test bed.
 
 OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` and point
 ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; without it the tests skip visibly.
@@ -6,45 +6,31 @@ OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` an
 
 from __future__ import annotations
 
-import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.models import StateBatchWrite, StateContext, StateDeclaration, StateSubject, WriteOrigin
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
-from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
-from ..fake_service_store import _FakeApp
-
-OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+from ..._real_pg_opt_in import require_real_pg
 
 SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
-
-
-def require_real_pg() -> None:
-    if os.environ.get(OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres outbox test is opt-in: set {OPT_IN_ENV}=1 and point the TAI_DATABASE_DEFAULT_PG_* "
-            "env at a live Postgres to run it (advisory locks, row locks and lock timeouts — no fake)"
-        )
 
 
 async def execute(sql: LiteralString, params: tuple = ()) -> list[tuple[Any, ...]]:
@@ -128,37 +114,6 @@ class OutboxBed:
         )
 
 
-class ProbeKind:
-    """A neutral deferred-call kind: captures its arguments; every apply is recorded, optionally gated."""
-
-    def __init__(self) -> None:
-        self.applied: list[tuple[dict[str, Any], str]] = []
-        self.gate: Any = None
-        self.raises: BaseException | None = None
-        self.resume = False
-
-    async def capture(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        return {"target": target, "arguments": arguments}
-
-    async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
-        self.applied.append((payload, idempotency_key))
-        if self.gate is not None:
-            await self.gate.wait()
-        if self.raises is not None:
-            raise self.raises
-
-    async def resumable(self, payload: dict[str, Any]) -> bool:
-        return self.resume
-
-
-@pytest.fixture
-def probe(monkeypatch: pytest.MonkeyPatch) -> ProbeKind:
-    kind = ProbeKind()
-    monkeypatch.setattr(calls_mod, "_kinds", {})
-    calls_mod.register_deferred_call_kind("tool", kind)
-    return kind
-
-
 def set_states_env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
     """Set ``STATES_*`` env values and reset the settings, as a config reload does, so the state store reads them."""
     for name, value in values.items():
@@ -166,21 +121,9 @@ def set_states_env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
     reset_all_settings()
 
 
-@pytest.fixture(autouse=True)
-def _bound_app() -> Iterator[None]:
-    with tai42_app.bound(_FakeApp()):
-        yield
-
-
-@pytest.fixture(autouse=True)
-async def _release_pools() -> AsyncIterator[None]:
-    yield
-    await release_loop_bound_resources()
-
-
 @pytest.fixture
 async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
-    require_real_pg()
+    require_real_pg("advisory locks, row locks and lock timeouts")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)

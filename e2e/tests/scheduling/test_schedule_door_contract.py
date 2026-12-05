@@ -17,15 +17,13 @@ on every backend leg:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
+from tai42_e2e.probe_records import first_record
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -68,13 +66,11 @@ async def test_schedule_door_contract_parks_from_the_worker(
         },
     )
     try:
-
-        async def _record() -> dict[str, Any] | None:
-            records = schedule_stack.records(record_key)
-            return json.loads(records[0]) if records else None
-
-        record = await wait_for_async(
-            _record, deadline=30.0, message=f"the scheduled fire never parked (no {record_key!r} record)"
+        record = await first_record(
+            schedule_stack,
+            record_key,
+            deadline=30.0,
+            message=f"the scheduled fire never parked (no {record_key!r} record)",
         )
         # The recorded identity is the one the fire bound in the worker — never the unbound ``None``.
         assert record["identity"] == DEPLOYMENT_PRINCIPAL, record

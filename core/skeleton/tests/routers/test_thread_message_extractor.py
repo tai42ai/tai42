@@ -13,23 +13,19 @@ from starlette.requests import Request
 
 from tai42_skeleton.routers.conversations import _extract_thread_message
 
+from .._http_requests import http_request
+
 
 def _make_post_request(body: dict) -> Request:
     raw = json.dumps(body).encode()
-
-    async def receive():
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/conversations/relay/thread/messages",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "client": ("1.2.3.4", 1),
-        "path_params": {"route_name": "relay"},
-    }
-    return Request(scope, receive)
+    return http_request(
+        "POST",
+        "/api/conversations/relay/thread/messages",
+        body=raw,
+        headers={"content-type": "application/json"},
+        path_params={"route_name": "relay"},
+        client=("1.2.3.4", 1),
+    )
 
 
 async def test_extractor_forwards_location_sections_header_footer():

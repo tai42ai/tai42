@@ -569,6 +569,19 @@ class ForkGate:
         _require_positive_seconds("timeout", timeout)
         self._fork_hooks.install(ForkGuard(timeout=timeout, after_in_child=after_in_child))
 
+    @property
+    def fork_guard(self) -> ForkGuard | None:
+        """The guard held around this gate's forks, or ``None`` when they run unguarded."""
+        with self._cond:
+            return self._fork_hooks.guard
+
+    def without_fork_guard(self) -> AbstractContextManager[None]:
+        """Run the block with this gate's forks unguarded; on exit the guard held on entry, or none, is back.
+
+        A guard installed inside the block is dropped on exit. The fork hooks stay registered.
+        """
+        return self._fork_hooks.unguarded()
+
     def _other_spans(self, own_span: object | None) -> set[object]:
         """The open job spans a rebuild started in ``own_span`` waits for. Called under ``_cond``.
 

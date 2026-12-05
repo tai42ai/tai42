@@ -8,51 +8,30 @@ routes. The router modules are bound by ``tests/routers/conftest.py``.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from starlette.requests import Request
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
 from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.operations.api_keys as ops_api_keys
 import tai42_skeleton.routers.api_keys as router
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-from tai42_skeleton.access_control import policy as policy_module
+from tai42_skeleton.access_control import api_key_lifecycle
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
-from ..access_control.test_policy_store import _MemStore
-
-
-class _SpyProvider(ApiKeyIdentityProvider):
-    def __init__(self) -> None:
-        self.identities: dict[str, str] = {}
-        self.provision_owners: dict[str, str | None] = {}
-
-    async def validate_token(self, token: str):  # pragma: no cover - unused
-        return None
-
-    async def provision(self, user_id: str, description: str, *, owner_user_id: str | None = None) -> str:
-        self.identities[user_id] = description
-        self.provision_owners[user_id] = owner_user_id
-        return f"sk-{user_id}"
-
-    async def revoke(self, user_id: str) -> bool:
-        return self.identities.pop(user_id, None) is not None
-
-    async def update_description(self, user_id: str, description: str) -> bool:
-        if user_id not in self.identities:
-            return False
-        self.identities[user_id] = description
-        return True
-
-    async def list_identities(self) -> list[tuple[str, str]]:
-        return list(self.identities.items())
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .._fakes.no_identity_provider import NoIdentityProvider
+from .._http_requests import json_request
+from .._http_responses import response_data
+from .._identity_provider import install_sole_identity_provider
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    SpyApiKeyProvider,
+    install_access_control_stores,
+)
 
 
 @pytest.fixture
@@ -61,50 +40,21 @@ def wired(monkeypatch):
     set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     # ``_record_policy_version`` writes history through the versioned store — fake it.
-    monkeypatch.setattr(versioning_module, "versioned_store", lambda: _MemStore())
-    spy = _SpyProvider()
-    # Overwrite the "redis" provider with the spy, snapshotting the registry so the
-    # mutation never leaks into another test (the module-global registry is shared).
-    saved = dict(registry._PROVIDERS._generation.committed())
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _s: spy
-    try:
-        yield pg, spy
-    finally:
-        registry._PROVIDERS._generation.committed().clear()
-        registry._PROVIDERS._generation.committed().update(saved)
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: MemoryVersionedStore())
+    spy = SpyApiKeyProvider()
+    install_sole_identity_provider(spy)
+    return pg, spy
 
 
 def _req(payload: dict | None = None, *, path_params: dict | None = None, method: str = "POST") -> Request:
-    body = json.dumps(payload or {}).encode()
-
-    async def receive():
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": "/api/auth/api-keys",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params or {},
-    }
-    return Request(scope, receive=receive)
+    return json_request(method, "/api/auth/api-keys", body=payload or {}, **(path_params or {}))
 
 
 async def _call(handler, caller_id: str, req: Request):
     with bound_caller_identity(caller_id):
         return await handler(req)
-
-
-def _body(resp):
-    return json.loads(bytes(resp.body))
 
 
 def _seed_caller(pg: FakeAccessControlPg, caller_id: str, *, scopes, condition=None, owner=None):
@@ -271,7 +221,7 @@ async def test_non_admin_listing_shows_only_own(wired):
     await api_key_lifecycle.add_user_api_key("mine", "d", ["*"], owner_user_id="alice")
     await api_key_lifecycle.add_user_api_key("theirs", "d", ["*"], owner_user_id="bob")
     resp = await _call(router.list_tokens_payload, "alice", _req(method="GET"))
-    users = {entry["user_id"] for entry in _body(resp)["data"]}
+    users = {entry["user_id"] for entry in response_data(resp)}
     assert users == {"mine"}
 
 
@@ -283,7 +233,7 @@ async def test_admin_listing_shows_all(wired):
     await api_key_lifecycle.add_user_api_key("mine", "d", ["*"], owner_user_id="alice")
     await api_key_lifecycle.add_user_api_key("theirs", "d", ["*"], owner_user_id="bob")
     resp = await _call(router.list_tokens_payload, "admin1", _req(method="GET"))
-    users = {entry["user_id"] for entry in _body(resp)["data"]}
+    users = {entry["user_id"] for entry in response_data(resp)}
     assert {"mine", "theirs"} <= users
 
 
@@ -291,22 +241,17 @@ async def test_validator_only_listing_returns_empty(wired, monkeypatch):
     # A validator-only deployment (no mint-capable provider) has no api-keys to list, so
     # the route returns {"data": []} rather than resolving a mint provider it does not
     # have. ``wired`` registers a mintable ``redis`` provider, so this test re-points the
-    # chain at a validator-only provider and restores the settings in a finally
-    # (``wired`` restores the registry).
+    # chain at a validator-only provider and restores the settings in a finally.
     pg, _spy = wired
     _seed_caller(pg, "admin1", scopes=["*"])
 
-    class _Validator(IdentityProvider):
-        async def validate_token(self, token: str) -> AuthIdentity | None:
-            return None
-
-    registry._PROVIDERS._generation.committed()["validator"] = lambda _s: _Validator()
+    registry.register_identity_provider("validator", lambda _s: NoIdentityProvider())
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["validator"]')
     reset_all_settings()
     try:
         resp = await _call(router.list_tokens_payload, "admin1", _req(method="GET"))
         assert resp.status_code == 200
-        assert _body(resp)["data"] == []
+        assert response_data(resp) == []
     finally:
         reset_all_settings()
 
@@ -317,7 +262,7 @@ async def test_validator_only_listing_returns_empty(wired, monkeypatch):
 async def test_capabilities_reports_mintable(wired):
     _pg, _spy = wired
     resp = await router.get_capabilities(_req(method="GET"))
-    data = _body(resp)["data"]
+    data = response_data(resp)
     assert data["mintable"] is True
     assert data["providers"] == [{"name": "redis", "mintable": True}]
 
@@ -329,13 +274,12 @@ async def test_list_roles_returns_seeded_roles(wired, monkeypatch):
     # The listing exposes raw base-tier jq, so it is admin-only; seed an admin caller.
     _seed_caller(pg, "admin1", scopes=["*"])
     # A shared store so the seed survives the handler's own ``role_store()`` rebuild.
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     await seed_default_roles()
     resp = await _call(router.list_roles, "admin1", _req(method="GET"))
     assert resp.status_code == 200
-    data = _body(resp)["data"]
+    data = response_data(resp)
     assert {r["name"] for r in data} == {"admin", "editor", "viewer"}
     for role in data:
         # The full RoleDefinition-shaped body: name/description/scopes + the base-tier jq
@@ -350,11 +294,11 @@ async def test_list_roles_empty_when_no_role_documents(wired, monkeypatch):
     # With no role documents in the versioned store, the route serves an empty list.
     pg, _spy = wired
     _seed_caller(pg, "admin1", scopes=["*"])
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     resp = await _call(router.list_roles, "admin1", _req(method="GET"))
     assert resp.status_code == 200
-    assert _body(resp)["data"] == []
+    assert response_data(resp) == []
 
 
 # -- policy-administration routes are admin-only -----------------------------
@@ -409,21 +353,19 @@ def _policy_body(scopes: list[str]) -> dict:
 
 async def test_list_policy_versions_admin_succeeds(wired, monkeypatch):
     pg, _spy = wired
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     _seed_caller(pg, "admin1", scopes=["*"])
     await ops_api_keys.ac_policy_store().write("target", _policy_body(["a"]))
     resp = await _call(router.list_policy_versions, "admin1", _req(path_params={"user_id": "target"}, method="GET"))
     assert resp.status_code == 200
-    assert len(_body(resp)["data"]) == 1
+    assert len(response_data(resp)) == 1
 
 
 async def test_rollback_policy_admin_succeeds(wired, monkeypatch):
     pg, _spy = wired
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     _seed_caller(pg, "admin1", scopes=["*"])
     # A live target policy plus two history versions; admin rolls back to version 1.
     pg.add_policy("target", scopes=["b"])
@@ -434,7 +376,7 @@ async def test_rollback_policy_admin_succeeds(wired, monkeypatch):
         router.rollback_policy, "admin1", _req({"version": 1}, path_params={"user_id": "target"}, method="POST")
     )
     assert resp.status_code == 200
-    assert _body(resp)["data"]["active_version"] == 1
+    assert response_data(resp)["active_version"] == 1
 
 
 # -- policy-history routes 404 on a user with no policy history ---------------
@@ -446,7 +388,7 @@ async def test_rollback_policy_admin_succeeds(wired, monkeypatch):
 async def test_list_policy_versions_admin_404_when_no_history(wired, monkeypatch):
     pg, _spy = wired
     _seed_caller(pg, "admin1", scopes=["*"])
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     resp = await _call(router.list_policy_versions, "admin1", _req(path_params={"user_id": "target"}, method="GET"))
     assert resp.status_code == 404
@@ -455,7 +397,7 @@ async def test_list_policy_versions_admin_404_when_no_history(wired, monkeypatch
 async def test_rollback_policy_admin_404_when_no_history(wired, monkeypatch):
     pg, _spy = wired
     _seed_caller(pg, "admin1", scopes=["*"])
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     resp = await _call(
         router.rollback_policy, "admin1", _req({"version": 1}, path_params={"user_id": "target"}, method="POST")

@@ -10,6 +10,7 @@ what it reads, over the transport surfaces recorded the way the serving app reco
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 
 import pytest
@@ -26,14 +27,15 @@ from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.serving_core import record_sse_surface
 from tai42_skeleton.app.sub_mcp_app import ROOT_PREFIX
 
+from .._identity_provider import install_sole_identity_provider
 from ..access_control.conftest import _FakeApp
 from ._door_fixtures import (
+    PROVIDER_NAME,
     PUBLIC_BASE_URL,
     STATIC_TOKEN,
     STATIC_USER,
     DeclaringTokenProvider,
     public_base_url,
-    register_declaring_provider,
 )
 from ._served_app import install_access_control
 
@@ -54,8 +56,9 @@ def _stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _backend(provider: DeclaringTokenProvider, monkeypatch: pytest.MonkeyPatch) -> AccessControlAuthBackend:
-    register_declaring_provider(provider)
-    monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["door-fixture"]')
+    # The backend's chain is ``provider`` alone, so a second backend in one test replaces the first's provider.
+    install_sole_identity_provider(provider, PROVIDER_NAME)
+    monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", json.dumps([PROVIDER_NAME]))
     settings = access_control_settings()
     return AccessControlAuthBackend(AuthAdapter(settings)._internal_verifier, settings)
 

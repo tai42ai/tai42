@@ -640,42 +640,6 @@ async def test_registry_caches_resource_per_key(monkeypatch):
     assert creates == [("memory", "c1")]  # built once, then cached
 
 
-async def test_registry_close_all_collects_errors():
-    reg = StoreRegistry()
-
-    async def _ok():
-        pass
-
-    async def _boom():
-        raise RuntimeError("close failed")
-
-    reg._resources = {"k1": (object(), _ok), "k2": (object(), _boom)}
-    reg._locks = {"k1": asyncio.Lock(), "k2": asyncio.Lock()}
-    with pytest.raises(ExceptionGroup) as ei:
-        await reg.close_all()
-    assert len(ei.value.exceptions) == 1
-    assert reg._resources == {}
-    assert reg._locks == {}
-
-
-async def test_registry_close_all_clean():
-    reg = StoreRegistry()
-
-    async def _ok():
-        pass
-
-    reg._resources = {"k1": (object(), _ok)}
-    await reg.close_all()
-    assert reg._resources == {}
-
-
-async def test_registry_close_all_skips_falsy_closer():
-    reg = StoreRegistry()
-    reg._resources = {"k1": (object(), None)}
-    await reg.close_all()
-    assert reg._resources == {}
-
-
 async def test_get_after_close_closes_new_resource_and_raises(monkeypatch):
     # A get that finishes creating its resource after close_all() must not
     # register (leak) it: it closes the freshly-opened resource and fails loudly.

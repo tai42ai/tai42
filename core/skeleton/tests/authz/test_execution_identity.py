@@ -20,7 +20,6 @@ from tai42_contract.access_control.context import (
 )
 
 from tai42_skeleton.access_control.request_scopes import get_request_effective_scopes, get_request_identity_claims
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import (
     IdentityBindError,
     bind_execution_identity,
@@ -37,18 +36,9 @@ from tai42_skeleton.authz.identity import (
 )
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
 
-
-@pytest.fixture(autouse=True)
-def _gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control ENABLED for this module, over whatever store the test seeds — the
-    identity build only reads a policy store when the gate is on."""
-    from tai42_skeleton.authz import execution as execution_module
-
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-
-    set_ownership_gate(monkeypatch, enable=True)
+pytestmark = pytest.mark.usefixtures("execution_gate_on")
 
 
 # -- what the identity carries ------------------------------------------------
@@ -105,11 +95,8 @@ def test_the_owner_is_read_from_the_stored_policy_not_from_a_token(ac_env, bound
 def test_access_control_disabled_builds_the_deployment_identity_whatever_key_is_given(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tai42_skeleton.authz import execution as execution_module
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     identity = asyncio.run(build_execution_identity("k-fire", bound_fingerprint="fp-k-fire"))
     # No policy store to read: the one principal there is — the deployment's own account, an
     # administrator with no key behind it.
@@ -386,11 +373,8 @@ def test_a_fire_resets_the_secret_capability_even_when_the_body_raises(ac_env, b
 def test_a_gate_off_fire_reads_secret_capable_like_the_synthetic_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     # Gate off, every principal is the synthetic admin, so a fire reads secret-capable too
     # (no fence to fail closed on). The build reads no store when access control is off.
-    from tai42_skeleton.authz import execution as execution_module
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     async def run() -> None:
         assert caller_may_read_secrets() is False
@@ -480,11 +464,7 @@ def test_a_bind_whose_owner_is_disabled_names_the_owner_by_its_role(ac_env, boun
 
 
 def test_a_gate_off_bind_binds_the_deployment_identity_whatever_it_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.authz import execution as execution_module
-
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     async def run() -> None:
         for runs_as, fingerprint in ((None, None), ("k-fire", "fp-k-fire")):
@@ -506,11 +486,8 @@ def test_the_internal_bind_binds_the_internal_principal_under_either_gate(
     monkeypatch: pytest.MonkeyPatch, enable: bool
 ) -> None:
     from tai42_skeleton.access_control.user import acting_principal
-    from tai42_skeleton.authz import execution as execution_module
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=enable))
-
-    set_ownership_gate(monkeypatch, enable=enable)
+    set_execution_gate(monkeypatch, enable=enable)
 
     async def run() -> None:
         async with bind_internal_identity() as identity:

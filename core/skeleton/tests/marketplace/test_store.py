@@ -17,10 +17,11 @@ from typing import Any
 
 import pytest
 from tai42_kit.clients.impl.postgres import Json
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 from tai42_skeleton.marketplace import store as store_module
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
+
+from .._fakes.client_ctx import serve_fake_postgres
 
 
 def _unwrap(value: Any) -> Any:
@@ -154,11 +155,8 @@ class FakeMarketplacePg:
 
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeMarketplacePg:
-    # The store resolves its bound database through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     fake = FakeMarketplacePg()
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(_FakePool(fake)))
+    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
     return fake
 
 

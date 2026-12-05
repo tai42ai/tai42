@@ -1,4 +1,4 @@
-"""Loopback endpoints the Redis socket tests dial: an in-process Redis stub and a closed port."""
+"""The in-process Redis stub the Redis socket tests dial."""
 
 from __future__ import annotations
 
@@ -16,14 +16,6 @@ HANDSHAKE_DROP = "Connection closed by server."
 # The message of Redis's ``WRONGPASS`` reply to an ``AUTH`` or ``HELLO ... AUTH`` naming the
 # wrong password: the error a client raises carries it without the ``WRONGPASS`` code.
 REFUSED_PASSWORD = "invalid username-password pair or user is disabled."
-
-
-def closed_loopback_port() -> int:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
 
 
 class Stub:

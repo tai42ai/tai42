@@ -14,12 +14,11 @@ false`` / ``conflicted_reason: null`` on the create + list surfaces."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_succeeded, submit
 
 
 async def _create_echo_preset(stack: TaiStack, name: str, payload: str) -> dict:
@@ -198,19 +197,9 @@ async def test_a_mapped_preset_runs_its_input_and_output_maps_on_the_http_and_mc
     )
 
     marker = uniq("http")
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={"tool_name": name, "arguments": {"text": marker, "suffix": "s"}},
-        expect=202,
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, name, {"text": marker, "suffix": "s"})
 
-    async def succeeded() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        assert view["status"] != "failed", view
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(succeeded, deadline=20.0, message=f"run {run_id} never succeeded")
+    view = await await_succeeded(api, run_id, deadline=20.0)
     assert view["result"] == {"echoed": f"{marker}:s"}, view
 
     marker = uniq("mcp")

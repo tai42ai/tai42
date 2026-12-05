@@ -5,30 +5,22 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.conversations import redeem_throttle as throttle_module
 from tai42_skeleton.conversations.persons import PairingTarget
 from tai42_skeleton.conversations.redeem_throttle import ConversationRedeemThrottle
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import store_on_fake_redis
+from .fake_record_redis import FakeRecordRedis
+
+pytestmark = pytest.mark.usefixtures("redis_conversations_backend")
 
 _TARGET = PairingTarget(target_kind="agent", target_name="assistant")
 _SOURCE = '["channel:twilio","+15550001111","+2000"]'
 
 
-@pytest.fixture(autouse=True)
-def _redis_backend(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-
-
-def _throttle(monkeypatch, fake: FakeRecordRedis) -> ConversationRedeemThrottle:
-    monkeypatch.setattr(throttle_module, "client_ctx", make_record_client_ctx(fake))
-    return ConversationRedeemThrottle(ConversationsSettings())
-
-
 async def test_failures_below_threshold_do_not_lock(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "3")
-    throttle = _throttle(monkeypatch, FakeRecordRedis())
+    throttle = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRedeemThrottle)
     assert await throttle.is_locked(_TARGET, _SOURCE) is False
     for _ in range(3):
         await throttle.record_failure(_TARGET, _SOURCE)
@@ -39,7 +31,7 @@ async def test_failures_below_threshold_do_not_lock(monkeypatch):
 async def test_crossing_the_threshold_locks_then_clear_resets(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "2")
     fake = FakeRecordRedis()
-    throttle = _throttle(monkeypatch, fake)
+    throttle = store_on_fake_redis(monkeypatch, fake, ConversationRedeemThrottle)
     for _ in range(3):  # one past the threshold
         await throttle.record_failure(_TARGET, _SOURCE)
     assert await throttle.is_locked(_TARGET, _SOURCE) is True
@@ -54,7 +46,7 @@ async def test_backoff_is_capped_and_scoped_per_source(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "1")
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_CAP_SECONDS", "4")
     fake = FakeRecordRedis()
-    throttle = _throttle(monkeypatch, fake)
+    throttle = store_on_fake_redis(monkeypatch, fake, ConversationRedeemThrottle)
     for _ in range(6):
         await throttle.record_failure(_TARGET, _SOURCE)
     lock_key = ConversationsSettings().keyspace.redeem_lock_key("agent", "assistant", _SOURCE)
@@ -71,7 +63,7 @@ async def test_backoff_escalates_exponentially_from_one_second_then_caps(monkeyp
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "3")
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_CAP_SECONDS", "16")
     fake = FakeRecordRedis()
-    throttle = _throttle(monkeypatch, fake)
+    throttle = store_on_fake_redis(monkeypatch, fake, ConversationRedeemThrottle)
     lock_key = ConversationsSettings().keyspace.redeem_lock_key("agent", "assistant", _SOURCE)
 
     # At and below the threshold nothing locks.

@@ -13,19 +13,20 @@ channels suite's ``_support`` under pytest's prepend import mode.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
+from urllib.parse import urlencode
 
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
+from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
@@ -647,6 +648,86 @@ async def post_inbound(stack: TaiStack, path: str, inbound: SignedInbound, *, po
         return await client.post(url, content=inbound.body, headers=inbound.headers)
 
 
+async def post_twilio_text(bridge: BridgeHarness, text: str, *, our_identity: str, client: str, port: int) -> None:
+    """POST a signed twilio inbound ``text`` from ``client`` to ``our_identity`` at the door on ``port`` and assert the
+    door accepted it."""
+    inbound = bridge.twilio_inbound(our_identity=our_identity, client=client, text=text, port=port)
+    assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
+
+
+async def twilio_turn(
+    bridge: BridgeHarness, text: str, answer: str, *, our_identity: str, client: str, port: int
+) -> None:
+    """Post a twilio inbound ``text`` (as :func:`post_twilio_text`) and wait until the turn sends ``answer`` back."""
+    await post_twilio_text(bridge, text, our_identity=our_identity, client=client, port=port)
+    await wait_one_send(bridge.fake_twilio, answer)
+
+
+async def post_whatsapp_text(bridge: BridgeHarness, text: str, *, phone_number_id: str, wa_id: str, port: int) -> None:
+    """POST a signed whatsapp inbound ``text`` from ``wa_id`` to ``phone_number_id`` at the door on ``port`` and assert
+    the door accepted it."""
+    inbound = bridge.whatsapp_inbound(phone_number_id=phone_number_id, wa_id=wa_id, text=text)
+    assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
+
+
+def transcript_path(route_name: str, thread_id: str, **query: object) -> str:
+    """The transcript door's URL for ``thread_id`` on ``route_name``: the thread id is a QUERY value, encoded exactly
+    once by the query parser whatever it holds, beside the window ``query`` names."""
+    encoded = urlencode({"thread_id": thread_id, **{key: str(value) for key, value in query.items()}})
+    return f"/api/conversations/{route_name}/transcript?{encoded}"
+
+
+def thread_delete_path(route_name: str, thread_id: str) -> str:
+    """The thread-delete door's URL for ``thread_id`` on ``route_name``."""
+    return f"/api/conversations/{route_name}/thread?{urlencode({'thread_id': thread_id})}"
+
+
+async def route_thread_id(bridge: BridgeHarness, route_name: str, expect_address: str) -> str:
+    """The route's single thread id, checked to be the thread of ``expect_address``."""
+    listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
+    (thread,) = listing["items"]
+    assert thread["client_address"] == expect_address, thread
+    return thread["thread_id"]
+
+
+async def create_web_tool_route(
+    bridge: BridgeHarness,
+    uniq: Callable[[str], str],
+    tag: str,
+    *,
+    tool: str,
+    start_expr: str,
+    reply_expr: str | None = None,
+    overlap: dict[str, object] | None = None,
+) -> tuple[str, str]:
+    """Create a ``target_kind=tool`` web route run by a freshly minted key; returns ``(route name, our_identity)``.
+    Each spec gets its own identity so one ``(channel, our_identity)`` pair routes to exactly one route on the shared
+    stack."""
+    identity = uniq(f"{tag}-site").replace("_", "-")
+    route_name = uniq(f"{tag}-route").replace("_", "-")
+    exec_key = uniq(f"{tag}-exec")
+    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool=tool,
+        runs_as=exec_key,
+        channel="web",
+        our_identity=identity,
+        start_expr=start_expr,
+        reply_expr=reply_expr,
+        overlap=overlap,
+    )
+    return route_name, identity
+
+
+async def open_visitor(bridge: BridgeHarness, identity: str) -> WebChatClient:
+    """Open the web chat page as a fresh first-time visitor and adopt its session."""
+    base_url = bridge.stack.origin(bridge.stack.port_b)
+    web, page = await WebChatClient.open_page(base_url, identity, store_url=bridge.stack.resources.redis_url)
+    assert page.status_code == 200, page.text
+    return web
+
+
 # The served-media capability reference a bridged attachment carries: the route prefix + a 43-char
 # urlsafe-base64 stored-media id.
 MEDIA_REF_RE = re.compile(r"^/api/interactions/media/[A-Za-z0-9_-]{43}$")
@@ -670,27 +751,6 @@ async def whatsapp_get_verify(stack: TaiStack, params: dict[str, str], *, port: 
     url = f"{stack.origin(port or stack.port_b)}{WHATSAPP_INBOUND_PATH}"
     async with httpx.AsyncClient(timeout=10.0) as client:
         return await client.get(url, params=params)
-
-
-async def wait_twilio_send(fake: FakeTwilio, text: str, *, deadline: float = 12.0) -> dict:
-    """Wait until exactly one twilio outbound send carrying ``text`` is recorded; return
-    it. The bridge send runs in a background task after the inbound door acks."""
-
-    async def probe() -> list[dict]:
-        return fake.sends_matching(text)
-
-    records = await wait_for_async(probe, deadline=deadline, message=f"no twilio send carrying {text!r} was recorded")
-    assert len(records) == 1, f"expected exactly one twilio send carrying {text!r}, saw {len(records)}"
-    return records[0]
-
-
-async def wait_whatsapp_send(fake: FakeWhatsApp, text: str, *, deadline: float = 12.0) -> dict:
-    async def probe() -> list[dict]:
-        return fake.sends_matching(text)
-
-    records = await wait_for_async(probe, deadline=deadline, message=f"no whatsapp send carrying {text!r} was recorded")
-    assert len(records) == 1, f"expected exactly one whatsapp send carrying {text!r}, saw {len(records)}"
-    return records[0]
 
 
 async def wait_channel_send_count(fake: Any, text: str, count: int, *, deadline: float = 30.0) -> list[dict]:
@@ -729,32 +789,10 @@ async def wait_send_to(fake: Any, *, to: str, needle: str = "", count: int = 1, 
     return matches
 
 
-async def wait_probe_record(bridge: BridgeHarness, key: str, *, deadline: float = 12.0) -> list[dict]:
-    """Wait until an ``e2e_record`` side effect appears under ``key`` and return the decoded
-    entries. A tool turn that RPUSHes this marker has run to completion in the SUT, so the
-    marker is the turn-executed barrier a silent turn (which emits no outbound send) lacks."""
-
-    async def probe() -> list[dict] | None:
-        records = bridge.stack.records(key)
-        return [json.loads(raw) for raw in records] if records else None
-
-    return await wait_for_async(probe, deadline=deadline, message=f"no e2e_record side effect under {key!r} recorded")
-
-
 async def wait_probe_entries(bridge: BridgeHarness, key: str, count: int, *, deadline: float = 30.0) -> list[dict]:
-    """Wait until at least ``count`` ``e2e_record`` entries appear under ``key`` and return the
-    decoded entries, oldest first — the per-turn payloads an overlap probe RPUSHes in turn order.
-
-    Unlike :func:`wait_probe_record` (which returns at the first entry), this waits for a KNOWN
-    number of turns to have recorded, so a spec reading turn 2's payload never races turn 1's
-    lone entry."""
-
-    async def probe() -> list[dict] | None:
-        records = bridge.stack.records(key)
-        entries = [json.loads(raw) for raw in records]
-        return entries if len(entries) >= count else None
-
-    entries = await wait_for_async(probe, deadline=deadline, message=f"fewer than {count} probe entries under {key!r}")
+    """Wait until ``count`` ``e2e_record`` entries appear under ``key``, assert no more did, and return them, oldest
+    first — the per-turn payloads an overlap probe RPUSHes in turn order."""
+    entries = await wait_decoded_records(bridge.stack, key, count=count, deadline=deadline)
     assert len(entries) == count, f"expected exactly {count} probe entries under {key!r}, saw {len(entries)}"
     return entries
 
@@ -771,8 +809,8 @@ async def wait_record_key_for_value(bridge: BridgeHarness, needle: str, *, deadl
         hits = {
             key
             for key in bridge.stack.record_keys()
-            for raw in bridge.stack.records(key)
-            if json.loads(raw).get("value") == needle
+            for record in decoded_records(bridge.stack, key)
+            if record.get("value") == needle
         }
         assert len(hits) <= 1, f"marker {needle!r} landed under multiple keys {hits!r}"
         return next(iter(hits)) if hits else None
@@ -897,16 +935,6 @@ def default_twilio_identity() -> str:
     return BRIDGE_TWILIO_FROM
 
 
-async def cancel_and_join(task: asyncio.Task) -> None:
-    """Cancel a still-running ask/turn task and await it so its context unwinds without a
-    "task was destroyed while pending" warning when an assertion trips early."""
-    if task.done():
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await task
-
-
 def outbound_message(text: str) -> Callable[[str, dict], bool]:
     """Predicate for an outbound chat message carrying ``text`` arriving on a web visitor's stream."""
     return lambda event, data: event == "chat.message" and data["direction"] == "out" and text in data["text"]
@@ -955,7 +983,7 @@ async def park_tool_target_message(bridge: BridgeHarness, web: WebChatClient, ma
     # The park barrier: the tool ran to the async park and stashed its interaction id under the
     # marker. For a silent turn (no outbound send, no readable channel id) this side effect is
     # the completion barrier the turn otherwise lacks.
-    parked = await wait_probe_record(bridge, f"tool_target_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"tool_target_park:{marker}", deadline=20.0)
     assert len(parked) == 1, f"expected exactly one park record, got {parked!r}"
     interaction_id = parked[0]["interaction_id"]
 

@@ -13,6 +13,7 @@ from typing import Any, LiteralString
 
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.mcp import McpClient
 from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.seeding import SeededKey, seed_editor_principal
@@ -319,8 +320,23 @@ def stored_state(stack: TaiStack, session_id: str) -> str:
 async def sandbox_probe(stack: TaiStack, op: str, **arguments: Any) -> dict[str, Any]:
     """One op of the e2e sandbox probe, as the deployment's root."""
     async with stack.mcp(auth=stack.auth_token) as mcp:
-        result = await mcp.call_tool("e2e_sandbox_probe", {"op": op, **arguments})
+        return await sandbox_probe_on(mcp, op, **arguments)
+
+
+async def sandbox_probe_on(mcp: McpClient, op: str, **arguments: Any) -> dict[str, Any]:
+    """One op of the e2e sandbox probe in an open session of ``mcp``, raising loudly on a tool error (the outcome dict
+    on success)."""
+    result = await mcp.call_tool("e2e_sandbox_probe", {"op": op, **arguments})
     return result.data
+
+
+async def reap_until(mcp: McpClient, session_id: str) -> None:
+    """Drive the sandbox probe's reap in a session of ``mcp`` until it reaps ``session_id``."""
+
+    async def reaped() -> bool:
+        return session_id in (await sandbox_probe_on(mcp, "reap"))["reaped"]
+
+    await wait_for_async(reaped, deadline=10.0, message=f"the short-TTL session {session_id} was never reaped")
 
 
 def lose_the_holder(stack: TaiStack) -> None:

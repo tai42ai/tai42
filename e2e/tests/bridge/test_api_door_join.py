@@ -16,11 +16,12 @@ the full merged history, not the api leg's slice.
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
@@ -30,8 +31,8 @@ from ._bridge_support import (
     extract_pair_code,
     post_inbound,
     script_reply,
+    transcript_path,
     wait_send_to,
-    wait_twilio_send,
 )
 
 pytestmark = [
@@ -57,10 +58,6 @@ _AGENT = "tools_agent"
 _BRIDGE_PREFIX = "bridge:"
 _PERSON_PREFIX = "bridge:@person:"
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
-
-
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}"
 
 
 async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
@@ -132,11 +129,11 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
         our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text=ch_text, port=port
     )
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, ch_inbound, port=port)).status_code == 204
-    await wait_twilio_send(bridge.fake_twilio, ch_answer)
+    await wait_one_send(bridge.fake_twilio, ch_answer)
 
     # The SAME api caller reads the person thread through the api door and is served BOTH legs'
     # post-merge records — the merged history, aggregated across the person's routes.
-    transcript = await caller.get(_transcript_path(route_api, person_thread))
+    transcript = await caller.get(transcript_path(route_api, person_thread))
     assert transcript["total"] == 2, transcript
     by_text = {item["inbound_text"]: item for item in transcript["items"]}
     assert set(by_text) == {api_text, ch_text}, set(by_text)

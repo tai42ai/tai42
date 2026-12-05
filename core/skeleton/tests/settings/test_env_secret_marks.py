@@ -7,13 +7,6 @@ import pytest
 from tai42_skeleton.settings.env_secret_marks import effective_secret_keys, env_secret_marks_settings
 
 
-@pytest.fixture(autouse=True)
-def _clear_cache():
-    env_secret_marks_settings.cache_clear()
-    yield
-    env_secret_marks_settings.cache_clear()
-
-
 def test_the_stored_marks_deduped_and_sorted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "ZED_MARK,ACME_SECRET,ZED_MARK")
     env_secret_marks_settings.cache_clear()

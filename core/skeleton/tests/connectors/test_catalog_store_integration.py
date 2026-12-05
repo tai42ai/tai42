@@ -10,7 +10,6 @@ skip)."""
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator
 
 import pytest
@@ -23,18 +22,14 @@ import tai42_skeleton.connectors.store.catalog_store as catalog_store
 from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 from tai42_skeleton.db import skeleton_entry
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def real_catalog(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres connector-catalog read is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the seeded rows — no fake)"
-        )
+    require_real_pg("the seeded rows")
     # The suite-wide autouse fixture points the catalog store's ``client_ctx`` at an
     # empty-returning fake so the offline suite never opens Postgres; this test needs the
     # REAL seeded table, so restore the genuine pooled seam.

@@ -5,10 +5,8 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.connectors.errors import ConnectorClientRequiredError
 from tai42_contract.connectors.models import ConnectionState
 from tai42_contract.connectors.service import (
@@ -30,6 +28,7 @@ from tai42_skeleton.connectors.store.catalog_store import ConnectorCategory
 from tai42_skeleton.connectors.store.persistence import ServedRecord
 
 from .._fakes.ownership_check import set_ownership_gate
+from .._http_responses import response_data, response_error, response_json
 from ..connectors.conftest import (
     CID2,
     installed,
@@ -38,6 +37,7 @@ from ..connectors.conftest import (
     make_oauth_descriptor,
     make_oauth_record,
 )
+from ._json_body_stand_in import json_body_stand_in
 
 
 @pytest.fixture(autouse=True)
@@ -45,24 +45,6 @@ def _connector_store_configured(monkeypatch):
     # the connector surface answers OFF with no store configured. These tests
     # exercise the ON feature (a fake DB stands in), so satisfy the presence gate.
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "x")
-
-
-def _req(body=None, **path_params) -> Request:
-    async def _json():
-        return body
-
-    return cast(Request, SimpleNamespace(json=_json, path_params=path_params, query_params={}, headers={}))
-
-
-def _req_q(**query_params) -> Request:
-    async def _json():
-        return None
-
-    return cast(Request, SimpleNamespace(json=_json, path_params={}, query_params=query_params, headers={}))
-
-
-def _data(resp):
-    return json.loads(bytes(resp.body))
 
 
 def _record(cid: str = "c1", state: ConnectionState = "connected"):
@@ -90,8 +72,8 @@ async def test_the_directory_reports_ways_and_cardinality(wiring, monkeypatch):
         return [ConnectorCategory(id="productivity", display_name="Productivity", sort_order=2)]
 
     monkeypatch.setattr(conn_ops, "fetch_categories", _categories)
-    resp = await router.connectors(_req())
-    body = _data(resp)["data"]
+    resp = await router.connectors(json_body_stand_in())
+    body = response_data(resp)
     (row,) = body["connectors"]
     assert (row["id"], row["item"], row["cardinality"]) == ("acme", "acme", "one")
     assert [(way["id"], way["label"], way["kind"], way["fields"]) for way in row["ways"]] == [
@@ -103,8 +85,8 @@ async def test_the_directory_reports_ways_and_cardinality(wiring, monkeypatch):
 
 async def test_connections_list_excludes_secrets(wiring, monkeypatch):
     _listing(monkeypatch, [_record()])
-    resp = await router.connections(_req())
-    data = _data(resp)["data"]
+    resp = await router.connections(json_body_stand_in())
+    data = response_data(resp)
     assert data["total"] == 1
     assert data["unhealthy"] == 0
     item = data["items"][0]
@@ -115,21 +97,21 @@ async def test_connections_list_excludes_secrets(wiring, monkeypatch):
 
 async def test_connections_list_rejects_non_integer_limit_400(wiring):
     # The HTTP-edge extractor parses ?limit; a non-integer is a loud 400.
-    resp = await router.connections(_req_q(limit="abc"))
+    resp = await router.connections(json_body_stand_in(query_params={"limit": "abc"}))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_connections_list_rejects_an_invalid_state_400(wiring, monkeypatch):
     _listing(monkeypatch, [])
-    resp = await router.connections(_req_q(state="bogus"))
+    resp = await router.connections(json_body_stand_in(query_params={"state": "bogus"}))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_get_connection_404(wiring, monkeypatch):
     monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({}))
-    resp = await router.connection(_req(connection_id="missing"))
+    resp = await router.connection(json_body_stand_in(connection_id="missing"))
     assert resp.status_code == 404
 
 
@@ -142,8 +124,8 @@ async def test_start_connect_oauth(wiring, monkeypatch):
         return StartConnectResult(flow_id="f1", authorize_url="https://gh/auth")
 
     monkeypatch.setattr(router.connection_service, "start_connect", _start)
-    resp = await router.start_connect(_req({"connector_id": "acme", "way": "signin"}))
-    assert _data(resp)["data"] == {"flow_id": "f1", "authorize_url": "https://gh/auth"}
+    resp = await router.start_connect(json_body_stand_in({"connector_id": "acme", "way": "signin"}))
+    assert response_data(resp) == {"flow_id": "f1", "authorize_url": "https://gh/auth"}
 
 
 async def test_connect_doors_pass_an_omitted_return_url_through_unresolved(wiring, monkeypatch):
@@ -158,8 +140,8 @@ async def test_connect_doors_pass_an_omitted_return_url_through_unresolved(wirin
     monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({"c1": _record()}))
     monkeypatch.setattr(router.connection_service, "start_connect", _capture)
     monkeypatch.setattr(router.connection_service, "start_reconnect", _capture)
-    await router.start_connect(_req({"connector_id": "acme"}))
-    await router.reconnect(_req({}, connection_id="c1"))
+    await router.start_connect(json_body_stand_in({"connector_id": "acme"}))
+    await router.reconnect(json_body_stand_in({}, connection_id="c1"))
     assert seen == {"start": None, "c1": None}
 
     async def _patch(**kw):
@@ -173,7 +155,7 @@ async def test_connect_doors_pass_an_omitted_return_url_through_unresolved(wirin
         )
 
     monkeypatch.setattr(router.connection_service, "patch_sub_services", _patch)
-    await router.patch_sub_services(_req({"enabled_sub_services": ["repo"]}, connection_id="c1"))
+    await router.patch_sub_services(json_body_stand_in({"enabled_sub_services": ["repo"]}, connection_id="c1"))
     assert seen["patch"] is None
 
 
@@ -184,16 +166,16 @@ async def test_start_connect_form_way_answers_the_connection(wiring, monkeypatch
 
     registry.register_connector(installed(make_form_stdio_descriptor()))
     monkeypatch.setattr(router.connection_service, "start_connect", _start)
-    resp = await router.start_connect(_req({"connector_id": "widgets", "fields": {"api_key": "k"}}))
-    assert resp.status_code == 200, _data(resp)
-    body = _data(resp)["data"]
+    resp = await router.start_connect(json_body_stand_in({"connector_id": "widgets", "fields": {"api_key": "k"}}))
+    assert resp.status_code == 200, response_json(resp)
+    body = response_data(resp)
     # The connect's write claimed the record's slot.
     assert (body["connection_id"], body["way"], body["kind"], body["holds_slot"]) == (CID2, "key", "form", True)
     assert "k" not in json.dumps(body.get("config_values", {}))
 
 
 async def test_start_connect_validation_400(wiring):
-    resp = await router.start_connect(_req({"connector_id": ""}))
+    resp = await router.start_connect(json_body_stand_in({"connector_id": ""}))
     assert resp.status_code == 400
 
 
@@ -201,11 +183,11 @@ async def test_start_connect_validation_400_never_echoes_input_values(wiring):
     # A body that fails the schema on a field carrying a secret (fields) must answer 400
     # WITHOUT the rejected value — only the field path + error type.
     secret = "SUPER-SECRET-abc123"
-    resp = await router.start_connect(_req({"connector_id": "acme", "fields": secret}))
+    resp = await router.start_connect(json_body_stand_in({"connector_id": "acme", "fields": secret}))
     assert resp.status_code == 400
     # The secret value never appears anywhere in the serialized error body.
     assert secret not in bytes(resp.body).decode()
-    body = _data(resp)
+    body = response_json(resp)
     assert body["error"] == "invalid request body"
     # The body still names WHICH field failed (path) and its error type — no value.
     fields = body["fields"]
@@ -218,7 +200,7 @@ async def test_start_connect_second_private_connection_409(wiring, monkeypatch):
         raise ConnectionConflictError("you already have a connection for acme; reconnect or disconnect it")
 
     monkeypatch.setattr(router.connection_service, "start_connect", _start)
-    resp = await router.start_connect(_req({"connector_id": "acme"}))
+    resp = await router.start_connect(json_body_stand_in({"connector_id": "acme"}))
     assert resp.status_code == 409
 
 
@@ -230,9 +212,9 @@ async def test_start_connect_oauth_error_maps_to_400(wiring, monkeypatch):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
 
     monkeypatch.setattr(router.connection_service, "start_connect", _start)
-    resp = await router.start_connect(_req({"connector_id": "acme"}))
+    resp = await router.start_connect(json_body_stand_in({"connector_id": "acme"}))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_reconnect_oauth_error_maps_to_400(wiring, monkeypatch):
@@ -242,9 +224,9 @@ async def test_reconnect_oauth_error_maps_to_400(wiring, monkeypatch):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
 
     monkeypatch.setattr(router.connection_service, "start_reconnect", _reconnect)
-    resp = await router.reconnect(_req({"way": "signin"}, connection_id="c1"))
+    resp = await router.reconnect(json_body_stand_in({"way": "signin"}, connection_id="c1"))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_patch_oauth_error_maps_to_400(wiring, monkeypatch):
@@ -254,59 +236,54 @@ async def test_patch_oauth_error_maps_to_400(wiring, monkeypatch):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
 
     monkeypatch.setattr(router.connection_service, "patch_sub_services", _patch)
-    resp = await router.patch_sub_services(_req({"enabled_sub_services": ["repo"]}, connection_id="c1"))
+    resp = await router.patch_sub_services(json_body_stand_in({"enabled_sub_services": ["repo"]}, connection_id="c1"))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_start_connect_malformed_body_400(wiring):
     """A body that fails the contract StartConnectRequest schema (missing the
     required enabled_sub_services) is a 400 in the {"error": ...} envelope, never a
     500 from an escaped pydantic ValidationError."""
-    resp = await router.start_connect(_req({"way": "signin"}))
+    resp = await router.start_connect(json_body_stand_in({"way": "signin"}))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_patch_malformed_body_400(wiring, monkeypatch):
     monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({"c1": _record()}))
-    resp = await router.patch_sub_services(_req({"enabled_sub_services": []}, connection_id="c1"))
+    resp = await router.patch_sub_services(json_body_stand_in({"enabled_sub_services": []}, connection_id="c1"))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
-
-
-def _bad_json_req(**path_params) -> Request:
-    async def _json():
-        raise ValueError("not json")
-
-    return cast(Request, SimpleNamespace(json=_json, path_params=path_params, query_params={}, headers={}))
+    assert "error" in response_json(resp)
 
 
 async def test_start_connect_bad_json_and_non_dict_body_400(wiring):
     # The HTTP-edge extractor maps a malformed body to a 400 in the {"error": ...}
     # envelope (bad JSON, and a non-object body), never an escaped 422/500.
-    assert (await router.start_connect(_bad_json_req())).status_code == 400
-    resp = await router.start_connect(_req([1, 2]))
+    assert (await router.start_connect(json_body_stand_in(ValueError("not json")))).status_code == 400
+    resp = await router.start_connect(json_body_stand_in([1, 2]))
     assert resp.status_code == 400
-    assert "must be a JSON object" in _data(resp)["error"]
+    assert "must be a JSON object" in response_error(resp)
 
 
 async def test_reconnect_bad_json_and_malformed_body_400(wiring):
-    assert (await router.reconnect(_bad_json_req(connection_id="c1"))).status_code == 400
+    assert (await router.reconnect(json_body_stand_in(ValueError("not json"), connection_id="c1"))).status_code == 400
     # A body failing ReconnectRequest (a way that is not a string) is a 400.
-    resp = await router.reconnect(_req({"way": 3}, connection_id="c1"))
+    resp = await router.reconnect(json_body_stand_in({"way": 3}, connection_id="c1"))
     assert resp.status_code == 400
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_patch_bad_json_400(wiring):
-    assert (await router.patch_sub_services(_bad_json_req(connection_id="c1"))).status_code == 400
+    assert (
+        await router.patch_sub_services(json_body_stand_in(ValueError("not json"), connection_id="c1"))
+    ).status_code == 400
 
 
 async def test_oauth_complete_bad_json_400(wiring):
-    resp = await router.oauth_complete(_bad_json_req())
+    resp = await router.oauth_complete(json_body_stand_in(ValueError("not json")))
     assert resp.status_code == 400
-    assert "invalid JSON body" in _data(resp)["error"]
+    assert "invalid JSON body" in response_error(resp)
 
 
 async def test_disconnect(wiring, monkeypatch):
@@ -323,8 +300,8 @@ async def test_disconnect(wiring, monkeypatch):
         )
 
     monkeypatch.setattr(router.connection_service, "disconnect", _disc)
-    resp = await router.disconnect(_req(connection_id="c1"))
-    body = _data(resp)["data"]
+    resp = await router.disconnect(json_body_stand_in(connection_id="c1"))
+    body = response_data(resp)
     assert body["upstream_revoke_outcome"] == "success"
 
 
@@ -334,7 +311,7 @@ async def test_disconnect_404(wiring, monkeypatch):
         raise conn_ops.ConnectionNotFoundError(cid)
 
     monkeypatch.setattr(conn_ops, "load_record", _load)
-    resp = await router.disconnect(_req(connection_id="x"))
+    resp = await router.disconnect(json_body_stand_in(connection_id="x"))
     assert resp.status_code == 404
 
 
@@ -359,9 +336,9 @@ async def test_disconnect_does_not_serving_filter_expired(wiring, monkeypatch):
         )
 
     monkeypatch.setattr(router.connection_service, "disconnect", _disc)
-    resp = await router.disconnect(_req(connection_id="c1"))
+    resp = await router.disconnect(json_body_stand_in(connection_id="c1"))
     assert resp.status_code == 200
-    assert _data(resp)["data"]["upstream_revoke_outcome"] == "success"
+    assert response_data(resp)["upstream_revoke_outcome"] == "success"
 
 
 # -- oauth/complete (decode) -------------------------------------------------
@@ -372,19 +349,19 @@ async def test_oauth_complete_off_is_not_configured(monkeypatch, http_edge):
     # carries a discriminated body with a load-bearing status, so the OFF state rides
     # that native envelope — a 400 with ``kind: "not_configured"``, never ``{"error"}``.
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
-    resp = await router.oauth_complete(_req({"state": "ok", "code": "c"}))
+    resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     assert resp.status_code == 400
-    assert _data(resp) == {"data": {"kind": "not_configured"}}
+    assert response_json(resp) == {"data": {"kind": "not_configured"}}
 
 
 async def test_oauth_complete_cancelled(wiring):
-    resp = await router.oauth_complete(_req({"error": "access_denied"}))
-    assert _data(resp)["data"]["kind"] == "cancelled"
+    resp = await router.oauth_complete(json_body_stand_in({"error": "access_denied"}))
+    assert response_data(resp)["kind"] == "cancelled"
 
 
 async def test_oauth_complete_missing_fields_400(wiring):
-    assert (await router.oauth_complete(_req({"code": "x"}))).status_code == 400
-    assert (await router.oauth_complete(_req({"state": "x"}))).status_code == 400
+    assert (await router.oauth_complete(json_body_stand_in({"code": "x"}))).status_code == 400
+    assert (await router.oauth_complete(json_body_stand_in({"state": "x"}))).status_code == 400
 
 
 async def test_oauth_complete_state_invalid(wiring, monkeypatch):
@@ -392,9 +369,9 @@ async def test_oauth_complete_state_invalid(wiring, monkeypatch):
         raise state.StateInvalidError("bad")
 
     monkeypatch.setattr(router.state, "decode", _decode)
-    resp = await router.oauth_complete(_req({"state": "bad", "code": "c"}))
+    resp = await router.oauth_complete(json_body_stand_in({"state": "bad", "code": "c"}))
     assert resp.status_code == 400
-    assert _data(resp)["data"] == {"kind": "failed", "reason": "StateInvalid"}
+    assert response_data(resp) == {"kind": "failed", "reason": "StateInvalid"}
 
 
 async def test_oauth_complete_oauth_error(wiring, monkeypatch):
@@ -404,9 +381,9 @@ async def test_oauth_complete_oauth_error(wiring, monkeypatch):
         raise oauth_client.OAuthError("exchange failed")
 
     monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
-    resp = await router.oauth_complete(_req({"state": "ok", "code": "c"}))
+    resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     assert resp.status_code == 400
-    assert _data(resp)["data"]["reason"] == "OAuthError"
+    assert response_data(resp)["reason"] == "OAuthError"
 
 
 @pytest.mark.parametrize(
@@ -428,9 +405,9 @@ async def test_oauth_complete_completion_error_maps_to_failed(wiring, monkeypatc
         raise exc
 
     monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
-    resp = await router.oauth_complete(_req({"state": "ok", "code": "c"}))
+    resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     assert resp.status_code == 400
-    body = _data(resp)["data"]
+    body = response_data(resp)
     assert body["kind"] == "failed"
     assert body["reason"] == type(exc).__name__
 
@@ -448,8 +425,10 @@ async def test_oauth_complete_hands_the_redirects_iss_and_error_to_the_completio
         )
 
     monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
-    resp = await router.oauth_complete(_req({"state": "ok", "code": "c", "iss": "https://as.example.com"}))
-    assert _data(resp)["data"]["kind"] == "success"
+    resp = await router.oauth_complete(
+        json_body_stand_in({"state": "ok", "code": "c", "iss": "https://as.example.com"})
+    )
+    assert response_data(resp)["kind"] == "success"
     assert seen == [{"flow_id": "f1", "code": "c", "iss": "https://as.example.com", "error": None}]
 
 
@@ -462,9 +441,9 @@ async def test_oauth_complete_an_error_with_a_state_reaches_the_completion(wirin
         raise OAuthAuthorizationCancelledError("the authorization server reported an error")
 
     monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
-    resp = await router.oauth_complete(_req({"state": "ok", "error": "access_denied"}))
+    resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "error": "access_denied"}))
     assert resp.status_code == 200
-    assert _data(resp)["data"]["kind"] == "cancelled"
+    assert response_data(resp)["kind"] == "cancelled"
     assert seen[0]["error"] == "access_denied"
     assert seen[0]["code"] is None
 
@@ -474,8 +453,8 @@ async def test_oauth_complete_an_error_with_a_state_that_does_not_decode_is_canc
         raise state.StateInvalidError("bad")
 
     monkeypatch.setattr(router.state, "decode", _decode)
-    resp = await router.oauth_complete(_req({"state": "bad", "error": "access_denied"}))
-    assert _data(resp)["data"]["kind"] == "cancelled"
+    resp = await router.oauth_complete(json_body_stand_in({"state": "bad", "error": "access_denied"}))
+    assert response_data(resp)["kind"] == "cancelled"
 
 
 async def test_oauth_complete_an_error_with_a_wrong_iss_is_failed_and_never_echoed(wiring, monkeypatch):
@@ -502,15 +481,15 @@ async def test_oauth_complete_an_error_with_a_wrong_iss_is_failed_and_never_echo
 
     monkeypatch.setattr(router.connection_service.state, "get_and_delete", _pop)
     resp = await router.oauth_complete(
-        _req({"state": "ok", "error": "server-said-SECRET-THING", "iss": "https://evil.example.com"})
+        json_body_stand_in({"state": "ok", "error": "server-said-SECRET-THING", "iss": "https://evil.example.com"})
     )
     assert resp.status_code == 400
-    assert _data(resp)["data"] == {"kind": "failed", "reason": "IssuerMismatch"}
+    assert response_data(resp) == {"kind": "failed", "reason": "IssuerMismatch"}
     assert b"SECRET-THING" not in bytes(resp.body)
 
 
 async def test_oauth_complete_a_non_string_iss_is_400(wiring):
-    resp = await router.oauth_complete(_req({"state": "ok", "code": "c", "iss": 3}))
+    resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c", "iss": 3}))
     assert resp.status_code == 400
 
 
@@ -526,8 +505,8 @@ async def test_oauth_complete_success(wiring, monkeypatch):
         )
 
     monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
-    resp = await router.oauth_complete(_req({"state": "ok", "code": "c"}))
-    body = _data(resp)["data"]
+    resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
+    body = response_data(resp)
     assert body == {"kind": "success", "connection_id": "c1", "return_url": "/connections"}
 
 
@@ -545,13 +524,6 @@ def _listing(monkeypatch, records):
 
     monkeypatch.setattr(conn_ops, "load_all_records", _all)
     monkeypatch.setattr(conn_ops, "records_permitting", _permitting)
-
-
-def _alist(items):
-    async def _f():
-        return items
-
-    return _f
 
 
 def _served(records):

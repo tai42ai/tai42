@@ -7,7 +7,6 @@ import base64
 import dataclasses
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -28,7 +27,7 @@ from tai42_contract.interactions import (
 from tai42_kit.settings import reset_all_settings
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (registers the /flow-data route on the bound stub app)
-from tai42_channel_whatsapp.correlation import EndpointForm, cache_endpoint_form, cache_flow_form
+from tai42_channel_whatsapp.correlation import EndpointForm, cache_flow_form
 from tai42_channel_whatsapp.flow_crypto import request_plaintext_max_bytes
 from tai42_channel_whatsapp.flows import build_form_flow, form_date_bounds
 from tai42_channel_whatsapp.flows_endpoint import ENDPOINT_BODY_MAX_BYTES, echoed_screen_data_max_bytes
@@ -45,10 +44,33 @@ from .conftest import (
     FakeRedis,
     _StubApp,
     build_request,
+    cache_form,
     compute_signature,
     phone_footer_payload,
     phone_payload,
+    route_at,
 )
+
+
+async def _seed_form(
+    token: str,
+    schema: dict[str, Any],
+    pages: list[dict[str, Any]] | None,
+    *,
+    reactions: dict[str, Any] | None = None,
+    invalid: dict[str, str] | None = None,
+) -> None:
+    """Cache a form over ``schema`` and ``pages`` with ``reactions`` and ``invalid`` and nothing else set."""
+    form = EndpointForm(
+        schema=schema,
+        pages=pages,
+        reactions=reactions,
+        option_fields=[],
+        invalid=invalid or {},
+        required={},
+        lines={},
+    )
+    await cache_form(token, form)
 
 
 def test_partial_values_unwraps_a_single_pick_chips_string():
@@ -100,8 +122,7 @@ def flow_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def flow_handler(stub_app: _StubApp):
-    route = next(route for route in stub_app.http.routes if route.path == _FLOW_PATH)
-    return route.handler
+    return route_at(stub_app, _FLOW_PATH).handler
 
 
 def _encrypt(payload: dict[str, Any]) -> tuple[bytes, bytes, bytes]:
@@ -156,7 +177,7 @@ def _reacting_form(schema: dict[str, Any], pages: list[dict[str, Any]] | None) -
 
 
 async def _seed(fake_redis: FakeRedis, *, pages: list[dict[str, Any]] | None = None) -> None:
-    await cache_endpoint_form(_TOKEN, _reacting_form(_SCHEMA, pages), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(_SCHEMA, pages))
 
 
 async def test_ping_returns_the_health_response(flow_env, flow_handler, fake_redis: FakeRedis):
@@ -317,7 +338,7 @@ async def test_reaction_option_second_line_folds_onto_a_chip_title(
             "qty": {"type": "integer"},
         },
     }
-    await cache_endpoint_form(_TOKEN, _reacting_form(schema, None), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(schema, None))
     stub_app.interactions.react_result = {
         "options": {"tier": [{"value": "g", "label": "Gold", "description": "2 hours, 50"}, {"value": "s"}]}
     }
@@ -361,7 +382,7 @@ async def test_reaction_chips_option_list_past_meta_max_surfaces_the_vendor_erro
 ):
     # A reaction that replaces a chips field's choices with 21 options cannot be drawn by a
     # ChipsSelector: the open screen gets the vendor error surface and the failure is logged.
-    await cache_endpoint_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, None), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, None))
     stub_app.interactions.react_result = {"options": {"pick": [{"value": f"v{n}"} for n in range(21)]}}
     payload = {
         "action": "data_exchange",
@@ -634,7 +655,7 @@ async def test_a_footer_carrying_answers_beside_screen_data_at_the_budget_reache
         required={},
         lines={},
     )
-    await cache_endpoint_form(_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, form)
     stub_app.interactions.react_result = {}
     screens = build_form_flow(_SCHEMA, pages, set(), reactions)[0]["screens"]
     footer = phone_footer_payload(screens[0], {"tier": "g", "total": "t" * 60_000}, sent)
@@ -839,7 +860,7 @@ async def test_page_advance_carries_a_single_pick_chips_val_as_a_one_element_lis
         {"title": "First", "fields": ["pick"], "kind": "input", "display": []},
         {"title": "Second", "fields": ["note"], "kind": "input", "display": []},
     ]
-    await cache_endpoint_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, pages), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, pages))
     stub_app.interactions.react_result = {}
     payload = {
         "action": "data_exchange",
@@ -858,7 +879,7 @@ async def test_reaction_values_set_a_single_pick_chips_init_as_a_one_element_lis
 ):
     # A reaction that SETS a single-pick chips field emits its ``__init`` as a one-element list too,
     # so the ChipsSelector's array carrier is fed the shape it expects (not a scalar).
-    await cache_endpoint_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, None), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, None))
     stub_app.interactions.react_result = {"values": {"pick": "c"}}
     payload = {
         "action": "data_exchange",
@@ -886,7 +907,7 @@ _CLEAR_SCHEMA = {
 async def test_a_field_changed_reaction_clearing_a_field_sets_its_init_to_the_empty_value(
     field: str, empty: object, flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
-    await cache_endpoint_form(_TOKEN, _reacting_form(_CLEAR_SCHEMA, None), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(_CLEAR_SCHEMA, None))
     stub_app.interactions.react_result = {"values": {field: None}}
     payload = {
         "action": "data_exchange",
@@ -959,7 +980,7 @@ async def _replaced_list_answer(
     flow_handler, stub_app: _StubApp, react_result: dict[str, Any], data: dict[str, Any], pages=None
 ) -> dict[str, Any]:
     form = _reacting_form(_REPLACED_LIST_SCHEMA, pages)
-    await cache_endpoint_form(_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, form)
     stub_app.interactions.react_result = react_result
     payload = {"action": "data_exchange", "flow_token": _TOKEN, "screen": "SCREEN_A", "data": data}
     request, aes_key, iv = _request(payload)
@@ -1084,7 +1105,7 @@ async def _demanding_answer(
     form = dataclasses.replace(
         _reacting_form(_DEMANDING_SCHEMA, pages), required={"plan": "Choose a plan", "extras": "Choose two extras"}
     )
-    await cache_endpoint_form(_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, form)
     _judging_shapes(stub_app)
     stub_app.interactions.react_result = react_result
     payload = {"action": "data_exchange", "flow_token": _TOKEN, "screen": "SCREEN_A", "data": data}
@@ -1212,7 +1233,7 @@ async def test_a_page_advance_without_a_reaction_checks_the_screen_with_nothing_
     form = dataclasses.replace(
         _reacting_form(_DEMANDING_SCHEMA, pages), reactions=None, required={"plan": "Choose a plan"}
     )
-    await cache_endpoint_form(_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, form)
     _judging_shapes(stub_app)
     payload = {
         "action": "data_exchange",
@@ -1236,7 +1257,7 @@ async def test_reaction_error_message_uses_the_field_title_not_the_key(
         "properties": {"qty": {"type": "integer", "title": "Quantity"}},
         "required": ["qty"],
     }
-    await cache_endpoint_form(_TOKEN, _reacting_form(schema, None), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(schema, None))
     stub_app.interactions.react_result = {"errors": {"qty": "must be at least 1"}}
     payload = {
         "action": "data_exchange",
@@ -1258,7 +1279,7 @@ async def test_reaction_error_message_falls_back_to_the_key_without_a_title(
         "properties": {"qty": {"type": "integer"}},
         "required": ["qty"],
     }
-    await cache_endpoint_form(_TOKEN, _reacting_form(schema, None), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(schema, None))
     stub_app.interactions.react_result = {"errors": {"qty": "must be at least 1"}}
     payload = {
         "action": "data_exchange",
@@ -1290,7 +1311,7 @@ async def test_page_advance_forwards_a_merged_range_val_carrier(
         {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
         {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
     ]
-    await cache_endpoint_form(_TOKEN, _reacting_form(schema, pages), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, _reacting_form(schema, pages))
     stub_app.interactions.react_result = {}
     payload = {
         "action": "data_exchange",
@@ -1355,9 +1376,7 @@ _DATES_PAGES = [
 async def test_a_reaction_on_a_merged_range_member_reshapes_the_starts_pair_init(
     carried: dict, values: dict, expected: dict, flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
-    await cache_endpoint_form(
-        _TOKEN, _reacting_form(_DATES_SCHEMA, _DATES_PAGES), datetime.now(UTC) + timedelta(minutes=5)
-    )
+    await cache_form(_TOKEN, _reacting_form(_DATES_SCHEMA, _DATES_PAGES))
     stub_app.interactions.react_result = {"values": values}
     payload = {
         "action": "data_exchange",
@@ -1375,9 +1394,7 @@ async def test_a_reaction_on_a_merged_range_member_reshapes_the_starts_pair_init
 async def test_a_reaction_on_a_merged_range_member_keeps_the_other_end_in_the_advanced_val(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
-    await cache_endpoint_form(
-        _TOKEN, _reacting_form(_DATES_SCHEMA, _DATES_PAGES), datetime.now(UTC) + timedelta(minutes=5)
-    )
+    await cache_form(_TOKEN, _reacting_form(_DATES_SCHEMA, _DATES_PAGES))
     stub_app.interactions.react_result = {"values": {"start": "2026-05-02"}}
     payload = {
         "action": "data_exchange",
@@ -1421,16 +1438,7 @@ def _shape_error(field: str, kind: FormShapeKind, message: str, **params: Any) -
 
 
 async def _seed_shaped(*, reactions: dict[str, Any] | None = None, invalid: dict[str, str] | None = None) -> None:
-    form = EndpointForm(
-        schema=_SHAPE_SCHEMA,
-        pages=_SHAPE_PAGES,
-        reactions=reactions,
-        option_fields=[],
-        invalid=invalid or {},
-        required={},
-        lines={},
-    )
-    await cache_endpoint_form(_SHAPE_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await _seed_form(_SHAPE_TOKEN, _SHAPE_SCHEMA, _SHAPE_PAGES, reactions=reactions, invalid=invalid)
 
 
 def _shape_exchange(data: dict[str, Any], *, screen: str = "SCREEN_A", token: str = _SHAPE_TOKEN) -> dict[str, Any]:
@@ -1643,7 +1651,7 @@ async def test_a_picker_fed_per_send_is_never_refused_for_membership(
     form = EndpointForm(
         schema=schema, pages=None, reactions=None, option_fields=["slot"], invalid={}, required={}, lines={}
     )
-    await cache_endpoint_form(_SHAPE_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_SHAPE_TOKEN, form)
     # The per-send list the picker drew replaced the schema enum; the door judges membership.
     stub_app.interactions.shape_errors = [_shape_error("slot", FormShapeKind.ENUM, "Choose one of the offered options")]
     request, aes_key, iv = _request(_shape_exchange({"tai42_event": "submitted", "slot": "10am"}))
@@ -1724,16 +1732,7 @@ _DATES_ADVANCE = {
 async def _seed_range(
     pages: list[dict[str, Any]], *, reactions: dict[str, Any] | None = None, invalid: dict[str, str] | None = None
 ) -> None:
-    form = EndpointForm(
-        schema=_RANGE_SCHEMA,
-        pages=pages,
-        reactions=reactions,
-        option_fields=[],
-        invalid=invalid or {},
-        required={},
-        lines={},
-    )
-    await cache_endpoint_form(_RANGE_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await _seed_form(_RANGE_TOKEN, _RANGE_SCHEMA, pages, reactions=reactions, invalid=invalid)
 
 
 def _errors_of(out: dict[str, Any]) -> dict[str, Any]:
@@ -1873,7 +1872,7 @@ async def _seed_multi(
 ) -> list[dict[str, Any]]:
     """Cache the multi-value form and return its rendered screens."""
     form = EndpointForm(schema=schema, pages=pages, reactions=None, option_fields=[], invalid={}, required={}, lines={})
-    await cache_endpoint_form(_MULTI_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_MULTI_TOKEN, form)
     return build_form_flow(schema, pages)[0]["screens"]
 
 
@@ -2060,7 +2059,7 @@ async def test_a_field_change_on_a_split_field_hands_the_shown_cases_value_to_th
     form = EndpointForm(
         schema=schema, pages=None, reactions=reactions, option_fields=[], invalid={}, required={}, lines={}
     )
-    await cache_endpoint_form(_MULTI_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_MULTI_TOKEN, form)
     screen = build_form_flow(schema, None, reactions=reactions)[0]["screens"][0]
     case_b = next(
         node["then"][0]
@@ -2101,7 +2100,7 @@ def _timed_form(pages: list[dict[str, Any]] | None) -> EndpointForm:
 
 
 async def _seed_timed(pages: list[dict[str, Any]] | None) -> None:
-    await cache_endpoint_form(_TIMED_TOKEN, _timed_form(pages), datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TIMED_TOKEN, _timed_form(pages))
 
 
 def test_screen_fields_lists_each_time_right_after_its_date():
@@ -2139,7 +2138,7 @@ async def test_a_clean_submit_lists_a_merged_end_time_label_after_the_start_time
     form = EndpointForm(
         schema=_SPLIT_SCHEMA, pages=None, reactions=None, option_fields=[], invalid={}, required={}, lines={}
     )
-    await cache_endpoint_form(_TIMED_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TIMED_TOKEN, form)
     data = {
         "tai42_event": "submitted",
         "start": {"start-date": "2026-05-01", "end-date": "2026-05-02"},
@@ -2233,7 +2232,7 @@ async def _seed_lines(
         required=required or {},
         lines=lines or {},
     )
-    await cache_endpoint_form(_LINE_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_LINE_TOKEN, form)
 
 
 def _all_triggers() -> dict[str, Any]:
@@ -2458,7 +2457,7 @@ def _picture_slot_pages(*slots: str) -> list[dict[str, Any]]:
 async def _seed_pictures(*slots: str, lines: dict[str, str] | None = None) -> None:
     form = _reacting_form(_SCHEMA, _picture_slot_pages(*slots))
     form = dataclasses.replace(form, lines=lines or {})
-    await cache_endpoint_form(_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form(_TOKEN, form)
 
 
 _TIER_CHANGED = {
@@ -2805,7 +2804,7 @@ async def test_an_asks_advance_forwards_only_the_later_fields_bound_carriers(
     form = EndpointForm(
         schema=_BOUND_SCHEMA, pages=_BOUND_PAGES, reactions=None, option_fields=[], invalid={}, required={}, lines={}
     )
-    await cache_endpoint_form("int-bound-1", form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form("int-bound-1", form)
     request, aes_key, iv = _request(_shape_exchange(_BOUND_ADVANCE, token="int-bound-1"))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SCREEN_B"
@@ -2983,7 +2982,7 @@ async def test_an_asks_date_time_check_reads_its_own_per_send_schema(
     form = EndpointForm(
         schema=_AT_SCHEMA, pages=_AT_PAGES, reactions=None, option_fields=[], invalid={}, required={}, lines={}
     )
-    await cache_endpoint_form("int-at-1", form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form("int-at-1", form)
     request, aes_key, iv = _request(_shape_exchange(_AT_ADVANCE, token="int-at-1"))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert _checked_property(stub_app, "at")["minDate"] == "2026-01-01"

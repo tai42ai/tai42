@@ -36,10 +36,13 @@ from typing import Any
 
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
-from tests._fakes.postgres_client import fake_postgres_client_ctx
+from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.testing import client_ctx_by_class
 
 import tai42_skeleton.tool_meta.store as store_module
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
+
+from .._fakes.client_ctx import serve_fake_postgres
 
 
 class _FakeTxn:
@@ -284,17 +287,19 @@ class FakeToolMetaPg:
 
 def make_pg_ctx(pg: FakeToolMetaPg) -> Callable[..., AbstractAsyncContextManager[_FakePool]]:
     """A ``client_ctx`` stand-in yielding a fake pool over ``pg`` for a ``PostgresClient``."""
-    return fake_postgres_client_ctx(_FakePool(pg))
+    return client_ctx_by_class({PostgresClient: _FakePool(pg)})
+
+
+def serve_fake_tool_meta_pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
+    """A fresh ``FakeToolMetaPg`` served as the tool-meta store's Postgres, the default database turned on."""
+    fake = FakeToolMetaPg()
+    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
+    return fake
 
 
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
-    # The store resolves its bound database through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    fake = FakeToolMetaPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
-    return fake
+    return serve_fake_tool_meta_pg(monkeypatch)
 
 
 @pytest.fixture

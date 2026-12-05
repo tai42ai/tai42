@@ -8,6 +8,7 @@ install → advisory → update → uninstall lifecycle, ending clean.
 
 from __future__ import annotations
 
+import functools
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -32,11 +33,11 @@ from tai42_e2e.waiting import wait_for_async
 
 from ._market_support import (
     cli_env,
-    installed_refs,
     ok_json,
     plugin_absent,
     run_cli,
     tai_bin,
+    uninstall_complete,
     wait_tool_absent,
     wait_tool_live,
 )
@@ -129,12 +130,11 @@ async def test_cli_plugins_parity(
     ok_json(run_cli(env, "uninstall", ALPHA_REF))
     await wait_tool_absent(stack, _TOOL)
 
-    async def gone() -> bool:
-        if ALPHA_REF in await installed_refs(stack):
-            return False
-        return plugin_absent(stack, ALPHA_PACKAGE)
-
-    await wait_for_async(gone, deadline=30.0, message=f"{ALPHA_REF} never fully uninstalled via the CLI")
+    await wait_for_async(
+        functools.partial(uninstall_complete, stack, ALPHA_REF, ALPHA_PACKAGE),
+        deadline=30.0,
+        message=f"{ALPHA_REF} never fully uninstalled via the CLI",
+    )
 
     # Failure honesty: an unknown ref exits non-zero and names the ref on stderr.
     failure = run_cli(env, "info", "tai42/nope")
@@ -235,12 +235,11 @@ async def test_cli_plugins_route_mounting(
     finally:
         ok_json(run_cli(env, "uninstall", EPSILON_REF))
 
-    async def gone() -> bool:
-        if EPSILON_REF in await installed_refs(stack):
-            return False
-        return plugin_absent(stack, EPSILON_PACKAGE)
-
-    await wait_for_async(gone, deadline=30.0, message=f"{EPSILON_REF} never fully uninstalled via the CLI")
+    await wait_for_async(
+        functools.partial(uninstall_complete, stack, EPSILON_REF, EPSILON_PACKAGE),
+        deadline=30.0,
+        message=f"{EPSILON_REF} never fully uninstalled via the CLI",
+    )
 
 
 @pytest.mark.needs("setting:fixture-plugin:epsilon")
@@ -278,9 +277,8 @@ async def test_cli_plugins_dry_run_collision(
     finally:
         ok_json(run_cli(env, "uninstall", EPSILON_REF))
 
-    async def gone() -> bool:
-        if EPSILON_REF in await installed_refs(stack):
-            return False
-        return plugin_absent(stack, EPSILON_PACKAGE)
-
-    await wait_for_async(gone, deadline=30.0, message=f"{EPSILON_REF} never fully uninstalled via the CLI")
+    await wait_for_async(
+        functools.partial(uninstall_complete, stack, EPSILON_REF, EPSILON_PACKAGE),
+        deadline=30.0,
+        message=f"{EPSILON_REF} never fully uninstalled via the CLI",
+    )

@@ -38,7 +38,7 @@ from tai42_skeleton.app.sub_mcp_app import (
 )
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-from ._deferred_retire_tail import DEFERRED_TAIL_BOUND_S
+from ._deferred_retire_tail import deferred_tails_finished
 
 
 class _FakeLifespan(SubAppLifespan):
@@ -274,7 +274,6 @@ async def test_a_mount_session_driving_a_reload_keeps_its_lifespan_until_it_answ
     mount, and the mount's lifespan — the transport carrying the call's reply — closes only
     after the call has answered, with the retired generation's other transports."""
     from tai42_skeleton.app import epoch as epoch_mod
-    from tai42_skeleton.app import epoch_retire as epoch_retire_mod
     from tai42_skeleton.app.instance import app
     from tai42_skeleton.app.reload_gate import reload_gate
 
@@ -314,8 +313,7 @@ async def test_a_mount_session_driving_a_reload_keeps_its_lifespan_until_it_answ
         await _driver()
 
     await admission_mod.EpochAdmissionApp(_app, boot)({"type": "http"}, None, None)  # type: ignore[arg-type]
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-        await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+    await deferred_tails_finished()
     assert order == ["driver answered", "mount closed"]
 
 

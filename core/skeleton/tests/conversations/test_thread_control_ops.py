@@ -9,12 +9,11 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from tai42_contract.channels import ChannelTemplate, OptionSection, ReplyOption
 from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
 from tai42_contract.interactions import LocationElement, MediaItem, MediaKind
-from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import persons as persons_module
@@ -29,8 +28,8 @@ from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
-from .conftest import FakeManager, create_record, serve_stores
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import EchoAgent, FakeManager, _MemoryAgent, create_record, serve_stores
+from .fake_record_redis import FakeRecordRedis
 
 _ROUTE_THREAD = "bridge:chat:+15550002222"
 _PERSON_THREAD = "bridge:@person:p1"
@@ -50,43 +49,14 @@ def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_id
     )
 
 
-class _AgentInput(BaseModel):
-    user_message: str = ""
-
-
-class _MemoryAgent(MemorylessTestAgent):
-    """A memory-holding agent — implements ``append_thread_messages``, so its route serves
-    manual mode."""
-
-    tool_name = "relay"
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-    async def append_thread_messages(self, *, thread_id, messages, **kwargs) -> None:
-        return None
-
-
-class _MemorylessAgent(MemorylessTestAgent):
-    """An agent that leaves ``append_thread_messages`` the ABC default, so its route cannot
-    serve manual mode."""
-
-    tool_name = "relay"
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-
 @pytest.fixture
 def wired(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(thread_lease_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(persons_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(thread_lease_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     manager = FakeManager(_channel_route())
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
     # The route's ``relay`` agent holds thread memory by default, so manual mode is permitted.
@@ -510,7 +480,7 @@ async def test_set_manual_on_a_memoryless_agent_is_allowed(wired, monkeypatch):
     # Manual is valid for EVERY target: the set-mode door writes the override without inspecting
     # the target's thread memory. A memoryless agent (leaves append_thread_messages the ABC
     # default) is accepted for manual just the same — its manual inbound records silently later.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": _MemorylessAgent()})
+    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": EchoAgent(reply="")})
     result = await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "manual")
     assert result["mode"] == "manual"
     assert await _mode_store().get_mode(_ROUTE_THREAD) == "manual"
@@ -519,7 +489,7 @@ async def test_set_manual_on_a_memoryless_agent_is_allowed(wired, monkeypatch):
 async def test_set_agent_mode_needs_no_memory_check(wired, monkeypatch):
     # Setting a thread's mode never checks the target's thread memory — agent mode has nothing
     # to check, and manual is valid for every target too.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": _MemorylessAgent()})
+    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": EchoAgent(reply="")})
     result = await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "agent")
     assert result["mode"] == "agent"
 

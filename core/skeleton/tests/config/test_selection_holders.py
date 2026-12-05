@@ -12,8 +12,7 @@ the bound set, which holds only the selected tools.
 from __future__ import annotations
 
 import copy
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
@@ -39,8 +38,10 @@ from tai42_skeleton.tools.mcp_start import StartId
 
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import bound_caller
+from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.owned_records import FixtureRecord, registered_records
-from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service, _with_bus
+from .._worker_bus import enable_bus
+from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 
 # Every door here is exercised for an admin caller, who reads each holder by name.
 pytestmark = pytest.mark.usefixtures("admin_caller")
@@ -99,7 +100,7 @@ class _World:
         self.listing_error: Exception | None = None
         self.admin = FakeReloadAdmin(served=self.served)
         self.bus = FakeBus(origin="serve-test")
-        _with_bus(monkeypatch)
+        enable_bus(monkeypatch)
         monkeypatch.setattr(instance.app, "_bus", self.bus)
         world = self
 
@@ -857,10 +858,7 @@ def store_less_world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
 
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
-    @asynccontextmanager
-    async def forbid_client_ctx(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
-        raise AssertionError("versioned store opened with no skeleton database")
-        yield  # pragma: no cover - unreachable, satisfies the context-manager protocol
+    forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened with no skeleton database")
 
     monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
     instance.app._rename_referee_registry.reset()

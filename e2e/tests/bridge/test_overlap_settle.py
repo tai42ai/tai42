@@ -12,16 +12,8 @@ from collections.abc import Callable
 
 import pytest
 
-from ._bridge_support import BridgeHarness, wait_probe_entries
-from ._overlap_support import (
-    create_web_tool_route,
-    entry_texts,
-    joined,
-    open_visitor,
-    probe_start_expr,
-    reply_matching,
-    send_web,
-)
+from ._bridge_support import BridgeHarness, create_web_tool_route, open_visitor, wait_probe_entries
+from ._overlap_support import entry_texts, joined, probe_start_expr, reply_matching, send_web
 
 _SETTLE_SECONDS = 2
 

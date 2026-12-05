@@ -27,15 +27,7 @@ from rq.scheduler import RQScheduler
 from tai42_backend_rq import worker_pools
 from tai42_backend_rq.scheduler_thread import ThreadedScheduler
 
-_REDIS_URL = os.environ.get("TAI_TEST_RQ_REDIS", "redis://localhost:6379/15")
-
-
-def _redis_reachable(url: str) -> bool:
-    try:
-        Redis.from_url(url).ping()
-    except Exception:
-        return False
-    return True
+from .conftest import LIVE_REDIS_URL, needs_live_redis
 
 
 def _no_report(*, next_within: float) -> None:
@@ -107,9 +99,9 @@ def test_a_burst_gevent_worker_enqueues_the_due_jobs_and_starts_no_thread() -> N
     assert not conn.exists(scheduler.key)
 
 
-@pytest.mark.skipif(not _redis_reachable(_REDIS_URL), reason=f"no Redis reachable at {_REDIS_URL}")
+@needs_live_redis
 def test_the_maintenance_pass_restarts_a_scheduler_thread_that_died(monkeypatch: pytest.MonkeyPatch) -> None:
-    conn = Redis.from_url(_REDIS_URL)
+    conn = Redis.from_url(LIVE_REDIS_URL)
     queue = Queue(f"scheduler-restart-{uuid.uuid4().hex}", connection=conn)
     lock_key = ThreadedScheduler.get_locking_key(queue.name)
     worker = worker_pools.CustomRQGeventWorker([queue], connection=conn, report_progress=_no_report)

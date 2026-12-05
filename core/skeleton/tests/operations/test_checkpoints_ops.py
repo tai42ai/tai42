@@ -45,6 +45,7 @@ from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.projected_tools import ProjectedToolsRecorder
 
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
 
@@ -335,15 +336,7 @@ def test_projects_as_a_schedulable_tool() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(checkpoints_ops.sweep_checkpoints))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force: bool, name: str, tags: set, annotations: object, meta: Any) -> Any:
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    app = SimpleNamespace(tools=_Rec())
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
     assert "sweep_checkpoints" in names  # projected → dispatchable by name
     assert app.tools.registered["sweep_checkpoints"]["annotations"].destructiveHint is True
@@ -430,15 +423,9 @@ class _DurableSweptStore(CheckpointProvider):
 
 @pytest.fixture
 def durable_swept_store() -> Any:
-    held = dict(providers._PROVIDERS._generation.committed())
-    instances = dict(providers._instances)
-    register_checkpoint_provider(_DurableSweptStore)
-    yield _DurableSweptStore.name
-    committed = providers._PROVIDERS._generation.committed()
-    committed.clear()
-    committed.update(held)
-    providers._instances.clear()
-    providers._instances.update(instances)
+    with providers.registrations_kept():
+        register_checkpoint_provider(_DurableSweptStore)
+        yield _DurableSweptStore.name
 
 
 async def test_a_registered_store_is_swept_by_its_facts_and_its_ledger(store_env, durable_swept_store) -> None:

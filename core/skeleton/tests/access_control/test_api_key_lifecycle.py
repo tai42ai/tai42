@@ -17,7 +17,7 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.settings import access_control_settings
 
-from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, make_client_ctx
+from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, install_access_control_redis
 
 S = access_control_settings()
 
@@ -282,8 +282,7 @@ async def test_revoke_failed_context_delete_raises(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, monkeypatch
 ) -> None:
     plain = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(plain))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(plain))
+    install_access_control_redis(monkeypatch, plain)
     await api_key_lifecycle.add_user_api_key("u1", "desc", ["*"], owner_user_id=OWNER)
     # Now make the context delete fail: an orphaned context hash would corrupt a
     # future remint, so the failure must surface loudly.
@@ -293,15 +292,13 @@ async def test_revoke_failed_context_delete_raises(
         raise RuntimeError("redis down")
 
     broken.delete = _boom  # type: ignore[method-assign]
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(broken))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(broken))
+    install_access_control_redis(monkeypatch, broken)
     with pytest.raises(RuntimeError, match="redis down"):
         await api_key_lifecycle.revoke_api_key("u1")
     # The identity record outlives the fault, so the retry reaches the context delete
     # instead of leaving a hash that would corrupt the next remint of the same id.
     assert provider.identities == {"u1": "desc"}
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(plain))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(plain))
+    install_access_control_redis(monkeypatch, plain)
     plain._hashes[_ctx_key("u1")] = {"used": "1"}
     assert await api_key_lifecycle.revoke_api_key("u1") is True
     assert _ctx_key("u1") not in plain._hashes

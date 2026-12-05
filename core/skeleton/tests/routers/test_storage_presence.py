@@ -10,18 +10,15 @@ absent case sets it to ``None``.
 
 from __future__ import annotations
 
-import json
-from types import SimpleNamespace
-from typing import cast
-
 import pytest
-from starlette.requests import Request
 from tai42_contract.storage import ObjectStat, Storage
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.routers import storage_presence as router
 
 from .._fakes.listing import keys_under
+from .._http_requests import path_params_request
+from .._http_responses import response_data, response_json
 
 
 class _FakeStorage(Storage):
@@ -69,19 +66,11 @@ def install(monkeypatch):
     return _install
 
 
-def _req(**path_params) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
-
-
 async def test_info_present(install):
     fake = install(_FakeStorage())
-    resp = await router.storage_info(_req())
+    resp = await router.storage_info(path_params_request())
     assert resp.status_code == 200
-    data = _json(resp)["data"]
+    data = response_data(resp)
     assert data["present"] is True
     assert data["provider"] == "_FakeStorage"
     assert data["module"] == type(fake).__module__
@@ -90,6 +79,8 @@ async def test_info_present(install):
 
 async def test_info_absent_is_200_present_false(install):
     install(None)
-    resp = await router.storage_info(_req())
+    resp = await router.storage_info(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"present": False, "provider": None, "module": None, "surfaces": ["storage"]}}
+    assert response_json(resp) == {
+        "data": {"present": False, "provider": None, "module": None, "surfaces": ["storage"]}
+    }

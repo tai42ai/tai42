@@ -14,7 +14,6 @@ from __future__ import annotations
 import base64
 import builtins
 import json
-import mimetypes
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -35,6 +34,7 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.caller_reach import bound_caller
 from .._fakes.listing import keys_under
+from .._fakes.memory_storage import PathTypedStorage
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
     HeldMemoryRecords,
@@ -88,7 +88,7 @@ class _MemoryStorage(Storage):
         del self.types[path]
 
 
-class _TextOnlyStorage(Storage):
+class _TextOnlyStorage(PathTypedStorage):
     """A store holding text only: it implements the text methods and inherits the contract's bytes bridges."""
 
     def __init__(self) -> None:
@@ -108,13 +108,6 @@ class _TextOnlyStorage(Storage):
 
     async def delete(self, path: str) -> None:
         del self.texts[path]
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
 
 
 class _FailingStorage(_MemoryStorage):

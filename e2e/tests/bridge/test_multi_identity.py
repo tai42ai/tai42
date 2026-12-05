@@ -16,15 +16,10 @@ from tai42_e2e.manifests import (
     BRIDGE_TWILIO_FROM,
     BRIDGE_TWILIO_FROM_B,
 )
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    script_reply,
-    wait_twilio_send,
-)
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, script_reply
 
 # The scripted-LLM + FakeTwilio round-trips are the mock leg for BOTH the 'twilio' channel seam
 # and the 'llm' seam (build_bridge_stack wires the LLM env too, so TAI_E2E_REAL=llm also sends
@@ -78,7 +73,7 @@ async def test_two_numbers_each_reply_from_their_own_identity(
         our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text="to number A", port=port
     )
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound_a, port=port)).status_code == 204
-    send_a = await wait_twilio_send(bridge.fake_twilio, answer_a)
+    send_a = await wait_one_send(bridge.fake_twilio, answer_a)
     assert send_a["from"] == BRIDGE_TWILIO_FROM
     assert send_a["to"] == BRIDGE_TWILIO_CLIENT
 
@@ -86,6 +81,6 @@ async def test_two_numbers_each_reply_from_their_own_identity(
         our_identity=BRIDGE_TWILIO_FROM_B, client=BRIDGE_TWILIO_CLIENT_B, text="to number B", port=port
     )
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound_b, port=port)).status_code == 204
-    send_b = await wait_twilio_send(bridge.fake_twilio, answer_b)
+    send_b = await wait_one_send(bridge.fake_twilio, answer_b)
     assert send_b["from"] == BRIDGE_TWILIO_FROM_B
     assert send_b["to"] == BRIDGE_TWILIO_CLIENT_B

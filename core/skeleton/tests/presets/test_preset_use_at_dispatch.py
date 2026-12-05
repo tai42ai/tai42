@@ -29,7 +29,6 @@ from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
 from .._fakes.caller_identity import bound_caller_identity
-from .._fakes.ownership_check import set_ownership_gate
 from ..versioning.conftest import FakeVersioningPg
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
@@ -98,11 +97,6 @@ def ownership_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 @pytest.fixture
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_ownership_gate(monkeypatch, enable=False)
-
-
-@pytest.fixture
 def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
     gate = AccessControlSettings(enable=True)
     monkeypatch.setattr(check_module, "access_control_settings", lambda: gate)
@@ -113,9 +107,9 @@ def _body_runs() -> None:
     BODY_RUNS.clear()
 
 
-@pytest.mark.usefixtures("_ownership_gate_off")
+@pytest.mark.usefixtures("ownership_gate_off")
 def test_a_disabled_preset_is_refused_at_run_tool_before_any_scope(
-    pg: FakeVersioningPg, opened_scopes: list[str]
+    versioning_pg: FakeVersioningPg, opened_scopes: list[str]
 ) -> None:
     async def body() -> None:
         await _store("p", "five_fields", _DISABLED, a=1, b="x")
@@ -129,7 +123,7 @@ def test_a_disabled_preset_is_refused_at_run_tool_before_any_scope(
 
 @pytest.mark.usefixtures("gate_on")
 def test_a_preset_out_of_the_caller_s_reach_is_refused_at_run_tool(
-    pg: FakeVersioningPg, opened_scopes: list[str]
+    versioning_pg: FakeVersioningPg, opened_scopes: list[str]
 ) -> None:
     async def body() -> None:
         await _store("p", "five_fields", PresetOwnership(owner="alice"), a=1, b="x")
@@ -144,8 +138,8 @@ def test_a_preset_out_of_the_caller_s_reach_is_refused_at_run_tool(
     assert BODY_RUNS == {}
 
 
-@pytest.mark.usefixtures("_ownership_gate_off")
-def test_a_branch_of_a_disabled_preset_is_refused_naming_the_preset(pg: FakeVersioningPg) -> None:
+@pytest.mark.usefixtures("ownership_gate_off")
+def test_a_branch_of_a_disabled_preset_is_refused_naming_the_preset(versioning_pg: FakeVersioningPg) -> None:
     async def body() -> None:
         await _store("shouty", "echo", _DISABLED, extensions=[["exta"]])
         with pytest.raises(RecordDisabledError, match=r"^preset shouty is disabled$"):
@@ -154,9 +148,9 @@ def test_a_branch_of_a_disabled_preset_is_refused_naming_the_preset(pg: FakeVers
     _in_app(body)
 
 
-@pytest.mark.usefixtures("_ownership_gate_off")
+@pytest.mark.usefixtures("ownership_gate_off")
 def test_an_enabled_preset_and_its_branch_run_after_one_ownership_read_each(
-    pg: FakeVersioningPg, ownership_reads: list[str]
+    versioning_pg: FakeVersioningPg, ownership_reads: list[str]
 ) -> None:
     async def body() -> None:
         await _store("shouty", "echo", PresetOwnership(owner="deployment"), extensions=[["exta"]])
@@ -167,8 +161,10 @@ def test_an_enabled_preset_and_its_branch_run_after_one_ownership_read_each(
     assert ownership_reads == ["shouty", "shouty"]
 
 
-@pytest.mark.usefixtures("_ownership_gate_off")
-def test_a_tool_that_is_no_preset_reads_no_ownership_record(pg: FakeVersioningPg, ownership_reads: list[str]) -> None:
+@pytest.mark.usefixtures("ownership_gate_off")
+def test_a_tool_that_is_no_preset_reads_no_ownership_record(
+    versioning_pg: FakeVersioningPg, ownership_reads: list[str]
+) -> None:
     async def body() -> None:
         assert await app.tools.run_tool("echo", {"text": "hi"}) == "hi"
 
@@ -176,9 +172,9 @@ def test_a_tool_that_is_no_preset_reads_no_ownership_record(pg: FakeVersioningPg
     assert ownership_reads == []
 
 
-@pytest.mark.usefixtures("_ownership_gate_off")
+@pytest.mark.usefixtures("ownership_gate_off")
 def test_the_ownership_refusal_comes_before_the_tier_fence(
-    pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def _fence_reached() -> Any:
         raise AssertionError("the fence must not be reached for a preset the caller may not use")
@@ -194,8 +190,10 @@ def test_the_ownership_refusal_comes_before_the_tier_fence(
     _in_app(body)
 
 
-@pytest.mark.usefixtures("_ownership_gate_off")
-def test_a_disabled_preset_is_refused_at_the_client_tool_handle_before_its_body(pg: FakeVersioningPg) -> None:
+@pytest.mark.usefixtures("ownership_gate_off")
+def test_a_disabled_preset_is_refused_at_the_client_tool_handle_before_its_body(
+    versioning_pg: FakeVersioningPg,
+) -> None:
     async def body() -> None:
         await _store("p", "five_fields", _DISABLED, a=1, b="x")
         (handle,) = await app.tools.get_client_tools(["p"])

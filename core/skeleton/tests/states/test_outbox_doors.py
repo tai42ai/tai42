@@ -20,6 +20,7 @@ from tai42_contract.interactions import RunResultAnswer
 from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -29,7 +30,7 @@ from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox.drain import outbox_apply_scope
 
 from .._drain_spy import spy_on_drains, subject_key
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
 
 _SUBJECT = StateSubject(target_kind="tool", target_name="probe_door", kind="thread", key="t-1")
 _KEY = subject_key("tool", "probe_door", "thread", "t-1")
@@ -205,8 +206,6 @@ def _stub_identity_binds(monkeypatch: pytest.MonkeyPatch, *modules: Any) -> None
 def test_a_hook_fire_drains_at_its_visit_and_a_recorded_child_run_re_checks(
     monkeypatch: pytest.MonkeyPatch, run_store: str
 ) -> None:
-    from contextlib import asynccontextmanager
-
     from tai42_contract.hooks import HookParams, HookSubject
     from tai42_contract.template import TemplatedText
 
@@ -222,9 +221,7 @@ def test_a_hook_fire_drains_at_its_visit_and_a_recorded_child_run_re_checks(
     if run_store == "on":
         fake = FakeRedis()
 
-        @asynccontextmanager
-        async def _ctx(client_cls: Any, settings: Any = None, *, fresh: bool = False, **kwargs: Any):
-            yield fake
+        _ctx = client_ctx_yielding(fake)
 
         monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
         monkeypatch.setattr(tool_runs_pkg, "client_ctx", _ctx)
@@ -360,12 +357,8 @@ def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytes
     from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
     from tai42_kit.utils.schedule_subject import FORWARDED_STATE_CONTEXT_ARG
 
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
-
     # The job's bind is the deployment's own identity, so the drain alone is what differs.
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     spy = spy_on_drains(monkeypatch)
     context = StateContext(
         door="api",
@@ -392,11 +385,7 @@ def test_a_task_s_job_carrying_no_context_is_refused_at_its_outermost_dispatch(m
     from tai42_contract.doors import MissingDoorContextError
     from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
 
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
-
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     spy = spy_on_drains(monkeypatch)
     inner: list[str] = []
 

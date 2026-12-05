@@ -15,8 +15,8 @@ import pytest
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import BridgeHarness, request_mentions, script_reply
-from ._overlap_support import joined, open_visitor, reply_matching, send_web
+from ._bridge_support import BridgeHarness, open_visitor, request_mentions, script_reply
+from ._overlap_support import joined, reply_matching, request_content_mentions, send_web
 
 # The scripted-LLM turn is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL.
 pytestmark = [
@@ -57,14 +57,6 @@ async def _agent_route(
     return route_name, identity
 
 
-def _request_content_mentions(web_stub_request: dict, needle: str) -> bool:
-    """Whether any message content in a recorded model request equals-or-contains ``needle`` as a
-    real string (so a joined text with its literal blank-line joins is matched, not the escaped
-    JSON form)."""
-    contents = [m.get("content") for m in web_stub_request.get("messages", []) if isinstance(m.get("content"), str)]
-    return any(needle in content for content in contents)
-
-
 async def test_an_agent_target_receives_the_whole_batch_as_one_joined_turn(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -87,7 +79,7 @@ async def test_an_agent_target_receives_the_whole_batch_as_one_joined_turn(
     assert len(bridge.llm_stub.requests) == 1, bridge.llm_stub.requests
     for text in (t1, t2, t3):
         assert request_mentions(bridge.llm_stub, 0, text), f"the agent turn did not carry {text!r}"
-    assert _request_content_mentions(bridge.llm_stub.requests[0], joined(t1, t2, t3)), (
+    assert request_content_mentions(bridge.llm_stub.requests[0], joined(t1, t2, t3)), (
         "the agent turn did not receive the batch as one joined text"
     )
 

@@ -16,17 +16,14 @@ from tai42_kit.settings import (
     settings_field_env_value,
     settings_fields_set_by,
 )
-from tai42_kit.settings.registry import _REGISTRY, _clear_registry
+from tai42_kit.settings.registry import registered_only
 
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
     """Run every test on an empty registry, then restore the registrations it replaced."""
-    saved = dict(_REGISTRY)
-    _clear_registry()
-    yield
-    _clear_registry()
-    _REGISTRY.update(saved)
+    with registered_only():
+        yield
 
 
 def _groups() -> tuple[type[TaiBaseSettings], type[TaiBaseSettings]]:
@@ -133,3 +130,16 @@ def test_a_nested_group_reference_holds_no_value_of_its_own():
 
     with pytest.raises(ValueError, match="references a nested group"):
         settings_field_env_value({}, *_info(parent, "conn"))
+
+
+def test_each_registry_that_replaced_another_is_read_by_its_own_names():
+    for turn in range(10):
+        prefix = f"TURN{turn}_"
+
+        class TurnSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix=prefix)
+
+            url: str = ""
+
+        with registered_only(TurnSettings):
+            assert settings_fields_set_by(f"{prefix}URL") == {_ref(TurnSettings, "url")}

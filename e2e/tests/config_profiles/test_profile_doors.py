@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.nested_strings import string_leaves
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs()
@@ -197,7 +198,7 @@ async def test_manifest_preserved_posture(agents_stack: TaiStack) -> None:
     # No resolved ``!ENV`` marker leaks: every marker leaf under the preserved view still
     # begins with the ``!ENV`` sentinel (vacuously true for a manifest with no mcp secrets).
     for entry in manifest["mcp"]:
-        for value in _string_leaves(entry):
+        for value in string_leaves(entry):
             assert "!ENV" in value or "${" not in value, f"a resolved marker leaked onto the preserved view: {value!r}"
 
 
@@ -240,14 +241,3 @@ async def test_applied_profile_keeps_its_secret_marks(agents_stack: TaiStack, un
         assert marked in after["secret_keys"], f"the applied profile's mark did not survive: {after['secret_keys']}"
     finally:
         await api.post("/api/config/profiles/@previous/apply")
-
-
-def _string_leaves(node: Any) -> list[str]:
-    """Every string scalar leaf of ``node`` (descending maps and lists)."""
-    if isinstance(node, str):
-        return [node]
-    if isinstance(node, dict):
-        return [leaf for value in node.values() for leaf in _string_leaves(value)]
-    if isinstance(node, list):
-        return [leaf for value in node for leaf in _string_leaves(value)]
-    return []

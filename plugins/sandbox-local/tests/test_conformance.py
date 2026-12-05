@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxSession, SandboxSessionSpec
-from tai42_kit.sandbox import SandboxConformanceConfig, permissive_policy, run_sandbox_conformance
+from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 
 import tai42_sandbox_local
 
@@ -45,12 +45,6 @@ def _session_objects_reader(root: Path) -> Callable[[SandboxSession], Awaitable[
     return describe
 
 
-def _peer() -> tai42_sandbox_local.LocalSandbox:
-    peer = tai42_sandbox_local.LocalSandbox()
-    peer.bind_policy(permissive_policy())
-    return peer
-
-
 def _cap_reject_spec() -> SandboxSessionSpec:
     """A spec this provider must reject: a resource cap it cannot enforce. Pinned to
     ``network="egress"`` so only the cap — never the network tier — is the cause."""
@@ -71,7 +65,7 @@ async def test_local_sandbox_passes_kit_conformance(
 ) -> None:
     config = SandboxConformanceConfig(
         image="host",
-        make_peer=_peer,
+        make_peer=tai42_sandbox_local.LocalSandbox,
         describe_session_objects=_session_objects_reader(local_root),
         reject_specs=(_cap_reject_spec(),),
         refused_verbs=_REFUSED_VERBS,

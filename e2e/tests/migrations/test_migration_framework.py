@@ -25,11 +25,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from pydantic import SecretStr
-from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import ChecksumMismatchError, MigrationEntry, apply_migrations, migration_status
 
-from tai42_e2e.db_schema import connect, public_tables
+from tai42_e2e.db_schema import public_tables
+from tai42_e2e.harness_postgres import connect_harness_postgres, harness_postgres_settings
 from tai42_e2e.pg import _TEMPLATE_DB, PostgresAdmin, product_migration_entries
 from tai42_e2e.settings import HarnessSettings
 
@@ -37,19 +36,6 @@ pytestmark = pytest.mark.needs("no-stack", "store:postgres")
 
 _UPGRADE_COMPONENT = "e2e-upgrade-probe"
 _TAMPER_COMPONENT = "e2e-tamper-probe"
-
-
-def _runner_settings(harness: HarnessSettings, dbname: str) -> PostgresConnectionSettings:
-    """DDL-privileged connection settings for the runner, pointed at ``dbname`` on
-    the shared Postgres — the same explicit per-entry settings shape the harness
-    template build uses."""
-    return PostgresConnectionSettings(
-        pg_host=harness.pg_host,
-        pg_port=harness.pg_port,
-        pg_db=dbname,
-        pg_user=harness.pg_user,
-        pg_password=SecretStr(harness.pg_password),
-    )
 
 
 def _public_tables(harness: HarnessSettings, dbname: str) -> set[str]:
@@ -61,7 +47,7 @@ def _public_tables(harness: HarnessSettings, dbname: str) -> set[str]:
 def _history(harness: HarnessSettings, dbname: str, component: str) -> dict[int, str]:
     """The recorded ``version -> checksum`` map for ``component`` in ``dbname``."""
     with (
-        connect(harness, dbname) as conn,
+        connect_harness_postgres(harness, dbname) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(
@@ -69,18 +55,6 @@ def _history(harness: HarnessSettings, dbname: str, component: str) -> dict[int,
             (component,),
         )
         return {int(version): checksum for version, checksum in cur.fetchall()}
-
-
-@pytest.fixture(scope="module")
-def harness_settings() -> HarnessSettings:
-    return HarnessSettings()
-
-
-@pytest.fixture(scope="module")
-def pg_admin(harness_settings: HarnessSettings) -> PostgresAdmin:
-    admin = PostgresAdmin(harness_settings)
-    admin.check_reachable()
-    return admin
 
 
 @pytest.fixture
@@ -102,7 +76,7 @@ def test_fresh_install_replay_matches_template(
     # product chains onto a clean database and assert the two schemas match.
     pg_admin.ensure_template()
 
-    settings = _runner_settings(harness_settings, scratch_db)
+    settings = harness_postgres_settings(harness_settings, scratch_db)
     applied = asyncio.run(apply_migrations(product_migration_entries(settings)))
 
     by_component = {(a.component, a.version) for a in applied}
@@ -144,7 +118,7 @@ def test_upgrade_applies_synthetic_0002_and_records_both(
     chain = tmp_path / "upgrade_chain"
     chain.mkdir()
     (chain / "0001_probe.sql").write_text("CREATE TABLE mig_probe (id integer PRIMARY KEY);\n")
-    settings = _runner_settings(harness_settings, scratch_db)
+    settings = harness_postgres_settings(harness_settings, scratch_db)
     entry = MigrationEntry(component=_UPGRADE_COMPONENT, migrations_dir=chain, settings=settings)
 
     first = asyncio.run(apply_migrations([entry]))
@@ -159,7 +133,7 @@ def test_upgrade_applies_synthetic_0002_and_records_both(
     # Both versions are now recorded, and 0002's effect is live.
     assert set(_history(harness_settings, scratch_db, _UPGRADE_COMPONENT)) == {1, 2}
     with (
-        connect(harness_settings, scratch_db) as conn,
+        connect_harness_postgres(harness_settings, scratch_db) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(
@@ -179,7 +153,7 @@ def test_tampered_checksum_is_a_hard_error(harness_settings: HarnessSettings, sc
     chain.mkdir()
     script = chain / "0001_probe.sql"
     script.write_text("CREATE TABLE tamper_probe (id integer PRIMARY KEY);\n")
-    settings = _runner_settings(harness_settings, scratch_db)
+    settings = harness_postgres_settings(harness_settings, scratch_db)
     entry = MigrationEntry(component=_TAMPER_COMPONENT, migrations_dir=chain, settings=settings)
 
     asyncio.run(apply_migrations([entry]))

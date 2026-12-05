@@ -3,8 +3,6 @@ declared identity hint, inside the ``{"data": ...}`` envelope."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
@@ -12,7 +10,9 @@ from tai42_contract.channels import SendOutcome
 
 from tai42_skeleton.routers import channels as router
 
-from .._helpers import DeliverOnlyChannel
+from .._fakes.addressing_channels import DeliverOnlyChannel
+from .._http_requests import http_request
+from .._http_responses import response_json
 
 
 class _Chan(DeliverOnlyChannel):
@@ -37,14 +37,13 @@ def registry():
 
 
 def _get_request() -> Request:
-    scope = {"type": "http", "method": "GET", "path": "/api/channels", "query_string": b"", "headers": []}
-    return Request(scope)
+    return http_request("GET", "/api/channels")
 
 
 async def test_list_channels_empty(registry) -> None:
     resp = await router.list_channels(_get_request())
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body)) == {"data": {"channels": []}}
+    assert response_json(resp) == {"data": {"channels": []}}
 
 
 class _HintedChan(_Chan):
@@ -55,7 +54,7 @@ async def test_list_channels_returns_sorted_entries_with_their_hints(registry) -
     tai42_app.channels.register("b", _Chan())
     tai42_app.channels.register("a", _HintedChan())
     resp = await router.list_channels(_get_request())
-    assert json.loads(bytes(resp.body)) == {
+    assert response_json(resp) == {
         "data": {
             "channels": [
                 {"name": "a", "identity_hint": "The number clients text."},

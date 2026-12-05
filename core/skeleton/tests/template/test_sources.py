@@ -8,7 +8,6 @@ import base64
 
 import pytest
 from fastmcp.utilities.types import Image
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import ImageReference
 
 from tai42_skeleton.storage import StorageRegistry
@@ -16,7 +15,7 @@ from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import sources as sources_mod
 from tai42_skeleton.template.media import MediaBlock
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
@@ -26,46 +25,9 @@ _PNG = base64.b64decode(
 )
 
 
-class _BinStorage(Storage):
-    """A binary-native in-memory store (path -> bytes)."""
-
-    def __init__(self, items: dict[str, bytes] | None = None) -> None:
-        self.items: dict[str, bytes] = dict(items or {})
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path].decode("utf-8")
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content.encode("utf-8")
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def stat(self, path: str) -> ObjectStat:
-        import mimetypes
-
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
-
-
 def _manager(items: dict[str, bytes] | None = None) -> ResourceManager:
     registry = StorageRegistry()
-    store = _BinStorage(items)
+    store = InMemoryBytesStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
     return ResourceManager(
         registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable

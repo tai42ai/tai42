@@ -17,7 +17,7 @@ from tai42_skeleton.interactions.ask.timing import DeadlineWindow, mint_callback
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store.ttl import _key_ttl
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
 
 _IDLE = 100
 

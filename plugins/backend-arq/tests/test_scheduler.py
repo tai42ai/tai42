@@ -25,6 +25,7 @@ from .conftest import (
     SCHEDULE_OWNERSHIP_JSON,
     SETTINGS_QUEUE,
     DeleteOnLockRedis,
+    HangingJob,
     backend_tools,
     handle_of,
 )
@@ -109,15 +110,9 @@ async def test_wait_job_result_reraises_own_cancellation() -> None:
     """A cancellation of the task CALLING ``wait_job_result`` surfaces from the
     same ``await`` as a replayed stored abort. It must propagate as the
     cancellation it is, never convert into a ``TaskFailedError``."""
-    entered = asyncio.Event()
-
-    class _HangingJob:
-        async def result(self, timeout: float | None = None) -> Any:
-            entered.set()
-            await asyncio.Event().wait()
-
-    task = asyncio.get_running_loop().create_task(scheduler.wait_job_result(_HangingJob()))  # type: ignore[arg-type]
-    await entered.wait()
+    job = HangingJob()
+    task = asyncio.get_running_loop().create_task(scheduler.wait_job_result(job))  # type: ignore[arg-type]
+    await job.entered.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

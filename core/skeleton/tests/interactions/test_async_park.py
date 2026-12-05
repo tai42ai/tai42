@@ -41,10 +41,12 @@ from tai42_skeleton.interactions.helper import InteractionTimeoutError
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.runs.chokepoint import resume_lineage
 
+from .._interactions_store import configure_interactions_store
+
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 def _wire(monkeypatch, fake_client_ctx, **settings_kw) -> InteractionsSettings:
@@ -54,21 +56,7 @@ def _wire(monkeypatch, fake_client_ctx, **settings_kw) -> InteractionsSettings:
     return settings
 
 
-@pytest.fixture
-def driver():
-    # A bound resuming driver: the resume continuation tool + the execution identity
-    # the continuation is later rebound as. The run-delivery frame mints the run's
-    # delivery identity a parkable run always carries (the persist raises without one).
-    # All are reset after the test.
-    tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
-    with tool_call_frame():
-        yield
-    reset_execution_identity(id_token)
-    reset_resume_continuation_tool(tool_token)
-
-
-async def test_async_returns_suspended_without_blocking(monkeypatch, fake_redis, fake_client_ctx, driver):
+async def test_async_returns_suspended_without_blocking(monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call):
     _wire(monkeypatch, fake_client_ctx)
     expiry = datetime.now(UTC) + timedelta(hours=1)
     result = await ask("proceed?", mode="async", expiry_at=expiry)
@@ -91,7 +79,7 @@ async def test_async_returns_suspended_without_blocking(monkeypatch, fake_redis,
     assert await store.due_expiries(fake_redis, expiry + timedelta(seconds=1)) == [result.interaction_id]
 
 
-async def test_async_far_future_expiry_is_expiry_indexed(monkeypatch, fake_redis, fake_client_ctx, driver):
+async def test_async_far_future_expiry_is_expiry_indexed(monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call):
     _wire(monkeypatch, fake_client_ctx)
     # A park whose expiry runs far beyond the idle horizon is still indexed by that
     # expiry, so the reaper fires its continuation once the deadline passes.
@@ -105,8 +93,8 @@ async def test_async_far_future_expiry_is_expiry_indexed(monkeypatch, fake_redis
     assert await store.due_expiries(fake_redis, datetime.now(UTC)) == []
 
 
-async def test_async_without_expiry_at_raises(monkeypatch, fake_client_ctx, driver):
-    # A resuming driver + execution identity are bound, so the ONLY thing missing is
+async def test_async_without_expiry_at_raises(monkeypatch, fake_client_ctx, parkable_tool_call):
+    # A resuming parkable_tool_call + execution identity are bound, so the ONLY thing missing is
     # the deadline: an async park with no ``expiry_at`` is refused up front.
     _wire(monkeypatch, fake_client_ctx)
     with pytest.raises(ValueError, match="async mode requires expiry_at"):
@@ -208,7 +196,7 @@ def repark_fires(monkeypatch):
 
 
 async def test_a_re_park_under_a_chained_binding_notifies_the_new_horizon(
-    monkeypatch, fake_redis, fake_client_ctx, driver, repark_fires
+    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires
 ):
     _wire(monkeypatch, fake_client_ctx)
     expiry = datetime.now(UTC) + timedelta(hours=3)
@@ -237,7 +225,7 @@ async def test_a_re_park_under_a_chained_binding_notifies_the_new_horizon(
 
 
 async def test_a_first_park_under_a_chained_routing_notifies_nothing(
-    monkeypatch, fake_redis, fake_client_ctx, driver, repark_fires, caplog
+    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires, caplog
 ):
     _wire(monkeypatch, fake_client_ctx)
     # No drive of a park on the chained call: nothing the caller waits on has a horizon to move yet.
@@ -254,7 +242,7 @@ async def test_a_first_park_under_a_chained_routing_notifies_nothing(
 
 
 async def test_a_park_under_a_plain_delivery_binding_notifies_nothing(
-    monkeypatch, fake_redis, fake_client_ctx, driver, repark_fires
+    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires
 ):
     _wire(monkeypatch, fake_client_ctx)
     # The conversation door's own binding is not a chain: its delivery tool has no horizon to
@@ -267,7 +255,7 @@ async def test_a_park_under_a_plain_delivery_binding_notifies_nothing(
     assert repark_fires == []
 
 
-async def test_a_sync_ask_notifies_nothing(monkeypatch, fake_redis, fake_client_ctx, driver, repark_fires):
+async def test_a_sync_ask_notifies_nothing(monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires):
     settings = _wire(monkeypatch, fake_client_ctx)
     # Only a PARK moves a chained caller's horizon; a sync question never parks at all.
     completion = set_chained_resume(
@@ -282,7 +270,9 @@ async def test_a_sync_ask_notifies_nothing(monkeypatch, fake_redis, fake_client_
     assert repark_fires == []
 
 
-async def test_a_failing_notice_never_fails_the_park(monkeypatch, fake_redis, fake_client_ctx, driver, caplog):
+async def test_a_failing_notice_never_fails_the_park(
+    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, caplog
+):
     _wire(monkeypatch, fake_client_ctx)
 
     async def _boom(tool, arguments):

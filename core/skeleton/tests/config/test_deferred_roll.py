@@ -14,15 +14,8 @@ from tai42_skeleton.config.service.deferred_roll import DeferredReload
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._fakes.bus import FakeBus, _row
-from .fake_pipeline import (
-    FakeConfigStore,
-    FakeReloadAdmin,
-    _orchestrate_spy,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-    _with_bus,
-    discarded_build_failure,
-)
+from .._worker_bus import enable_bus
+from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _orchestrate_spy, _service, discarded_build_failure
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -52,7 +45,7 @@ def _counting(orch: Any) -> tuple[Any, list[int]]:
 
 
 async def test_a_run_inside_the_scope_records_its_reload_instead_of_deciding(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     store = FakeConfigStore(manifest={"mcp": []}, env={_KEY: "OLD"})
@@ -76,7 +69,7 @@ async def test_a_run_inside_the_scope_records_its_reload_instead_of_deciding(mon
 async def test_the_scope_decides_once_from_its_latest_reload_over_every_pinned_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     bus = _writer_bus(moved=("serve-b", "serve-c"))
@@ -115,7 +108,7 @@ async def test_a_scope_with_no_recorded_reload_decides_nothing() -> None:
 async def test_a_scope_whose_fleet_confirmed_clean_rolls_nothing_and_logs_the_skip(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
@@ -137,7 +130,7 @@ async def test_a_scope_whose_fleet_confirmed_clean_rolls_nothing_and_logs_the_sk
 async def test_a_run_whose_broadcast_raised_keeps_the_writer_statement_and_the_scope_asks_the_pinned_sibling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy()
     counted, calls = _counting(orch)
 
@@ -168,7 +161,7 @@ async def test_a_run_whose_writer_build_was_refused_and_whose_broadcast_raised_r
 ) -> None:
     # The recorded report keeps the writer's own refused build: the scope's roll asks the pinned
     # sibling, whose state is unknown, once it is ready, and never restarts the writer.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
 
@@ -199,7 +192,7 @@ async def test_a_run_whose_writer_build_was_refused_and_whose_broadcast_raised_r
 
 
 async def test_a_roll_with_no_writer_exit_lists_the_writer_in_the_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy()
     store = FakeConfigStore(manifest={"mcp": []}, env={_KEY: "OLD"})
     service, _admin, _bus = _service(
@@ -218,7 +211,7 @@ async def test_a_roll_with_no_writer_exit_lists_the_writer_in_the_verdict(monkey
 
 
 async def test_a_reload_that_continues_a_deferred_run_records_its_reload_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     store = FakeConfigStore(manifest={"mcp": []}, env={_KEY: "OLD"})
@@ -256,7 +249,7 @@ def _deferred(report: FleetResult) -> DeferredRolls:
 async def test_a_roll_no_target_needs_is_skipped_when_the_writer_does_not_exit(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     service, _admin, _bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}), orchestrate=counted)
@@ -290,7 +283,7 @@ async def test_a_roll_no_target_needs_is_skipped_when_the_writer_does_not_exit(
 async def test_a_roll_a_target_needs_runs_when_the_writer_does_not_exit(
     monkeypatch: pytest.MonkeyPatch, sibling: dict[str, Any] | None, sibling_outcome: OpOutcome
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     service, _admin, _bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}), orchestrate=counted)
@@ -307,7 +300,7 @@ async def test_a_roll_a_target_needs_runs_when_the_writer_does_not_exit(
 async def test_a_roll_runs_on_an_unreachable_reload_when_the_writer_does_not_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     service, _admin, _bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}), orchestrate=counted)
@@ -321,7 +314,7 @@ async def test_a_roll_runs_on_an_unreachable_reload_when_the_writer_does_not_exi
 async def test_a_roll_whose_writer_exits_runs_though_no_target_needs_it(
     monkeypatch: pytest.MonkeyPatch, writer_exit_edge: WriterExitScope
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
     counted, calls = _counting(orch)
     service, _admin, bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}), orchestrate=counted)

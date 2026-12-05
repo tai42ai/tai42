@@ -47,7 +47,6 @@ backend worker), so the module is ``backendless``."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -58,11 +57,13 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.pending_asks import pending_ids, pending_items
+from tai42_e2e.probe_records import first_record, record_values, single_record
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_result, await_status, submit
 from tai42_e2e.webchat import WebChatClient
 
-from ._caller_support import await_result, await_status, caller_ask_id, subject, submit
+from ._caller_support import caller_ask_id, person_subject
 
 pytestmark = [
     pytest.mark.backendless,
@@ -105,7 +106,7 @@ async def _await_subject_cleared(stack: TaiStack, subj: dict[str, str], *, deadl
 @pytest.mark.needs("kind:tool_runs", "kind:interactions", "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1")
 async def test_expiry_kills_the_whole_chain(caller_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     await await_status(api_a, run_id, "parked")
@@ -124,7 +125,7 @@ async def test_on_expiry_resume_fires_the_continuation_instead_of_killing(
     caller_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q"), "on_expiry": "resume"}, subj)
     await await_status(api_a, run_id, "parked")
@@ -134,15 +135,12 @@ async def test_on_expiry_resume_fires_the_continuation_instead_of_killing(
     # held_run_resume runs and records the drive on the probe channel.
     await _expire(caller_stack, interaction_id)
 
-    async def _resumed() -> dict | None:
-        records = caller_stack.records(f"held_run:{interaction_id}")
-        if not records:
-            return None
-        assert len(records) == 1, f"the continuation fired more than once: {records}"
-        return json.loads(records[0])
-
     record = await wait_for_async(
-        _resumed, deadline=15.0, message="the expired caller ask never fired its resume continuation"
+        lambda: single_record(
+            caller_stack, f"held_run:{interaction_id}", more_than_one="the continuation fired more than once"
+        ),
+        deadline=15.0,
+        message="the expired caller ask never fired its resume continuation",
     )
     # The drive ran the restored chain (held_run) — the continuation tool's own name absent.
     assert record["chain"] == ["held_run"]
@@ -152,7 +150,7 @@ async def test_on_expiry_resume_fires_the_continuation_instead_of_killing(
 async def test_cancel_tears_down_the_chain(caller_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     await await_status(api_a, run_id, "parked")
@@ -166,6 +164,29 @@ async def test_cancel_tears_down_the_chain(caller_stack: TaiStack, uniq: Callabl
 
 
 # ---- route-door kills: a caller ask parked from a conversation route, torn down by a door -------
+
+
+async def _parked_interaction(stack: TaiStack, marker: str) -> str:
+    """The interaction id the ``tool_target_park`` probe recorded for ``marker``, once the ask parked."""
+    park = await first_record(
+        stack, f"tool_target_park:{marker}", deadline=25.0, message="the route-started user ask never parked"
+    )
+    return park["interaction_id"]
+
+
+async def _pending_by_question(api: ApiClient) -> dict[str, str]:
+    """Every pending interaction ``api``'s caller lists, ``{question: interaction id}``."""
+    return {item["question"]: item["interaction_id"] for item in await pending_items(api)}
+
+
+async def _both_parked(api: ApiClient, own_question: str, nested_question: str) -> dict[str, str]:
+    """The pending interactions by question, once the run parked on both its own and its nested ask."""
+
+    async def parked() -> dict[str, str] | None:
+        pending = await _pending_by_question(api)
+        return pending if own_question in pending and nested_question in pending else None
+
+    return await wait_for_async(parked, deadline=60.0, message="the run never parked on both asks")
 
 
 def _api(stack: TaiStack, token: str) -> ApiClient:
@@ -249,11 +270,9 @@ async def _open_held_route_and_park(
     sent = await web.send(marker)
     assert sent.status_code == 200, sent.text
 
-    async def _parked() -> dict[str, Any] | None:
-        records = stack.records(f"held_route_park:{marker}")
-        return json.loads(records[0]) if records else None
-
-    park = await wait_for_async(_parked, deadline=25.0, message="the route turn never parked a caller ask")
+    park = await first_record(
+        stack, f"held_route_park:{marker}", deadline=25.0, message="the route turn never parked a caller ask"
+    )
     return web, route_name, park
 
 
@@ -598,11 +617,7 @@ async def test_a_route_started_user_ask_killed_by_expiry_delivers_one_door_faile
     marker = uniq("ua-msg")
     assert (await web.send(marker)).status_code == 200
 
-    async def _parked_iid() -> str | None:
-        records = stack.records(f"tool_target_park:{marker}")
-        return json.loads(records[0])["interaction_id"] if records else None
-
-    interaction_id = await wait_for_async(_parked_iid, deadline=25.0, message="the route-started user ask never parked")
+    interaction_id = await _parked_interaction(stack, marker)
     await _expire_on(stack, token, interaction_id)
 
     # The expiry kill delivers the run's single FAILED to the door once.
@@ -662,20 +677,12 @@ async def test_a_route_started_user_ask_lapsed_past_its_horizon_is_surfaced_once
     marker = uniq("lp-msg")
     assert (await web.send(marker)).status_code == 200
 
-    async def _parked_iid() -> str | None:
-        records = stack.records(f"tool_target_park:{marker}")
-        return json.loads(records[0])["interaction_id"] if records else None
-
-    interaction_id = await wait_for_async(_parked_iid, deadline=25.0, message="the route-started user ask never parked")
+    interaction_id = await _parked_interaction(stack, marker)
     # The park's keys age out before the reaper resolves it: no on_expiry action can run any more.
     await _lapse_on(stack, token, interaction_id)
 
     def _events() -> list[str]:
-        return [
-            value
-            for value in (json.loads(record)["value"] for record in stack.records(probe))
-            if value.split("|", 1)[0] == interaction_id
-        ]
+        return [value for value in record_values(stack, probe) if value.split("|", 1)[0] == interaction_id]
 
     async def _surfaced() -> list[str] | None:
         return _events() or None
@@ -859,21 +866,14 @@ async def test_a_cancel_of_a_parents_ask_takes_the_nested_runs_park_down_and_say
     assert (await web.send(uniq("nest-open"))).status_code == 200
     api = _api(stack, token)
 
-    async def _pending() -> dict[str, str]:
-        return {item["question"]: item["interaction_id"] for item in await pending_items(api)}
-
-    async def _both_parked() -> dict[str, str] | None:
-        pending = await _pending()
-        return pending if own_question in pending and nested_question in pending else None
-
-    parked = await wait_for_async(_both_parked, deadline=60.0, message="the run never parked on both asks")
+    parked = await _both_parked(api, own_question, nested_question)
     own_park, nested_park = parked[own_question], parked[nested_question]
 
     # The operator withdraws the run's OWN ask: the run is gone, so the nested run's ask goes too.
     assert await api.post(f"/api/interactions/{own_park}/cancel") == {"interaction_id": own_park, "status": "cancelled"}
 
     async def _nested_gone() -> bool | None:
-        return True if nested_park not in (await _pending()).values() else None
+        return True if nested_park not in (await _pending_by_question(api)).values() else None
 
     await wait_for_async(_nested_gone, deadline=20.0, message="the nested run's ask stayed open after the cancel")
     late = await api.request_raw("POST", f"/api/interactions/{nested_park}/answer", json={"answer": "too late"})
@@ -926,14 +926,7 @@ async def test_a_cancel_of_the_nested_runs_park_takes_the_parents_own_ask_down_a
     assert (await web.send(uniq("up-open"))).status_code == 200
     api = _api(stack, token)
 
-    async def _pending() -> dict[str, str]:
-        return {item["question"]: item["interaction_id"] for item in await pending_items(api)}
-
-    async def _both_parked() -> dict[str, str] | None:
-        pending = await _pending()
-        return pending if own_question in pending and nested_question in pending else None
-
-    parked = await wait_for_async(_both_parked, deadline=60.0, message="the run never parked on both asks")
+    parked = await _both_parked(api, own_question, nested_question)
     own_park, nested_park = parked[own_question], parked[nested_question]
     assert len(llm_stub.requests) == 1
 
@@ -945,7 +938,7 @@ async def test_a_cancel_of_the_nested_runs_park_takes_the_parents_own_ask_down_a
     }
 
     async def _own_gone() -> bool | None:
-        return True if own_park not in (await _pending()).values() else None
+        return True if own_park not in (await _pending_by_question(api)).values() else None
 
     await wait_for_async(_own_gone, deadline=20.0, message="the caller's own ask stayed open after the cancel")
     late = await api.request_raw("POST", f"/api/interactions/{own_park}/answer", json={"answer": "too late"})

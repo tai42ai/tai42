@@ -16,7 +16,6 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
 from typing import Any
 
 from tai42_contract.conversations import Person, TargetConversationConfig
@@ -205,12 +204,6 @@ class FakeRecordRedis:
         target.pop(field, None)
         if not target:
             self._drop(key)
-
-    def _hincrby(self, key: str, field: str, amount: int) -> int:
-        target = self._hashes.setdefault(key, {})
-        new = int(target.get(field, "0")) + amount
-        target[field] = str(new)
-        return new
 
     def _sadd(self, key: str, member: str) -> None:
         self._sets.setdefault(key, set()).add(member)
@@ -1283,11 +1276,3 @@ class FakeRecordRedis:
                 self._zsets.get(keys[1], {}).pop(argv[0], None)
             return [removed, remaining]
         raise NotImplementedError(f"FakeRecordRedis.eval: unknown script {script[:60]!r}")
-
-
-def make_record_client_ctx(fake: FakeRecordRedis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx

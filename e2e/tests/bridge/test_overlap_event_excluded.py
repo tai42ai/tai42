@@ -13,8 +13,8 @@ from collections.abc import Callable
 
 import pytest
 
-from ._bridge_support import BridgeHarness, wait_probe_entries
-from ._overlap_support import create_web_tool_route, open_visitor, reply_matching, send_web
+from ._bridge_support import BridgeHarness, create_web_tool_route, open_visitor, wait_probe_entries
+from ._overlap_support import reply_matching, send_web
 
 _HOLD_SECONDS = 3.0
 _EVENT_KIND = "status.update"

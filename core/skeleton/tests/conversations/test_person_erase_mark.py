@@ -13,33 +13,35 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.conversations import PersonAddress, TargetConversationConfig
 
-from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget, PersonErasingError
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 
-from .conftest import FakeChannel, LuaEnv, _channel_route, create_record, pause_call, send_records, standing_person
+from .conftest import (
+    FakeChannel,
+    LuaEnv,
+    _channel_route,
+    create_record,
+    fail_person_state_erase_once,
+    install_send_channel,
+    pause_call,
+    send_records,
+    standing_person,
+)
 
 # Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
 # store configured an erase also cancels the parks on the threads it deletes.
-pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks")
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks", "delivery_spawns_closed")
 
 _PERSON = "15550002222"
 _ADDRESS = f"+{_PERSON}"
 _IDENTITY = "+15550001111"
 _PERSON_THREAD = person_thread_id(_PERSON)
 _TARGET = PairingTarget(target_kind="agent", target_name="echo")
-
-
-@pytest.fixture(autouse=True)
-def _no_grace_confirms(monkeypatch):
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
 
 
 @pytest.fixture(autouse=True)
@@ -139,17 +141,8 @@ async def test_an_inbound_written_before_the_mark_refuses_the_erase_and_gives_th
 async def test_an_interrupted_erase_keeps_the_mark_and_a_retry_finishes_it(lua_env, monkeypatch, checkpoint_saver):
     await lua_env.manager.put_route(_channel_route())
     await _standing(lua_env)
-    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: FakeChannel())
-    real_state_erase = threads_delete_module._erase_person_state
-    calls: list[str] = []
-
-    async def _failing_once(*args, **kwargs):
-        calls.append("state")
-        if len(calls) == 1:
-            raise RuntimeError("the states store is unreachable")
-        return await real_state_erase(*args, **kwargs)
-
-    monkeypatch.setattr(threads_delete_module, "_erase_person_state", _failing_once)
+    install_send_channel(monkeypatch, FakeChannel())
+    fail_person_state_erase_once(monkeypatch)
 
     with pytest.raises(RuntimeError, match="the states store is unreachable"):
         await ops.delete_conversation_person(_PERSON)

@@ -14,7 +14,7 @@ the fence for all of them; the client-tool handle's own entry is driven by
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
 from unittest.mock import MagicMock
@@ -27,11 +27,13 @@ from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app as process_app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError
-from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 from tai42_skeleton.tools.tier import ToolTierRegistry
+
+from .._fakes.async_returning import async_returning
+from .._fakes.function_tool import function_tool_running
+from .._fakes.mcp_surface import clean_server
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
@@ -39,19 +41,6 @@ pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 @dataclass
 class _Caller:
     is_admin: bool
-
-
-def _async_return(value):
-    async def _coro(*_args, **_kwargs):
-        return value
-
-    return _coro
-
-
-def _function_tool(fn):
-    tool = MagicMock(spec=binding_module.FunctionTool)
-    tool.fn = fn
-    return tool
 
 
 def _echo(x: int = 0) -> int:
@@ -96,7 +85,7 @@ def _binding(
 
     app_mock.preset_manager.get_spec.side_effect = _get_spec
     binding = ToolBinding(app_mock)
-    binding.get_tool = _async_return(_function_tool(_echo))  # type: ignore[method-assign]
+    binding.get_tool = async_returning(function_tool_running(_echo))  # type: ignore[method-assign]
     return binding
 
 
@@ -235,19 +224,7 @@ def test_tier_decorator_skips_a_manifest_excluded_tool(monkeypatch: pytest.Monke
 # handle, so the door is proven against the actual dispatch path an in-process agent uses.
 
 
-@pytest.fixture
-def clean_process_server() -> Iterator[None]:
-    async def _clear() -> None:
-        provider = process_app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(process_app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
-@pytest.mark.usefixtures("clean_process_server")
+@pytest.mark.usefixtures(clean_server.__name__)
 def test_client_tool_handle_fences_a_fenced_tool_for_non_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _non_admin() -> _Caller:
         return _Caller(is_admin=False)
@@ -269,7 +246,7 @@ def test_client_tool_handle_fences_a_fenced_tool_for_non_admin(monkeypatch: pyte
     asyncio.run(run())
 
 
-@pytest.mark.usefixtures("clean_process_server")
+@pytest.mark.usefixtures(clean_server.__name__)
 def test_client_tool_handle_admits_a_fenced_tool_for_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _admin() -> _Caller:
         return _Caller(is_admin=True)

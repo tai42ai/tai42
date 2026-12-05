@@ -10,7 +10,6 @@ runs WITHOUT the door's state binding, and the undeclared-extras pre-check.
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -34,20 +33,15 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import bind_no_identity, resume_tool_app, visit_candidates, visit_state_context
 
 _MOD = "tests.app._fixtures.resume_tool"
 _AGENT_MOD = "tests.fixtures.extras_agent"
 
-
-def _candidates() -> SubjectCandidates:
-    return SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"})
-
-
-def _context() -> StateContext:
-    return StateContext(
-        door="api:conversations-messages", candidates=_candidates(), thread=None, actor="u-1", turn_id="t-1"
-    )
+pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 def _caller_park(
@@ -76,7 +70,7 @@ def _caller_park(
         to=to,  # type: ignore[arg-type]
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=_context(),
+        continuation_state_context=visit_state_context(),
         expiry_at=expiry,
         run_delivery_id=run_delivery_id,
     )
@@ -84,7 +78,7 @@ def _caller_park(
 
 @pytest.fixture(autouse=True)
 def _wired(monkeypatch, fake_redis, fake_client_ctx):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
     monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
@@ -94,11 +88,7 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint="", door, owner=None):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
     return settings
 
 
@@ -107,43 +97,10 @@ def store(_wired) -> InteractionStore:
     return InteractionStore(_wired.key_prefix)
 
 
-async def _clear_server() -> None:
-    provider = instance.app._fast_mcp.local_provider
-    for tool in list(await provider.list_tools()):
-        remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    asyncio.run(_clear_server())
-    yield
-    asyncio.run(_clear_server())
-
-
-@asynccontextmanager
-async def _app():
-    await _clear_server()
-    async with instance.app.app_context(Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})):
-        with state_context(_context()):
-            yield
-
-
-@asynccontextmanager
-async def _app_under(ctx: StateContext):
-    """The tool app of :func:`_app` but with the ambient state context set to ``ctx``.
-
-    Lets a resume run under a subject that differs from the one a park was stored under.
-    """
-    await _clear_server()
-    async with instance.app.app_context(Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})):
-        with state_context(ctx):
-            yield
-
-
 @asynccontextmanager
 async def _agent_app():
     """A tool app that ALSO registers the ``extras_agent`` agent, for the agent-target extras check."""
-    await _clear_server()
+    await remove_every_surface_tool()
     manifest = Manifest.model_validate(
         {
             "tools": [{"title": "resume", "module": _MOD}],
@@ -151,7 +108,7 @@ async def _agent_app():
         }
     )
     async with instance.app.app_context(manifest):
-        with state_context(_context()):
+        with state_context(visit_state_context()):
             yield
 
 
@@ -165,7 +122,7 @@ async def _due_present(store: InteractionStore, fake_redis, iid: str) -> bool:
 
 async def test_inline_resume_returns_final(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 42})], start=None, extras={}
         )
@@ -178,7 +135,7 @@ async def test_inline_resume_returns_final(store, fake_redis):
 
 async def test_a_caller_resume_hands_the_continuation_no_quote_and_no_params(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 7})], start=None, extras={}
         )
@@ -195,17 +152,17 @@ async def test_an_inline_resume_runs_as_the_parks_run_under_the_continuation_doo
         actor="u-2",
     )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
-    resumed = _context().model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+    resumed = visit_state_context().model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
     assert outcome.result["state_context_received"] == resumed.model_dump(mode="json")
 
 
 async def test_inline_resume_reparks_user_only(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -226,7 +183,7 @@ async def test_inline_resume_returns_buffered_partitions_by_to(store, fake_redis
     await store.add(
         fake_redis, _caller_park(store, "r2", gid="g1", to="user", fmt=AnswerFormat.TEXT), idle_ttl=86400, to="user"
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -252,7 +209,7 @@ async def test_inline_resume_buffered_sentinels_carry_the_latest_open_deadline(s
         idle_ttl=86400,
         to="user",
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -275,7 +232,7 @@ async def test_inline_resume_buffered_user_only_sentinel_carries_the_latest_dead
             idle_ttl=86400,
             to="user",
         )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -295,7 +252,7 @@ async def test_inline_resume_reparks_a_new_caller_ask(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     # The new caller ask the resumed run re-asks, parked on the same run subject.
     await store.add(fake_redis, _caller_park(store, "c2", gid="g1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -324,7 +281,7 @@ async def test_inline_resume_repark_entries_read_where_the_resume_stored_them(st
     )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     await store.add(fake_redis, _caller_park(store, "c2", gid="g1"), idle_ttl=86400, to="caller")
-    async with _app_under(b_context):
+    async with resume_tool_app(b_context):
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -342,7 +299,7 @@ async def test_cancel_one_and_resume_another_in_one_visit(store, fake_redis):
     # ``i2``'s continuation to a final — the cancel and the resume act on DIFFERENT ids of the run.
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     await store.add(fake_redis, _caller_park(store, "i2", gid="g1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=["i1"],
@@ -354,14 +311,14 @@ async def test_cancel_one_and_resume_another_in_one_visit(store, fake_redis):
     assert outcome.cancelled == ["i1"]
     assert outcome.kind == "result"
     assert outcome.result["value"] == 5
-    parked = {entry["id"] for entry in await store.list_parked_for(fake_redis, _candidates())}
+    parked = {entry["id"] for entry in await store.list_parked_for(fake_redis, visit_candidates())}
     assert "i1" not in parked  # torn down
     assert "i2" not in parked  # resolved
 
 
 async def test_resume_continuation_runs_without_the_door_binding(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
@@ -389,7 +346,7 @@ async def test_form_resume_records_and_delivers_the_effective_answer(store, fake
         idle_ttl=86400,
         to="caller",
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -413,7 +370,7 @@ async def test_a_resumed_id_is_noted_on_the_ambient_record(store, fake_redis):
     # A successfully claimed and driven resume appends its interaction id to the ambient
     # run record's resumed-interaction collector.
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         with collect_resumed_interactions() as resumed:
             await visit_module.visit(
                 target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
@@ -428,7 +385,7 @@ async def test_receiverless_resume_subject_tracks_the_terminal(store, fake_redis
     # A hook/schedule resume of a caller ask: no live receiver, so the chokepoint subject-tracks
     # the terminal (no address on the run) rather than returning it inline.
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -440,7 +397,7 @@ async def test_receiverless_resume_subject_tracks_the_terminal(store, fake_redis
     assert outcome.action == "resumed"
     assert outcome.kind == "none"  # nothing returned inline
     # The terminal waits on the subject under the run's completion id, for the next caller run to take.
-    entries = await store.list_parked_for(fake_redis, _candidates())
+    entries = await store.list_parked_for(fake_redis, visit_candidates())
     finished = [e for e in entries if e["status"] == "finished"]
     assert len(finished) == 1
     assert finished[0]["result"]["value"] == 7
@@ -452,7 +409,7 @@ async def test_receiverless_resume_subject_tracks_the_terminal(store, fake_redis
 
 async def test_plain_raise_with_receiver_clears_due_and_propagates(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -466,7 +423,7 @@ async def test_plain_raise_with_receiver_clears_due_and_propagates(store, fake_r
 
 async def test_plain_raise_receiverless_keeps_due_for_the_reaper(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -481,7 +438,7 @@ async def test_plain_raise_receiverless_keeps_due_for_the_reaper(store, fake_red
 
 async def test_park_resume_failed_delivers_failed(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -493,7 +450,7 @@ async def test_park_resume_failed_delivers_failed(store, fake_redis):
     assert outcome.action == "resumed"
     # A failed terminal is subject-tracked FAILED and the due record is cleared (no redelivery).
     assert not await _due_present(store, fake_redis, "i1")
-    entries = await store.list_parked_for(fake_redis, _candidates())
+    entries = await store.list_parked_for(fake_redis, visit_candidates())
     failed = [e for e in entries if e["status"] == "failed"]
     assert len(failed) == 1
 
@@ -505,7 +462,7 @@ async def test_undeclared_extras_key_raises_before_start(store):
     async def _start(extras):
         raise AssertionError("start must not run when an extras key is undeclared")
 
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(UndeclaredExtrasKeyError):
             await visit_module.visit(
                 target_name="extras_target", cancel=[], resume=[], start=_start, extras={"undeclared": 1}
@@ -516,7 +473,7 @@ async def test_declared_extras_key_is_accepted(store):
     async def _start(extras):
         return dict(extras)
 
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="extras_target", cancel=[], resume=[], start=_start, extras={"declared": 5}
         )
@@ -579,7 +536,7 @@ def _reacting_caller_park(store: InteractionStore, iid: str, *, reactions: dict,
         to="caller",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=_context(),
+        continuation_state_context=visit_state_context(),
         expiry_at=expiry,
         reaction_tool="react_tool",
     )
@@ -608,7 +565,7 @@ async def test_caller_resume_submitted_rejection_refuses_the_visit(store, fake_r
         idle_ttl=86400,
         to="caller",
     )
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(VisitRequestError) as exc:
             await visit_module.visit(
                 target_name="t",
@@ -639,7 +596,7 @@ async def test_caller_resume_submitted_clean_resolves(store, fake_redis, fake_cl
         idle_ttl=86400,
         to="caller",
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],

@@ -2,51 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.monitoring import MONITORING_PARENT_SPAN_ID_KEY, MONITORING_TRACE_ID_KEY, SpanKind, TraceContext
 from tai42_kit.monitoring import begin_run_trace
 from tai42_kit.monitoring.otel import OtelWriter
 
 from tai42_skeleton.monitoring import (
-    NoOpMonitoring,
-    NoOpReader,
     current_trace_parent,
-    init_monitoring,
-    reset_monitoring,
 )
 
+from .._fakes.otel_monitoring import OtelSpanCapture
 
-class _OtelMonitoring(NoOpMonitoring):
-    def __init__(self, writer: OtelWriter) -> None:
-        super().__init__()
-        self._otel_writer = writer
-
-    @property
-    def writer(self) -> OtelWriter:
-        return self._otel_writer
-
-    @property
-    def reader(self) -> NoOpReader:
-        return self._reader
-
-
-@pytest.fixture(autouse=True)
-def _reset() -> Iterator[None]:
-    reset_monitoring()
-    yield
-    reset_monitoring()
+pytestmark = pytest.mark.usefixtures("monitoring_registry_cleared")
 
 
 @pytest.fixture
-def writer(monkeypatch: pytest.MonkeyPatch) -> Iterator[OtelWriter]:
-    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
-    otel = OtelWriter(exporter=InMemorySpanExporter())
-    init_monitoring(_OtelMonitoring(otel))
-    yield otel
-    otel.shutdown()
+def writer(otel_monitoring: OtelSpanCapture) -> OtelWriter:
+    return otel_monitoring.writer
 
 
 def test_under_a_live_span_it_is_that_spans_trace_and_id(writer: OtelWriter) -> None:

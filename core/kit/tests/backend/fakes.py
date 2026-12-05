@@ -101,14 +101,8 @@ class RecordingRuntime(BackendRuntime):
         self.calls.append("drained")
 
 
-class FakeOnLoopWorker(RecordingRuntime):
-    """An engine that runs work in-process on the serving loop, so a registry
-    mutation reaches it directly and no pool has to be turned over."""
-
-    name = "worker"
-    mode = ExecutionMode.on_loop
-    consumes_work = True
-    liveness = ProgressLiveness()
+class RecordingLoopRuntime(RecordingRuntime):
+    """A recording runtime whose body runs on the serving loop until it is released."""
 
     def __init__(self, args: Sequence[str]) -> None:
         super().__init__(args)
@@ -123,15 +117,8 @@ class FakeOnLoopWorker(RecordingRuntime):
         self._stopped.set()
 
 
-class FakeThreadWorker(RecordingRuntime):
-    """An engine whose worker processes persist across jobs: they hold a snapshot
-    of this process's tool registry, so a mutation obliges a pool turnover."""
-
-    name = "worker"
-    mode = ExecutionMode.worker_thread
-    consumes_work = True
-    liveness = ProgressLiveness()
-    pool_turnover_required = True
+class RecordingThreadRuntime(RecordingRuntime):
+    """A recording runtime whose blocking body runs until it is released."""
 
     def __init__(self, args: Sequence[str]) -> None:
         super().__init__(args)
@@ -144,6 +131,27 @@ class FakeThreadWorker(RecordingRuntime):
 
     def release(self) -> None:
         self._stopped.set()
+
+
+class FakeOnLoopWorker(RecordingLoopRuntime):
+    """An engine that runs work in-process on the serving loop, so a registry
+    mutation reaches it directly and no pool has to be turned over."""
+
+    name = "worker"
+    mode = ExecutionMode.on_loop
+    consumes_work = True
+    liveness = ProgressLiveness()
+
+
+class FakeThreadWorker(RecordingThreadRuntime):
+    """An engine whose worker processes persist across jobs: they hold a snapshot
+    of this process's tool registry, so a mutation obliges a pool turnover."""
+
+    name = "worker"
+    mode = ExecutionMode.worker_thread
+    consumes_work = True
+    liveness = ProgressLiveness()
+    pool_turnover_required = True
 
     async def turn_over_pool(self, *, reason: str, budget: float) -> None:
         self.calls.append("turn_over_pool")
@@ -166,7 +174,7 @@ class FakeSchedulerRuntime(RecordingRuntime):
         self._leave_body()
 
 
-class FakeOnLoopReporter(RecordingRuntime):
+class FakeOnLoopReporter(RecordingLoopRuntime):
     """Non-consuming, but driven on the loop rather than inline — a dashboard or
     a metrics exporter. It pulls no work and declares no drain, so a cancellation
     is simply its stop."""
@@ -174,10 +182,6 @@ class FakeOnLoopReporter(RecordingRuntime):
     name = "reporter"
     mode = ExecutionMode.on_loop
     liveness = HttpLiveness("/")
-
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self._stopped = asyncio.Event()
 
     async def run_on_loop(self) -> None:
         self._enter_body()
@@ -188,29 +192,14 @@ class FakeOnLoopReporter(RecordingRuntime):
             raise
         self._leave_body()
 
-    def release(self) -> None:
-        self._stopped.set()
 
-
-class FakeThreadReporter(RecordingRuntime):
+class FakeThreadReporter(RecordingThreadRuntime):
     """Non-consuming on a blocking body — the same quadrant as
     :class:`FakeOnLoopReporter`, off the loop."""
 
     name = "reporter"
     mode = ExecutionMode.worker_thread
     liveness = HttpLiveness("/")
-
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self._stopped = threading.Event()
-
-    def run_blocking(self) -> None:
-        self._enter_body()
-        self._stopped.wait()
-        self._leave_body()
-
-    def release(self) -> None:
-        self._stopped.set()
 
 
 class FakeOnLoopBackend(ManagedBackend):

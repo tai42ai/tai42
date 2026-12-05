@@ -29,8 +29,8 @@ from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, reset_deployment_env
 from tai42_skeleton.manifest import Manifest
 
+from ..._deployment_env import recapture_deployment_env
 from ..._fakes.bus import FakeBus
-from ..._helpers import recapture_deployment_env
 
 _BUS_KEY = "TAI_BUS_HEARTBEAT_TTL"
 _BUS_URL = "redis://bus.test:6379/0"

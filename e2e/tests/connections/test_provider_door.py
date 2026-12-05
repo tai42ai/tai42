@@ -18,14 +18,15 @@ On the discovered-servers profile (access control on), against the OAuth MCP fix
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from tai42_e2e.connections import connect_oauth, connections_of, vendor_app_path
+from tai42_e2e.connections import connect_oauth, connections_of, connector_directory, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import DECLARED_CONNECTOR, KEYED_CONNECTOR
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
@@ -40,28 +41,9 @@ pytestmark = pytest.mark.needs(
 )
 
 
-@pytest.fixture
-def server() -> Iterator[OAuthMcpServer]:
-    fixture = OAuthMcpServer()
-    fixture.start()
-    try:
-        yield fixture
-    finally:
-        fixture.stop()
-
-
 async def _status(api: ApiClient, method: str, path: str, json_body: Any = None) -> tuple[int, Any]:
     response = await api.request_raw(method, path, json=json_body)
     return response.status_code, response.json()
-
-
-async def _directory(api: ApiClient) -> dict[str, dict[str, Any]]:
-    listed = await api.get("/api/connections/connectors")
-    return {entry["id"]: entry for entry in listed["connectors"]}
-
-
-async def _installed(api: ApiClient) -> dict[str, dict[str, Any]]:
-    return {row["ref"]: row for row in (await api.get("/api/marketplace/installed"))["installed"]}
 
 
 async def _call_text(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> tuple[bool, str]:
@@ -78,8 +60,8 @@ async def test_the_look_up_persists_nothing_and_the_install_creates_the_item(
     looked_up = await api.post("/api/marketplace/discover", json={"address": server.mcp_url})
     assert (looked_up["issuer"], looked_up["authorization_servers"]) == (server.issuer, [server.issuer]), looked_up
     assert looked_up["registration_supported"] is True, looked_up
-    assert looked_up["suggested_id"] not in await _directory(api)
-    assert looked_up["suggested_id"] not in await _installed(api)
+    assert looked_up["suggested_id"] not in await connector_directory(api)
+    assert looked_up["suggested_id"] not in await installed_refs(api)
     assert server.counters().registrations == []
 
     name = uniq("srv")
@@ -94,7 +76,7 @@ async def test_the_look_up_persists_nothing_and_the_install_creates_the_item(
     }
     preview = await api.post("/api/marketplace/install/preview", json=body)
     assert preview["ref"] == name, preview
-    assert name not in await _directory(api)
+    assert name not in await connector_directory(api)
 
     for refused_body, error in (
         ({"ref": "acme/tools", **body}, "give exactly one of ref or address"),
@@ -107,8 +89,8 @@ async def test_the_look_up_persists_nothing_and_the_install_creates_the_item(
 
     installed = await api.post("/api/marketplace/install", json=body)
     assert installed["ref"] == name, installed
-    assert name in await _installed(api)
-    connector = (await _directory(api))[name]
+    assert name in await installed_refs(api)
+    connector = (await connector_directory(api))[name]
     assert {key: connector[key] for key in ("item", "display_name", "description", "icon_url", "category")} == {
         "item": name,
         "display_name": "Fixture Server",
@@ -206,7 +188,7 @@ async def test_the_uninstall_refuses_a_connected_connection_and_leaves_an_errore
 
     revocations = len(server.counters().revocations)
     await api.post("/api/marketplace/uninstall", json={"ref": name})
-    assert name not in await _installed(api)
+    assert name not in await installed_refs(api)
     # The uninstall purges nothing and calls no vendor.
     assert len(server.counters().revocations) == revocations
     (kept,) = await connections_of(api, name)

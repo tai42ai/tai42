@@ -1,7 +1,7 @@
 """The jq budget kills a runaway evaluation in its worker process while the caller's loop keeps serving."""
 
-import asyncio
 import time
+from collections.abc import Awaitable
 
 import pytest
 
@@ -11,32 +11,25 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 
+from ..compute.heartbeat import tick_ratio  # noqa: TID252 shared with the compute tests
+
 _TICK = 0.01
 _NEVER_ENDS = "last(range(1e18))"
 
 
-async def _tick_ratio(job) -> float:
-    """Await ``job`` (expected to exceed its jq budget) while a heartbeat ticks; return the delivered tick ratio."""
-    ticks = 0
-    stop = asyncio.Event()
-
-    async def heartbeat() -> None:
-        nonlocal ticks
-        while not stop.is_set():
-            await asyncio.sleep(_TICK)
-            ticks += 1
-
-    beat = asyncio.create_task(heartbeat())
+async def _budget_exceeded(job: Awaitable[object]) -> None:
+    """Await ``job``, which must exceed its jq budget and be answered within a second."""
     started = time.monotonic()
-    try:
-        with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
-            await job
-    finally:
-        elapsed = time.monotonic() - started
-        stop.set()
-        await beat
+    with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
+        await job
+    elapsed = time.monotonic() - started
     assert elapsed < 1.0, f"the budget answered after {elapsed:.2f}s"
-    return ticks / (elapsed / _TICK)
+
+
+async def _tick_ratio(job: Awaitable[object]) -> float:
+    """Await ``job`` (expected to exceed its jq budget) while a heartbeat ticks; return the delivered tick ratio."""
+    _, ratio = await tick_ratio(_budget_exceeded(job), tick=_TICK)
+    return ratio
 
 
 @pytest.fixture

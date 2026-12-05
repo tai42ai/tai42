@@ -11,49 +11,44 @@ import pytest
 
 from tai42_skeleton.operations import conversations as ops
 
-from .._fakes.ownership_check import set_ownership_gate
 from .conftest import _channel_route
 from .linked_erase import (
     LINE,
     LINE_B,
     LINE_B_IDENTITY,
+    P1,
+    P2,
+    Q1,
+    Q2,
+    P,
+    Q,
     assert_clean,
     channel_address,
     leftovers,
     person,
+    person_parks,
     person_thread_id,
+    states_pg,
+    two_address_person,
+    world,
 )
-from .test_person_erase_absorbed import (
-    _P,
-    _P1,
-    _P2,
-    _Q,
-    _Q1,
-    _Q2,
-    _two_address_person,
-    world,  # noqa: F401  # the linked-erase world fixture
-)
-from .test_person_erase_absorbed_refusals import _parks
-from .test_person_erase_states import states_pg  # noqa: F401  # the states store fixture
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = [
+    pytest.mark.usefixtures("door_context", world.__name__, states_pg.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
 
 
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_ownership_gate(monkeypatch, enable=False)
-
-
-async def _unlinked_on_line_b(world, person_id: str, first: str, second: str, *, age_days: int) -> list[str]:  # noqa: F811
+async def _unlinked_on_line_b(world, person_id: str, first: str, second: str, *, age_days: int) -> list[str]:
     """A person on ``line`` and ``line-b`` whose ``line-b`` address is unlinked after its writes; its ids."""
-    ids = await _two_address_person(world, person_id, first, second, age_days=age_days)
+    ids = await two_address_person(world, person_id, first, second, age_days=age_days)
     await world.lua_env.manager.modes.set_mode(person_thread_id(person_id), "manual")
     await world.persons.detach(person_id, door="channel:twilio", our_identity=LINE_B_IDENTITY, address=second)
     assert await world.persons.thread_routes(person_id) == {LINE.route_name, LINE_B.route_name}
     return ids
 
 
-async def _thread_gone(world, thread: str, *route_names: str) -> None:  # noqa: F811
+async def _thread_gone(world, thread: str, *route_names: str) -> None:
     settings = world.settings
     for route_name in route_names:
         assert await world.redis.exists(settings.keyspace.thread_index_key(route_name, thread)) == 0
@@ -61,72 +56,72 @@ async def _thread_gone(world, thread: str, *route_names: str) -> None:  # noqa: 
     assert await world.redis.exists(settings.keyspace.mode_key(thread)) == 0
 
 
-async def test_a_persons_erase_reaches_the_route_its_own_unlink_took_off_it(world):  # noqa: F811
+async def test_a_persons_erase_reaches_the_route_its_own_unlink_took_off_it(world):
     await world.routes(LINE, LINE_B)
-    q_ids = await _unlinked_on_line_b(world, _Q, _Q1, _Q2, age_days=0)
+    q_ids = await _unlinked_on_line_b(world, Q, Q1, Q2, age_days=0)
 
-    result = await ops.delete_conversation_person(_Q)
+    result = await ops.delete_conversation_person(Q)
 
     assert (result["erased"], result["removed"]) == (True, len(q_ids))
-    thread = person_thread_id(_Q)
+    thread = person_thread_id(Q)
     await _thread_gone(world, thread, LINE.route_name, LINE_B.route_name)
-    assert await leftovers(world, _Q, *q_ids, threads=(thread,), parks=_parks(_Q)) == {}
+    assert await leftovers(world, Q, *q_ids, threads=(thread,), parks=person_parks(Q)) == {}
 
 
-async def test_an_erase_reaches_the_route_an_absorbed_person_unlinked_before_the_merge(world):  # noqa: F811
+async def test_an_erase_reaches_the_route_an_absorbed_person_unlinked_before_the_merge(world):
     await world.routes(LINE, LINE_B)
-    p_ids = await _two_address_person(world, _P, _P1, _P2, age_days=1)
-    q_ids = await _unlinked_on_line_b(world, _Q, _Q1, _Q2, age_days=0)
-    assert (await world.link(_Q, _P)).person_id == _P
-    assert (await world.persons.read_for_erase(_P)).thread_routes[_Q] == [LINE.route_name, LINE_B.route_name]
+    p_ids = await two_address_person(world, P, P1, P2, age_days=1)
+    q_ids = await _unlinked_on_line_b(world, Q, Q1, Q2, age_days=0)
+    assert (await world.link(Q, P)).person_id == P
+    assert (await world.persons.read_for_erase(P)).thread_routes[Q] == [LINE.route_name, LINE_B.route_name]
 
-    result = await ops.delete_conversation_person(_P)
+    result = await ops.delete_conversation_person(P)
 
-    assert (result["erased"], result["absorbed_person_ids"]) == (True, [_Q])
+    assert (result["erased"], result["absorbed_person_ids"]) == (True, [Q])
     assert result["removed"] == len(p_ids) + len(q_ids)
-    await _thread_gone(world, person_thread_id(_Q), LINE.route_name, LINE_B.route_name)
+    await _thread_gone(world, person_thread_id(Q), LINE.route_name, LINE_B.route_name)
     await assert_clean(
         world,
-        _P,
-        _Q,
-        _P1,
-        _P2,
+        P,
+        Q,
+        P1,
+        P2,
         *p_ids,
         *q_ids,
-        threads=(person_thread_id(_P), person_thread_id(_Q)),
-        parks=_parks(_P, _Q),
+        threads=(person_thread_id(P), person_thread_id(Q)),
+        parks=person_parks(P, Q),
     )
 
 
-async def test_an_erase_reaches_a_route_only_a_send_to_the_person_used(world):  # noqa: F811
+async def test_an_erase_reaches_a_route_only_a_send_to_the_person_used(world):
     old, new = _channel_route("line-w", "+15550007777"), _channel_route("line-w2", "+15550007777")
     await world.routes(LINE_B, old)
-    await world.seed(person(_P, channel_address(old, _P1), channel_address(LINE_B, _P2)))
+    await world.seed(person(P, channel_address(old, P1), channel_address(LINE_B, P2)))
     await ops.delete_conversation_route(old.route_name)
     await world.routes(new)
-    sent = await world.ask(_P1, f"{_P}-ask", our_identity=new.our_identity)
-    thread = person_thread_id(_P)
+    sent = await world.ask(P1, f"{P}-ask", our_identity=new.our_identity)
+    thread = person_thread_id(P)
     assert (await world.lua_env.store.get_record(sent)).thread_id == thread
     assert await world.redis.zrange(world.settings.keyspace.thread_index_key(new.route_name, thread), 0, -1) == [sent]
 
-    result = await ops.delete_conversation_person(_P)
+    result = await ops.delete_conversation_person(P)
 
     assert (result["erased"], result["removed"]) == (True, 1)
     await _thread_gone(world, thread, new.route_name)
-    await assert_clean(world, _P, _P1, _P2, sent, threads=(thread,))
+    await assert_clean(world, P, P1, P2, sent, threads=(thread,))
 
 
 @pytest.mark.parametrize("named_on", [LINE.route_name, LINE_B.route_name])
-async def test_a_thread_delete_of_a_person_thread_reaches_every_recorded_route(world, named_on):  # noqa: F811
+async def test_a_thread_delete_of_a_person_thread_reaches_every_recorded_route(world, named_on):
     await world.routes(LINE, LINE_B)
-    await world.seed(person(_Q, channel_address(LINE, _Q1), channel_address(LINE_B, _Q2)))
-    thread = person_thread_id(_Q)
+    await world.seed(person(Q, channel_address(LINE, Q1), channel_address(LINE_B, Q2)))
+    thread = person_thread_id(Q)
     ids = [
-        await world.record(f"{_Q}-in-1", LINE, thread, _Q1),
-        await world.record(f"{_Q}-in-2", LINE_B, thread, _Q2),
+        await world.record(f"{Q}-in-1", LINE, thread, Q1),
+        await world.record(f"{Q}-in-2", LINE_B, thread, Q2),
     ]
     await world.lua_env.manager.modes.set_mode(thread, "manual")
-    await world.persons.detach(_Q, door="channel:twilio", our_identity=LINE_B_IDENTITY, address=_Q2)
+    await world.persons.detach(Q, door="channel:twilio", our_identity=LINE_B_IDENTITY, address=Q2)
 
     result = await ops.delete_conversation_thread(named_on, thread)
 

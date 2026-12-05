@@ -23,6 +23,20 @@ def _tool(user_id: int) -> dict:
     return {"user_id": user_id}
 
 
+def _measure_then_sink(received: dict[str, Any]) -> Any:
+    """A tool runner serving ``measure`` (fixed readings) and ``sink`` (records its arguments into ``received``)."""
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        if key == "measure":
+            return {"readings": [3, 1, 2]}
+        if key == "sink":
+            received.update(arguments)
+            return arguments
+        raise AssertionError(f"unexpected tool {key}")
+
+    return run_tool
+
+
 def test_registers_as_transformer_named_chain(capture_registration):
     assert capture_registration(chain_module) == [("chain", ExtensionKind.TRANSFORMER, False)]
 
@@ -179,14 +193,7 @@ def test_jq_expression_evaluates_off_loop_and_value_round_trips(bind_fake_app):
     # The jq expression is evaluated through the off-loop helper; a non-trivial transform must
     # compute the same result and reach the second tool intact.
     received: dict[str, Any] = {}
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        if key == "measure":
-            return {"readings": [3, 1, 2]}
-        if key == "sink":
-            received.update(arguments)
-            return arguments
-        raise AssertionError(f"unexpected tool {key}")
+    run_tool = _measure_then_sink(received)
 
     bind_fake_app(FakeTools(run_tool=run_tool))
 
@@ -207,14 +214,7 @@ def test_jq_expression_by_id_renders_then_evaluates(bind_fake_app):
     # A by-id jq_expression is rendered through the bound resource manager to its jq program
     # IMMEDIATELY before it transforms the first tool's output.
     received: dict[str, Any] = {}
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        if key == "measure":
-            return {"readings": [3, 1, 2]}
-        if key == "sink":
-            received.update(arguments)
-            return arguments
-        raise AssertionError(f"unexpected tool {key}")
+    run_tool = _measure_then_sink(received)
 
     bind_fake_app(FakeTools(run_tool=run_tool), {"chain-jq": "{total: (.readings | add)}"})
 

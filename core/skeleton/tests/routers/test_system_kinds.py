@@ -3,37 +3,32 @@ the ``{"data": [...]}`` envelope, each validating against ``KindStatus``."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from starlette.requests import Request
-from tai42_contract.app import tai42_app
 
-from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.app.kind_status import KindStatus
-from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import system_kinds as router
+
+from .._http_requests import http_request
+from .._http_responses import response_json
+from .._process_app import bind_app_with_empty_manifest
 
 
 @pytest.fixture
 def bound_app(monkeypatch: pytest.MonkeyPatch):
     """The process app singleton bound to ``tai42_app`` with an empty live manifest,
     so the collector reads a started app the way the route does at runtime."""
-    app = build_app()
-    tai42_app.bind(app)
-    monkeypatch.setattr(app, "_manifest", Manifest.model_validate({}), raising=False)
-    return app
+    return bind_app_with_empty_manifest(monkeypatch)
 
 
 def _get_request() -> Request:
-    scope = {"type": "http", "method": "GET", "path": "/api/system/kinds", "query_string": b"", "headers": []}
-    return Request(scope)
+    return http_request("GET", "/api/system/kinds")
 
 
 async def test_returns_data_envelope_of_kind_rows(bound_app) -> None:
     resp = await router.list_system_kinds(_get_request())
     assert resp.status_code == 200
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert set(body) == {"data"}
     rows = body["data"]
     assert isinstance(rows, list)

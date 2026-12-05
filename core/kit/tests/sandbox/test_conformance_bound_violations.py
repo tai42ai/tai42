@@ -25,6 +25,7 @@ from tai42_kit.sandbox.conformance_bounds import (
     check_put_file_bound,
     check_the_marker_is_the_platform_s,
 )
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.tar_stream import tar_members
 
@@ -37,7 +38,6 @@ from .fakes import (
     FakeSandboxSession,
     PhantomFileSandbox,
     permissive_sandbox_of,
-    with_permissive_policy,
 )
 
 

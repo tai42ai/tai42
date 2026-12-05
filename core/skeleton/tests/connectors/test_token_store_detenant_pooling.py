@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import inspect
 import pathlib
-from contextlib import asynccontextmanager
 
 import pytest
 from tai42_contract.connectors.store import ConnectionSlot, ConnectorTokenStore
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_by_class
 
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
@@ -140,17 +140,9 @@ def fakes(monkeypatch):
     pg = _FakePg()
     client_classes: list[type] = []
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        client_classes.append(client_cls)
-        if client_cls is RedisClient:
-            yield redis
-        elif client_cls is PostgresClient:
-            yield pg
-        else:  # pragma: no cover - guards an unexpected client class
-            raise AssertionError(f"unexpected pooled client: {client_cls!r}")
-
-    monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(
+        redis_pg, "client_ctx", client_ctx_by_class({RedisClient: redis, PostgresClient: pg}, client_classes)
+    )
     return redis, pg, client_classes
 
 

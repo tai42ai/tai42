@@ -18,10 +18,13 @@ from fastmcp.tools import Tool
 from mcp.types import Icon, ToolAnnotations
 from tai42_contract.app import TaiApp, tai42_app
 from tai42_contract.secrets import SecretValue, mask_secrets
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.presets.bind import deep_merge, preset_bind
+
+from .._fakes.template_renderer import FakeTemplateRenderer
+from ._bind_app_fakes import NamedAgents, OneToolTools
 
 # The stored resources a by-id preset ``output_schema`` / ``input_schema`` names, id → rendered
 # text (parsed as JSON at the point of bind).
@@ -31,24 +34,14 @@ _SCHEMA_RESOURCES = {
 }
 
 
-class _ByIdResourceManager:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            if text.id not in _SCHEMA_RESOURCES:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _SCHEMA_RESOURCES[text.id]
-        assert text.content is not None
-        return text.content
-
-
 class _ByIdStorage:
-    resource_manager = _ByIdResourceManager()
+    def __init__(self) -> None:
+        self.resource_manager = FakeTemplateRenderer(_SCHEMA_RESOURCES)
 
 
 class _ByIdApp:
-    storage = _ByIdStorage()
+    def __init__(self) -> None:
+        self.storage = _ByIdStorage()
 
 
 def _base_tool() -> Tool:
@@ -75,24 +68,6 @@ def _agent_base_tool() -> Tool:
     return Tool.from_function(agent_run, name="agent_run")
 
 
-class _FakeTools:
-    def __init__(self, tool: Tool) -> None:
-        self._tool = tool
-
-    async def get_tool(self, key: str) -> Tool:
-        assert key == self._tool.name
-        return self._tool
-
-
-class _FakeAgents:
-    def __init__(self, names: tuple[str, ...]) -> None:
-        self._names = names
-
-    def all_agents(self) -> dict[str, Any]:
-        # Only the KEYS are read by the bind kernel (agent-base detection).
-        return {name: object() for name in self._names}
-
-
 class _FakePresets:
     """Exposes the input-schema support lookup the bind kernel reads."""
 
@@ -105,8 +80,8 @@ class _FakePresets:
 
 class _FakeApp:
     def __init__(self, tool: Tool, agent_names: tuple[str, ...] = (), support: object | None = None) -> None:
-        self.tools = _FakeTools(tool)
-        self.agents = _FakeAgents(agent_names)
+        self.tools = OneToolTools(tool)
+        self.agents = NamedAgents(agent_names)
         self.presets = _FakePresets(support)
 
 

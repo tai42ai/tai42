@@ -1,8 +1,8 @@
 """The tool-metadata backup export/import round-trip over an in-memory fake.
 
 ``export_tool_meta`` / ``import_tool_meta`` operate at the SQL layer (not the typed
-store), so this suite drives them against ``FakeBackupPg`` — a two-table fake that
-enforces the two constraints the restore must respect: the self-referential
+store), so this suite drives them against ``FakeToolMetaPg``'s two tables through a SQL
+fake that enforces the two constraints the restore must respect: the self-referential
 ``parent_id`` foreign key (a child can only be inserted once its parent exists) and
 the ``tool_folders_parent_name_unique`` UNIQUE ``NULLS NOT DISTINCT (parent_id,
 name)`` sibling rule (two folders sharing a ``name`` under DIFFERENT parents are
@@ -19,14 +19,16 @@ from typing import Any
 
 import pytest
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.tool_meta.backup as backup_module
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 
+from .._fakes.client_ctx import serve_fake_postgres
+from .conftest import FakeToolMetaPg
+
 
 class _Cursor:
-    def __init__(self, pg: FakeBackupPg) -> None:
+    def __init__(self, pg: FakeToolMetaPg) -> None:
         self._pg = pg
         self._one: Any = None
         self._all: list[Any] = []
@@ -103,7 +105,7 @@ class _Txn:
     """Snapshot/restore savepoint: a raising statement rolls the whole restore
     transaction back, exactly as the real ``conn.transaction()`` would."""
 
-    def __init__(self, pg: FakeBackupPg) -> None:
+    def __init__(self, pg: FakeToolMetaPg) -> None:
         self._pg = pg
         self._snapshot: tuple[dict, dict] | None = None
 
@@ -118,7 +120,7 @@ class _Txn:
 
 
 class _Conn:
-    def __init__(self, pg: FakeBackupPg) -> None:
+    def __init__(self, pg: FakeToolMetaPg) -> None:
         self._pg = pg
 
     async def __aenter__(self) -> _Conn:
@@ -140,7 +142,7 @@ class _Conn:
 
 
 class _Pool:
-    def __init__(self, pg: FakeBackupPg) -> None:
+    def __init__(self, pg: FakeToolMetaPg) -> None:
         self._pg = pg
 
     @asynccontextmanager
@@ -148,25 +150,14 @@ class _Pool:
         yield _Conn(self._pg)
 
 
-class FakeBackupPg:
-    """In-memory ``tool_folders`` + ``tool_meta`` the backup SQL runs against."""
-
-    def __init__(self) -> None:
-        self.folders: dict[str, dict[str, Any]] = {}
-        self.meta: dict[str, dict[str, Any]] = {}
-
-
 @pytest.fixture
-def pg(monkeypatch: pytest.MonkeyPatch) -> FakeBackupPg:
-    # The store resolves its bound database through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    fake = FakeBackupPg()
-    monkeypatch.setattr(backup_module, "client_ctx", fake_postgres_client_ctx(_Pool(fake)))
+def pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
+    fake = FakeToolMetaPg()
+    serve_fake_postgres(monkeypatch, backup_module, _Pool(fake))
     return fake
 
 
-async def test_round_trip_restores_same_name_folders_under_different_parents(pg: FakeBackupPg) -> None:
+async def test_round_trip_restores_same_name_folders_under_different_parents(pg: FakeToolMetaPg) -> None:
     # Two folders both named "Archive": one at the root, one nested under "Work".
     # They share a NAME but not a PARENT, so they are legal siblings-of-different-
     # parents — yet a NULL-first restore pass would collapse both to (NULL, "Archive")
@@ -213,7 +204,7 @@ async def test_round_trip_restores_same_name_folders_under_different_parents(pg:
     assert pg.meta["weather"]["badges"] == ["network", "storage-read"]
 
 
-async def test_round_trip_restores_child_listed_before_parent(pg: FakeBackupPg) -> None:
+async def test_round_trip_restores_child_listed_before_parent(pg: FakeToolMetaPg) -> None:
     # A child appearing before its parent in the payload must still restore: the
     # not-deferrable self-FK requires the parent be inserted first, so the importer
     # orders topologically rather than trusting payload order.
@@ -230,7 +221,7 @@ async def test_round_trip_restores_child_listed_before_parent(pg: FakeBackupPg) 
     assert pg.folders["child"]["parent_id"] == "parent"
 
 
-async def test_skip_vs_overwrite_over_existing_rows(pg: FakeBackupPg) -> None:
+async def test_skip_vs_overwrite_over_existing_rows(pg: FakeToolMetaPg) -> None:
     # A folder id + an overlay row that both already exist, plus one new folder id.
     ts = datetime(2026, 1, 1, tzinfo=UTC)
     pg.folders = {"f1": {"id": "f1", "name": "Old", "parent_id": None, "created_at": ts}}

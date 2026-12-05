@@ -25,7 +25,6 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
 )
 
-from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -47,16 +46,18 @@ from .conftest import (
     _connected,
     _tool_channel_route,
     create_record,
+    install_send_channel,
     keys_naming,
     past_deadline,
     pause_call,
     send_records,
     standing_person,
 )
+from .linked_erase import scheduled
 
 # Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
 # store configured an erase also cancels the parks on the threads it deletes.
-pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks")
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks", "delivery_spawns_closed")
 
 _PERSON = "15550002222"
 _ADDRESS = f"+{_PERSON}"
@@ -66,32 +67,8 @@ _API_ADDRESS = "alice/u-7"
 
 
 @pytest.fixture(autouse=True)
-def _no_grace_confirms(monkeypatch):
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
-
-
-@pytest.fixture(autouse=True)
 def _capped(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", '{"twilio": 1600}')
-
-
-@pytest.fixture
-def scheduled(monkeypatch) -> list[ConversationRecord]:
-    """The intakes a door scheduled a turn for; no turn runs."""
-    seen: list[ConversationRecord] = []
-
-    async def _schedule(caps, *, intake, **kwargs):
-        seen.append(intake)
-        caps.release_thread_slot(intake.thread_id)
-
-    for module in (intake_module, api_door_module, event_door_module):
-        monkeypatch.setattr(module, "_schedule_turn", _schedule)
-    return seen
-
-
-def _install[C: FakeChannel](monkeypatch, channel: C) -> C:
-    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
-    return channel
 
 
 async def _linked_person(
@@ -155,7 +132,7 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
 ):
     await lua_env.manager.put_route(_channel_route())
     person = await _linked_person(lua_env, "line")
-    channel = _install(monkeypatch, RaisingGatedChannel() if ends == "raise" else GatedChannel())
+    channel = install_send_channel(monkeypatch, RaisingGatedChannel() if ends == "raise" else GatedChannel())
     begin = pause_call(monkeypatch, lua_env.store, "begin_send_record")
     send = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=_ADDRESS))
     await begin.reached.wait()
@@ -216,7 +193,7 @@ async def test_a_send_begun_after_the_mark_into_the_persons_route_thread_is_wipe
 ):
     await lua_env.manager.put_route(_channel_route())
     person = await _linked_person(lua_env, "line")
-    _install(monkeypatch, FakeChannel())
+    install_send_channel(monkeypatch, FakeChannel())
     marked = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing", after=True)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
     await marked.reached.wait()
@@ -300,6 +277,7 @@ async def _refused_while_the_erase_walks(lua_env: LuaEnv, monkeypatch, door, rou
     return erase, walked
 
 
+@pytest.mark.usefixtures(scheduled.__name__)
 async def test_a_channel_inbound_created_after_the_walk_is_refused_and_a_resend_goes_with_the_retried_erase(
     lua_env, monkeypatch, scheduled, checkpoint_saver
 ):
@@ -344,6 +322,7 @@ async def test_a_channel_inbound_created_after_the_walk_is_refused_and_a_resend_
     await _assert_erased(lua_env, person, "line", "chat")
 
 
+@pytest.mark.usefixtures(scheduled.__name__)
 async def test_an_api_message_created_after_the_walk_is_refused(lua_env, monkeypatch, scheduled, checkpoint_saver):
     await lua_env.manager.put_route(_channel_route())
     await lua_env.manager.put_route(_api_route())
@@ -361,6 +340,7 @@ async def test_an_api_message_created_after_the_walk_is_refused(lua_env, monkeyp
     await _assert_erased(lua_env, person, "line", "chat")
 
 
+@pytest.mark.usefixtures(scheduled.__name__)
 async def test_an_event_by_thread_id_created_after_the_walk_is_refused(
     lua_env, monkeypatch, scheduled, checkpoint_saver
 ):

@@ -18,13 +18,14 @@ import asyncio
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import BridgeHarness, cancel_and_join, request_mentions, script_reply, wait_record_status
-from ._overlap_support import joined, open_visitor, reply_matching, send_web
+from ._bridge_support import BridgeHarness, open_visitor, request_mentions, script_reply, wait_record_status
+from ._overlap_support import joined, reply_matching, request_content_mentions, send_web
 
 pytestmark = [
     pytest.mark.needs(
@@ -47,13 +48,6 @@ _AGENT = "tools_agent"
 _SETTLE_SECONDS = 2
 # Holds message 1's held agent turn open on its model call long enough for the newer messages to cancel it.
 _HELD_SECONDS = 30.0
-
-
-def _request_content_mentions(llm_request: dict, needle: str) -> bool:
-    """Whether any message content in a recorded model request contains ``needle`` as a real string, so a
-    joined text with its literal blank-line joins is matched, not its escaped JSON form."""
-    contents = [m.get("content") for m in llm_request.get("messages", []) if isinstance(m.get("content"), str)]
-    return any(needle in content for content in contents)
 
 
 async def _manual_agent_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
@@ -110,7 +104,7 @@ async def test_manual_mode_appends_every_message_of_the_batch(
         await send_web(web, resume_text)
         await asyncio.wait_for(tail, timeout=50.0)
     finally:
-        await cancel_and_join(tail)
+        await cancel_and_wait(tail)
 
     assert len(bridge.llm_stub.requests) == 1, bridge.llm_stub.requests
     for text in (t1, t2, t3):
@@ -196,13 +190,13 @@ async def test_manual_mode_carries_a_cancelled_message_into_memory(
         await send_web(web, resume_text)
         await asyncio.wait_for(tail, timeout=50.0)
     finally:
-        await cancel_and_join(tail)
+        await cancel_and_wait(tail)
 
     resume_request = bridge.llm_stub.requests[-1]
     for text in (t1, t2, t3):
         assert request_mentions(bridge.llm_stub, len(bridge.llm_stub.requests) - 1, text), (
             f"the resume turn did not see message {text!r}; the cancelled-then-batched turn was lost to memory"
         )
-    assert _request_content_mentions(resume_request, joined(t1, t2, t3)), (
+    assert request_content_mentions(resume_request, joined(t1, t2, t3)), (
         "the manual turn did not append the whole cancelled-then-batched turn as one joined message"
     )

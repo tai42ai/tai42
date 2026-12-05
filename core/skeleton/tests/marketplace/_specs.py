@@ -148,6 +148,25 @@ def make_spec(
     return PluginSpec.model_validate(document)
 
 
+def spec_with_migrations(*, name: str = "acct", package: str = "tai42-acct", version: str = "1.0.0") -> PluginSpec:
+    """A table-owning tool plugin whose spec names a ``migrations`` directory."""
+    return PluginSpec.model_validate(
+        {
+            "spec_version": 1,
+            "namespace": "tai42",
+            "name": name,
+            "package": package,
+            "version": version,
+            "description": "A table-owning test plugin",
+            "license": "Apache-2.0",
+            "contract": ">=0.1,<1.0",
+            "categories": ["dev"],
+            "provides": [tool_item(module="tai42_acct.tools.x", name="acct-x")],
+            "migrations": "migrations",
+        }
+    )
+
+
 def make_resolved(
     spec: PluginSpec,
     *,

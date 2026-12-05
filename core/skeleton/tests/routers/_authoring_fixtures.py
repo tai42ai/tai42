@@ -34,6 +34,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import render_templated_text
 from tests.agent._memoryless import MemorylessTestAgent
+from tests.routers._run_option_scopes import option_scopes_memory
 
 
 class _AuthorableInput(BaseModel):
@@ -171,15 +172,7 @@ class ConfigAgent(Agent):
 
     @classmethod
     def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        threads: set[str] = set()
-        checkpoints: set[str] = set()
-        for field in ("engine_options", "role_options"):
-            scope = (run_kwargs.get(field) or {}).get("scope") or {}
-            if "thread" in scope:
-                threads.add(scope["thread"])
-            if "checkpoint" in scope:
-                checkpoints.add(scope["checkpoint"])
-        return AddressedMemory(thread_ids=frozenset(threads), checkpoint_ids=frozenset(checkpoints))
+        return option_scopes_memory(run_kwargs)
 
     async def run(self, **kwargs: Any) -> Any:
         return await self._drain(self.astream(**kwargs))

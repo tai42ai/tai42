@@ -13,12 +13,13 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.responses import Response
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.settings import reset_all_settings
 
 import tai42_channel_whatsapp.provisioning_route  # noqa: F401  (registers /flow-encryption on the bound stub app)
 from tai42_channel_whatsapp.flow_crypto import public_key_pem
 
-from .conftest import PHONE_NUMBER_ID, FakeHttpx, _StubApp, build_request, response
+from .conftest import PHONE_NUMBER_ID, FakeHttpx, _StubApp, build_request, route_at
 
 _PATH = "/flow-encryption"
 _SERVED_PATH = "/api/channels/whatsapp/flow-encryption"
@@ -46,8 +47,7 @@ def provision_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def route_handler(stub_app: _StubApp) -> Callable[[Any], Awaitable[Response]]:
-    (route,) = [route for route in stub_app.http.routes if route.path == _PATH]
-    return route.handler
+    return route_at(stub_app, _PATH).handler
 
 
 async def _call(handler: Callable[[Any], Awaitable[Response]], body: bytes) -> tuple[int, dict[str, Any]]:
@@ -59,7 +59,7 @@ async def _call(handler: Callable[[Any], Awaitable[Response]], body: bytes) -> t
 
 
 def _accept(fake_httpx: FakeHttpx) -> None:
-    fake_httpx.responses.append(response(200, json={"success": True}))
+    fake_httpx.responses.append(queued_response(200, json={"success": True}))
 
 
 async def test_empty_body_registers_the_default_number(provision_env, fake_httpx: FakeHttpx, route_handler):
@@ -159,7 +159,9 @@ async def test_unreadable_private_key_is_501(
 
 async def test_graph_refusal_is_502_carrying_the_vendor_error(provision_env, fake_httpx: FakeHttpx, route_handler):
     fake_httpx.responses.append(
-        response(400, json={"error": {"message": "(#100) Invalid parameter", "type": "OAuthException", "code": 100}})
+        queued_response(
+            400, json={"error": {"message": "(#100) Invalid parameter", "type": "OAuthException", "code": 100}}
+        )
     )
 
     status, body = await _call(route_handler, b"{}")

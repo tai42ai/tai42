@@ -10,16 +10,20 @@ from __future__ import annotations
 
 import copy
 import inspect
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
-from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
+
+from .._fakes.template_renderer import FakeTemplateRenderer
 
 _ORIGIN = WriteOrigin(consumer="c")
 
@@ -455,32 +459,57 @@ def _template_doc(name="tpl", **over) -> StateTemplateDocument:
     return StateTemplateDocument.model_validate(body)
 
 
-class _FakeResourceManager:
-    """Renders a declarations check or a schema body: inline ``content`` verbatim, or a stored
-    ``id`` from ``_CHECK_RESOURCES`` — an unmapped id is the loud not-found the real manager
-    raises."""
-
-    epoch = 1
-    generation = 0
-    cache_enabled = True
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError
-
-            if text.id not in _CHECK_RESOURCES:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _CHECK_RESOURCES[text.id]
-        assert text.content is not None
-        return text.content
-
-
 class _FakeStorage:
-    resource_manager = _FakeResourceManager()
     provider = None
+
+    def __init__(self) -> None:
+        self.resource_manager = FakeTemplateRenderer(_CHECK_RESOURCES)
 
 
 class _FakeApp:
-    storage = _FakeStorage()
+    def __init__(self) -> None:
+        self.storage = _FakeStorage()
+
+
+def binding_app(svc: Any) -> Any:
+    """The app a state binding's render seam reaches: ``svc`` as its states, inline slots rendered to themselves."""
+    return SimpleNamespace(states=svc, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
+
+
+def serve_only_the_known_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve a person store where only ``known`` resolves, to target ``agent/a``; every other id is unknown."""
+
+    class _FakePersonStore:
+        async def get_by_id(self, person_id: str, *, include_erasing: bool = False) -> object:
+            if person_id == "known":
+                return SimpleNamespace(person_id="known", target_kind="agent", target_name="a")
+            return None
+
+        async def is_erasing(self, person_id: str) -> bool:
+            return False
+
+    from tai42_skeleton.conversations import cache as cache_module
+    from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
+    from tai42_skeleton.conversations.settings import ConversationsSettings
+
+    manager = RedisConversationsManager(ConversationsSettings())
+    manager.persons = _FakePersonStore()  # type: ignore[assignment]  # the accessor serves the double
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+
+
+@contextmanager
+def counted_begins(store: Any) -> Iterator[list[None]]:
+    """Each transaction ``store`` opens inside the block appends one entry to the answered list; the
+    block's end gives ``store`` its own ``begin`` back."""
+    begins: list[None] = []
+    original = store.begin
+
+    def _counting_begin():
+        begins.append(None)
+        return original()
+
+    store.begin = _counting_begin
+    try:
+        yield begins
+    finally:
+        store.begin = original

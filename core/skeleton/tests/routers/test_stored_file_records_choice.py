@@ -8,12 +8,9 @@ worker: the registered backend alone keeps it from the provider, as it keeps the
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
 
 import pytest
 from starlette.requests import Request
@@ -39,6 +36,8 @@ from .._fakes.local_storage import install_local_storage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_json
 
 _NOT_CONFIGURED = "the stored file store is not configured: set TAI_DATABASE_DEFAULT_PG_PASSWORD"
 _BACKEND = "pkg.backend"
@@ -193,49 +192,29 @@ def test_the_records_store_asked_for_before_the_process_chose_one_raises(unchose
 # -- every door of the family under the 501 ----------------------------------------------------------
 
 
-def _req(**path_params: str) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
 def _body_req(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/storage/resources", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive() -> dict[str, Any]:
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request("POST", "/api/storage/resources", body=body, after_body="disconnect")
 
 
 def _share_req(resource_id: str) -> Request:
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": f"/api/storage/resources/{resource_id}/share",
-        "path_params": {"resource_id": resource_id},
-        "headers": [],
-        "query_string": b"",
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": b'{"share_with": "*"}', "more_body": False}
-
-    return Request(scope, receive)
+    return http_request(
+        "POST",
+        f"/api/storage/resources/{resource_id}/share",
+        body=b'{"share_with": "*"}',
+        path_params={"resource_id": resource_id},
+    )
 
 
 _DOORS: dict[str, Callable[[], Awaitable[Response]]] = {
-    "list": lambda: router.list_resources(_req()),
-    "stat": lambda: router.stat_resource(_req(resource_id="a.txt")),
-    "fetch": lambda: router.read_resource(_req(resource_id="a.txt")),
-    "download": lambda: router.download_resource(_req(resource_id="a.txt")),
+    "list": lambda: router.list_resources(path_params_request()),
+    "stat": lambda: router.stat_resource(path_params_request(resource_id="a.txt")),
+    "fetch": lambda: router.read_resource(path_params_request(resource_id="a.txt")),
+    "download": lambda: router.download_resource(path_params_request(resource_id="a.txt")),
     "upload": lambda: router.upload_resource(_body_req(b'{"id": "a.txt", "content_text": "hi"}')),
-    "delete": lambda: router.delete_resource(_req(resource_id="a.txt")),
+    "delete": lambda: router.delete_resource(path_params_request(resource_id="a.txt")),
     "share": lambda: router.share_resource(_share_req("a.txt")),
     "unshare": lambda: router.unshare_resource(_share_req("a.txt")),
-    "directory-delete": lambda: router.delete_dir(_req(dir_path="d")),
+    "directory-delete": lambda: router.delete_dir(path_params_request(dir_path="d")),
 }
 
 
@@ -279,4 +258,4 @@ async def test_every_door_of_the_family_answers_the_501_with_no_database_beyond_
 
     response = await _DOORS[door]()
 
-    assert (response.status_code, json.loads(bytes(response.body))) == (501, {"error": _NOT_CONFIGURED})
+    assert (response.status_code, response_json(response)) == (501, {"error": _NOT_CONFIGURED})

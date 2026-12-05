@@ -31,7 +31,7 @@ from typing import Any, NamedTuple
 
 from tai42_kit.settings.base import fold_env_name, present_env_value
 from tai42_kit.settings.reader_descriptions import EnvReader
-from tai42_kit.settings.registry import SettingsFieldInfo, _registered_infos, _registered_readers
+from tai42_kit.settings.registry import SettingsClassInfo, SettingsFieldInfo, _registered_infos, _registered_readers
 
 # The JSON-schema types whose values pydantic-settings reads as complex (decoded from JSON,
 # and filled from delimited names below the field).
@@ -237,15 +237,16 @@ class EnvNameIndex:
         return frozenset(found)
 
 
-# The registered groups' index and the registrations it was built from, by identity.
-_cache: tuple[tuple[int, ...], EnvNameIndex] | None = None
+# The registered groups' index and the registrations it was built from, compared by identity. The
+# registrations are held, not their ids: a freed registration's id can be a later one's.
+_cache: tuple[tuple[SettingsClassInfo, ...], EnvNameIndex] | None = None
 
 
 def _index() -> EnvNameIndex:
     global _cache
-    key = tuple(id(info) for info in _registered_infos())
-    if _cache is None or _cache[0] != key:
-        _cache = (key, EnvNameIndex.of(_registered_readers()))
+    infos = tuple(_registered_infos())
+    if _cache is None or tuple(map(id, _cache[0])) != tuple(map(id, infos)):
+        _cache = (infos, EnvNameIndex.of(_registered_readers()))
     return _cache[1]
 
 

@@ -41,6 +41,8 @@ from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
     mcp_tool_call_wrapper,
 )
 
+from .._fakes.no_arguments_input_model import no_arguments_input_model
+
 CONN_ID = "11111111-1111-1111-1111-111111111111"
 
 # Every managed entry here sits on its provider's own server.
@@ -149,15 +151,6 @@ def _ok_result(payload: dict):
     return _text_result(json.dumps(payload), is_error=False)
 
 
-def _trivial_input_model():
-    from pydantic import BaseModel
-
-    class _NoArgs(BaseModel):
-        pass
-
-    return _NoArgs
-
-
 _CLIENT = "tai42_skeleton.tools.adapters.mcp_tool_to_func.FastMCPClient"
 
 
@@ -168,7 +161,7 @@ async def _run_wrapper(*, client: _FakeMcpClient, config: TaiMCPConfig):
         return await mcp_tool_call_wrapper(
             config=config,
             tool_name="list_messages",
-            tool_input_model=_trivial_input_model(),
+            tool_input_model=no_arguments_input_model(),
             tool_arguments={},
         )
 
@@ -460,7 +453,7 @@ def test_downstream_tool_name_control_chars_cannot_forge_log_lines(caplog):
             mcp_tool_call_wrapper(
                 config=_plain_http_config(),
                 tool_name=hostile,
-                tool_input_model=_trivial_input_model(),
+                tool_input_model=no_arguments_input_model(),
                 tool_arguments={},
             )
         )
@@ -491,7 +484,7 @@ def test_downstream_tool_name_unicode_line_separators_cannot_forge_log_lines(cap
             mcp_tool_call_wrapper(
                 config=_plain_http_config(),
                 tool_name=hostile,
-                tool_input_model=_trivial_input_model(),
+                tool_input_model=no_arguments_input_model(),
                 tool_arguments={},
             )
         )
@@ -560,7 +553,7 @@ async def _run_attempts(*, client: _AttemptScriptedClient, config: TaiMCPConfig)
         return await mcp_tool_call_wrapper(
             config=config,
             tool_name="list_messages",
-            tool_input_model=_trivial_input_model(),
+            tool_input_model=no_arguments_input_model(),
             tool_arguments={},
         )
 

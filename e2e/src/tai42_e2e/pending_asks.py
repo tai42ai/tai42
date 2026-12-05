@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -90,9 +91,7 @@ async def ask_as(
         kwargs["timeout"] = timeout
     if audience is not None:
         kwargs["audience"] = audience
-    async with stack.mcp(port=stack.port_a, auth=token) as mcp:
-        result = await mcp.call_tool("ask", kwargs)
-    return result.data.answer
+    return await ask_over(stack.mcp(port=stack.port_a, auth=token), kwargs)
 
 
 __all__ = ["ask_as", "find_pending", "is_pending", "pending_ids", "pending_items", "streamed_ask", "visible_pending"]

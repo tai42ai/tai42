@@ -15,7 +15,6 @@ from tai42_contract.states.errors import (
     ValueValidationError,
 )
 from tai42_contract.states.models import AttachBody, StateTemplateDocument, WriteOrigin
-from tai42_contract.template import TemplatedText
 from tai42_kit.compute import ComputeWorkerLostError
 from tai42_kit.states import template_jq as template_jq_mod
 from tai42_kit.utils.data import JqBudgetExceededError
@@ -26,6 +25,7 @@ from tai42_skeleton.states.service import reconcile as reconcile_mod
 
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
+from .._fakes.template_renderer import FakeTemplateRenderer
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -45,33 +45,14 @@ _STORED_PROGRAMS_BASE = {
 _STORED_PROGRAMS: dict[str, str] = dict(_STORED_PROGRAMS_BASE)
 
 
-class _FakeResourceManager:
-    """Renders a program body: inline ``content`` verbatim, or a stored ``id`` from
-    ``_STORED_PROGRAMS`` — an unmapped id is the loud not-found the real manager raises."""
-
-    epoch = 1
-    generation = 0
-    cache_enabled = True
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError
-
-            if text.id not in _STORED_PROGRAMS:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _STORED_PROGRAMS[text.id]
-        assert text.content is not None
-        return text.content
-
-
 class _FakeStorage:
-    resource_manager = _FakeResourceManager()
+    def __init__(self) -> None:
+        self.resource_manager = FakeTemplateRenderer(_STORED_PROGRAMS)
 
 
 class _FakeApp:
-    storage = _FakeStorage()
+    def __init__(self) -> None:
+        self.storage = _FakeStorage()
 
 
 _TEMPLATE = StateTemplateDocument.model_validate(
@@ -123,9 +104,9 @@ def svc(monkeypatch: pytest.MonkeyPatch):
         yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 
 
-async def _attached(svc: StatesService) -> None:
+async def _attached(svc: StatesService, template: StateTemplateDocument = _TEMPLATE) -> None:
     await svc.put_declaration(_STATE)
-    await svc.put_template(_TEMPLATE, replace=False)
+    await svc.put_template(template, replace=False)
     await svc.attach(_STATE.name, "summary", AttachBody(path=[]))
 
 
@@ -251,14 +232,8 @@ _PARAMS_TEMPLATE = StateTemplateDocument.model_validate(
 )
 
 
-async def _attached_params(svc: StatesService) -> None:
-    await svc.put_declaration(_STATE)
-    await svc.put_template(_PARAMS_TEMPLATE, replace=False)
-    await svc.attach(_STATE.name, "summary", AttachBody(path=[]))
-
-
 async def test_update_with_declared_params_validates_the_input_object(svc: StatesService) -> None:
-    await _attached_params(svc)
+    await _attached(svc, _PARAMS_TEMPLATE)
     # Exact keys apply (a value may be null).
     ok = await svc.apply_template_jq(
         _STATE.name, _subject(), "put", {"id": "a", "label": None}, op_id=None, origin=_ORIGIN

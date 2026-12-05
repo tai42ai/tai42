@@ -8,6 +8,7 @@ leaked subscription cannot make the next test pass for the wrong reason.
 
 from __future__ import annotations
 
+import asyncio
 import asyncio.futures
 import signal
 from collections.abc import Iterator
@@ -53,11 +54,8 @@ def bound_future_chaining(stock_future_chaining: None) -> None:
 
 
 @pytest.fixture(autouse=True)
-def liveness_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """The liveness file every launch in this suite binds, inside the test's own directory."""
-    path = tmp_path / "liveness"
-    monkeypatch.setenv("TAI_BACKEND_LIVENESS_PATH", str(path))
-    return path
+def _liveness_bound(liveness_path: Path) -> None:
+    """Every launch in this suite binds the test's own :func:`liveness_path`."""
 
 
 @pytest.fixture(autouse=True)

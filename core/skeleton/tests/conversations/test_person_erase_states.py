@@ -8,22 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.conversations import PersonAddress, TargetConversationConfig
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states.errors import SubjectRefusedError
 from tai42_contract.states.models import StateBatchWrite, StateSubject, WriteOrigin
 
-import tai42_skeleton.states.store as states_store_module
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.facets import StatesFacet
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.conversations.thread_ids import person_thread_id
@@ -31,44 +25,18 @@ from tai42_skeleton.interactions import helper as interactions_helper
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
-from tai42_skeleton.states.outbox import enqueue as enqueue_module
 from tai42_skeleton.states.service import StatesService
 
-from ..states.conftest import FakeStatesPg, _FakePool
-from ..states.fake_service_store import _FakeStorage
+from ..states.conftest import FakeStatesPg
 from .conftest import LuaEnv, _channel_route, create_record, pause_call, standing_person
+from .linked_erase import STATE, states_pg
 
-_STATE = "assistant_memory"
 _PERSON = "15550002222"
 _OTHER = "15550003333"
 _ORIGIN = WriteOrigin(consumer="turn")
 
 # The erase and every state write run below the door the operation enters through.
-pytestmark = pytest.mark.usefixtures("door_context")
-
-
-@pytest.fixture
-def states_pg(monkeypatch) -> Iterator[FakeStatesPg]:
-    """The states store on an in-memory fake Postgres, configured, behind a bound app's ``states`` facet."""
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    fake = FakeStatesPg()
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        yield _FakePool(fake)
-
-    monkeypatch.setattr(states_store_module, "client_ctx", _ctx)
-
-    async def _no_dispatch(service, row_id, *, has_records, has_calls):
-        return None
-
-    monkeypatch.setattr(enqueue_module, "dispatch_pending_save", _no_dispatch)
-    app = SimpleNamespace(_states_service=StatesService(), storage=_FakeStorage())
-    app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
-    monkeypatch.setattr(instance, "_app", app)
-    fake.seed_declaration(_STATE, subject_kinds=["thread", "person"])
-    with tai42_app.bound(app):
-        yield fake
+pytestmark = pytest.mark.usefixtures("door_context", states_pg.__name__)
 
 
 def _service() -> StatesService:
@@ -80,7 +48,7 @@ def _subject(key: str) -> StateSubject:
 
 
 def _row(key: str) -> tuple[str, str, str, str, str]:
-    return (_STATE, "agent", "echo", "person", key)
+    return (STATE, "agent", "echo", "person", key)
 
 
 async def _standing(lua_env: LuaEnv, states_pg: FakeStatesPg, *person_ids: str) -> None:
@@ -91,7 +59,7 @@ async def _standing(lua_env: LuaEnv, states_pg: FakeStatesPg, *person_ids: str) 
     )
     for person_id in person_ids:
         await lua_env.seed_person(standing_person(person_id, "line", target_name="echo"))
-        states_pg.seed_record(_STATE, "agent", "echo", "person", person_id, {"n": 1})
+        states_pg.seed_record(STATE, "agent", "echo", "person", person_id, {"n": 1})
 
 
 def _restore_row(key: str) -> dict[str, Any]:
@@ -113,16 +81,16 @@ def _alias_row(alias: str, canonical: str) -> dict[str, Any]:
 async def _write(kind: str) -> None:
     svc = _service()
     if kind == "replace":
-        await svc.replace(_STATE, _subject(_PERSON), {"n": 2}, origin=_ORIGIN)
+        await svc.replace(STATE, _subject(_PERSON), {"n": 2}, origin=_ORIGIN)
     elif kind == "apply":
         await svc.apply(
-            _STATE, _subject(_PERSON), [{"op": "set", "path": ["n"], "value": 2}], op_id=None, origin=_ORIGIN
+            STATE, _subject(_PERSON), [{"op": "set", "path": ["n"], "value": 2}], op_id=None, origin=_ORIGIN
         )
     elif kind == "apply_batch":
         await svc.apply_batch(
             [
                 StateBatchWrite(
-                    state=_STATE,
+                    state=STATE,
                     subject=_subject(_PERSON),
                     ops=[{"op": "set", "path": ["n"], "value": 2}],
                     origin=_ORIGIN,
@@ -130,11 +98,11 @@ async def _write(kind: str) -> None:
             ]
         )
     elif kind == "fold_subject":
-        await svc.fold(_STATE, _subject(_PERSON), _subject(_OTHER), "switch", origin=_ORIGIN)
+        await svc.fold(STATE, _subject(_PERSON), _subject(_OTHER), "switch", origin=_ORIGIN)
     elif kind == "fold_into":
-        await svc.fold(_STATE, _subject(_OTHER), _subject(_PERSON), "switch", origin=_ORIGIN)
+        await svc.fold(STATE, _subject(_OTHER), _subject(_PERSON), "switch", origin=_ORIGIN)
     else:
-        await svc.restore_records(_STATE, [_restore_row(_PERSON)], origin=_ORIGIN)
+        await svc.restore_records(STATE, [_restore_row(_PERSON)], origin=_ORIGIN)
 
 
 @pytest.mark.parametrize("kind", ["replace", "apply", "apply_batch", "fold_subject", "fold_into", "restore"])
@@ -164,7 +132,7 @@ async def test_a_unit_staged_before_the_mark_and_committed_after_it_writes_no_pe
         await unit.stage(
             [
                 StateBatchWrite(
-                    state=_STATE,
+                    state=STATE,
                     subject=_subject(_PERSON),
                     ops=[{"op": "set", "path": ["n"], "value": 2}],
                     origin=_ORIGIN,
@@ -189,20 +157,20 @@ async def test_an_alias_restore_naming_a_marked_person_writes_no_alias(lua_env, 
 
     for row in (_alias_row(_PERSON, "someone"), _alias_row("someone", _PERSON)):
         with pytest.raises(PersonErasingError):
-            await _service().restore_aliases(_STATE, [row], origin=_ORIGIN)
+            await _service().restore_aliases(STATE, [row], origin=_ORIGIN)
 
     assert states_pg.aliases == {}
 
 
 async def test_an_alias_restore_naming_a_person_with_no_row_restores(lua_env, states_pg):
-    await _service().restore_aliases(_STATE, [_alias_row("ghost", "someone")], origin=_ORIGIN)
+    await _service().restore_aliases(STATE, [_alias_row("ghost", "someone")], origin=_ORIGIN)
 
-    assert list(states_pg.aliases) == [(_STATE, "agent", "echo", "person", "ghost")]
+    assert list(states_pg.aliases) == [(STATE, "agent", "echo", "person", "ghost")]
 
 
 async def test_a_state_write_on_a_person_with_no_row_and_no_mark_is_still_refused_as_unknown(lua_env, states_pg):
     with pytest.raises(SubjectRefusedError, match="names no person"):
-        await _service().replace(_STATE, _subject("ghost"), {"n": 1}, origin=_ORIGIN)
+        await _service().replace(STATE, _subject("ghost"), {"n": 1}, origin=_ORIGIN)
 
 
 def _p_address(our_identity: str, route: str) -> PersonAddress:
@@ -258,8 +226,8 @@ async def test_an_erase_of_a_person_a_link_absorbs_before_its_mark_is_refused_an
     await lua_env.seed_person(survivor)
     await _person_thread_record(lua_env, "p-line", line)
     await _person_thread_record(lua_env, "p-line-b", line_b)
-    states_pg.seed_record(_STATE, "agent", "echo", "person", _PERSON, {"n": 1})
-    states_pg.seed_record(_STATE, "agent", "echo", "thread", person_thread_id(_PERSON), {"n": 1})
+    states_pg.seed_record(STATE, "agent", "echo", "person", _PERSON, {"n": 1})
+    states_pg.seed_record(STATE, "agent", "echo", "thread", person_thread_id(_PERSON), {"n": 1})
     parks_cancelled: list[str] = []
 
     async def _cancel_spy(thread_id, **kwargs):
@@ -320,4 +288,4 @@ async def test_an_erase_of_a_person_a_link_absorbs_before_its_mark_is_refused_an
     for message_id in ("p-line", "p-line-b"):
         assert await lua_env.store.get_record(message_id) is None
     assert _row(_PERSON) not in states_pg.records
-    assert (_STATE, "agent", "echo", "thread", person_thread_id(_PERSON)) not in states_pg.records
+    assert (STATE, "agent", "echo", "thread", person_thread_id(_PERSON)) not in states_pg.records

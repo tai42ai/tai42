@@ -37,7 +37,8 @@ from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.store import ContinuationDue, records
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
-from ._continuation_support import await_continuation_tasks, configure_interactions_store, make_captured, make_wired
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import await_continuation_tasks, make_captured, make_wired
 
 pytestmark = pytest.mark.usefixtures("door_context")
 

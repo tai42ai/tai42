@@ -46,13 +46,10 @@ from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.bus import FakeBus
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._log_assertions import assert_nothing_logged, assert_one_error_logged, assert_one_warning_naming
 
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's own principal owns every preset this module writes, as with access control off."""
-    set_ownership_gate(monkeypatch, enable=False)
+pytestmark = pytest.mark.usefixtures("ownership_gate_off")
 
 
 @pytest.fixture(autouse=True)
@@ -137,40 +134,6 @@ def _install(
     bus = bus or FakeBus()
     monkeypatch.setattr(instance.app, "_bus", bus)
     return bus
-
-
-def _assert_logged_server_side(caplog: pytest.LogCaptureFixture, detail: str) -> None:
-    """Exactly one ERROR record from the tools ops logger, carrying the caught exception,
-    with ``detail`` present in the formatted log — the full server-side record, traceback
-    included, of a failure the envelope reports as a message alone."""
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.name == tools_ops.logger.name]
-    assert len(errors) == 1
-    assert errors[0].exc_info is not None
-    # Formatting the record renders its own message and appends the attached traceback,
-    # so ``detail`` is pinned to THAT record rather than to anything else the capture
-    # happens to hold.
-    assert detail in logging.Formatter().format(errors[0])
-
-
-def _assert_warned_server_side(caplog: pytest.LogCaptureFixture, door: str, tool_name: str) -> None:
-    """Exactly one WARNING record from the tools ops logger, naming the door and the tool
-    that did not resolve at the dispatch."""
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == tools_ops.logger.name]
-    assert len(warnings) == 1
-    message = warnings[0].getMessage()
-    assert door in message
-    assert tool_name in message
-
-
-def _assert_nothing_logged_server_side(caplog: pytest.LogCaptureFixture) -> None:
-    """No record at all from the tools ops logger, at any level. Silence is the contract on
-    all three quiet branches: a name that never resolved at all is the caller's own typo,
-    answered in full by the 404; the typed-``OperationError`` passthrough is the tool's own
-    answer handed to the caller intact — a routine refusal such as a 403, not a server-side
-    incident; and a resolve that fails for anything OTHER than an unknown tool leaves the
-    door untouched, so the raise surfaces as itself rather than as a door's log line.
-    Pinning the absence keeps a later log line from reporting any of them as a failure."""
-    assert [r for r in caplog.records if r.name == tools_ops.logger.name] == []
 
 
 # -- run_tool --------------
@@ -363,7 +326,7 @@ async def test_run_tool_unknown_is_404(monkeypatch: pytest.MonkeyPatch, caplog) 
         pytest.raises(NotFoundError, match="unknown tool: missing"),
     ):
         await tools_ops.run_tool("missing", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_raise_during_execution_is_500(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -376,7 +339,7 @@ async def test_run_tool_raise_during_execution_is_500(monkeypatch: pytest.Monkey
     with caplog.at_level(logging.ERROR, logger=tools_ops.logger.name), pytest.raises(OperationFailedError) as caught:
         await tools_ops.run_tool("calc", {})
     assert caught.value.message == "kaboom at 10.0.0.7:6379"
-    _assert_logged_server_side(caplog, "kaboom at 10.0.0.7:6379")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "kaboom at 10.0.0.7:6379")
 
 
 async def test_run_tool_passes_a_501_from_the_tool_through_unchanged(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -386,7 +349,7 @@ async def test_run_tool_passes_a_501_from_the_tool_through_unchanged(monkeypatch
         await tools_ops.run_tool("file_loader", {"source": "a.txt"})
     assert caught.value is refusal
     assert caught.value.status == 501
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 def _projected_refusal(refusal: OperationError) -> ToolError:
@@ -410,7 +373,7 @@ async def test_run_tool_answers_a_projected_leaving_refusal_as_the_leaving_503(
     assert caught.value is refusal
     assert caught.value.status == 503
     assert caught.value.extra == {"leaving": "the writer's own restart"}
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_answers_a_projected_not_found_refusal_as_its_404(
@@ -421,7 +384,7 @@ async def test_run_tool_answers_a_projected_not_found_refusal_as_its_404(
     with caplog.at_level(logging.DEBUG, logger=tools_ops.logger.name), pytest.raises(NotFoundError) as caught:
         await tools_ops.run_tool("get_preset", {"name": "alpha"})
     assert caught.value is refusal
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_answers_a_tool_error_with_no_typed_cause_as_a_500(
@@ -433,7 +396,7 @@ async def test_run_tool_answers_a_tool_error_with_no_typed_cause_as_a_500(
     with caplog.at_level(logging.ERROR, logger=tools_ops.logger.name), pytest.raises(OperationFailedError) as caught:
         await tools_ops.run_tool("calc", {})
     assert caught.value.message == "division by zero"
-    _assert_logged_server_side(caplog, "division by zero")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "division by zero")
 
 
 async def test_run_tool_failed_terminal_delivers_the_outcome_whole_as_data(
@@ -463,7 +426,7 @@ async def test_run_tool_failed_terminal_delivers_the_outcome_whole_as_data(
     assert body["outcome"] == outcome
     json.dumps(body).encode("utf-8")
     # The server-side record still carries the capped detail (the 200 cap stays for what is logged).
-    _assert_logged_server_side(caplog, "graceful-surface-GRACE123")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "graceful-surface-GRACE123")
 
 
 async def test_run_tool_failed_terminal_delivers_a_large_nested_outcome_untruncated(
@@ -543,7 +506,7 @@ async def test_run_tool_resolve_unrelated_runtime_error_propagates(monkeypatch: 
         pytest.raises(RuntimeError, match="registry backend unreachable"),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_vanished_after_resolve_is_404(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -557,7 +520,7 @@ async def test_run_tool_vanished_after_resolve_is_404(monkeypatch: pytest.Monkey
         pytest.raises(NotFoundError, match="unknown tool: calc"),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_warned_server_side(caplog, "run-tool", "calc")
+    assert_one_warning_naming(caplog, tools_ops.logger.name, "run-tool", "calc")
 
 
 async def test_run_tool_maps_inner_unknown_tool_to_structured_500(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -573,7 +536,7 @@ async def test_run_tool_maps_inner_unknown_tool_to_structured_500(monkeypatch: p
         pytest.raises(OperationFailedError, match=re.escape("No such tool: some_other_tool.")),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_logged_server_side(caplog, "No such tool: some_other_tool.")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "No such tool: some_other_tool.")
 
 
 async def test_run_tool_permission_denied_passes_through(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -587,7 +550,7 @@ async def test_run_tool_permission_denied_passes_through(monkeypatch: pytest.Mon
         pytest.raises(PermissionDeniedError, match="insufficient scope"),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_message_less_raise_names_the_exception_class(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -696,19 +659,10 @@ async def test_tool_schema_unknown_is_404(monkeypatch: pytest.MonkeyPatch) -> No
 # -- projection ---------------------------------------------------------------
 
 
-class _Rec:
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-
-    def tool(self, *, force, name, tags, annotations, meta):
-        self.registered[name] = {"annotations": annotations}
-        return lambda fn: fn
-
-
 def test_run_tool_is_tier1_never_projected() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(tools_ops.run_tool))
-    app = SimpleNamespace(tools=_Rec())
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     # Even named in include, a tier-1 meta-executor is hardcode-blocked.
     names = project_operations(app, ApiToolsConfig(include=["run_tool"]), registry=reg)
     assert names == []
@@ -719,7 +673,7 @@ def test_reload_and_remove_tool_project_with_destructive_hint() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(tools_ops.reload_tool))
     reg.register(operation_metadata_of(tools_ops.remove_tool))
-    app = SimpleNamespace(tools=_Rec())
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
     assert set(names) == {"reload_tool", "remove_tool"}
     assert app.tools.registered["reload_tool"]["annotations"].destructiveHint is True
@@ -806,7 +760,7 @@ async def test_run_tool_of_an_undeclared_park_is_a_501_naming_the_tool(monkeypat
         "register it with meta={'tai42/pauses': True}"
     )
     assert caught.value.extra == {"tool": "parky"}
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.MonkeyPatch) -> None:

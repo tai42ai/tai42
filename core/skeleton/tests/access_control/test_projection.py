@@ -17,10 +17,11 @@ import pytest
 from starlette.authentication import AuthenticationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import PATH_COVERAGE_VECTORS, PATTERN_OPEN_PREFIX_VECTORS, JqAuthContext
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version, projection
 from tai42_skeleton.access_control import policy as policy_module
+from tai42_skeleton.access_control import policy_version, projection
 from tai42_skeleton.access_control.path_canon import under_prefix
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
 from tai42_skeleton.access_control.projection import RouteEntry, build_projection, synthetic_full_projection
@@ -32,7 +33,7 @@ from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 
 from .._fakes.caller_identity import bound_caller_identity
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_redis
 
 
 def _areturn(value):
@@ -68,10 +69,9 @@ class _Env:
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, bound_app) -> Iterator[_Env]:
     redis = FakeRedis(strings={}, hashes={})
-    rctx = make_client_ctx(redis)
+    rctx = client_ctx_yielding(redis)
     monkeypatch.setattr(policy_module, "client_ctx", rctx)
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", rctx)
-    monkeypatch.setattr(policy_version, "client_ctx", rctx)
+    install_access_control_redis(monkeypatch, redis)
     # Default-empty live seams; each test overrides what it exercises.
     monkeypatch.setattr(projection, "_registry_routes", list)
     monkeypatch.setattr(projection, "_sub_mcp_routes", _areturn({}))
@@ -396,10 +396,10 @@ async def seeded_roles(env: _Env, bound_app) -> _Env:
     from tai42_skeleton.access_control.role_gate import reset_route_index
     from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, seed_default_roles
 
-    from .test_policy_store import _MemStore
+    from .._fakes.memory_versioned_store import MemoryVersionedStore
 
     bound_app.http = object()
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     env.mp.setattr(versioning_module, "versioned_store", lambda: mem)
     env.mp.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     role_grants_module.reset_role_grants_cache()

@@ -13,143 +13,37 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
 import orjson
 import pytest
 from fastmcp.utilities.types import get_cached_typeadapter
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.monitoring import (
     Monitoring,
     MonitoringLevel,
-    Span,
     SpanKind,
-    TokenUsage,
     TraceContext,
 )
 from tai42_contract.secrets import SecretValue
-from tai42_kit.monitoring.otel import OtelWriter
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.monitoring import (
-    NoOpMonitoring,
-    NoOpReader,
-    NoOpSpan,
-    NoOpWriter,
     init_monitoring,
-    reset_monitoring,
 )
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
+from .._fakes.otel_monitoring import OtelSpanCapture
+from .._fakes.recording_monitoring import RecordingMonitoring
+
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "monitoring_registry_cleared", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 _BUILTIN_MODULE = "tai42_skeleton.extensions.builtin.monitor"
-
-
-# --- recording monitoring fake ------------------------------------------------
-
-
-class _RecordingSpan(NoOpSpan):
-    """Span handle that records every ``update`` call for later assertions."""
-
-    def __init__(self) -> None:
-        self.updates: list[dict[str, Any]] = []
-
-    def update(
-        self,
-        *,
-        output: Any = None,
-        model: str | None = None,
-        usage: TokenUsage | None = None,
-        metadata: dict[str, Any] | None = None,
-        level: MonitoringLevel | None = None,
-        status_message: str | None = None,
-    ) -> None:
-        self.updates.append(
-            {
-                "output": output,
-                "model": model,
-                "usage": usage,
-                "metadata": metadata,
-                "level": level,
-                "status_message": status_message,
-            }
-        )
-
-
-class _RecordingWriter(NoOpWriter):
-    """Writer that records each opened span. ``active_trace_id`` seeds
-    ``current_trace_id`` so the monitor's suppress-under-active-trace branch can
-    be exercised."""
-
-    def __init__(self) -> None:
-        self.spans: list[dict[str, Any]] = []
-        self.active_trace_id: str | None = None
-
-    def current_trace_id(self) -> str | None:
-        return self.active_trace_id
-
-    @contextmanager
-    def start_span(
-        self,
-        *,
-        name: str,
-        kind: SpanKind,
-        trace_context: TraceContext | None = None,
-        input_: Any = None,
-        model: str | None = None,
-        model_parameters: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Iterator[Span]:
-        span = _RecordingSpan()
-        self.spans.append({"name": name, "kind": kind, "input": input_, "span": span})
-        yield span
-
-
-class _RecordingMonitoring(NoOpMonitoring):
-    """Backend whose writer records spans; reader stays the no-op."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._recording_writer = _RecordingWriter()
-
-    @property
-    def writer(self) -> _RecordingWriter:
-        return self._recording_writer
-
-    @property
-    def reader(self) -> NoOpReader:
-        return self._reader
-
-
-@pytest.fixture(autouse=True)
-def _reset_monitoring() -> Iterator[None]:
-    """Each test starts and ends with no backend registered, so the process-global
-    monitoring registry cannot leak a backend across tests."""
-    reset_monitoring()
-    yield
-    reset_monitoring()
-
-
-@pytest.fixture(autouse=True)
-def _clean_server() -> Iterator[None]:
-    """Clear the singleton FastMCP server's tools around each test — it outlives
-    one ``app_context``, so a tool a prior test bound would collide with this
-    test's bind under ``on_duplicate="error"``."""
-
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 def _manifest(tool: str, *extensions: str, tool_module: str = "tests.app._fixtures.extended_tools") -> Manifest:
@@ -168,6 +62,13 @@ def _manifest(tool: str, *extensions: str, tool_module: str = "tests.app._fixtur
             ],
         }
     )
+
+
+async def _run_secret_roundtrip_monitored() -> Any:
+    """Run the secret round-trip tool under the monitor extension, passing it a secret payload."""
+    manifest = _manifest("secret_roundtrip", "monitor", tool_module="tests.extensions._fixtures.tools_secret")
+    async with app.app_context(manifest):
+        return await app.tools.run_tool("secret_roundtrip_monitor", {"payload": SecretValue("in-secret")})
 
 
 # --- schema identity ----------------------------------------------------------
@@ -297,7 +198,7 @@ def test_monitor_binds_as_wrapper_branch_at_apply_site():
 
 
 def test_monitor_emits_span_with_name_kind_and_output():
-    backend = _RecordingMonitoring()
+    backend = RecordingMonitoring()
     init_monitoring(backend)
 
     async def run() -> str:
@@ -320,23 +221,13 @@ def test_monitor_emits_span_with_name_kind_and_output():
 
 
 def test_monitor_hands_the_writer_raw_secrets_and_the_writer_records_the_placeholder(
-    monkeypatch: pytest.MonkeyPatch,
+    otel_monitoring: OtelSpanCapture,
 ):
     # The caller never masks: the raw SecretValue reaches the writer, and the writer
     # (the kit's OpenTelemetry writer here) records the placeholder, never the value.
-    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
-    exporter = InMemorySpanExporter()
-    writer = OtelWriter(exporter=exporter)
-    backend = _RecordingMonitoring()
-    backend._recording_writer = writer  # type: ignore[assignment]
-    init_monitoring(backend)
+    writer, exporter = otel_monitoring
 
-    async def run() -> Any:
-        manifest = _manifest("secret_roundtrip", "monitor", tool_module="tests.extensions._fixtures.tools_secret")
-        async with app.app_context(manifest):
-            return await app.tools.run_tool("secret_roundtrip_monitor", {"payload": SecretValue("in-secret")})
-
-    asyncio.run(run())
+    asyncio.run(_run_secret_roundtrip_monitored())
     writer.flush()
     (record,) = exporter.get_finished_spans()
     attributes = dict(record.attributes or {})
@@ -345,25 +236,19 @@ def test_monitor_hands_the_writer_raw_secrets_and_the_writer_records_the_placeho
     text = repr(attributes)
     assert "in-secret" not in text
     assert "tok-4242-xyzzy" not in text
-    writer.shutdown()
 
 
 def test_monitor_passes_the_raw_secret_to_the_writer():
-    backend = _RecordingMonitoring()
+    backend = RecordingMonitoring()
     init_monitoring(backend)
 
-    async def run() -> Any:
-        manifest = _manifest("secret_roundtrip", "monitor", tool_module="tests.extensions._fixtures.tools_secret")
-        async with app.app_context(manifest):
-            return await app.tools.run_tool("secret_roundtrip_monitor", {"payload": SecretValue("in-secret")})
-
-    asyncio.run(run())
+    asyncio.run(_run_secret_roundtrip_monitored())
     (span,) = backend.writer.spans
     assert isinstance(span["input"]["kwargs"]["payload"], SecretValue)
 
 
 def test_monitor_suppresses_span_when_a_trace_is_active():
-    backend = _RecordingMonitoring()
+    backend = RecordingMonitoring()
     backend.writer.active_trace_id = "trace-1"
     init_monitoring(backend)
 
@@ -379,7 +264,7 @@ def test_monitor_suppresses_span_when_a_trace_is_active():
 
 
 def test_monitor_marks_error_level_and_reraises():
-    backend = _RecordingMonitoring()
+    backend = RecordingMonitoring()
     init_monitoring(backend)
 
     async def run() -> None:
@@ -401,7 +286,7 @@ def test_monitor_marks_error_level_and_reraises():
 def test_recording_fake_conforms_to_monitoring_protocol():
     # The recording fake satisfies the contract ``Monitoring`` protocol
     # (``runtime_checkable`` checks member presence, not signatures).
-    backend = _RecordingMonitoring()
+    backend = RecordingMonitoring()
     assert isinstance(backend, Monitoring)
     # ``record_span`` needs explicit times; the fake inherits the no-op form.
     now = datetime.now()

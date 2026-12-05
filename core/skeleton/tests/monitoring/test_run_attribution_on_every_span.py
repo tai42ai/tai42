@@ -7,8 +7,6 @@ runs chokepoint's ``run`` span and the deferred call's ``deferred-call:<tool>`` 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import orjson
@@ -17,35 +15,27 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.agent.base import PresetSpec
 from tai42_contract.monitoring import RUN_ATTRIBUTION_TRACE_NAME, RunAttribution
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel import attributes as attr
 
 import tai42_skeleton.operations._authority as authority_module
-import tai42_skeleton.runs.chokepoint as chokepoint
 import tai42_skeleton.tools.tier as tier_module
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.monitoring import NoOpMonitoring, NoOpReader, init_monitoring, reset_monitoring
 from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.tools.attribution import run_attribution
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.deferred import ToolCallKind
 
-from .._fakes.access_control_gate import set_access_control
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.mcp_surface import clean_server
+from .._fakes.otel_monitoring import OtelSpanCapture
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
-from ..versioning.conftest import FakeVersioningPg
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 
-pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
-
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's own principal owns every preset this module writes, as with access control off."""
-    set_ownership_gate(monkeypatch, enable=False)
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
 
 
 _ATTRIBUTION = RunAttribution(tags=["alpha", "beta"], user_id="alice", session_id="thread-1")
@@ -64,72 +54,10 @@ _MANIFEST = Manifest.model_validate(
 )
 
 
-class _OtelMonitoring(NoOpMonitoring):
-    def __init__(self, writer: OtelWriter) -> None:
-        super().__init__()
-        self._otel_writer = writer
-
-    @property
-    def writer(self) -> OtelWriter:
-        return self._otel_writer
-
-    @property
-    def reader(self) -> NoOpReader:
-        return self._reader
-
-
-class _Store:
-    async def insert_start(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    async def update_outcome(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-
 @pytest.fixture
-def pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    fake = FakeVersioningPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        assert client_cls is PostgresClient
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    return fake
-
-
-@pytest.fixture
-def exporter(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
-    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _Store())
-    memory = InMemorySpanExporter()
-    writer = OtelWriter(exporter=memory)
-    reset_monitoring()
-    init_monitoring(_OtelMonitoring(writer))
-    yield memory
-    writer.shutdown()
-    reset_monitoring()
-
-
-@pytest.fixture
-def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's deferred call: its apply binds the deployment, as a capture with access control off does."""
-    set_access_control(monkeypatch, enable=False)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server() -> Iterator[None]:
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+def exporter(monkeypatch: pytest.MonkeyPatch, otel_monitoring: OtelSpanCapture) -> InMemorySpanExporter:
+    install_run_index_store(monkeypatch, RecordingRunIndexStore())
+    return otel_monitoring.exporter
 
 
 def _finished(exporter: InMemorySpanExporter) -> dict[str, ReadableSpan]:
@@ -167,9 +95,8 @@ def _payload(tool: str, arguments: dict) -> dict:
     }
 
 
-def test_the_run_span_of_a_preset_run_carries_the_run_attribution(
-    pg: FakeVersioningPg, exporter: InMemorySpanExporter
-) -> None:
+@pytest.mark.usefixtures("versioning_pg")
+def test_the_run_span_of_a_preset_run_carries_the_run_attribution(exporter: InMemorySpanExporter) -> None:
     async def run() -> None:
         async with app.app_context(_MANIFEST):
             await _register_preset("attributed-run", "attributed_leaf", {"city": "paris"})

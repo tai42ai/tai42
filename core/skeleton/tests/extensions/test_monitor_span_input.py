@@ -8,49 +8,24 @@ OpenTelemetry writer encodes it cleanly and counts no record failure.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 
 import orjson
 import pytest
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from tai42_kit.monitoring.otel import OtelWriter
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from .._fakes.recording_monitoring import RecordingMonitoring
+from .._fakes.mcp_surface import clean_server
+from .._fakes.otel_monitoring import OtelSpanCapture
 
-pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
-
-
-@pytest.fixture(autouse=True)
-def _reset_monitoring() -> Iterator[None]:
-    reset_monitoring()
-    yield
-    reset_monitoring()
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "monitoring_registry_cleared", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
-@pytest.fixture(autouse=True)
-def _clean_server() -> Iterator[None]:
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
-def test_an_agent_run_tools_monitor_branch_records_only_the_supplied_arguments(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
-    exporter = InMemorySpanExporter()
-    writer = OtelWriter(exporter=exporter)
-    backend = RecordingMonitoring()
-    backend._recording_writer = writer  # type: ignore[assignment]
-    init_monitoring(backend)
+def test_an_agent_run_tools_monitor_branch_records_only_the_supplied_arguments(otel_monitoring: OtelSpanCapture):
+    writer, exporter = otel_monitoring
     manifest = Manifest.model_validate(
         {
             "extensions_modules": ["tai42_skeleton.extensions.builtin.monitor"],
@@ -70,12 +45,9 @@ def test_an_agent_run_tools_monitor_branch_records_only_the_supplied_arguments(m
         async with app.app_context(manifest):
             return await app.tools.run_tool("echo_fields_monitor", {"text": "hi"})
 
-    try:
-        assert asyncio.run(run()) == "text"
-        writer.flush()
-        (record,) = exporter.get_finished_spans()
-        arguments = orjson.loads(str(dict(record.attributes or {})["gen_ai.tool.call.arguments"]))
-        assert arguments == {"args": [], "kwargs": {"text": "hi"}}
-        assert writer.export_health().records_failed == 0
-    finally:
-        writer.shutdown()
+    assert asyncio.run(run()) == "text"
+    writer.flush()
+    (record,) = exporter.get_finished_spans()
+    arguments = orjson.loads(str(dict(record.attributes or {})["gen_ai.tool.call.arguments"]))
+    assert arguments == {"args": [], "kwargs": {"text": "hi"}}
+    assert writer.export_health().records_failed == 0

@@ -46,7 +46,9 @@ from tai42_e2e import Infra, StackConfig, StackResources, Topology, wait_for_asy
 from tai42_e2e.manifests import build_bare_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
+from tai42_e2e.tool_runs import submit
 from tai42_e2e.variants import bus_census
+from tai42_e2e.worker_lives import worker_generations
 
 from ._fleet import (
     FLEET_WORKERS,
@@ -69,6 +71,16 @@ pytestmark = pytest.mark.backendless
 # by the viability probe, so no subprocess spawns, but it still lands, resolved, in the
 # persisted manifest the assertions read.
 _UNREACHABLE = {"url": "http://127.0.0.1:1/mcp"}
+
+
+async def _both_serve_workers(stack: TaiStack) -> list:
+    """The serve workers on the census, once both serve replicas registered."""
+
+    async def registered() -> list | None:
+        serve = [worker for worker in stack.census() if worker.kind == "serve"]
+        return serve if len(serve) >= 2 else None
+
+    return await wait_for_async(registered, deadline=20.0, message="the two serve replicas never both registered")
 
 
 # ---- two concurrent writers both persist ---------------------------------
@@ -254,11 +266,7 @@ async def test_bus_outage_isolates_feature_stores_and_expires_presence(
     # A worker that lost its slot before the sever re-mints and self-resyncs, and a run
     # dispatched while that reload holds the gate gets the retriable ``reloading`` 503, so the
     # call polls past it as every client does; any other answer fails at once.
-    await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "e2e_echo", "arguments": {"payload": "x"}},
-        expect=202,
-    )
+    await submit(api, "e2e_echo", {"payload": "x"})
 
     # The outage outlasts the TTL: every presence key expires on the (directly-read) bus
     # Redis — with the SUT's own bus endpoint severed, no worker can refresh its key.
@@ -297,7 +305,7 @@ async def test_mutation_during_outage_reports_and_fleet_recovers(
     stack, bus_relay = relayed_bus_fleet
     api = stack.api()
 
-    pre_lives = {worker.name: worker.generation for worker in stack.census() if worker.kind == "serve"}
+    pre_lives = worker_generations(stack, "serve")
     bus_relay.sever()
 
     # A 200 (so the local persist + reload committed — a failed local reload would raise)
@@ -429,13 +437,7 @@ async def test_silent_worker_reports_missing_then_converges(
     # ``--workers 1`` master answers the probe from the same pid the bus presence carries).
     b_pid = await _replica_pid(stack, stack.port_b)
 
-    async def both_serve_workers() -> list | None:
-        serve = [worker for worker in stack.census() if worker.kind == "serve"]
-        return serve if len(serve) >= 2 else None
-
-    workers = await wait_for_async(
-        both_serve_workers, deadline=20.0, message="the two serve replicas never both registered"
-    )
+    workers = await _both_serve_workers(stack)
     b_worker = next((worker for worker in workers if worker.pid == b_pid), None)
     assert b_worker is not None, f"no bus slot name matched replica B pid {b_pid}: {workers}"
     b_name = b_worker.name
@@ -535,13 +537,7 @@ async def test_stale_worker_flag_flips_and_broadcast_reports_stale(fresh_stack: 
     # Map replica B's bus slot name via the pid it serves on port_b.
     b_pid = await _replica_pid(stack, stack.port_b)
 
-    async def both_serve_workers() -> list | None:
-        serve = [worker for worker in stack.census() if worker.kind == "serve"]
-        return serve if len(serve) >= 2 else None
-
-    workers = await wait_for_async(
-        both_serve_workers, deadline=20.0, message="the two serve replicas never both registered"
-    )
+    workers = await _both_serve_workers(stack)
     b_name = next((worker.name for worker in workers if worker.pid == b_pid), None)
     assert b_name is not None, f"no bus slot name matched replica B pid {b_pid}: {workers}"
 

@@ -19,6 +19,8 @@ from tai42_contract.interactions import (
 
 from tai42_skeleton.interactions import InteractionStore
 
+from .conftest import removed_interaction_ids
+
 
 def _dated(store: InteractionStore, iid: str, gid: str, created: datetime, timeout: datetime) -> InteractionRequest:
     return InteractionRequest(
@@ -30,11 +32,6 @@ def _dated(store: InteractionStore, iid: str, gid: str, created: datetime, timeo
         created_at=created,
         timeout_at=timeout,
     )
-
-
-async def _removed_ids(fake_redis, store: InteractionStore) -> list[str]:
-    events = await fake_redis.xrange(store.events_key)
-    return [f["interaction_id"] for _id, f in events if f.get("type") == "interaction.removed"]
 
 
 async def test_pending_returns_order_and_reconciles_state(fake_redis):
@@ -71,7 +68,7 @@ async def test_pending_returns_order_and_reconciles_state(fake_redis):
     assert "C" not in fake_redis._zsets.get(store.pending_deadline_key, {})
     # Abandoned "dead" pruned (state gone, exactly one removed event, count decremented).
     assert await store.get_state(fake_redis, "dead") is None
-    assert await _removed_ids(fake_redis, store) == ["dead"]
+    assert await removed_interaction_ids(fake_redis, store) == ["dead"]
     assert fake_redis._strings[store.count_key("A")] == "1"  # only "live" remains open
     assert "A" in fake_redis._zsets[store.pending_key]
     # Answered "done" untouched — not pruned, no removed event.

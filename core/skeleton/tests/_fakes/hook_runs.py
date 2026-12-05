@@ -18,6 +18,7 @@ from tai42_skeleton.hooks.runs import runtime
 
 if TYPE_CHECKING:
     from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
+    from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 
 
 def fresh_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,6 +46,15 @@ class HookRunsHarness:
     def use(self, manager: BaseHooksManager) -> BaseHooksManager:
         """Make ``manager`` the one every hook-run step reads; returns it."""
         self.manager = manager
+        return manager
+
+    def use_in_memory_manager(self) -> InMemoryHooksManager:
+        """Make a fresh in-memory manager over default settings the one every hook-run step reads; returns it."""
+        from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
+        from tai42_skeleton.hooks.settings import HooksSettings
+
+        manager = InMemoryHooksManager(HooksSettings())
+        self.use(manager)
         return manager
 
     def off_serving_loop(self) -> None:

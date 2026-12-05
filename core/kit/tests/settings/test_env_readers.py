@@ -25,20 +25,17 @@ from tai42_kit.settings import (
     settings_fields_set_by,
 )
 from tai42_kit.settings import reader_descriptions as env_readers_mod
-from tai42_kit.settings.registry import _REGISTRY, _clear_registry
+from tai42_kit.settings.registry import registered_only
 
 
 @pytest.fixture(autouse=True)
 def _clean_registry() -> Iterator[None]:
     """Run every test on an empty registry and no declared reader, then restore both."""
-    saved = dict(_REGISTRY)
     declared = dict(env_readers_mod._DECLARED)
     listeners = list(env_readers_mod._DESCRIBED_LISTENERS)
-    _clear_registry()
     env_readers_mod._DECLARED.clear()
-    yield
-    _clear_registry()
-    _REGISTRY.update(saved)
+    with registered_only():
+        yield
     env_readers_mod._DECLARED.clear()
     env_readers_mod._DECLARED.update(declared)
     env_readers_mod._DESCRIBED_LISTENERS[:] = listeners

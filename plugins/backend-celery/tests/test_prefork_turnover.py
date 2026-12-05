@@ -403,12 +403,12 @@ def test_register_wires_only_the_celery_signals(
     connected: list[Any] = []
     monkeypatch.setattr(prefork.signals.celeryd_after_setup, "connect", lambda r, **_: connected.append(r))
     monkeypatch.setattr(prefork.signals.worker_ready, "connect", lambda r, **_: connected.append(r))
-    stub_app.lifecycle.fleet_op_applied.clear()
+    stub_app.lifecycle.fleet_op_applied_hooks.clear()
 
     turnover.register()
 
     assert connected == [turnover._record_local_nodename, turnover._mark_worker_ready]
-    assert stub_app.lifecycle.fleet_op_applied == []
+    assert stub_app.lifecycle.fleet_op_applied_hooks == []
 
 
 def _turnover_receiver_counts() -> tuple[int, int]:

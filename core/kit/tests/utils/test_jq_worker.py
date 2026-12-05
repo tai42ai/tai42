@@ -17,6 +17,8 @@ from tai42_kit.utils.data.jq_worker import (
     evaluate_cached_job,
 )
 
+pytestmark = pytest.mark.usefixtures("empty_jq_compile_cache")
+
 
 def _compile(expression: str, prelude: str = "", variables: tuple[str, ...] = ()):
     return compile_jq(JqSource(expression, prelude, variables))
@@ -38,13 +40,6 @@ def _all(program, data, variables=None):
 
 def _text(data, variables=None, count: int = 1) -> str:
     return json.dumps(envelope(data, variables, count))
-
-
-@pytest.fixture(autouse=True)
-def _empty_cache():
-    jq_worker._compiled.clear()
-    yield
-    jq_worker._compiled.clear()
 
 
 @pytest.fixture

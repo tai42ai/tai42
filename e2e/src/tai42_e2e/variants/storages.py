@@ -47,7 +47,20 @@ class StorageVariant(abc.ABC):
         Raises :class:`AssertionError` when the object is still present."""
 
 
-class LocalStorage(StorageVariant):
+class _OnDiskStorage(StorageVariant):
+    """A storage variant whose objects are files under the stack's storage root, each at a path its layout names."""
+
+    @abc.abstractmethod
+    def _stored_object_path(self, storage_root: str, rel_path: str) -> Path:
+        """Where this variant's layout stores the object at ``rel_path``."""
+
+    def assert_absent(self, res: StackResources, rel_path: str) -> None:
+        path = self._stored_object_path(res.storage_root, rel_path)
+        if path.exists():
+            raise AssertionError(f"object still present on disk: {path}")
+
+
+class LocalStorage(_OnDiskStorage):
     name = "local"
     module = "tai42_storage_local"
     provider_class = "LocalStorage"
@@ -71,11 +84,6 @@ class LocalStorage(StorageVariant):
         if actual != content:
             raise AssertionError(f"stored bytes at {path} decode to {actual!r}, not {content!r}")
 
-    def assert_absent(self, res: StackResources, rel_path: str) -> None:
-        path = self._stored_object_path(res.storage_root, rel_path)
-        if path.exists():
-            raise AssertionError(f"object still present on disk: {path}")
-
 
 # The fixture storage backend's on-disk format: every object lives under an
 # ``objects/`` subtree with a byte header stamped ahead of the content, so both the
@@ -87,7 +95,7 @@ _FIXTURE_STORAGE_SUBDIR = "objects"
 _FIXTURE_STORAGE_HEADER = b"E2E-FIXTURE-STORAGE-V1\n"
 
 
-class FixtureStorage(StorageVariant):
+class FixtureStorage(_OnDiskStorage):
     """The fixture filesystem storage backend — storage provider #2, with a
     deliberately distinct on-disk layout so the storage-axis switch is proven."""
 
@@ -113,11 +121,6 @@ class FixtureStorage(StorageVariant):
         actual = data[len(_FIXTURE_STORAGE_HEADER) :].decode("utf-8")
         if actual != content:
             raise AssertionError(f"stored bytes at {path} decode to {actual!r}, not {content!r}")
-
-    def assert_absent(self, res: StackResources, rel_path: str) -> None:
-        path = self._stored_object_path(res.storage_root, rel_path)
-        if path.exists():
-            raise AssertionError(f"object still present on disk: {path}")
 
 
 # One shared bucket for the whole s3 leg; the fixture creates it, every stack in

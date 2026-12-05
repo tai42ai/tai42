@@ -17,6 +17,8 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
 from tai42_e2e.stack import TaiStack
 
+from ._limits_support import ensure_human
+
 # The catch-all scope the auth seed registers and maps every non-public route to.
 _SCOPE = "e2e-all"
 
@@ -29,21 +31,11 @@ _DEFAULTS = {
 }
 
 
-async def _ensure_human(root: ApiClient, user_id: str) -> None:
-    """Create the ``human`` principal ``user_id`` unless it stands."""
-    standing = {row["user_id"] for row in await root.get("/api/auth/principals")}
-    if user_id not in standing:
-        await root.post(
-            "/api/auth/principals",
-            json={"kind": "human", "user_id": user_id, "display_name": user_id, "role": "editor"},
-        )
-
-
 async def _members_principals(root: ApiClient) -> None:
     for members in (LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS):
         for principals in members.values():
             for principal in principals:
-                await _ensure_human(root, principal)
+                await ensure_human(root, principal)
 
 
 async def _key_of(stack: TaiStack, root: ApiClient, uniq: Callable[[str], str], owner: str) -> ApiClient:
@@ -107,12 +99,12 @@ async def test_two_providers_claiming_one_principal_are_refused(limits_stack: Ta
 async def test_a_hand_provisioned_human_is_a_person_of_one_gone_with_its_principal(limits_stack: TaiStack) -> None:
     root = limits_stack.api(port=limits_stack.port_a)
     hand = "e2e-lim-hand"
-    await _ensure_human(root, hand)
+    await ensure_human(root, hand)
     written = await root.put(f"/api/limits/{hand}", json={"idle_shutdown_seconds": 60})
     assert (written["person"], written["override"]) == (hand, {"idle_shutdown_seconds": 60})
     await root.delete(f"/api/auth/principals/{hand}")
     assert await root.get(f"/api/limits/{hand}", expect=404) == {"error": f"person {hand} does not exist"}
-    await _ensure_human(root, hand)
+    await ensure_human(root, hand)
     assert (await root.get(f"/api/limits/{hand}"))["override"] == {}
     await root.delete(f"/api/auth/principals/{hand}")
 

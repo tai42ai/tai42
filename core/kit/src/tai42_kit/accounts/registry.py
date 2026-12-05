@@ -19,6 +19,7 @@ Two differences from the identity registry:
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 
 from tai42_contract.accounts.provider import AccountsProvider
 
@@ -63,6 +64,16 @@ def reset_registry() -> None:
     _PROVIDERS.reset()
 
 
+def registrations_kept() -> AbstractContextManager[None]:
+    """Run the block; on exit the committed accounts providers are again those registered on entry."""
+    return _PROVIDERS.registrations_kept()
+
+
+def registrations_fresh() -> AbstractContextManager[None]:
+    """Run the block on no accounts providers and no staging; on exit those of entry are back."""
+    return _PROVIDERS.registrations_fresh()
+
+
 def begin_staging() -> None:
     """Open a fresh staged generation the epoch build registers into."""
     _PROVIDERS.begin_staging()
@@ -86,5 +97,7 @@ __all__ = [
     "iter_accounts_provider_factories",
     "iter_accounts_provider_factories_staged",
     "register_accounts_provider",
+    "registrations_fresh",
+    "registrations_kept",
     "reset_registry",
 ]

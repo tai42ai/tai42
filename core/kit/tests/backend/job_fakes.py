@@ -14,13 +14,12 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from types import SimpleNamespace
 from typing import Any
 
-from tai42_contract.interactions import VisitOutcome
 from tai42_contract.states import StateContext
 
-from tai42_kit.utils.state_context import current_state_context, state_context
+from tai42_kit.backend.testing import RecordingFireInteractions
+from tai42_kit.utils.state_context import state_context
 
 _bound: ContextVar[str | None] = ContextVar("fake_job_bound_identity", default=None)
 
@@ -38,52 +37,11 @@ class FakeMissingJobIdentityError(RuntimeError):
     """The fake frame's internal error for a task's or a callback's job carrying no identity."""
 
 
-class FakeJobInteractions:
+class FakeJobInteractions(RecordingFireInteractions):
     def __init__(self, *, gate_on: bool = False) -> None:
+        super().__init__()
         self.gate_on = gate_on
         self.unbindable: set[str] = set()
-        self.binds: list[tuple[str, str | None, str | None]] = []
-        self.visit_calls: list[SimpleNamespace] = []
-        self.parked_contexts: list[Any] = []
-        self.fire_identity: tuple[str, str] | None = None
-        self.fire_owners: list[str] = []
-
-    def current_fire_identity(self) -> tuple[str, str] | None:
-        return self.fire_identity
-
-    async def list_parked_for(self, context: Any) -> list[Any]:
-        self.parked_contexts.append(context)
-        return []
-
-    async def visit(
-        self,
-        *,
-        target_name: str,
-        cancel: list[str],
-        resume: list[Any],
-        start: Any,
-        extras: Any,
-        state_binding: Any,
-        receives_outcome: bool,
-    ) -> VisitOutcome:
-        result = await start(extras) if start is not None else None
-        self.visit_calls.append(
-            SimpleNamespace(
-                target_name=target_name,
-                cancel=list(cancel),
-                resume=list(resume),
-                started=start is not None,
-                extras=dict(extras),
-                state_binding=state_binding,
-                receives_outcome=receives_outcome,
-                context=current_state_context(),
-            )
-        )
-        return VisitOutcome(
-            action="started" if start is not None else "none",
-            kind="result" if start is not None else "none",
-            result=result,
-        )
 
     @asynccontextmanager
     async def _bind(self, door: str, runs_as: str | None, fingerprint: str | None) -> AsyncIterator[None]:

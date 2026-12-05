@@ -25,13 +25,16 @@ import pytest
 from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.errors import ClientDisconnectedError
+from tai42_kit.clients.impl.redis import KitAsyncRedis
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState
 from tai42_skeleton.app.bus.subscribe import OpApplier, OpFailurePayload
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.config.deployment_env import published_env_readers
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from ..._fakes.client_ctx import client_ctx_on_server
 from ..._fakes.kit_redis import KitFakeRedis
 
 
@@ -44,15 +47,7 @@ def server() -> fakeredis.FakeServer:
 def wire_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer) -> None:
     """Route the bus's ``client_ctx`` to a fresh fake handle on the shared server."""
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls, settings=None, *, fresh=False, **kwargs) -> AsyncIterator[KitFakeRedis]:
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
 
 
 @pytest.fixture
@@ -162,11 +157,7 @@ async def _stop(*tasks: asyncio.Task[None]) -> None:
 
     A task :func:`_start` did not start has no bus on record, so only its cancel runs.
     """
-    for task in tasks:
-        task.cancel()
-    for task in tasks:
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+    await asyncio.gather(*(cancel_and_wait(task) for task in tasks))
     for task in tasks:
         bus = _SUBSCRIBED.pop(task, None)
         if bus is not None:
@@ -328,3 +319,34 @@ def recording_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.Fake
 
     monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
     return clients
+
+
+def record_client_opens(
+    monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer, record: Callable[[bool], object]
+) -> None:
+    """Route the bus's ``client_ctx`` to clients on ``server``, calling ``record`` with each open's ``fresh``."""
+
+    @asynccontextmanager
+    async def opened(client_cls, settings=None, *, fresh: bool = False, **kw) -> AsyncIterator[KitFakeRedis]:
+        record(fresh)
+        client = KitFakeRedis(server=server, decode_responses=True)
+        try:
+            yield client
+        finally:
+            await client.aclose()
+
+    monkeypatch.setattr(bus_module, "client_ctx", opened)
+
+
+def record_pubsubs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every pub/sub handle a fake bus client opens, in open order."""
+    pubsubs: list[Any] = []
+    kit_pubsub = KitAsyncRedis.pubsub
+
+    def recording_pubsub(self: KitAsyncRedis, **kwargs: Any) -> Any:
+        pubsub = kit_pubsub(self, **kwargs)
+        pubsubs.append(pubsub)
+        return pubsub
+
+    monkeypatch.setattr(KitFakeRedis, "pubsub", recording_pubsub)
+    return pubsubs

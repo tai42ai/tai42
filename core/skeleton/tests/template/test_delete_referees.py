@@ -12,6 +12,7 @@ from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
+from .._fakes.template_holders import fresh_referees
 from ..app._fixtures.reload import reload_with
 
 
@@ -33,9 +34,7 @@ async def _not_a_list(ids: frozenset[str]) -> object:
 
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegistry:
-    fresh = TemplateDeleteRefereeRegistry()
-    monkeypatch.setattr(instance.app._serving_core, "_template_delete_referee_registry", fresh)
-    return fresh
+    return fresh_referees(monkeypatch)
 
 
 def test_a_second_registration_of_one_referee_raises() -> None:

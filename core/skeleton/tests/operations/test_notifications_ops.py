@@ -12,17 +12,15 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from typing import cast
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.app import tai42_app
 from tai42_contract.channels import (
     Channel,
     ChannelDeliveryError,
     ChannelInputError,
-    ChannelNotification,
     ChannelTemplate,
     OptionSection,
     ReplyOption,
@@ -39,9 +37,9 @@ from tai42_contract.interactions.models import (
     Wording,
 )
 from tai42_contract.manifest import ApiToolsConfig
-from tests._helpers import AddressingChannel
+from tai42_kit.clients.testing import client_ctx_yielding
+from tests._fakes.addressing_channels import NotifyRecordingChannel
 
-from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -54,17 +52,16 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import notifications as notifications_ops
 from tai42_skeleton.operations.projection import _make_tool, project_operations
 
+from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.principal_rows import principal_rows
-from .._helpers import set_public_base_url
+from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._interactions_store import configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    # the interactions surface is OFF with no Redis. These tests exercise the ON
-    # feature, so configure its store — the fake connection still stands in; only the
-    # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -83,18 +80,11 @@ def _restricted(own_id: str, owner: str | None = None) -> Iterator[None]:
         yield
 
 
-class _RichChannel(AddressingChannel):
+class _RichChannel(NotifyRecordingChannel):
     """A channel advertising media support that records the notifications it receives —
     a real target so the seam's substitution runs end-to-end through the op."""
 
     supports_media_notifications = True
-
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
 
 
 class _RecordingHelper:
@@ -341,26 +331,23 @@ async def test_notify_user_forwards_schema_and_form_tag(monkeypatch: pytest.Monk
 _DATA_PNG = "data:image/png;base64," + base64.b64encode(bytes.fromhex("89504e470d0a1a0a")).decode()
 
 
-async def test_notify_user_data_image_without_public_base_url_is_400(monkeypatch) -> None:
+async def test_notify_user_data_image_without_public_base_url_is_400(monkeypatch, register_channel) -> None:
     # End-to-end through the REAL seam: a data:image needs an absolute url to reach a
     # channel; with no public base url the seam raises ChannelInputError and the op maps
     # it to a 400 naming the setting — never a silent drop, and never sends.
 
     set_public_base_url(monkeypatch, None)
-    channel = _RichChannel()
-    app._channel_registry.reset()
-    tai42_app.channels.register("whatsapp", cast(Channel, channel))
-    try:
-        with pytest.raises(BadRequestError, match="TAI_PUBLIC_BASE_URL"):
-            await notifications_ops.notify_user(
-                "hi", channel="whatsapp", media=[MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG)]
-            )
-        assert channel.notifications == []  # the send was never reached
-    finally:
-        app._channel_registry.reset()
+    channel = register_channel("whatsapp", cast(Channel, _RichChannel()))
+    with pytest.raises(BadRequestError, match="TAI_PUBLIC_BASE_URL"):
+        await notifications_ops.notify_user(
+            "hi", channel="whatsapp", media=[MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG)]
+        )
+    assert channel.notifications == []  # the send was never reached
 
 
-async def test_notify_user_dict_media_substituted_end_to_end(monkeypatch, fake_redis, sink_redis) -> None:
+async def test_notify_user_dict_media_substituted_end_to_end(
+    monkeypatch, fake_redis, sink_redis, register_channel
+) -> None:
     # The HTTP door hands the op ``media`` as plain dicts (``model_dump`` of the validated
     # body); this drives the op with dicts, as that door does, all the way through the REAL
     # seam. A dict data:image is stored by reference and the channel receives an ABSOLUTE
@@ -370,36 +357,27 @@ async def test_notify_user_dict_media_substituted_end_to_end(monkeypatch, fake_r
 
     set_public_base_url(monkeypatch, "https://box.example")
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notify_seam, "client_ctx", _ctx)
+    monkeypatch.setattr(notify_seam, "client_ctx", client_ctx_yielding(fake_redis))
     monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
 
-    channel = _RichChannel()
-    app._channel_registry.reset()
-    tai42_app.channels.register("whatsapp", cast(Channel, channel))
-    try:
-        result = await notifications_ops.notify_user(
-            "hi",
-            channel="whatsapp",
-            # The HTTP door hands the op ``model_dump`` dicts, not MediaItem objects.
-            media=cast(
-                "list[MediaItem]",
-                [
-                    {"kind": "link", "url": "https://example.com/doc", "caption": "a link"},
-                    {"kind": "image", "url": _DATA_PNG},
-                ],
-            ),
-        )
-        assert result == "notification sent via 'whatsapp'"
-        forwarded = channel.notifications[0].media
-        assert forwarded is not None
-        assert forwarded[0] == MediaItem(kind=MediaKind.LINK, url="https://example.com/doc", caption="a link")
-        assert forwarded[1].url == "https://box.example/api/interactions/media/" + "N" * 43
-    finally:
-        app._channel_registry.reset()
+    channel = register_channel("whatsapp", cast(Channel, _RichChannel()))
+    result = await notifications_ops.notify_user(
+        "hi",
+        channel="whatsapp",
+        # The HTTP door hands the op ``model_dump`` dicts, not MediaItem objects.
+        media=cast(
+            "list[MediaItem]",
+            [
+                {"kind": "link", "url": "https://example.com/doc", "caption": "a link"},
+                {"kind": "image", "url": _DATA_PNG},
+            ],
+        ),
+    )
+    assert result == "notification sent via 'whatsapp'"
+    forwarded = channel.notifications[0].media
+    assert forwarded is not None
+    assert forwarded[0] == MediaItem(kind=MediaKind.LINK, url="https://example.com/doc", caption="a link")
+    assert forwarded[1].url == "https://box.example/api/interactions/media/" + "N" * 43
 
 
 async def test_notify_user_forwards_options(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -651,38 +629,26 @@ async def test_notify_user_capability_gap_maps_not_implemented_to_501(monkeypatc
 # sink (no monkeypatched helper), so the clamp is proven on the operation surface.
 
 
-class _RecordingChannel(AddressingChannel):
+class _RecordingChannel(NotifyRecordingChannel):
     """Records every notification handed to ``notify`` — proves whether the channel
     path was reached. ``notify_user`` never calls ``deliver`` (that is the ``ask``
     surface), so its protocol stub asserts if ever reached."""
 
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
     async def deliver(self, delivery: object) -> SendOutcome:
         raise AssertionError("notify_user must never call deliver")
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
 
 
 @pytest.mark.parametrize("writer", [{"user_id": "bob"}, {"user_id": "k-bob", "owner": "bob"}], ids=["account", "key"])
 @pytest.mark.parametrize("channel", [None, "fake"], ids=["sink", "channel"])
 async def test_a_member_naming_another_person_is_a_403_before_any_write_or_send(
-    sink_redis, writer: dict, channel: str | None
+    sink_redis, register_channel, writer: dict, channel: str | None
 ) -> None:
-    app._channel_registry.reset()
-    recording = _RecordingChannel()
-    tai42_app.channels.register("fake", recording)
-    try:
-        with (
-            bound_caller_identity(**writer),
-            pytest.raises(ForbiddenError, match="a write may address only a principal of the writer's own person"),
-        ):
-            await notifications_ops.notify_user("hi alice", channel=channel, audience="alice")
-    finally:
-        app._channel_registry.reset()
+    recording = register_channel("fake", _RecordingChannel())
+    with (
+        bound_caller_identity(**writer),
+        pytest.raises(ForbiddenError, match="a write may address only a principal of the writer's own person"),
+    ):
+        await notifications_ops.notify_user("hi alice", channel=channel, audience="alice")
 
     assert recording.notifications == []
     assert await notifications_sink.read_notifications("alice", deployment_wide=True) == []
@@ -765,17 +731,9 @@ def test_notify_user_projects_with_destructive_hint() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(notifications_ops.notify_user))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force, name, tags, annotations, meta):
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
     class _App:
         def __init__(self) -> None:
-            self.tools = _Rec()
+            self.tools = ProjectedToolsRecorder()
 
     app = _App()
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
@@ -813,7 +771,7 @@ async def test_notify_user_off_when_store_unconfigured_raises_not_supported(monk
     ids=["member", "administrator", "platform"],
 )
 async def test_notify_user_off_channel_send_refuses_before_delivery(
-    monkeypatch: pytest.MonkeyPatch, writer: dict | None
+    monkeypatch: pytest.MonkeyPatch, register_channel, writer: dict | None
 ) -> None:
     # Every channel send records to the in-app feed too, so with the interactions store
     # OFF that feed write refuses with the named 501 at the boundary guard BEFORE the
@@ -821,17 +779,12 @@ async def test_notify_user_off_channel_send_refuses_before_delivery(
     # gate at the store-access choke point, not only the channel-less path.
     monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
-    app._channel_registry.reset()
-    channel = _RecordingChannel()
-    tai42_app.channels.register("fake", channel)
-    try:
-        with (
-            bound_caller_identity(**writer) if writer is not None else nullcontext(),
-            pytest.raises(NotSupportedError) as exc_info,
-        ):
-            await notifications_ops.notify_user("status", channel="fake")
-    finally:
-        app._channel_registry.reset()
+    channel = register_channel("fake", _RecordingChannel())
+    with (
+        bound_caller_identity(**writer) if writer is not None else nullcontext(),
+        pytest.raises(NotSupportedError) as exc_info,
+    ):
+        await notifications_ops.notify_user("status", channel="fake")
 
     assert exc_info.value.extra["code"] == "interactions-not-configured"
     # The channel was NEVER notified — the refuse fires before delivery.

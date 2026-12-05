@@ -20,18 +20,14 @@ import asyncio
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.pending_asks import find_pending, is_pending
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import (
-    ChannelCase,
-    await_true,
-    cancel_and_join,
-    count_correlation_keys,
-    post_callback,
-    post_inbound,
-)
+from ._support import ChannelCase, await_true, count_correlation_keys, post_callback, post_inbound
 
 pytestmark = [
     pytest.mark.backendless,
@@ -50,19 +46,6 @@ pytestmark = [
 ]
 
 
-async def _wait_one_send(case: ChannelCase, text: str) -> dict:
-    """Wait until exactly one outbound send carrying ``text`` is recorded; return it."""
-
-    async def probe() -> list[dict]:
-        return case.sends_matching(text)
-
-    records = await wait_for_async(
-        probe, deadline=8.0, message=f"{case.name}: no outbound send carrying {text!r} was recorded"
-    )
-    assert len(records) == 1, f"{case.name}: expected exactly one send, saw {len(records)}"
-    return records[0]
-
-
 async def test_ask_via_channel_on_a_inbound_on_b_resolves_on_a(
     channel_case: ChannelCase, uniq: Callable[[str], str]
 ) -> None:
@@ -71,20 +54,15 @@ async def test_ask_via_channel_on_a_inbound_on_b_resolves_on_a(
     question = uniq(f"{case.name}_q")
     answer = uniq(f"{case.name}_a")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool("ask", {"question": question, "channel": case.name})
-        return result.data.answer
-
     # Baseline the correlation keys BEFORE the ask, so the guard below waits for
     # THIS ask's key rather than leaning on any leftover.
     baseline_keys = count_correlation_keys(stack, case.correlation_prefix)
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(ask_over(stack.mcp(port=stack.port_a), {"question": question, "channel": case.name}))
     try:
         # The send lands on the default recipient (deliberately NOT allowlisted —
         # so this passing IS the trusted-default proof) with the medium's Tier-2
         # reply-correlation affordance.
-        record = await _wait_one_send(case, question)
+        record = await wait_one_send(case, question)
         assert case.outbound_recipient(record) == case.default_recipient
         case.assert_tier2_shape(record)
 
@@ -106,7 +84,7 @@ async def test_ask_via_channel_on_a_inbound_on_b_resolves_on_a(
 
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     # The BLPOP waiter woke across workers with the whole channel pipe in the middle.
     assert resolved == answer
@@ -123,14 +101,9 @@ async def test_inbound_rejected_fail_closed(channel_case: ChannelCase, uniq: Cal
     question = uniq(f"{case.name}_q")
     answer = uniq(f"{case.name}_a")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool("ask", {"question": question, "channel": case.name})
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(ask_over(stack.mcp(port=stack.port_a), {"question": question, "channel": case.name}))
     try:
-        record = await _wait_one_send(case, question)
+        record = await wait_one_send(case, question)
         # Presence proof BEFORE the absence assert: the question is pending on B.
         await find_pending(stack, stack.port_b, None, question)
 
@@ -148,7 +121,7 @@ async def test_inbound_rejected_fail_closed(channel_case: ChannelCase, uniq: Cal
         case.assert_inbound_forwarded(await post_inbound(stack, case.inbound_path, good))
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == answer
     # Still exactly one send, ever — the denied inbounds triggered no re-send.
@@ -167,14 +140,11 @@ async def test_tier1_confirm_message_carries_callback_url(
     probe_q = uniq(f"{case.name}_probe")
     baseline = count_correlation_keys(stack, case.correlation_prefix)
 
-    async def ask_probe() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool("ask", {"question": probe_q, "channel": case.name})
-        return result.data.answer
-
-    probe_task = asyncio.create_task(ask_probe())
+    probe_task = asyncio.create_task(
+        ask_over(stack.mcp(port=stack.port_a), {"question": probe_q, "channel": case.name})
+    )
     try:
-        probe_record = await _wait_one_send(case, probe_q)
+        probe_record = await wait_one_send(case, probe_q)
 
         async def has_more_keys() -> bool:
             return count_correlation_keys(stack, case.correlation_prefix) > baseline
@@ -187,23 +157,20 @@ async def test_tier1_confirm_message_carries_callback_url(
         case.assert_inbound_forwarded(await post_inbound(stack, case.inbound_path, good))
         await asyncio.wait_for(probe_task, timeout=15.0)
     finally:
-        await cancel_and_join(probe_task)
+        await cancel_and_wait(probe_task)
 
     # Now the confirm ask: its message carries the callback URL as the answer
     # path, and it stores ZERO correlation keys (Tier-1).
     confirm_q = uniq(f"{case.name}_confirm")
     keys_before = count_correlation_keys(stack, case.correlation_prefix)
 
-    async def ask_confirm() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask", {"question": confirm_q, "channel": case.name, "answer_format": "confirm"}
-            )
-        return result.data.answer
-
-    confirm_task = asyncio.create_task(ask_confirm())
+    confirm_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a), {"question": confirm_q, "channel": case.name, "answer_format": "confirm"}
+        )
+    )
     try:
-        record = await _wait_one_send(case, confirm_q)
+        record = await wait_one_send(case, confirm_q)
         callback_url = case.tier1_callback_url(record)
         assert "/api/interactions/callback/" in callback_url
         assert callback_url.startswith(stack.origin(stack.port_b))
@@ -212,7 +179,7 @@ async def test_tier1_confirm_message_carries_callback_url(
         assert response.status_code == 200
         resolved = await asyncio.wait_for(confirm_task, timeout=15.0)
     finally:
-        await cancel_and_join(confirm_task)
+        await cancel_and_wait(confirm_task)
 
     assert resolved is True
     assert count_correlation_keys(stack, case.correlation_prefix) == keys_before

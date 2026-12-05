@@ -6,17 +6,14 @@ server in ``TAI42_KIT_REAL_REDIS_URL``; a run of this set with the URL unset fai
 
 from __future__ import annotations
 
-import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxSessionSpec
 
-from tai42_kit.sandbox import ledger as ledger_module
-from tai42_kit.sandbox import permissive_policy
+from tai42_kit.sandbox.conformance_harness import ledger_on, with_permissive_policy
 from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
 from tai42_kit.sandbox.settings import SandboxSettings
 
@@ -29,7 +26,7 @@ REAL_REDIS_ENV = "TAI42_KIT_REAL_REDIS_URL"
 
 
 @pytest.fixture
-async def real_settings(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SandboxSettings]:
+async def real_settings() -> AsyncIterator[SandboxSettings]:
     """The ledger's settings on the real server, under a key prefix unique to the test."""
     url = os.environ.get(REAL_REDIS_ENV)
     if not url:
@@ -37,15 +34,10 @@ async def real_settings(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sandbo
     from redis.asyncio import Redis
 
     client = Redis.from_url(url, decode_responses=True)
-
-    @contextlib.asynccontextmanager
-    async def _client(_settings: Any) -> AsyncIterator[Any]:
-        yield client
-
-    monkeypatch.setattr(ledger_module, "default_ledger_client", _client)
     prefix = f"tai42-kit-test:{uuid.uuid4().hex}:"
     try:
-        yield SandboxSettings(key_prefix=prefix)
+        with ledger_on(client):
+            yield SandboxSettings(key_prefix=prefix)
     finally:
         keys = [key async for key in client.scan_iter(match=f"{prefix}*")]
         if keys:
@@ -59,8 +51,7 @@ async def test_the_ledger(real_settings: SandboxSettings, case: Callable[[Sessio
 
 
 async def test_a_walk_recovers_a_running_row_whose_object_is_gone(real_settings: SandboxSettings) -> None:
-    sandbox = FakeSandbox(settings=real_settings)
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(FakeSandbox(settings=real_settings))
     session = await sandbox.create_session(
         SandboxSessionSpec(image="img", workspace_key="real-lost", durability="persistent", ttl_seconds=60)
     )

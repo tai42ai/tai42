@@ -13,7 +13,6 @@ link and the conversation route, each created by an editor account's key:
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +20,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.seeding import remint_key
 from tai42_e2e.stack import TaiStack
 
@@ -87,10 +87,6 @@ async def test_a_create_naming_another_principals_key_is_refused(
     assert name not in await kind.listed(as_key(stack, maker))
 
 
-def _fired(stack: TaiStack, key: str) -> list[str]:
-    return [json.loads(raw)["value"] for raw in stack.records(key)]
-
-
 @pytest.mark.needs("setting:backend-scheduler-process")
 async def test_a_schedule_fire_under_a_reminted_key_fails_closed(
     access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
@@ -103,7 +99,7 @@ async def test_a_schedule_fire_under_a_reminted_key_fails_closed(
     try:
 
         async def fired() -> list[str] | None:
-            return _fired(stack, name) or None
+            return record_values(stack, name) or None
 
         await wait_for_async(fired, deadline=30.0, message=f"schedule {name!r} never fired under its key")
 

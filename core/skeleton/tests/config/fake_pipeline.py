@@ -1,8 +1,9 @@
 """Shared fakes and helpers for the :class:`~tai42_skeleton.config.service.ConfigService`
 pipeline oracles — an in-memory config store (the transactional seams), a fake reload admin
 and the failure a reload raises when its epoch build is discarded,
-a recording worker bus, a recording extension combo check, the service wiring helper, the
-env-toggle helpers, and the oauth / none connector descriptors the stickiness tests drive."""
+a recording worker bus, a bus whose siblings report a moved env (and a forked job child's),
+a recording extension combo check, the service wiring helper, and the oauth / none connector
+descriptors the stickiness tests drive."""
 
 from __future__ import annotations
 
@@ -12,7 +13,6 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.bus import (
     FleetResult,
@@ -30,7 +30,7 @@ from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 
-from .._fakes.bus import GracefulExit, _row
+from .._fakes.bus import FakeBus, GracefulExit, _row
 from .._writer_exit_edge import admit_change
 
 if TYPE_CHECKING:
@@ -297,6 +297,34 @@ class RecordingBus(GracefulExit):
         return FleetResult(op=op.op, results=results)
 
 
+class MovedBus(FakeBus):
+    """A fake bus whose every sibling answers the reload with ``moved``, the report of an env that moved."""
+
+    def __init__(self, moved: dict[str, Any], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        for name in kwargs.get("remotes") or []:
+            self.remote_payloads[name] = dict(moved)
+
+
+class ForkChildBus(MovedBus):
+    """A forked job child's bus: a non-member acting for its member parent ``backend-1``.
+
+    The census carries the member parent and a serve sibling, never the child; the parent
+    answers the published reload as a sibling, stating ``moved`` as every reload does.
+    """
+
+    def __init__(self, moved: dict[str, Any]) -> None:
+        super().__init__(moved, origin="backend-1/fork-7", remotes=["backend-1", "serve-1"])
+        self._identity = WorkerIdentity(
+            name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False
+        )
+        self._member = WorkerIdentity(name="backend-1", kind=WorkerKind.backend, pid=1, generation=3)
+
+    async def census(self) -> list[WorkerRow]:
+        rows = await super().census()
+        return [rows[1].model_copy(update={"kind": WorkerKind.backend, "generation": 3}), rows[2]]
+
+
 def _service(
     store: FakeConfigStore | FileConfigManager,
     *,
@@ -379,19 +407,3 @@ def _orchestrate_spy(
         return out
 
     return spy, seen
-
-
-@pytest.fixture(autouse=True)
-def _reset_settings_after() -> Iterator[None]:
-    yield
-    reset_all_settings()
-
-
-def _with_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
-
-
-def _no_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()

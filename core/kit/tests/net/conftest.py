@@ -1,4 +1,5 @@
-"""Fixtures for the SSRF guard + ``fetch_url`` tests.
+"""Fixtures and helpers for the SSRF guard, ``fetch_url`` and media fetch tests: the guard turned on or off,
+the clients a request builds, and loopback servers.
 
 A real localhost HTTP server on an ephemeral port drives the pinning download
 end to end (the pinning transport connects to a validated address, so an
@@ -11,103 +12,66 @@ from __future__ import annotations
 
 import http.server
 import json
-import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from typing import Any
 
+import httpx
 import pytest
 
-
-class _ConfigurableHandler(http.server.BaseHTTPRequestHandler):
-    def _respond(self) -> None:
-        config = self.server.config  # type: ignore[attr-defined]
-        self.server.requests.append(self.command)  # type: ignore[attr-defined]
-        self.server.cookies.append(self.headers.get("Cookie"))  # type: ignore[attr-defined]
-        body: bytes = config["body"]
-        location = config.get("location")
-        set_cookie = config.get("set_cookie")
-        if location:
-            # A redirect may carry a body; ``fetch_url`` must never read it.
-            self.send_response(302)
-            self.send_header("Location", location)
-            if set_cookie:
-                self.send_header("Set-Cookie", set_cookie)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        self.send_response(config["status"])
-        self.send_header("Content-Type", config["content_type"])
-        if set_cookie:
-            self.send_header("Set-Cookie", set_cookie)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    do_GET = _respond
-
-    def log_message(self, *args: Any) -> None:  # silence per-request logging
-        pass
+from tai42_kit.net import url_guard
+from tai42_kit.net.testing import (
+    ConfiguredReplyServer,
+    LoopbackServer,
+    configured_reply_server,
+    loopback_http_server,
+    url_guard_disabled,
+)
+from tai42_kit.net.url_guard import UrlGuardSettings
 
 
-class _LocalServer:
-    def __init__(self, base_url: str, server: http.server.HTTPServer) -> None:
-        self.base_url = base_url
-        self._server = server
-
-    @property
-    def requests(self) -> list[str]:
-        return self._server.requests  # type: ignore[attr-defined]
-
-    @property
-    def cookies(self) -> list[str | None]:
-        """The ``Cookie`` header of each request, in arrival order (``None`` when absent)."""
-        return self._server.cookies  # type: ignore[attr-defined]
-
-    def configure(
-        self,
-        *,
-        body: bytes = b"",
-        status: int = 200,
-        content_type: str = "text/plain",
-        location: str | None = None,
-        set_cookie: str | None = None,
-    ) -> None:
-        self._server.config = {  # type: ignore[attr-defined]
-            "body": body,
-            "status": status,
-            "content_type": content_type,
-            "location": location,
-            "set_cookie": set_cookie,
-        }
-
-
-def _serve() -> Iterator[_LocalServer]:
-    server = http.server.HTTPServer(("127.0.0.1", 0), _ConfigurableHandler)
-    port = server.server_address[1]
-    server.config = {"body": b"", "status": 200, "content_type": "text/plain", "location": None, "set_cookie": None}  # type: ignore[attr-defined]
-    server.requests = []  # type: ignore[attr-defined]
-    server.cookies = []  # type: ignore[attr-defined]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield _LocalServer(f"http://127.0.0.1:{port}", server)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+def enable_url_guard(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> UrlGuardSettings:
+    """Turn the URL guard on for the test with ``fields`` set; returns the settings it reads."""
+    settings = UrlGuardSettings(enabled=True, **fields)
+    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
+    return settings
 
 
 @pytest.fixture
-def local_server() -> Iterator[_LocalServer]:
+def disable_url_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
+    """Call to turn the URL guard off for the rest of the test.
+
+    The guard is back as it was before the call once the test ends, ahead of the test's ``monkeypatch`` undo.
+    """
+    with ExitStack() as stack:
+        yield lambda: stack.enter_context(url_guard_disabled())
+
+
+def record_async_clients(monkeypatch: pytest.MonkeyPatch) -> list[httpx.AsyncClient]:
+    """Record every ``httpx.AsyncClient`` built from here on."""
+    built: list[httpx.AsyncClient] = []
+    original_init = httpx.AsyncClient.__init__
+
+    def _init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        built.append(self)
+
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", _init)
+    return built
+
+
+@pytest.fixture
+def local_server() -> Iterator[ConfiguredReplyServer]:
     """A real localhost HTTP server on an ephemeral port for the download tests."""
-    yield from _serve()
+    with configured_reply_server() as server:
+        yield server
 
 
 @pytest.fixture
-def redirect_target() -> Iterator[_LocalServer]:
+def redirect_target() -> Iterator[ConfiguredReplyServer]:
     """A second loopback server, so a redirect chain has a distinct hop to land on."""
-    yield from _serve()
+    with configured_reply_server() as server:
+        yield server
 
 
 class _OidcHandler(http.server.BaseHTTPRequestHandler):
@@ -140,16 +104,12 @@ class _OidcHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class _OidcServer:
+class _OidcServer(LoopbackServer):
     """A loopback OIDC issuer whose responses each test configures per path."""
-
-    def __init__(self, base_url: str, server: http.server.HTTPServer) -> None:
-        self.base_url = base_url
-        self._server = server
 
     @property
     def requests(self) -> list[str]:
-        return self._server.requests  # type: ignore[attr-defined]
+        return self._server.requests
 
     def set_route(
         self,
@@ -160,7 +120,7 @@ class _OidcServer:
         content_type: str = "application/json",
         location: str | None = None,
     ) -> None:
-        self._server.routes[path] = {  # type: ignore[attr-defined]
+        self._server.routes[path] = {
             "body": body,
             "status": status,
             "content_type": content_type,
@@ -171,22 +131,8 @@ class _OidcServer:
         self.set_route(path, body=json.dumps(obj).encode())
 
 
-def _serve_oidc() -> Iterator[_OidcServer]:
-    server = http.server.HTTPServer(("127.0.0.1", 0), _OidcHandler)
-    port = server.server_address[1]
-    server.routes = {}  # type: ignore[attr-defined]
-    server.requests = []  # type: ignore[attr-defined]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield _OidcServer(f"http://127.0.0.1:{port}", server)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
 @pytest.fixture
 def oidc_server() -> Iterator[_OidcServer]:
     """A real loopback OIDC issuer serving test-configured discovery + JWKS."""
-    yield from _serve_oidc()
+    with loopback_http_server(_OidcHandler, routes={}, requests=[]) as server:
+        yield _OidcServer(server)

@@ -29,6 +29,26 @@ def _tool(n: int) -> int:
     return n
 
 
+class _ConcurrencyProbe:
+    """A tool runner that holds every call until ``cap`` calls run at once, then releases them all, and
+    records the most calls that ran together in :attr:`max` (under a correct bound, exactly ``cap``)."""
+
+    def __init__(self, cap: int) -> None:
+        self._cap = cap
+        self._current = 0
+        self.max = 0
+        self._gate = asyncio.Event()
+
+    async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
+        self._current += 1
+        self.max = max(self.max, self._current)
+        if self._current >= self._cap:
+            self._gate.set()
+        await self._gate.wait()
+        self._current -= 1
+        return arguments["n"]
+
+
 def test_registers_as_transformer_named_batch(capture_registration):
     assert capture_registration(batch_module) == [("batch", ExtensionKind.TRANSFORMER, False)]
 
@@ -219,21 +239,8 @@ def test_unset_max_concurrent_never_exceeds_default(bind_fake_app, monkeypatch):
         batch_executor, "batch_settings", lambda: BatchSettings(default_max_concurrent=3, max_batch_size=100)
     )
     cap = 3
-    state = {"current": 0, "max": 0}
-    gate = asyncio.Event()
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        state["current"] += 1
-        state["max"] = max(state["max"], state["current"])
-        # Once the semaphore has admitted a full cap's worth, release everyone;
-        # under a correct bound exactly ``cap`` hold the semaphore at a time.
-        if state["current"] >= cap:
-            gate.set()
-        await gate.wait()
-        state["current"] -= 1
-        return arguments["n"]
-
-    bind_fake_app(FakeTools(run_tool=run_tool))
+    probe = _ConcurrencyProbe(cap)
+    bind_fake_app(FakeTools(run_tool=probe.run_tool))
     params = [{"n": i} for i in range(6)]
 
     async def main() -> list[Any] | SuspendedInteraction:
@@ -241,7 +248,7 @@ def test_unset_max_concurrent_never_exceeds_default(bind_fake_app, monkeypatch):
 
     results = asyncio.run(main())
     assert results == [0, 1, 2, 3, 4, 5]
-    assert state["max"] == cap
+    assert probe.max == cap
 
 
 def test_explicit_max_concurrent_wins_over_default(bind_fake_app, monkeypatch):
@@ -251,19 +258,8 @@ def test_explicit_max_concurrent_wins_over_default(bind_fake_app, monkeypatch):
         batch_executor, "batch_settings", lambda: BatchSettings(default_max_concurrent=1, max_batch_size=100)
     )
     cap = 3
-    state = {"current": 0, "max": 0}
-    gate = asyncio.Event()
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        state["current"] += 1
-        state["max"] = max(state["max"], state["current"])
-        if state["current"] >= cap:
-            gate.set()
-        await gate.wait()
-        state["current"] -= 1
-        return arguments["n"]
-
-    bind_fake_app(FakeTools(run_tool=run_tool))
+    probe = _ConcurrencyProbe(cap)
+    bind_fake_app(FakeTools(run_tool=probe.run_tool))
     params = [{"n": i} for i in range(3)]
 
     async def main() -> list[Any] | SuspendedInteraction:
@@ -275,7 +271,7 @@ def test_explicit_max_concurrent_wins_over_default(bind_fake_app, monkeypatch):
     assert results == [0, 1, 2]
     # All three overlapped — the explicit cap won over the default of 1 (which
     # would have serialized them and never let ``current`` reach 3).
-    assert state["max"] == cap
+    assert probe.max == cap
 
 
 def test_parallel_empty_batch_returns_empty(bind_fake_app):

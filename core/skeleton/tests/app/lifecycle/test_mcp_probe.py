@@ -16,6 +16,7 @@ import mcp.types
 import pytest
 from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import lifecycle as lifecycle_module
@@ -253,13 +254,9 @@ def test_probe_mcp_uses_pooled_client_seam(monkeypatch):
         async def list_tools(self):
             return [_FakeMcpTool()]
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls, *args, **kwargs):
-        yield _Client()
-
     async def run():
         async with app.app_context(Manifest.model_validate({})):
-            monkeypatch.setattr(app.clients, "client_ctx", fake_ctx)
+            monkeypatch.setattr(app.clients, "client_ctx", client_ctx_yielding(_Client()))
             tools = await app._probe_mcp(_cfg("svc"))
             assert [t.name for t in tools] == ["ping"]
 

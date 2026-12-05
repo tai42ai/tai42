@@ -26,14 +26,7 @@ from pydantic import SecretStr
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 
-
-def _closed_loopback_port() -> int:
-    """A loopback port that nothing listens on — a connect to it is refused at once."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 
 
 @contextlib.contextmanager
@@ -74,7 +67,7 @@ class _CountingPostgresClient(PostgresClient):
 
 
 async def test_refused_connect_raises_the_real_driver_error_and_leaves_no_pool() -> None:
-    settings = _settings(_closed_loopback_port())
+    settings = _settings(closed_loopback_port())
     kwargs = settings.client_kwargs()
     inst = _CountingPostgresClient()
 
@@ -92,7 +85,7 @@ async def test_refused_connect_raises_the_real_driver_error_and_leaves_no_pool()
 
 
 async def test_fresh_path_raises_the_real_driver_error_identically() -> None:
-    settings = _settings(_closed_loopback_port())
+    settings = _settings(closed_loopback_port())
     with pytest.raises(psycopg.OperationalError) as excinfo:
         async with client_ctx(PostgresClient, settings, fresh=True):
             pass

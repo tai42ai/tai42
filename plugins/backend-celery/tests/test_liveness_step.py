@@ -18,6 +18,7 @@ import pytest
 from celery.concurrency import prefork, solo, thread
 from celery.worker.consumer.connection import Connection
 from tai42_kit.backend import fork_safety
+from tai42_kit.backend.fork_safety_testing import fork_exiting_child
 from tai42_kit.fork_gate import JOB_SPAN_WAIT_SECONDS, fork_gate
 from tai42_kit.liveness import backend_liveness_settings
 
@@ -189,14 +190,6 @@ async def test_the_worker_runs_its_hub_as_the_fork_gate_s_engine_loop(monkeypatc
     assert fork_gate._engine_loop.tick_here() is None
 
 
-def _fork_an_exiting_child() -> None:
-    """Fork a child that exits at once, and reap it."""
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - runs in the child
-        os._exit(0)
-    os.waitpid(pid, 0)
-
-
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 async def test_a_fork_waiting_off_the_hub_thread_reports_no_pass_of_the_hub_loop(
     monkeypatch: pytest.MonkeyPatch,
@@ -220,7 +213,7 @@ async def test_a_fork_waiting_off_the_hub_thread_reports_no_pass_of_the_hub_loop
     rebuilder.start()
     assert held.wait(5.0)
     with liveness_step.hub_as_engine_loop(celery_app):
-        forker = threading.Thread(target=_fork_an_exiting_child, daemon=True)
+        forker = threading.Thread(target=fork_exiting_child, daemon=True)
         forker.start()
         time.sleep(2.5)
         release.set()

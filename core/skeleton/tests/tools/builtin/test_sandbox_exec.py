@@ -20,7 +20,7 @@ from tai42_contract.sandbox import SandboxError, SandboxPolicy, SandboxSpecRejec
 from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.tools.builtin import sandbox_exec as se
 
-from ...sandbox.in_memory_provider import InMemorySandbox, ledger_on_fakeredis
+from ...sandbox.in_memory_provider import InMemorySandbox
 
 _IMAGE = "img@sha256:" + "0" * 64
 
@@ -56,8 +56,7 @@ async def test_sandbox_exec_is_loud_without_a_provider() -> None:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySandbox]:
-    ledger_on_fakeredis(monkeypatch)
+def provider(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> Iterator[InMemorySandbox]:
     sandbox = InMemorySandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
     app = build_app()

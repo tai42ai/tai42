@@ -9,10 +9,12 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
 
-from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
+from .conftest import conversations_router
+from .fake_config_redis import FakeConfigRedis
 
 
 class _FakeAgents:
@@ -39,23 +41,12 @@ class _FakeApp:
     storage = SimpleNamespace(provider=None)
 
 
-def _router():
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import app as skeleton_app
-
-    with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import conversations as router
-
-    return router
-
-
 @pytest.fixture
 def client(monkeypatch) -> TestClient:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeConfigRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
-    router = _router()
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
+    router = conversations_router()
     from tai42_skeleton.app import instance
 
     monkeypatch.setattr(instance, "_app", _FakeApp())

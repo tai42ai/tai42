@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_kit.clients import PostgresConnectionSettings
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_accounts_postgres import stores
 from tai42_accounts_postgres.stores import (
@@ -19,11 +20,11 @@ from tai42_accounts_postgres.stores import (
     new_user_id,
 )
 
-from .conftest import FakeUniqueViolation, ScriptedPg, future, make_pg_ctx, past
+from .conftest import FakeUniqueViolation, ScriptedPg, future, past
 
 
 def _pg(monkeypatch, pg: ScriptedPg) -> None:
-    monkeypatch.setattr(stores, "client_ctx", make_pg_ctx(pg))
+    monkeypatch.setattr(stores, "client_ctx", client_ctx_yielding(pg))
 
 
 def _settings() -> PostgresConnectionSettings:

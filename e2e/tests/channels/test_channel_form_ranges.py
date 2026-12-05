@@ -23,14 +23,16 @@ from typing import Any
 
 import httpx
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram
 from tai42_e2e.pending_asks import is_pending
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 
-from ._support import cancel_and_join, post_callback, post_inbound
+from ._support import post_callback, post_inbound
 
 pytestmark = [
     pytest.mark.backendless,
@@ -87,31 +89,15 @@ _SLACK_NEEDS = (
 )
 
 
-async def _wait_one_send(fake: FakeTelegram | FakeSlack, needle: str) -> dict:
-    """Wait until exactly one recorded outbound send carries ``needle``; return it."""
-
-    async def probe() -> list[dict]:
-        return fake.sends_matching(needle)
-
-    records = await wait_for_async(probe, deadline=8.0, message=f"no send carrying {needle!r} was recorded")
-    assert len(records) == 1, f"expected exactly one send carrying {needle!r}, saw {len(records)}"
-    return records[0]
-
-
 def _ask_task(stack: TaiStack, arguments: dict[str, Any]) -> asyncio.Task[object]:
     """Start an ``ask`` on replica A; the task resolves with the answer."""
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool("ask", arguments)
-        return result.data.answer
-
-    return asyncio.create_task(ask())
+    return asyncio.create_task(ask_over(stack.mcp(port=stack.port_a), arguments))
 
 
 async def _callback_page(fake_telegram: FakeTelegram, question: str) -> tuple[str, str]:
     """The callback URL behind the form question's web_app button, and the page it serves."""
-    record = await _wait_one_send(fake_telegram, question)
+    record = await wait_one_send(fake_telegram, question)
     callback_url = record["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]
     async with httpx.AsyncClient(timeout=10.0) as client:
         page = await client.get(callback_url)
@@ -158,7 +144,7 @@ async def test_callback_page_draws_each_time_after_its_date_and_the_door_orders_
         assert accepted.status_code == 200, accepted.text
         resolved = await asyncio.wait_for(task, timeout=15.0)
     finally:
-        await cancel_and_join(task)
+        await cancel_and_wait(task)
     assert resolved == later
 
 
@@ -190,7 +176,7 @@ async def test_callback_page_carries_the_caller_words_for_the_time_order(
         assert refused.json()["error"] == _TIME_ORDER
         assert refused.json()["field"] == "end_time"
     finally:
-        await cancel_and_join(task)
+        await cancel_and_wait(task)
 
 
 @pytest.mark.needs(*_TELEGRAM_NEEDS)
@@ -213,13 +199,13 @@ async def test_answer_door_orders_two_date_time_ends_by_instant(
         assert refused.json()["field"] == "end"
         assert await is_pending(stack, stack.port_a, None, question)
     finally:
-        await cancel_and_join(task)
+        await cancel_and_wait(task)
 
 
 async def _open_slack_modal(stack: TaiStack, fake_slack: FakeSlack, question: str, trigger: str) -> tuple[dict, str]:
     """Open the form modal from the slack message's button; return the view and the signing secret."""
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
-    post = await _wait_one_send(fake_slack, question)
+    post = await wait_one_send(fake_slack, question)
     interaction_id = next(
         element["value"]
         for block in post["blocks"] or []
@@ -298,7 +284,7 @@ async def test_slack_modal_draws_each_timepicker_after_its_date_and_pins_the_tim
         assert accepted.status_code == 200, accepted.text
         resolved = await asyncio.wait_for(task, timeout=15.0)
     finally:
-        await cancel_and_join(task)
+        await cancel_and_wait(task)
     assert resolved == later
     assert not await is_pending(stack, stack.port_b, None, question)
 
@@ -331,4 +317,4 @@ async def test_slack_time_order_refusal_reads_the_caller_rejected_wrapper(
         # The door's time sentence, wrapped by the caller's rejected words, under the END time alone.
         assert refused.json()["errors"] == {"end_time": f"Rejected: {_TIME_ORDER}"}, refused.json()
     finally:
-        await cancel_and_join(task)
+        await cancel_and_wait(task)

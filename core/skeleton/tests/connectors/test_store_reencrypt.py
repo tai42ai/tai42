@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import base64
 import uuid
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
@@ -131,17 +131,8 @@ def sweep_fakes(monkeypatch):
     redis = _FakeRedis()
     pg = _FakePg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is RedisClient:
-            yield redis
-        elif client_cls is PostgresClient:
-            yield pg
-        else:
-            raise AssertionError(f"unexpected client {client_cls!r}")
-
     # The sweep enumerates, re-reads and writes back through the token store.
-    monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(redis_pg, "client_ctx", client_ctx_by_class({RedisClient: redis, PostgresClient: pg}))
     return pg, redis
 
 

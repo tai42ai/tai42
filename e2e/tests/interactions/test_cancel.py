@@ -18,6 +18,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.interaction_records import callback_ticket
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.stack import TaiStack
@@ -30,21 +31,18 @@ async def test_cancel_withdraws_a_pending_ask_and_a_later_reply_bridges_fresh(
 ) -> None:
     question = uniq("question")
 
-    async def ask() -> object:
-        # An EXTERNAL ask mints the callback ticket the participant-reply forward targets; the
-        # caller blocks on the callback exactly as a text ask blocks on POST /answer.
-        async with replicas_stack.mcp(port=replicas_stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "answer_format": "external",
-                    "link": "https://ext.example/act?cb={callback_url}",
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    # An EXTERNAL ask mints the callback ticket the participant-reply forward targets; the
+    # caller blocks on the callback exactly as a text ask blocks on POST /answer.
+    ask_task = asyncio.create_task(
+        ask_over(
+            replicas_stack.mcp(port=replicas_stack.port_a),
+            {
+                "question": question,
+                "answer_format": "external",
+                "link": "https://ext.example/act?cb={callback_url}",
+            },
+        )
+    )
     try:
         add = await find_pending(replicas_stack, replicas_stack.port_b, None, question)
         interaction_id = add["interaction_id"]

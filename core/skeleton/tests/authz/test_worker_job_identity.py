@@ -33,13 +33,12 @@ from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_RUNS_AS_ARG, SCHEDULE_RUNS_AS_FINGERPRINT_ARG
 from tai42_kit.utils.state_context import current_state_context
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
 from tai42_skeleton.authz.execution import IdentityBindError, MissingJobIdentityError, execution_identity_scope
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
 
 _CONTEXT = StateContext(
     door="api",
@@ -47,14 +46,6 @@ _CONTEXT = StateContext(
     thread="th-1",
     actor="alice",
 )
-
-
-def _gate(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> None:
-    from tai42_skeleton.authz import execution as execution_module
-
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=enable))
-
-    set_ownership_gate(monkeypatch, enable=enable)
 
 
 class _Tools:
@@ -87,7 +78,7 @@ async def _greet(m: str) -> None: ...
 def test_a_job_forwarded_under_the_gate_off_identity_is_rebound_as_deployment(
     monkeypatch: pytest.MonkeyPatch, worker_app
 ) -> None:
-    _gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     async def run() -> None:
         with execution_identity_scope(DEPLOYMENT_IDENTITY):
@@ -112,7 +103,7 @@ def test_with_no_identity_bound_a_task_s_enqueue_carries_none(worker_app) -> Non
 def test_gate_on_the_continuation_frame_rebinds_the_key_on_its_carried_context(
     monkeypatch: pytest.MonkeyPatch, ac_env, worker_app
 ) -> None:
-    _gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     ac_env.add_policy("svc", scopes=["tools"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-1"})
 
     async def run() -> None:
@@ -130,7 +121,7 @@ def test_gate_on_the_continuation_frame_rebinds_the_key_on_its_carried_context(
 def test_gate_on_a_task_s_pair_that_cannot_be_rebuilt_is_refused_as_the_continuation_door(
     monkeypatch: pytest.MonkeyPatch, ac_env, worker_app
 ) -> None:
-    _gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     ac_env.add_policy("svc", scopes=["tools"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-2"})
 
     async def run() -> None:
@@ -144,7 +135,7 @@ def test_gate_on_a_task_s_pair_that_cannot_be_rebuilt_is_refused_as_the_continua
 def test_gate_on_a_task_s_job_carrying_no_identity_fails_as_an_internal_error_and_runs_nothing(
     monkeypatch: pytest.MonkeyPatch, worker_app
 ) -> None:
-    _gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
 
     async def run() -> None:
         kwargs = await prepare_backend_kwargs(_greet, "backend_tool_name", "greet", {"m": "hi"})
@@ -166,7 +157,7 @@ def test_gate_on_a_task_s_job_carrying_no_identity_fails_as_an_internal_error_an
 def test_gate_on_a_callback_s_follow_up_reads_the_secret_capability_of_the_key_its_task_ran_as(
     monkeypatch: pytest.MonkeyPatch, ac_env, worker_app, scopes: list[str], may_read_secrets: bool
 ) -> None:
-    _gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     ac_env.add_policy("svc", scopes=scopes, policy_data={KEY_FINGERPRINT_CLAIM: "fp-1"})
     callback = CallbackSchema(tool="next")
     carry_forwarded_fire(callback, {SCHEDULE_RUNS_AS_ARG: "svc", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1"})
@@ -196,7 +187,7 @@ class _RecordingSchedules:
 def test_gate_on_a_schedule_job_with_no_pair_is_refused_as_the_schedule_door_onto_its_row(
     monkeypatch: pytest.MonkeyPatch, worker_app
 ) -> None:
-    _gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     schedules = _RecordingSchedules()
     monkeypatch.setattr(worker_fire._FIRE_STORE, "store", schedules)
     kwargs: dict[str, Any] = {SCHEDULE_DOOR_ARG: "nightly", "m": "hi"}

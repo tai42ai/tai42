@@ -27,7 +27,7 @@ pytest.importorskip("langgraph.checkpoint.redis")
 pytest.importorskip("langgraph.checkpoint.postgres.aio")
 
 from langgraph.channels.delta import DeltaChannel
-from langgraph.checkpoint.base import create_checkpoint, empty_checkpoint
+from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.graph import END, START, StateGraph
 
 from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
@@ -36,15 +36,15 @@ from tai42_kit.llm.checkpoint.envelope import envelope_reference
 from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDIS_VALUE_KEY_PREFIX
 from tai42_kit.settings import reset_all_settings
 
+from ._delta_reducer import extend_with_writes
 from ._real_redis import REAL_REDIS_ENV
-from .test_checkpoint_codec_redis import _extend
+from .conftest import CHECKPOINT_METADATA, install_counting_encode, put_checkpoint
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("noop_monitoring")]
 
 SWITCH_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUES"
 SIZE_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES"
 _PG_OPT_IN = "TAI42_KIT_REAL_PG"
-_METADATA: dict[str, Any] = {"source": "loop", "step": 0, "parents": {}}
 
 
 def _conn_string(provider: str) -> str:
@@ -159,21 +159,10 @@ def _config(thread_id: str) -> Any:
     return {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
 
 
-async def _put(saver: Any, config: Any, previous: Any, values: dict[str, Any], changed: dict[str, str]) -> Any:
-    checkpoint = empty_checkpoint() if previous is None else create_checkpoint(previous[0], None, previous[1] + 1)
-    versions = dict(previous[0]["channel_versions"]) if previous is not None else {}
-    versions.update(changed)
-    checkpoint["channel_values"] = values
-    checkpoint["channel_versions"] = versions
-    step = 0 if previous is None else previous[1] + 1
-    saved = await saver.aput(config, checkpoint, {**_METADATA, "step": step}, changed)
-    return saved, (checkpoint, step)
-
-
 async def test_a_value_above_the_threshold_is_stored_once_and_referenced(store: Store) -> None:
     thread_id = f"shared-{uuid.uuid4().hex}"
     try:
-        await _put(store.saver, _config(thread_id), None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"})
+        await put_checkpoint(store.saver, _config(thread_id), None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"})
         assert len(await store.digests(thread_id)) == 3
         stored = await store.stored_channel(thread_id, "docs")
         assert all(envelope_reference(item) is not None for item in stored.values())
@@ -198,15 +187,17 @@ async def test_a_later_checkpoint_shares_the_unchanged_and_adds_only_the_changed
         return original_walk(value, path)
 
     try:
-        saved, previous = await _put(store.saver, config, None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"})
+        saved, previous = await put_checkpoint(
+            store.saver, config, None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"}
+        )
         monkeypatch.setattr(redis_values, "_walk", counting_walk)
-        saved, previous = await _put(store.saver, saved, previous, {"docs": DOCS, "n": 2}, {"n": "2"})
+        saved, previous = await put_checkpoint(store.saver, saved, previous, {"docs": DOCS, "n": 2}, {"n": "2"})
         assert len(await store.digests(thread_id)) == 3
         if store.provider == "redis":
             assert "$.channel_values.docs" not in walked
             assert "$.channel_values.n" in walked
         changed = {**DOCS, "d1": _doc(1, "changed")}
-        await _put(store.saver, saved, previous, {"docs": changed, "n": 3}, {"docs": "2", "n": "3"})
+        await put_checkpoint(store.saver, saved, previous, {"docs": changed, "n": 3}, {"docs": "2", "n": "3"})
         assert len(await store.digests(thread_id)) == 4
         tuples = [t async for t in store.saver.alist(config)]
         assert [t.checkpoint["channel_values"] for t in tuples] == [
@@ -223,12 +214,12 @@ async def test_a_pending_write_above_the_threshold_round_trips_and_shares_its_va
     config = _config(thread_id)
     written = {"d9": _doc(9)}
     try:
-        saved, previous = await _put(store.saver, config, None, {"n": 1}, {"n": "1"})
+        saved, previous = await put_checkpoint(store.saver, config, None, {"n": 1}, {"n": "1"})
         await store.saver.aput_writes(saved, [("docs", written)], task_id="task-1")
         assert len(await store.digests(thread_id)) == 1
         tup = await store.saver.aget_tuple(config)
         assert tup.pending_writes == [("task-1", "docs", written)]
-        await _put(store.saver, saved, previous, {"docs": written, "n": 2}, {"docs": "1", "n": "2"})
+        await put_checkpoint(store.saver, saved, previous, {"docs": written, "n": 2}, {"docs": "1", "n": "2"})
         assert len(await store.digests(thread_id)) == 1
         assert (await store.saver.aget_tuple(config)).checkpoint["channel_values"]["docs"] == written
     finally:
@@ -237,7 +228,7 @@ async def test_a_pending_write_above_the_threshold_round_trips_and_shares_its_va
 
 async def test_deleting_the_thread_removes_its_values(store: Store) -> None:
     thread_id = f"shared-{uuid.uuid4().hex}"
-    saved, _previous = await _put(store.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
+    saved, _previous = await put_checkpoint(store.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
     await store.saver.aput_writes(saved, [("docs", {"d9": _doc(9)})], task_id="task-1")
     assert len(await store.digests(thread_id)) == 4
     await store.saver.adelete_thread(thread_id)
@@ -249,7 +240,7 @@ async def test_deleting_the_thread_removes_its_values(store: Store) -> None:
 
 async def test_a_value_removed_behind_the_savers_back_fails_every_read(store: Store) -> None:
     thread_id = f"shared-{uuid.uuid4().hex}"
-    await _put(store.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
+    await put_checkpoint(store.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
     digest = sorted(await store.digests(thread_id))[0]
     await store.drop_value(thread_id, digest)
     try:
@@ -284,9 +275,11 @@ async def test_a_large_string_channel_is_stored_once_on_postgres(monkeypatch: py
     thread_id = f"text-{uuid.uuid4().hex}"
     config = _config(thread_id)
     try:
-        saved, previous = await _put(opened.saver, config, None, {"text": _TEXT, "n": 0}, {"text": "1", "n": "1"})
+        saved, previous = await put_checkpoint(
+            opened.saver, config, None, {"text": _TEXT, "n": 0}, {"text": "1", "n": "1"}
+        )
         for step in range(1, 4):
-            saved, previous = await _put(
+            saved, previous = await put_checkpoint(
                 opened.saver, saved, previous, {"text": _TEXT, "n": step}, {"n": str(step + 1)}
             )
         rows = await _checkpoint_rows(opened, thread_id)
@@ -307,11 +300,11 @@ async def test_a_string_channel_stored_inline_is_shared_at_the_next_checkpoint_o
     inline, close_inline = await _open("postgres", monkeypatch, "false")
     thread_id = f"text-{uuid.uuid4().hex}"
     config = _config(thread_id)
-    saved, previous = await _put(inline.saver, config, None, {"text": _TEXT, "n": 0}, {"text": "1", "n": "1"})
+    saved, previous = await put_checkpoint(inline.saver, config, None, {"text": _TEXT, "n": 0}, {"text": "1", "n": "1"})
     await close_inline()
     shared, close_shared = await _open("postgres", monkeypatch, "true")
     try:
-        await _put(shared.saver, saved, previous, {"text": _TEXT, "n": 1}, {"n": "2"})
+        await put_checkpoint(shared.saver, saved, previous, {"text": _TEXT, "n": 1}, {"n": "2"})
         first, second = await _checkpoint_rows(shared, thread_id)
         assert "paragraph 399" in first
         assert "paragraph 399" not in second
@@ -347,13 +340,15 @@ async def test_every_value_and_the_index_carry_the_waiting_ttl_and_a_write_rearm
     waiting = 10080 * 60
     client = redis_store.resource.handle.client
     try:
-        saved, previous = await _put(redis_store.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
+        saved, previous = await put_checkpoint(
+            redis_store.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"}
+        )
         ttls = await _value_ttls(redis_store, thread_id)
         assert len(ttls) == 4  # three values and the index
         assert all(waiting - 60 <= ttl <= waiting for ttl in ttls.values()), ttls
         for key in ttls:
             await client.expire(key, 100)
-        await _put(redis_store.saver, saved, previous, {"docs": DOCS, "n": 1}, {"n": "1"})
+        await put_checkpoint(redis_store.saver, saved, previous, {"docs": DOCS, "n": 1}, {"n": "1"})
         rearmed = await _value_ttls(redis_store, thread_id)
         assert all(waiting - 60 <= ttl <= waiting for ttl in rearmed.values()), rearmed
     finally:
@@ -366,7 +361,7 @@ async def test_a_view_stamps_its_own_waiting_on_the_values_it_writes(redis_store
     thread_id = f"view-{uuid.uuid4().hex}"
     view = await create_saver_with_waiting("redis", redis_store.resource, 2)
     try:
-        await _put(view, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
+        await put_checkpoint(view, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
         ttls = await _value_ttls(redis_store, thread_id)
         assert len(ttls) == 4
         assert all(60 < ttl <= 120 for ttl in ttls.values()), ttls
@@ -387,7 +382,7 @@ async def test_the_values_expire_with_the_threads_retention(redis_store: Store) 
     await library.asetup()
     # A saver whose writes, values included, carry a three-second waiting.
     short = cp._apply_features(checkpoint_provider("redis"), library, RedisCheckpointValueStore(client, 3))
-    saved, _previous = await _put(short, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
+    saved, _previous = await put_checkpoint(short, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
     await short.aput_writes(saved, [("docs", {"d9": _doc(9)})], task_id="task-1")
     assert len(await redis_store.digests(thread_id)) == 4
     await asyncio.sleep(4.5)
@@ -399,7 +394,7 @@ async def test_the_values_expire_with_the_threads_retention(redis_store: Store) 
 # Postgres: the delta channel history resolves its shared values
 # --------------------------------------------------------------------------- #
 class _SnapshotState(TypedDict):
-    items: Annotated[list, DeltaChannel(_extend, snapshot_frequency=1)]
+    items: Annotated[list, DeltaChannel(extend_with_writes, snapshot_frequency=1)]
     note: Annotated[list, operator.add]
 
 
@@ -499,7 +494,7 @@ async def _conversation(store: Store, thread_id: str, steps: int, sizes: list[in
         if step == 0:
             changed["result"] = "1"
         start = time.process_time()
-        config, previous = await _put(store.saver, config, previous, values, changed)
+        config, previous = await put_checkpoint(store.saver, config, previous, values, changed)
         cpu.append(time.process_time() - start)
         await store.saver.aput_writes(config, [("context", {"step": step})], task_id=f"task-{step}")
     tup = await store.saver.aget_tuple(_config(thread_id))
@@ -540,31 +535,23 @@ async def test_a_conversation_stores_less_with_its_values_shared(
 async def test_postgres_stores_every_value_inline_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-    from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
-
     opened, closer = await _open("postgres", monkeypatch, None)
     thread_id = f"default-{uuid.uuid4().hex}"
     config = _config(thread_id)
     handed: list[Any] = []
-    encodes: list[int] = []
     library_aput = AsyncPostgresSaver.aput
-    original_encode = MsgpackValueEncoding.encode
 
     async def spy_aput(self: Any, config: Any, checkpoint: Any, metadata: Any, new_versions: Any) -> Any:
         handed.append(checkpoint)
         return await library_aput(self, config, checkpoint, metadata, new_versions)
 
-    def counting_encode(self: Any, value: Any) -> Any:
-        encodes.append(1)
-        return original_encode(self, value)
-
     monkeypatch.setattr(AsyncPostgresSaver, "aput", spy_aput)
-    monkeypatch.setattr(MsgpackValueEncoding, "encode", counting_encode)
+    encodes = install_counting_encode(monkeypatch)
     try:
         checkpoint = empty_checkpoint()
         checkpoint["channel_values"] = {"docs": DOCS, "n": 1}
         checkpoint["channel_versions"] = {"docs": "1", "n": "1"}
-        await opened.saver.aput(config, checkpoint, _METADATA, {"docs": "1", "n": "1"})
+        await opened.saver.aput(config, checkpoint, CHECKPOINT_METADATA, {"docs": "1", "n": "1"})
         assert handed == [checkpoint]
         assert handed[0] is checkpoint
         assert encodes == []
@@ -586,7 +573,7 @@ async def test_redis_shares_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     opened, closer = await _open("redis", monkeypatch, None)
     thread_id = f"default-{uuid.uuid4().hex}"
     try:
-        await _put(opened.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
+        await put_checkpoint(opened.saver, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
         assert len(await opened.digests(thread_id)) == 3
         stored = await opened.stored_channel(thread_id, "docs")
         assert all(envelope_reference(item) is not None for item in stored.values())
@@ -617,7 +604,7 @@ async def test_redis_with_the_switch_off_stores_inline(monkeypatch: pytest.Monke
     monkeypatch.setattr(RedisCheckpointValueStore, "put", counting_put)
     large = {"pad": "z" * 70_000}
     try:
-        saved, _previous = await _put(opened.saver, _config(thread_id), None, {"v": large}, {"v": "1"})
+        saved, _previous = await put_checkpoint(opened.saver, _config(thread_id), None, {"v": large}, {"v": "1"})
         await opened.saver.aput_writes(saved, [("v", large)], task_id="task-1")
         stored = await opened.stored_channel(thread_id, "v")
         assert stored["args"][0] == "inflate"
@@ -637,9 +624,9 @@ async def test_a_thread_written_with_sharing_on_reads_back_with_it_off(
     on, close_on = await _open(provider, monkeypatch, "true")
     thread_id = f"switch-{uuid.uuid4().hex}"
     config = _config(thread_id)
-    saved, previous = await _put(on.saver, config, None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"})
+    saved, previous = await put_checkpoint(on.saver, config, None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"})
     await on.saver.aput_writes(saved, [("docs", {"d9": _doc(9)})], task_id="task-1")
-    await _put(on.saver, saved, previous, {"docs": DOCS, "n": 2}, {"n": "2"})
+    await put_checkpoint(on.saver, saved, previous, {"docs": DOCS, "n": 2}, {"n": "2"})
     await close_on()
     off, close_off = await _open(provider, monkeypatch, "false")
     try:
@@ -678,7 +665,9 @@ async def test_a_read_without_references_costs_only_the_savers_own_read(
         opened, closer = await _open(provider, monkeypatch, shared, "65536")
         thread_id = f"read-{shared}-{uuid.uuid4().hex}"
         try:
-            await _put(opened.saver, _config(thread_id), None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"})
+            await put_checkpoint(
+                opened.saver, _config(thread_id), None, {"docs": DOCS, "n": 1}, {"docs": "1", "n": "1"}
+            )
             start = time.perf_counter()
             for _ in range(50):
                 await opened.saver.aget_tuple(_config(thread_id))
@@ -698,12 +687,12 @@ async def test_alist_resolves_a_reference_held_only_by_the_oldest_tuple(store: S
     config = _config(thread_id)
     try:
         if held_by == "channel":
-            saved, previous = await _put(store.saver, config, None, {"docs": DOCS}, {"docs": "1"})
+            saved, previous = await put_checkpoint(store.saver, config, None, {"docs": DOCS}, {"docs": "1"})
         else:
-            saved, previous = await _put(store.saver, config, None, {"n": 0}, {"n": "1"})
+            saved, previous = await put_checkpoint(store.saver, config, None, {"n": 0}, {"n": "1"})
             await store.saver.aput_writes(saved, [("docs", DOCS)], task_id="task-1")
-        saved, previous = await _put(store.saver, saved, previous, {"n": 1}, {"n": "2"})
-        await _put(store.saver, saved, previous, {"n": 2}, {"n": "3"})
+        saved, previous = await put_checkpoint(store.saver, saved, previous, {"n": 1}, {"n": "2"})
+        await put_checkpoint(store.saver, saved, previous, {"n": 2}, {"n": "3"})
         listed = [t async for t in store.saver.alist(config)]
         assert len(listed) == 3
         oldest = listed[-1]

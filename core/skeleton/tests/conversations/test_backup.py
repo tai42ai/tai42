@@ -12,57 +12,24 @@ from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
-from pydantic import BaseModel
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute, channel_door
 from tai42_contract.template import TemplatedText
 from tests.agent._memoryless import MemorylessTestAgent
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.conversations import backup
-from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-
-
-class _DictManager(BaseConversationsManager):
-    @property
-    def durable(self) -> bool:
-        return True
-
-    def __init__(self) -> None:
-        super().__init__(ConversationsSettings())
-        self.rows: dict[str, ConversationRoute] = {}
-
-    async def rewrite_route(self, route: ConversationRoute) -> bool:
-        if route.route_name not in self.rows:
-            return False
-        self.rows[route.route_name] = route
-        return True
-
-    async def put_route(self, route: ConversationRoute) -> bool:
-        created = route.route_name not in self.rows
-        self.rows[route.route_name] = route
-        return created
-
-    async def get_route(self, route_name):
-        return self.rows.get(route_name)
-
-    async def delete_route(self, route_name):
-        return self.rows.pop(route_name, None) is not None
-
-    async def list_routes(self):
-        return dict(self.rows), 0
+from .conftest import RoutingRowsManager, _EchoInput
 
 
 class _NoopScan:
@@ -102,7 +69,7 @@ class _ConditionRefusingScan(_RefusingScan):
 
 @pytest.fixture
 def wired(monkeypatch):
-    manager = _DictManager()
+    manager = RoutingRowsManager()
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
     return manager
@@ -169,14 +136,14 @@ async def test_import_channel_row_carries_no_secret(wired):
 
 
 async def test_round_trip_preserves_every_field_but_the_secret(monkeypatch):
-    source = _DictManager()
+    source = RoutingRowsManager()
     await source.put_route(_api_route("chat", "live-secret"))
     monkeypatch.setattr(backup, "RunsAsScan", _NoopScan)
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: source)
     payload = await backup.export_conversation_routes()
 
     # Restore into a fresh store.
-    restored = _DictManager()
+    restored = RoutingRowsManager()
     monkeypatch.setattr(backup, "get_conversations_manager", lambda: restored)
     report = await backup.import_conversation_routes(payload)
 
@@ -254,8 +221,7 @@ async def test_import_with_access_control_off_rejects_a_keyed_row_and_restores_a
     # With access control off the owner is the deployment, which holds no key: a row naming
     # one is refused on its own with the write rule's text; a row naming none restores.
     monkeypatch.setattr(backup, "RunsAsScan", RunsAsScan)
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     keyed = _channel_route("keyed").model_dump(mode="json")
     keyless = {**_channel_route("keyless").model_dump(mode="json"), "runs_as": None, "runs_as_fingerprint": None}
     keyless["our_identity"] = "+15550002222"
@@ -406,16 +372,12 @@ async def test_import_under_overwrite_replaces_route_and_remints_secret(wired):
     assert new_secret != "live-secret"
 
 
-class _AskerInput(BaseModel):
-    user_message: str = ""
-
-
 class _AskingAgent(MemorylessTestAgent):
     """An agent whose declared ``tool_names`` include ``ask`` — the platform bind rule needs a reply/resume path."""
 
     tool_name = "asker"
     tool_names: ClassVar[list[str]] = ["ask"]
-    ToolInput = _AskerInput
+    ToolInput = _EchoInput
 
     async def run(self, *, user_message=None, **kwargs):
         return ""
@@ -469,7 +431,7 @@ class _PlainRelayAgent(MemorylessTestAgent):
     """A non-asking agent: the platform's own bind rule makes no claim on it."""
 
     tool_name = "relay"
-    ToolInput = _AskerInput
+    ToolInput = _EchoInput
 
     async def run(self, *, user_message=None, **kwargs):
         return ""
@@ -491,7 +453,7 @@ class _RelayBindApp:
         return self._target_validator_registry.get(target_kind, target_name)
 
 
-class _FlipRefusingManager(_DictManager):
+class _FlipRefusingManager(RoutingRowsManager):
     """A store whose existing row ``held`` holds threads on its door: a restore that flips that
     route's door is refused by the store's own write, the way the live store refuses it."""
 
@@ -582,7 +544,7 @@ async def test_a_restored_route_with_an_uncompilable_reply_expr_is_refused_per_r
 
 async def test_a_store_fault_while_writing_a_route_fails_the_section(monkeypatch):
     # A store or transport failure is never a per-row skip: it propagates out of the importer.
-    class _DownManager(_DictManager):
+    class _DownManager(RoutingRowsManager):
         async def put_route(self, route: ConversationRoute) -> bool:
             raise ConnectionError("redis down")
 

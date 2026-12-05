@@ -24,6 +24,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.backend import CallbackSchema, callback_execution, fired_kwargs, prepare_backend_kwargs, worker_fire
 from tai42_kit.backend.job_run import run_dispatched_tool
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.backend.worker_fire import pop_job_signals, register_schedule_fire_store
 from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
@@ -68,15 +69,9 @@ class _FakeTools:
         return {"ran": key}
 
 
-class _InlineTemplates:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        assert text.content is not None
-        return text.content
-
-
 class _FakeApp:
     def __init__(self, *, gate_on: bool) -> None:
-        self.storage = SimpleNamespace(resource_manager=_InlineTemplates())
+        self.storage = SimpleNamespace(resource_manager=StoredTemplates())
         self.tools = _FakeTools()
         self.interactions = FakeJobInteractions(gate_on=gate_on)
         self.ownership = SurfaceOwnership()

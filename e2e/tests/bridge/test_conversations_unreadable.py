@@ -24,22 +24,16 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable
-from urllib.parse import urlencode
 
 import pytest
 import redis as redis_lib
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    script_reply,
-    wait_twilio_send,
-)
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, script_reply, transcript_path
 
 # Every leg scripts the LLM stub and asserts the scripted answer back, so the whole module is
 # the 'llm' mock leg; the twilio-driven inbound additionally needs FakeTwilio's signed inbound.
@@ -87,10 +81,6 @@ def _stack_redis(bridge: BridgeHarness) -> redis_lib.Redis:
     return redis_lib.Redis.from_url(bridge.stack.resources.redis_url, decode_responses=True)
 
 
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}"
-
-
 async def _twilio_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
     """A fresh twilio-door route bound to its own runs_as key; returns ``(route, our_identity)``."""
     route_name = uniq("a2-route").replace("_", "-")
@@ -117,7 +107,7 @@ async def _two_records(bridge: BridgeHarness, uniq: Callable[[str], str], identi
         inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)
         response = await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)
         assert response.status_code == 204, response.text
-        await wait_twilio_send(bridge.fake_twilio, answer)
+        await wait_one_send(bridge.fake_twilio, answer)
     return len(exchanges)
 
 
@@ -133,7 +123,7 @@ async def test_corrupt_record_counts_unreadable_and_sweep_moves_it_to_failed(
     # the all-clean transcript reports no unreadable member.
     (thread,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
     thread_id = thread["thread_id"]
-    clean = await bridge.api().get(_transcript_path(route_name, thread_id))
+    clean = await bridge.api().get(transcript_path(route_name, thread_id))
     assert clean["unreadable"] == 0, clean
     message_ids = [item["message_id"] for item in clean["items"]]
     assert len(message_ids) == count == 2, message_ids
@@ -152,7 +142,7 @@ async def test_corrupt_record_counts_unreadable_and_sweep_moves_it_to_failed(
         client.close()
 
     # (a) The admin transcript now counts the corrupt member as unreadable, omitting ONLY it.
-    corrupted = await bridge.api().get(_transcript_path(route_name, thread_id))
+    corrupted = await bridge.api().get(transcript_path(route_name, thread_id))
     assert corrupted["unreadable"] == 1, corrupted
     assert [item["message_id"] for item in corrupted["items"]] == [readable_id], corrupted
 

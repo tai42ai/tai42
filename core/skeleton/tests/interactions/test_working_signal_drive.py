@@ -32,13 +32,8 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
 
-from ._continuation_support import (
-    async_req,
-    await_continuation_tasks,
-    configure_interactions_store,
-    make_wired,
-    record_frame_binds,
-)
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import async_req, await_continuation_tasks, make_wired, record_frame_binds
 
 RUN_DELIVERY = "rd-ws"
 THREAD = "bridge:line:+15550002222"

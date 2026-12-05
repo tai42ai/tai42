@@ -7,10 +7,10 @@ through a hook fired on that topic and scoped to the leg's recipient.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.waiting import wait_for_async
 
@@ -85,7 +85,7 @@ async def assert_rejected(
     assert len(notices) == 1, f"expected exactly one {reason} notice, saw {notices!r}"
 
     async def _event_recorded() -> list[str] | None:
-        rows = [json.loads(raw)["value"] for raw in bridge.stack.records(probe)]
+        rows = record_values(bridge.stack, probe)
         return rows if rows else None
 
     reasons = await wait_for_async(_event_recorded, deadline=12.0, message="the rejection event never fired the hook")

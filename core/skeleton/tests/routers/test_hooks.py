@@ -12,10 +12,9 @@ from typing import cast
 
 import pytest
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 from tai42_contract.hooks import HOOK_KIND, HookParams, TopicVerifierBinding
 from tai42_contract.ownership import RecordDisabledError
-from tests.hooks.test_payload_parser import MULTIPART_WITH_FILE
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
@@ -31,14 +30,11 @@ from tai42_skeleton.routers import hooks
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.webhook_verifier import RecordingVerifier
+from .._http_responses import response_data, response_error, response_json
+from ..hooks._multipart_bodies import MULTIPART_CONTENT_TYPE, MULTIPART_WITH_FILE
 
-
-@pytest.fixture(autouse=True)
-def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control OFF for every route oracle here: the bind gate short-circuits and
-    a fire builds its identity from the bound key alone, so each test reads the route's
-    own envelope, validation and dispatch behavior."""
-    set_access_control(monkeypatch, enable=False)
+pytestmark = pytest.mark.usefixtures("access_control_off")
 
 
 class _FakeRequest:
@@ -80,14 +76,10 @@ class _FakeRequest:
         yield b""
 
 
-class _FakeManager:
-    def __init__(self, verifier_binding: dict | None = None) -> None:
-        self.events: list[tuple[str, dict]] = []
-        self._binding = verifier_binding
-        # An in-memory seen-set so a replay claim is answered exactly as the real managers
-        # do: the first accept of a (topic, key) keeps its runs, a repeat is already seen.
-        self._seen: set[tuple[str, str]] = set()
-        self.claims: list[tuple[str, str, int]] = []
+class _FireCheckedManager:
+    """The fire check of a hooks manager spy: each check recorded, ``fire_refusal`` raised when set."""
+
+    def __init__(self) -> None:
         # The refusal ``assert_topic_fires_a_hook`` raises, or ``None`` for a topic that fires a hook.
         self.fire_refusal: Exception | None = None
         self.fire_checks: list[tuple[str, str]] = []
@@ -96,6 +88,17 @@ class _FakeManager:
         self.fire_checks.append((topic, door))
         if self.fire_refusal is not None:
             raise self.fire_refusal
+
+
+class _FakeManager(_FireCheckedManager):
+    def __init__(self, verifier_binding: dict | None = None) -> None:
+        super().__init__()
+        self.events: list[tuple[str, dict]] = []
+        self._binding = verifier_binding
+        # An in-memory seen-set so a replay claim is answered exactly as the real managers
+        # do: the first accept of a (topic, key) keeps its runs, a repeat is already seen.
+        self._seen: set[tuple[str, str]] = set()
+        self.claims: list[tuple[str, str, int]] = []
 
     async def on_event(
         self,
@@ -120,17 +123,39 @@ class _FakeManager:
         return None if self._binding is None else TopicVerifierBinding.model_validate(self._binding)
 
 
-def _body(response: Response) -> dict:
-    return json.loads(bytes(response.body))
+class _StoreDownManager(_FakeManager):
+    """A manager whose store is unreachable: every ``on_event`` raises."""
+
+    async def on_event(self, topic, payload, **kwargs):
+        raise RuntimeError("redis down")
+
+
+def _stub_parse(monkeypatch: pytest.MonkeyPatch, payload: dict) -> list[bool]:
+    """The router's payload parser answers ``payload`` for any request; answers the ``include_query`` of each
+    parse, in order."""
+    include_query_seen: list[bool] = []
+
+    async def parse(request, include_query=True) -> dict:
+        include_query_seen.append(include_query)
+        return payload
+
+    monkeypatch.setattr(hooks, "parse_any_payload", parse)
+    return include_query_seen
+
+
+def _stub_unparseable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The router's payload parser refuses every request's body with ``ValueError``."""
+
+    async def parse(request, include_query=True) -> dict:
+        raise ValueError("bad body")
+
+    monkeypatch.setattr(hooks, "parse_any_payload", parse)
 
 
 async def test_accepts_parsed_payload_and_schedules_event(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _FakeManager()
 
-    async def fake_parse(request, include_query=True):
-        return {"hello": "world"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"hello": "world"})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
 
     # starlette's Request is a concrete class the handler only reads
@@ -139,18 +164,15 @@ async def test_accepts_parsed_payload_and_schedules_event(monkeypatch: pytest.Mo
 
     assert isinstance(response, JSONResponse)
     assert response.status_code == 200
-    assert _body(response) == {"status": "accepted", "topic": "events"}
+    assert response_json(response) == {"status": "accepted", "topic": "events"}
 
     # The runs are kept before the door answers.
     assert manager.events == [("events", {"hello": "world"})]
 
 
 async def test_rejects_unparseable_payload_with_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_parse(request, include_query=True):
-        raise ValueError("bad body")
-
     manager = _FakeManager()
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_unparseable(monkeypatch)
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
 
     # See the note above: cast the structural stand-in to the concrete Request.
@@ -158,7 +180,7 @@ async def test_rejects_unparseable_payload_with_400(monkeypatch: pytest.MonkeyPa
 
     assert isinstance(response, JSONResponse)
     assert response.status_code == 400
-    body = _body(response)
+    body = response_json(response)
     assert body["status"] == "rejected"
     assert body["topic"] == "events"
     assert "bad body" in body["error"]
@@ -237,7 +259,7 @@ async def test_list_hooks_returns_all(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _MgmtManager(_hooks_fixture(), verifiers={"events": {"verifier": "shared_secret", "config": {}}})
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     response = await hooks.list_hooks(cast(Request, _GetReq()))
-    body = _body(response)
+    body = response_json(response)
     assert body["data"]["total"] == 2
     assert {item["name"] for item in body["data"]["items"]} == {"a", "b"}
     # The GET response carries the per-topic verifier bindings.
@@ -248,7 +270,7 @@ async def test_list_hooks_filters_by_topic(monkeypatch: pytest.MonkeyPatch) -> N
     manager = _MgmtManager(_hooks_fixture())
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     response = await hooks.list_hooks(cast(Request, _GetReq(topic="alerts")))
-    body = _body(response)
+    body = response_json(response)
     assert body["data"]["total"] == 1
     assert body["data"]["items"][0]["name"] == "b"
 
@@ -262,7 +284,7 @@ async def test_register_hook_validates_and_registers(
     payload = {"name": "c", "topic": "events", "tool": "notify", "runs_as": None}
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 200
-    assert _body(response)["data"] == {"registered": True, "name": "c"}
+    assert response_data(response) == {"registered": True, "name": "c"}
     assert len(manager.registered) == 1
     assert manager.registered[0].name == "c"
 
@@ -281,7 +303,7 @@ async def test_register_hook_rejects_invalid_params(monkeypatch: pytest.MonkeyPa
     # Missing the required ``tool`` field.
     response = await hooks.register_hook(cast(Request, _JsonReq({"name": "c", "topic": "events"})))
     assert response.status_code == 400
-    assert "invalid hook params" in _body(response)["error"]
+    assert "invalid hook params" in response_error(response)
     assert manager.registered == []
 
 
@@ -295,7 +317,7 @@ async def test_register_hook_rejects_bad_charset_naming_the_rule(field: str, mon
     payload[field] = "bad/segment"
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 400
-    error = _body(response)["error"]
+    error = response_error(response)
     assert "invalid hook params" in error
     assert field in error
     assert "one lowercase URL path segment" in error
@@ -330,7 +352,7 @@ async def test_register_hook_maps_manager_jq_error_to_400(
     }
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 400
-    assert "not valid jq" in _body(response)["error"]
+    assert "not valid jq" in response_error(response)
 
 
 async def test_register_hook_refuses_a_condition_id_the_store_lacks(
@@ -349,7 +371,7 @@ async def test_register_hook_refuses_a_condition_id_the_store_lacks(
     }
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 400
-    assert _body(response)["error"] == "invalid hook params: stored id 'jq/gate' at condition is not a stored template"
+    assert response_error(response) == "invalid hook params: stored id 'jq/gate' at condition is not a stored template"
     assert await manager.list_hooks() == {}
 
 
@@ -358,7 +380,7 @@ async def test_unregister_hook_removes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     response = await hooks.unregister_hook(cast(Request, _DelReq("a")))
     assert response.status_code == 200
-    assert _body(response)["data"] == {"removed": True, "name": "a"}
+    assert response_data(response) == {"removed": True, "name": "a"}
     assert manager.unregistered == ["a"]
 
 
@@ -367,64 +389,21 @@ async def test_unregister_hook_missing_is_404(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     response = await hooks.unregister_hook(cast(Request, _DelReq("nope")))
     assert response.status_code == 404
-    assert "is not yours or does not exist" in _body(response)["error"]
+    assert "is not yours or does not exist" in response_error(response)
 
 
 # -- Per-topic verifier bindings + ingress hardening -------------------------
 
 
-class _PutReq:
+class _PutReq(_JsonReq):
     def __init__(self, topic: str, body: object) -> None:
+        super().__init__(body)
         self.path_params = {"topic": topic}
-        self._body = body
-
-    async def json(self) -> object:
-        if isinstance(self._body, Exception):
-            raise self._body
-        return self._body
 
 
 class _TopicDelReq:
     def __init__(self, topic: str) -> None:
         self.path_params = {"topic": topic}
-
-
-class _FakeVerifier:
-    """A controllable verifier: records each ``verify`` call, optionally raises,
-    and declares its ``post_only`` delivery constraint. Its replay defense defaults
-    to a :class:`FreshnessWindow` (no seen-set); a test wanting the dedup path passes
-    ``replay=`` a :class:`ReplayDefense` (or a callable ``(body, headers, config)``
-    that returns one / raises)."""
-
-    def __init__(
-        self,
-        *,
-        post_only: bool = False,
-        raise_exc: Exception | None = None,
-        order: list | None = None,
-        replay=None,
-    ):
-        from tai42_contract.webhooks import FreshnessWindow
-
-        self.post_only = post_only
-        self._raise = raise_exc
-        self._order = order
-        self._replay = replay if replay is not None else FreshnessWindow()
-        self.calls: list = []
-
-    async def verify(self, body, headers, config):
-        if self._order is not None:
-            self._order.append("verify")
-        self.calls.append((body, dict(headers), config))
-        if self._raise is not None:
-            raise self._raise
-
-    def replay_defense(self, body, headers, config):
-        if self._order is not None:
-            self._order.append("replay_defense")
-        if callable(self._replay):
-            return self._replay(body, headers, config)
-        return self._replay
 
 
 @pytest.fixture
@@ -449,20 +428,20 @@ def registry():
 
 
 async def test_put_binding_sets_and_get_reflects(monkeypatch: pytest.MonkeyPatch, registry) -> None:
-    registry.register("prov", _FakeVerifier())
+    registry.register("prov", RecordingVerifier())
     manager = _MgmtManager()
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
 
     resp = await hooks.set_topic_verifier(cast(Request, _PutReq("events", {"verifier": "prov", "config": {"k": "v"}})))
     assert resp.status_code == 200
-    assert _body(resp)["data"] == {"topic": "events", "verifier": "prov"}
+    assert response_data(resp) == {"topic": "events", "verifier": "prov"}
     # GET now reflects it under topic_verifiers.
     listed = await hooks.list_hooks(cast(Request, _GetReq()))
-    assert _body(listed)["data"]["topic_verifiers"] == {"events": {"verifier": "prov", "config": {"k": "v"}}}
+    assert response_data(listed)["topic_verifiers"] == {"events": {"verifier": "prov", "config": {"k": "v"}}}
 
 
 async def test_put_binding_replaces(monkeypatch: pytest.MonkeyPatch, registry) -> None:
-    registry.register("prov", _FakeVerifier())
+    registry.register("prov", RecordingVerifier())
     manager = _MgmtManager(verifiers={"events": {"verifier": "prov", "config": {"old": 1}}})
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     await hooks.set_topic_verifier(cast(Request, _PutReq("events", {"verifier": "prov", "config": {"new": 2}})))
@@ -474,7 +453,7 @@ async def test_put_binding_unknown_verifier_rejected_at_bind_time(monkeypatch: p
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     resp = await hooks.set_topic_verifier(cast(Request, _PutReq("events", {"verifier": "nope", "config": {}})))
     assert resp.status_code == 400
-    assert "unknown webhook verifier" in _body(resp)["error"]
+    assert "unknown webhook verifier" in response_error(resp)
     assert manager._verifiers == {}
 
 
@@ -494,7 +473,7 @@ async def test_put_binding_empty_verifier_400_not_500(monkeypatch: pytest.Monkey
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     resp = await hooks.set_topic_verifier(cast(Request, _PutReq("events", {"verifier": "", "config": {}})))
     assert resp.status_code == 400
-    assert _body(resp)["error"] == "invalid verifier binding: verifier: String should have at least 1 character"
+    assert response_error(resp) == "invalid verifier binding: verifier: String should have at least 1 character"
     assert manager._verifiers == {}
 
 
@@ -503,7 +482,7 @@ async def test_delete_binding_removes_and_missing_404(monkeypatch: pytest.Monkey
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     resp = await hooks.delete_topic_verifier(cast(Request, _TopicDelReq("events")))
     assert resp.status_code == 200
-    assert _body(resp)["data"]["removed"] is True
+    assert response_data(resp)["removed"] is True
     missing = await hooks.delete_topic_verifier(cast(Request, _TopicDelReq("events")))
     assert missing.status_code == 404
 
@@ -511,31 +490,28 @@ async def test_delete_binding_removes_and_missing_404(monkeypatch: pytest.Monkey
 async def test_list_verifiers_returns_sorted_names(registry) -> None:
     # Two verifiers registered on the real registry — the catalog is their names,
     # sorted, and nothing else (no verifier objects, no config).
-    registry.register("zebra", _FakeVerifier())
-    registry.register("alpha", _FakeVerifier())
+    registry.register("zebra", RecordingVerifier())
+    registry.register("alpha", RecordingVerifier())
     resp = await hooks.list_verifiers(cast(Request, _GetReq()))
     assert resp.status_code == 200
-    assert _body(resp)["data"] == ["alpha", "zebra"]
+    assert response_data(resp) == ["alpha", "zebra"]
 
 
 async def test_list_verifiers_empty_registry_returns_empty_list(registry) -> None:
     # No verifier lifecycle module loaded is a valid state — an empty list, not an error.
     resp = await hooks.list_verifiers(cast(Request, _GetReq()))
     assert resp.status_code == 200
-    assert _body(resp)["data"] == []
+    assert response_data(resp) == []
 
 
 async def test_unbound_topic_ingress_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _FakeManager(verifier_binding=None)
 
-    async def fake_parse(request, include_query=True):
-        return {"hello": "world"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"hello": "world"})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b'{"hello":"world"}')))
     assert resp.status_code == 200
-    assert _body(resp) == {"status": "accepted", "topic": "events"}
+    assert response_json(resp) == {"status": "accepted", "topic": "events"}
     # nosniff + no-store on the ingress response.
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
     assert resp.headers["Cache-Control"] == "no-store"
@@ -543,7 +519,7 @@ async def test_unbound_topic_ingress_unchanged(monkeypatch: pytest.MonkeyPatch) 
 
 async def test_bound_topic_verifies_before_parse(monkeypatch: pytest.MonkeyPatch, registry) -> None:
     order: list[str] = []
-    registry.register("prov", _FakeVerifier(order=order))
+    registry.register("prov", RecordingVerifier(order=order))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {"c": 1}})
 
     async def fake_parse(request, include_query=True):
@@ -561,63 +537,45 @@ async def test_bound_topic_verifies_before_parse(monkeypatch: pytest.MonkeyPatch
 async def test_bound_topic_verify_failure_401_nothing_dispatched(monkeypatch: pytest.MonkeyPatch, registry) -> None:
     from tai42_contract.webhooks import WebhookVerificationError
 
-    registry.register("prov", _FakeVerifier(raise_exc=WebhookVerificationError("bad sig")))
+    registry.register("prov", RecordingVerifier(raise_exc=WebhookVerificationError("bad sig")))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
-    parsed = {"called": False}
-
-    async def fake_parse(request, include_query=True):
-        parsed["called"] = True
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 401
-    assert _body(resp)["error"] == "webhook verification failed"
+    assert response_error(resp) == "webhook verification failed"
     # Nothing parsed, nothing kept.
     assert manager.events == []
-    assert parsed["called"] is False
+    assert parses == []
 
 
 async def test_bound_post_only_verifier_strips_query_from_payload(monkeypatch: pytest.MonkeyPatch, registry) -> None:
     # A body-signature (post_only) verifier authenticates the raw body only, so the
     # dispatched payload must exclude the unauthenticated query string (else a
     # captured signed delivery replays with attacker-appended ?key=val params).
-    registry.register("body-sig", _FakeVerifier(post_only=True))
+    registry.register("body-sig", RecordingVerifier(post_only=True))
     manager = _FakeManager(verifier_binding={"verifier": "body-sig", "config": {}})
-    seen: dict = {}
-
-    async def fake_parse(request, include_query=True):
-        seen["include_query"] = include_query
-        return {"hello": "world"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {"hello": "world"})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b'{"hello":"world"}')))
     assert resp.status_code == 200
-    assert seen["include_query"] is False
+    assert parses[-1] is False
 
 
 async def test_bound_header_verifier_keeps_query_in_payload(monkeypatch: pytest.MonkeyPatch, registry) -> None:
     # A header verifier (not post_only) does not sign the body; a legitimate GET/POST
     # may carry payload in the query string, so the query is NOT stripped.
-    registry.register("hdr", _FakeVerifier(post_only=False))
+    registry.register("hdr", RecordingVerifier(post_only=False))
     manager = _FakeManager(verifier_binding={"verifier": "hdr", "config": {}})
-    seen: dict = {}
-
-    async def fake_parse(request, include_query=True):
-        seen["include_query"] = include_query
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 200
-    assert seen["include_query"] is True
+    assert parses[-1] is True
 
 
 async def test_bound_post_only_verifier_rejects_get(monkeypatch: pytest.MonkeyPatch, registry) -> None:
-    registry.register("body-sig", _FakeVerifier(post_only=True))
+    registry.register("body-sig", RecordingVerifier(post_only=True))
     manager = _FakeManager(verifier_binding={"verifier": "body-sig", "config": {}})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", method="GET")))
@@ -625,19 +583,13 @@ async def test_bound_post_only_verifier_rejects_get(monkeypatch: pytest.MonkeyPa
 
 
 async def test_bound_missing_secret_fails_closed_500(monkeypatch: pytest.MonkeyPatch, registry) -> None:
-    registry.register("prov", _FakeVerifier(raise_exc=KeyError("SECRET_ENV")))
+    registry.register("prov", RecordingVerifier(raise_exc=KeyError("SECRET_ENV")))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {"secret_env": "SECRET_ENV"}})
-    parsed = {"called": False}
-
-    async def fake_parse(request, include_query=True):
-        parsed["called"] = True
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 500
-    assert parsed["called"] is False
+    assert parses == []
 
 
 async def test_bound_unresolvable_verifier_fails_closed_500(monkeypatch: pytest.MonkeyPatch, registry) -> None:
@@ -645,17 +597,11 @@ async def test_bound_unresolvable_verifier_fails_closed_500(monkeypatch: pytest.
     # from the manifest) must deny, not dispatch unverified — a loud 500, and nothing
     # parsed or dispatched.
     manager = _FakeManager(verifier_binding={"verifier": "ghost", "config": {}})
-    parsed = {"called": False}
-
-    async def fake_parse(request, include_query=True):
-        parsed["called"] = True
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 500
-    assert parsed["called"] is False
+    assert parses == []
 
 
 async def test_seen_set_claim_first_delivery_dispatches_replay_refused(
@@ -666,22 +612,19 @@ async def test_seen_set_claim_first_delivery_dispatches_replay_refused(
     # already_seen 200, dispatching nothing (no hook re-fires).
     from tai42_contract.webhooks import SeenSetClaim
 
-    registry.register("prov", _FakeVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
+    registry.register("prov", RecordingVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
 
-    async def fake_parse(request, include_query=True):
-        return {"hello": "world"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"hello": "world"})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
 
     first = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert first.status_code == 200
-    assert _body(first) == {"status": "accepted", "topic": "events"}
+    assert response_json(first) == {"status": "accepted", "topic": "events"}
 
     second = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert second.status_code == 200
-    assert _body(second) == {"status": "already_seen", "topic": "events"}
+    assert response_json(second) == {"status": "already_seen", "topic": "events"}
     # The replay keeps nothing: only the first delivery's runs were kept.
     assert manager.events == [("events", {"hello": "world"})]
     # Both accepts carried the same (topic, key) claim with the declared TTL.
@@ -698,18 +641,15 @@ async def test_distinct_delivery_ids_are_not_dropped(monkeypatch: pytest.MonkeyP
     def replay(body, headers, config):
         return SeenSetClaim(key=next(ids), ttl_seconds=300)
 
-    registry.register("prov", _FakeVerifier(replay=replay))
+    registry.register("prov", RecordingVerifier(replay=replay))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
 
-    async def fake_parse(request, include_query=True):
-        return {"same": "body"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"same": "body"})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
 
     for _ in range(2):
         resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"same")))
-        assert _body(resp)["status"] == "accepted"
+        assert response_json(resp)["status"] == "accepted"
 
     assert manager.events == [("events", {"same": "body"}), ("events", {"same": "body"})]
 
@@ -720,22 +660,15 @@ async def test_seen_set_store_error_fails_closed_500(monkeypatch: pytest.MonkeyP
     # redelivery is processed fresh.
     from tai42_contract.webhooks import SeenSetClaim
 
-    registry.register("prov", _FakeVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
+    registry.register("prov", RecordingVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
 
-    class _BrokenManager(_FakeManager):
-        async def on_event(self, topic, payload, **kwargs):
-            raise RuntimeError("redis down")
+    manager = _StoreDownManager(verifier_binding={"verifier": "prov", "config": {}})
 
-    manager = _BrokenManager(verifier_binding={"verifier": "prov", "config": {}})
-
-    async def fake_parse(request, include_query=True):
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 500
-    assert _body(resp)["error"] == "webhook verification error"
+    assert response_error(resp) == "webhook verification error"
 
 
 async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
@@ -749,7 +682,7 @@ async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
     from tai42_skeleton.hooks.runs import runtime
     from tai42_skeleton.hooks.settings import HooksSettings
 
-    registry.register("prov", _FakeVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
+    registry.register("prov", RecordingVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
         HookParams(owner="deployment", name="h", topic="events", tool="t", runs_as=None, runs_as_fingerprint=None)
@@ -758,10 +691,7 @@ async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
     monkeypatch.setattr(runtime, "on_serving_loop", lambda: False)
     monkeypatch.setattr(runtime, "manager", lambda: manager)
 
-    async def fake_parse(request, include_query=True):
-        return {"n": 1}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"n": 1})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
 
     def _refuse(run_id, score):
@@ -775,7 +705,7 @@ async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
 
     accepted = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert accepted.status_code == 200
-    assert _body(accepted) == {"status": "accepted", "topic": "events"}
+    assert response_json(accepted) == {"status": "accepted", "topic": "events"}
     kept = (await manager.list_hook_runs(None, 50, None)).items
     assert [(run.hook, run.payload, run.status) for run in kept] == [("h", {"n": 1}, "pending")]
 
@@ -783,21 +713,14 @@ async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
 async def test_unbound_topic_store_error_fails_loud_500(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     # A store fault while keeping the runs of an unverified topic is a loud, logged 500:
     # the door never answers accepted for runs it did not keep.
-    class _BrokenManager(_FakeManager):
-        async def on_event(self, topic, payload, **kwargs):
-            raise RuntimeError("redis down")
+    manager = _StoreDownManager()
 
-    manager = _BrokenManager()
-
-    async def fake_parse(request, include_query=True):
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     with caplog.at_level(logging.ERROR):
         resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 500
-    assert _body(resp)["error"] == "accept failed"
+    assert response_error(resp) == "accept failed"
     assert any("webhook accept failed for topic events" in r.getMessage() for r in caplog.records)
 
 
@@ -809,36 +732,27 @@ async def test_replay_id_header_missing_fails_closed_401(monkeypatch: pytest.Mon
     def replay(body, headers, config):
         raise WebhookVerificationError("delivery id header missing")
 
-    registry.register("prov", _FakeVerifier(replay=replay))
+    registry.register("prov", RecordingVerifier(replay=replay))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
-    parsed = {"called": False}
-
-    async def fake_parse(request, include_query=True):
-        parsed["called"] = True
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 401
-    assert _body(resp)["error"] == "webhook verification failed"
-    assert parsed["called"] is False
+    assert response_error(resp) == "webhook verification failed"
+    assert parses == []
 
 
 async def test_freshness_window_verifier_does_no_seen_set_claim(monkeypatch: pytest.MonkeyPatch, registry) -> None:
     # A FreshnessWindow verifier defends replay in verify itself, so the accept carries
     # no seen-set claim and keeps the runs normally.
-    registry.register("prov", _FakeVerifier())  # default replay == FreshnessWindow
+    registry.register("prov", RecordingVerifier())  # default replay == FreshnessWindow
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
 
-    async def fake_parse(request, include_query=True):
-        return {"hello": "world"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"hello": "world"})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 200
-    assert _body(resp) == {"status": "accepted", "topic": "events"}
+    assert response_json(resp) == {"status": "accepted", "topic": "events"}
     assert manager.claims == []
 
 
@@ -854,19 +768,13 @@ async def test_unrecognized_replay_defense_fails_closed_500(monkeypatch: pytest.
         def __init__(self) -> None:
             pass
 
-    registry.register("prov", _FakeVerifier(replay=_CustomDefense()))
+    registry.register("prov", RecordingVerifier(replay=_CustomDefense()))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
-    parsed = {"called": False}
-
-    async def fake_parse(request, include_query=True):
-        parsed["called"] = True
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 500
-    assert parsed["called"] is False
+    assert parses == []
     assert manager.claims == []
 
 
@@ -879,19 +787,13 @@ async def test_replay_defense_non_verification_error_fails_closed_500(
     def replay(body, headers, config):
         raise ValueError("shared_secret verifier config requires a non-empty 'id_header'")
 
-    registry.register("prov", _FakeVerifier(replay=replay))
+    registry.register("prov", RecordingVerifier(replay=replay))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
-    parsed = {"called": False}
-
-    async def fake_parse(request, include_query=True):
-        parsed["called"] = True
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    parses = _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events", body=b"x")))
     assert resp.status_code == 500
-    assert parsed["called"] is False
+    assert parses == []
     assert manager.claims == []
 
 
@@ -914,20 +816,14 @@ async def test_over_cap_query_413(monkeypatch: pytest.MonkeyPatch) -> None:
 # -- Trigger-link resolver (PUBLIC) ------------------------------------------
 
 
-class _ResolverManager:
+class _ResolverManager(_FireCheckedManager):
     """A hooks manager spied at ``on_event``, recording the override, the link's key and the door too."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.events: list[tuple[str, dict, dict | None]] = []
         self.dispatch_keys: list[DispatchKey | None] = []
         self.doors: list[str] = []
-        self.fire_refusal: Exception | None = None
-        self.fire_checks: list[tuple[str, str]] = []
-
-    async def assert_topic_fires_a_hook(self, topic: str, *, door: str) -> None:
-        self.fire_checks.append((topic, door))
-        if self.fire_refusal is not None:
-            raise self.fire_refusal
 
     async def on_event(
         self,
@@ -950,10 +846,6 @@ def _trig_req(token: str = "tok", **kw) -> _FakeRequest:
     req = _FakeRequest(token, **kw)
     req.path_params = {"token": token}
     return req
-
-
-async def _parse_empty(request, include_query=True) -> dict:
-    return {}
 
 
 def _wire_resolver(monkeypatch, manager, *, topic="events", tool_kwargs=None, require_api_key=False, resolve_exc=None):
@@ -982,13 +874,10 @@ async def test_trigger_get_dispatches_payload_and_override(monkeypatch: pytest.M
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="events", tool_kwargs={"a": 1})
 
-    async def fake_parse(request, include_query=True):
-        return {"x": "1"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"x": "1"})
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET", query="x=1")))
     assert resp.status_code == 200
-    body = _body(resp)
+    body = response_json(resp)
     assert body == {"status": "accepted"}  # NO topic echoed
     assert resp.headers["Cache-Control"] == "no-store"
     assert manager.events == [("events", {"x": "1"}, {"a": 1})]
@@ -1000,10 +889,7 @@ async def test_trigger_none_override_for_paramless_link(monkeypatch: pytest.Monk
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="t", tool_kwargs=None)
 
-    async def fake_parse(request, include_query=True):
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {})
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
     assert resp.status_code == 200
     assert manager.events == [("t", {}, None)]
@@ -1013,10 +899,7 @@ async def test_trigger_post_json_honored(monkeypatch: pytest.MonkeyPatch) -> Non
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="t")
 
-    async def fake_parse(request, include_query=True):
-        return {"from": "body"}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"from": "body"})
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", body=b'{"from":"body"}')))
     assert resp.status_code == 200
     assert manager.events[0][1] == {"from": "body"}
@@ -1028,13 +911,10 @@ async def test_trigger_miss_uniform_404_headers(monkeypatch: pytest.MonkeyPatch)
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, resolve_exc=TriggerLinkError(404, "unknown or expired trigger link"))
 
-    async def fake_parse(request, include_query=True):
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {})
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
     assert resp.status_code == 404
-    assert _body(resp)["error"] == "unknown or expired trigger link"
+    assert response_error(resp) == "unknown or expired trigger link"
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
     assert resp.headers["Cache-Control"] == "no-store"
     assert manager.events == []  # nothing dispatched
@@ -1043,14 +923,10 @@ async def test_trigger_miss_uniform_404_headers(monkeypatch: pytest.MonkeyPatch)
 async def test_trigger_parse_error_400_without_topic(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="secret-topic")
-
-    async def fake_parse(request, include_query=True):
-        raise ValueError("bad body")
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_unparseable(monkeypatch)
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", body=b"{bad")))
     assert resp.status_code == 400
-    body = _body(resp)
+    body = response_json(resp)
     assert body["status"] == "rejected"
     assert "topic" not in body  # the link hides its topic even on rejection
     assert "secret-topic" not in json.dumps(body)
@@ -1084,7 +960,7 @@ async def test_api_key_link_403s_an_unauthenticated_token_holder(monkeypatch: py
         resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET", authenticated=False)))
 
     assert resp.status_code == 403
-    assert _body(resp)["error"] == hooks._API_KEY_REQUIRED
+    assert response_error(resp) == hooks._API_KEY_REQUIRED
     # The uniform-404 doctrine is intact for everyone else: this branch is reachable
     # only by a token holder, and it dispatched nothing.
     assert manager.events == []
@@ -1101,10 +977,7 @@ async def test_api_key_link_fires_for_an_authenticated_caller(monkeypatch: pytes
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="events", require_api_key=True)
 
-    async def fake_parse(request, include_query=True):
-        return {"x": 1}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {"x": 1})
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET", authenticated=True)))
 
     assert resp.status_code == 200
@@ -1117,10 +990,7 @@ async def test_token_only_link_needs_no_credential(monkeypatch: pytest.MonkeyPat
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="events", require_api_key=False)
 
-    async def fake_parse(request, include_query=True):
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {})
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET", authenticated=False)))
 
     assert resp.status_code == 200
@@ -1194,7 +1064,7 @@ async def test_api_key_link_fires_on_a_gate_off_deployment(monkeypatch: pytest.M
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="events", require_api_key=True)
     monkeypatch.setattr(hooks, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+    _stub_parse(monkeypatch, {})
 
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET", authenticated=None)))
 
@@ -1210,7 +1080,7 @@ async def test_the_link_key_is_kept_on_the_runs(monkeypatch: pytest.MonkeyPatch)
     # binds it, so killing the key is checked on each attempt.
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="events")
-    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+    _stub_parse(monkeypatch, {})
 
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
     assert resp.status_code == 200
@@ -1224,11 +1094,11 @@ async def test_trigger_store_error_fails_loud_500_without_topic(monkeypatch: pyt
             raise RuntimeError("redis down")
 
     _wire_resolver(monkeypatch, _BrokenManager(), topic="secret-topic")
-    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+    _stub_parse(monkeypatch, {})
     with caplog.at_level(logging.ERROR):
         resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
     assert resp.status_code == 500
-    assert _body(resp) == {"error": "accept failed"}
+    assert response_json(resp) == {"error": "accept failed"}
     assert resp.headers["Cache-Control"] == "no-store"
     assert any("trigger accept failed for topic 'secret-topic'" in r.getMessage() for r in caplog.records)
 
@@ -1261,7 +1131,7 @@ async def test_create_trigger_link_route_envelope(monkeypatch: pytest.MonkeyPatc
         cast(Request, _JsonReq({"topic": "t", "runs_as": None, "ttl_seconds": None}))
     )
     assert resp.status_code == 200
-    assert _body(resp)["data"]["trigger_path"] == "/trigger/tok"
+    assert response_data(resp)["trigger_path"] == "/trigger/tok"
 
 
 async def test_create_trigger_link_route_ttl_absent_400(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1340,27 +1210,24 @@ async def test_trigger_link_route_roundtrip_and_token_not_listed(monkeypatch: py
     monkeypatch.setattr(trigger_link_ops.trigger_links, "revoke_trigger_link", _revoke)
     monkeypatch.setattr(trigger_link_ops.trigger_links, "get_trigger_link", _get)
 
-    created = _body(
+    created = response_data(
         await hooks.create_trigger_link(
             cast(Request, _JsonReq({"topic": "t", "runs_as": None, "name": "n", "ttl_seconds": None}))
         )
-    )["data"]
-    listed = _body(await hooks.list_trigger_links(cast(Request, _GetReq())))["data"]
+    )
+    listed = response_data(await hooks.list_trigger_links(cast(Request, _GetReq())))
     assert {item["name"] for item in listed["items"]} == {"n"}
     assert "SECRETTOKEN" not in json.dumps(listed)  # the token is never in list output
-    deleted = _body(await hooks.delete_trigger_link(cast(Request, _DelReq("n"))))["data"]
+    deleted = response_data(await hooks.delete_trigger_link(cast(Request, _DelReq("n"))))
     assert deleted == {"removed": True, "name": "n"}
-    assert _body(await hooks.list_trigger_links(cast(Request, _GetReq())))["data"]["total"] == 0
+    assert response_data(await hooks.list_trigger_links(cast(Request, _GetReq())))["total"] == 0
     assert created["token"] == "SECRETTOKEN"
 
 
 async def test_topic_with_newline_does_not_break_log(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     manager = _FakeManager()
 
-    async def fake_parse(request, include_query=True):
-        return {}
-
-    monkeypatch.setattr(hooks, "parse_any_payload", fake_parse)
+    _stub_parse(monkeypatch, {})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     with caplog.at_level("INFO"):
         await hooks.universal_webhook(cast(Request, _FakeRequest("events\r\ninjected", body=b"{}")))
@@ -1370,7 +1237,7 @@ async def test_topic_with_newline_does_not_break_log(monkeypatch: pytest.MonkeyP
     assert "\n" not in logged.split("INCOMING EVENT ON TOPIC:")[-1].split("---")[0]
 
 
-_MULTIPART_TYPE = {"content-type": "multipart/form-data; boundary=xyz"}
+_MULTIPART_TYPE = {"content-type": MULTIPART_CONTENT_TYPE}
 
 
 async def test_a_webhook_file_part_is_rejected_400_and_nothing_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1379,7 +1246,11 @@ async def test_a_webhook_file_part_is_rejected_400_and_nothing_is_kept(monkeypat
     request = _FakeRequest("events", body=MULTIPART_WITH_FILE, headers=_MULTIPART_TYPE)
     resp = await hooks.universal_webhook(cast(Request, request))
     assert resp.status_code == 400
-    assert _body(resp) == {"status": "rejected", "topic": "events", "error": "file parts are not supported: doc"}
+    assert response_json(resp) == {
+        "status": "rejected",
+        "topic": "events",
+        "error": "file parts are not supported: doc",
+    }
     assert manager.events == []
 
 
@@ -1388,13 +1259,13 @@ async def test_a_verified_webhook_file_part_is_rejected_400_and_claims_no_delive
 ) -> None:
     from tai42_contract.webhooks import SeenSetClaim
 
-    registry.register("prov", _FakeVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
+    registry.register("prov", RecordingVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
     manager = _FakeManager(verifier_binding={"verifier": "prov", "config": {}})
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
     request = _FakeRequest("events", body=MULTIPART_WITH_FILE, headers=_MULTIPART_TYPE)
     resp = await hooks.universal_webhook(cast(Request, request))
     assert resp.status_code == 400
-    assert _body(resp)["error"] == "file parts are not supported: doc"
+    assert response_error(resp) == "file parts are not supported: doc"
     assert manager.events == []
     assert manager.claims == []
 
@@ -1404,7 +1275,7 @@ async def test_a_trigger_file_part_is_rejected_400_and_nothing_is_kept(monkeypat
     _wire_resolver(monkeypatch, manager)
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", body=MULTIPART_WITH_FILE, headers=_MULTIPART_TYPE)))
     assert resp.status_code == 400
-    assert _body(resp) == {"status": "rejected", "error": "file parts are not supported: doc"}
+    assert response_json(resp) == {"status": "rejected", "error": "file parts are not supported: doc"}
     assert manager.events == []
 
 
@@ -1426,12 +1297,12 @@ async def test_a_webhook_whose_topic_fires_no_hook_is_rejected_503_and_keeps_not
     manager = _FakeManager()
     manager.fire_refusal = TopicFiresNoHookError(refusals)
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
-    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+    _stub_parse(monkeypatch, {})
 
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events")))
 
     assert resp.status_code == 503
-    assert _body(resp) == {
+    assert response_json(resp) == {
         "status": "rejected",
         "topic": "events",
         "error": "; ".join(str(refusals[name]) for name in sorted(refusals)),
@@ -1444,12 +1315,12 @@ async def test_a_webhook_whose_topic_fires_no_hook_is_rejected_503_and_keeps_not
 async def test_a_webhook_whose_topic_fires_a_hook_is_accepted_over_the_topic(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _FakeManager()
     monkeypatch.setattr(hooks, "get_hooks_manager", lambda: manager)
-    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+    _stub_parse(monkeypatch, {})
 
     resp = await hooks.universal_webhook(cast(Request, _FakeRequest("events")))
 
     assert resp.status_code == 200
-    assert _body(resp) == {"status": "accepted", "topic": "events"}
+    assert response_json(resp) == {"status": "accepted", "topic": "events"}
     assert manager.fire_checks == [("events", hooks.HOOK_DOOR.name)]
     assert [topic for topic, _payload in manager.events] == ["events"]
 
@@ -1461,12 +1332,12 @@ async def test_a_trigger_link_whose_topic_fires_no_hook_is_rejected_503_without_
     refusal = IdentityBindError(door="trigger-link", cause="it names no key")
     manager.fire_refusal = TopicFiresNoHookError({"h1": refusal})
     _wire_resolver(monkeypatch, manager, topic="secret-topic")
-    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+    _stub_parse(monkeypatch, {})
 
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
 
     assert resp.status_code == 503
-    assert _body(resp) == {
+    assert response_json(resp) == {
         "status": "rejected",
         "error": "the trigger-link door's identity cannot be bound: it names no key",
     }
@@ -1479,11 +1350,11 @@ async def test_a_trigger_link_whose_topic_fires_a_hook_is_accepted_over_the_topi
 ) -> None:
     manager = _ResolverManager()
     _wire_resolver(monkeypatch, manager, topic="secret-topic")
-    monkeypatch.setattr(hooks, "parse_any_payload", _parse_empty)
+    _stub_parse(monkeypatch, {})
 
     resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
 
     assert resp.status_code == 200
-    assert _body(resp) == {"status": "accepted"}
+    assert response_json(resp) == {"status": "accepted"}
     assert manager.fire_checks == [("secret-topic", hooks.TRIGGER_LINK_DOOR.name)]
     assert [event[0] for event in manager.events] == ["secret-topic"]

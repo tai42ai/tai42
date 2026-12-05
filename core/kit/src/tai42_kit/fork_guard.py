@@ -58,7 +58,8 @@ import asyncio
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -122,6 +123,18 @@ class ForkHooks:
             os.register_at_fork(
                 before=self.before, after_in_parent=self.after_in_parent, after_in_child=self.after_in_child
             )
+
+    @contextmanager
+    def unguarded(self) -> Iterator[None]:
+        """Hold no guard for the block; the guard held on entry, or none, is held again on exit."""
+        with self._gate._cond:
+            kept = self.guard
+            self.guard = None
+        try:
+            yield
+        finally:
+            with self._gate._cond:
+                self.guard = kept
 
     def forget_forks(self) -> None:
         """Drop what the hooks took for the forks in progress (a child's reset gate owns none)."""

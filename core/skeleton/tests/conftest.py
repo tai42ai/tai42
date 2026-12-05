@@ -61,10 +61,17 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import fakeredis
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
 from tai42_contract.states import StateContext
+from tai42_contract.tools import tool_call_frame
 from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.doors import register_door
+from tai42_kit.monitoring.otel import OtelWriter
+from tai42_kit.sandbox.conformance_harness import ledger_on
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
 
 import tai42_skeleton.channels.notifications_sink as notifications_sink
@@ -78,32 +85,51 @@ import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.core_doors import declare_core_doors
+from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
 from tai42_skeleton.app.writer_exit import WriterExitScope
 from tai42_skeleton.authz.execution import execution_identity_scope
-from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
+from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
+from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
+from ._fakes.access_control_gate import set_access_control, set_execution_gate
 from ._fakes.advisory_locks import FakeAdvisoryLocks
 from ._fakes.bus import FakeBus
-from ._fakes.caller_identity import bound_caller_identity
+from ._fakes.caller_identity import bound_caller_identity, deployment_caller
+from ._fakes.fork_gate_exclusive import ExclusiveForkGateHolder
 from ._fakes.hook_runs import HookRunsHarness, fresh_runtime
 from ._fakes.interactions_redis import FakeRedis
-from ._fakes.ownership_check import admit_every_use, every_registered_preset
+from ._fakes.otel_monitoring import OtelSpanCapture, OtelWriterMonitoring
+from ._fakes.ownership_check import admit_every_use, every_registered_preset, set_ownership_gate
 from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
+from ._fakes.recording_monitoring import RecordingMonitoring
+from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
+from ._interactions_store import configure_interactions_store
 from ._module_identity import restore_states_module_identity
+from ._probe_state import declare_probe_state
+from ._real_pg_opt_in import real_pg_opted_in
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
 from ._writer_exit_edge import stand_in_edge
-from .access_control.conftest import FakeAccessControlPg, install_access_control_pg
+from .access_control.conftest import (
+    FakeAccessControlPg,
+    fake_app_bound,
+    install_access_control_pg,
+    install_access_control_stores,
+)
+from .access_control.conftest import FakeRedis as AccessControlRedis
 from .connectors.credential_path import owner_loop
+from .conversations.conftest import FakeRecordRedis, serve_conversations_from_fake_redis
 from .runs.conftest import FakeRunIndexPg
+from .states.conftest import FakeStatesPg, serve_fake_states_pg
 from .tool_meta.conftest import FakeToolMetaPg, make_pg_ctx
-from .versioning.conftest import FakeVersioningPg
+from .versioning.conftest import FakeVersioningPg, serve_fake_versioning_pg
 
 # The boot's declaring step, before any test module imports a router naming one of these doors,
 # and the door the suite's own routes register under.
@@ -114,11 +140,87 @@ register_door(TEST_ROUTES_DOOR)
 @pytest.fixture
 def acting_deployment() -> Iterator[None]:
     """The deployment's own identity bound, as the guard binds it for every request with access control off."""
-    from tai42_skeleton.authz.execution import execution_identity_scope
-    from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-
-    with execution_identity_scope(DEPLOYMENT_IDENTITY):
+    with deployment_caller():
         yield
+
+
+@pytest.fixture
+def ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ownership rule as with access control off: the deployment's own principal owns every record."""
+    set_ownership_gate(monkeypatch, enable=False)
+
+
+@pytest.fixture
+def execution_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control off for the ``runs_as`` write rule and the ownership rule."""
+    set_execution_gate(monkeypatch, enable=False)
+
+
+@pytest.fixture
+def execution_gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control on for the ``runs_as`` write rule and the ownership rule."""
+    set_execution_gate(monkeypatch, enable=True)
+
+
+@pytest.fixture
+def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control off for the ``runs_as`` write rule, the acting-principal resolution and the ownership rule."""
+    set_access_control(monkeypatch, enable=False)
+
+
+@pytest.fixture
+def ac_env(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
+    """A fake access-control backend: an empty PG (routes + policies) and a shared
+    Redis, wired over the store/verifier/policy client seams, under access control on.
+    Returns the PG so a test seeds routes/policies on it."""
+    set_access_control(monkeypatch, enable=True)
+    pg = FakeAccessControlPg()
+    install_access_control_stores(monkeypatch, pg, AccessControlRedis())
+    return pg
+
+
+@pytest.fixture
+def bound_app() -> Iterator[Any]:
+    """A fake app bound onto ``tai42_app`` for the test."""
+    with fake_app_bound() as app:
+        yield app
+
+
+@pytest.fixture
+def versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
+    """The versioning store over a fresh in-memory Postgres."""
+    return serve_fake_versioning_pg(monkeypatch)
+
+
+@pytest.fixture
+def states_pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
+    """The states store over a fresh in-memory Postgres."""
+    return serve_fake_states_pg(monkeypatch)
+
+
+@pytest.fixture
+async def probe_state_facet(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> StatesFacet:
+    """The states facet serving ``probe-state`` over the in-memory states store."""
+    return await declare_probe_state(monkeypatch)
+
+
+@pytest.fixture
+def conversations_env(monkeypatch: pytest.MonkeyPatch) -> FakeRecordRedis:
+    """The conversations stores over one fresh fake record Redis, the turn's identity and authorization seams
+    admitting."""
+    return serve_conversations_from_fake_redis(monkeypatch)
+
+
+@pytest.fixture
+def parkable_tool_call() -> Iterator[None]:
+    """Bind the resume continuation tool, the execution identity the continuation is later rebound as, and a
+    tool-call frame, whose run-delivery identity a parkable run carries; all are reset after the test."""
+    tool_token = set_resume_continuation_tool("resume_tool")
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
+    with tool_call_frame():
+        yield
+    reset_execution_identity(id_token)
+    reset_resume_continuation_tool(tool_token)
 
 
 @pytest.fixture
@@ -198,16 +300,20 @@ def fake_redis() -> FakeRedis:
 
 
 @pytest.fixture
+def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
+    """Every sandbox ledger of the test on one in-process Redis with Lua, as two workers share one."""
+    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+    with ledger_on(redis):
+        yield redis
+
+
+@pytest.fixture
 def sink_redis(monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis) -> FakeRedis:
     """The in-app notifications feed on ``fake_redis``, its interactions store configured so the
     feed write's OFF guard passes (only that gate reads the env; the fake connection stands in)."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
+    monkeypatch.setattr(notifications_sink, "client_ctx", client_ctx_yielding(fake_redis))
     return fake_redis
 
 
@@ -223,15 +329,110 @@ def admin_caller() -> Iterator[None]:
 
 
 @pytest.fixture
+def process_env_restored() -> Iterator[None]:
+    """Restore ``os.environ`` and the applied-env key tracker after a test that writes the process env (a boot
+    read, a build+swap, a reload)."""
+    from tai42_skeleton.app import applied_env
+
+    snapshot = dict(os.environ)
+    loaded_before = set(applied_env._loaded_env_keys)
+    yield
+    os.environ.clear()
+    os.environ.update(snapshot)
+    applied_env._loaded_env_keys = loaded_before
+
+
+@pytest.fixture
+def serving_generation_cleared() -> Iterator[None]:
+    """Clear the epoch's serving generation and restore the applied-env key tracker after a test that runs a real
+    epoch build."""
+    from tai42_skeleton.app import applied_env
+    from tai42_skeleton.app import epoch as epoch_mod
+
+    loaded_before = set(applied_env._loaded_env_keys)
+    try:
+        yield
+    finally:
+        for name in ("_current", "_serving_slot"):
+            setattr(epoch_mod, name, None)
+        applied_env._loaded_env_keys = loaded_before
+
+
+@pytest.fixture
+def exclusive_fork_gate() -> Iterator[ExclusiveForkGateHolder]:
+    """A holder of the fork gate's exclusive side, ended (its thread joined) after the test."""
+    holder = ExclusiveForkGateHolder()
+    yield holder
+    holder.end()
+
+
+@pytest.fixture
+def monitoring_registry_cleared() -> Iterator[None]:
+    """No monitoring backend registered at the test's start and end, so the process-global registry leaks none."""
+    reset_monitoring()
+    yield
+    reset_monitoring()
+
+
+@pytest.fixture
+def otel_monitoring(monkeypatch: pytest.MonkeyPatch, monitoring_registry_cleared: None) -> Iterator[OtelSpanCapture]:
+    """An ``OtelWriter`` over an in-memory span exporter installed as the monitoring backend, shut down after."""
+    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
+    exporter = InMemorySpanExporter()
+    writer = OtelWriter(exporter=exporter)
+    init_monitoring(OtelWriterMonitoring(writer))
+    yield OtelSpanCapture(writer, exporter)
+    writer.shutdown()
+
+
+@pytest.fixture
+def recording_monitoring(monitoring_registry_cleared: None) -> RecordingMonitoring:
+    """A ``RecordingMonitoring`` installed as the process monitoring backend for the test."""
+    backend = RecordingMonitoring()
+    init_monitoring(backend)
+    return backend
+
+
+@pytest.fixture
+def active_auth_providers() -> Iterator[dict[str, Any]]:
+    """The serving core's recorded auth providers, emptied for the test and restored after it."""
+    from tai42_skeleton.app import instance
+
+    recorded = instance.app._serving_core.active_auth_providers
+    saved = dict(recorded)
+    recorded.clear()
+    try:
+        yield recorded
+    finally:
+        recorded.clear()
+        recorded.update(saved)
+
+
+@pytest.fixture
+def register_channel() -> Iterator[Callable[[str, Any], Any]]:
+    """Empty the channel registry and yield a function that registers a channel under a name through the
+    ``tai42_app`` handle, bound to the process app for the test; the registry is emptied again after it."""
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    instance.app._channel_registry.reset()
+
+    def _register(name: str, channel: Any) -> Any:
+        tai42_app.channels.register(name, channel)
+        return channel
+
+    with tai42_app.bound(instance.app):
+        yield _register
+    instance.app._channel_registry.reset()
+
+
+@pytest.fixture
 def fake_client_ctx(fake_redis: FakeRedis):
     """A drop-in for ``tai42_kit.clients.client_ctx`` that yields the shared fake
     for any client class, ignoring pool/fresh."""
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    return _ctx
+    return client_ctx_yielding(fake_redis)
 
 
 @pytest.fixture
@@ -427,7 +628,7 @@ def _deployment_env_of_its_own() -> Iterator[None]:
     A deployed process captures its deployment env once, at its first stored-env apply. The
     suite runs many boots in one process, so each test starts from a capture of the env it
     begins with: a name the test itself sets afterwards is not set by the deployment unless
-    the test captures again (``tests._helpers.recapture_deployment_env``).
+    the test captures the env again.
     """
     reset_deployment_env()
     capture_deployment_env()
@@ -542,11 +743,7 @@ def _reset_settings_caches_between_tests():
 
 @pytest.fixture(autouse=True)
 def _offline_connector_categories(monkeypatch: pytest.MonkeyPatch) -> None:
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield _FakePool()
-
-    monkeypatch.setattr(catalog_store, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(catalog_store, "client_ctx", client_ctx_yielding(_FakePool()))
 
 
 @pytest.fixture(autouse=True)
@@ -592,11 +789,7 @@ def _offline_versioned_store(monkeypatch: pytest.MonkeyPatch) -> None:
     suites re-patch this seam with their own fresh fake to assert store behavior."""
     fake = FakeVersioningPg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(versioning_store, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx_yielding(fake))
 
 
 @pytest.fixture(autouse=True)
@@ -645,15 +838,11 @@ def _offline_run_index_store(monkeypatch: pytest.MonkeyPatch) -> None:
     down: the ``integration`` suite drives the genuine store against the operator-provided
     TAI_DATABASE_DEFAULT_PG_*, where the ``run_index`` CHECK constraint and COALESCE
     write rules must fire — a fake would mask them."""
-    if os.environ.get("TAI42_SKELETON_REAL_PG") in ("1", "true", "True"):
+    if real_pg_opted_in():
         return
     fake = FakeRunIndexPg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(runs_store, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(runs_store, "client_ctx", client_ctx_yielding(fake))
 
 
 @pytest.fixture(autouse=True)
@@ -665,7 +854,7 @@ def _offline_access_control_store(monkeypatch: pytest.MonkeyPatch) -> None:
     ``FakeAccessControlPg`` so the real audit runs against it; the access-control suites
     re-patch this seam with their own seeded fake. Stands down under the real-Postgres
     integration opt-in (``TAI42_SKELETON_REAL_PG``)."""
-    if os.environ.get("TAI42_SKELETON_REAL_PG") in ("1", "true", "True"):
+    if real_pg_opted_in():
         return
     install_access_control_pg(monkeypatch, FakeAccessControlPg())
 
@@ -683,7 +872,7 @@ class _ProbeRedis:
 
 
 @pytest.fixture(autouse=True)
-def _ensure_redis_identity_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+def _ensure_redis_identity_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The test-side sane default for the extracted identity provider.
 
     The skeleton ships NO concrete identity provider — a deployment names one in its
@@ -696,36 +885,16 @@ def _ensure_redis_identity_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     to resolve the active provider. Emulate a manifest that lists the plugin and no
     other provider: each test starts on an identity registry holding ``"redis"`` alone
     and an empty accounts registry, whatever providers other imports in the process
-    registered (each registry gets a fresh generation for the test, and the process's
-    own comes back after it), AND ``start()``'s registry reset is wrapped so the default
-    is re-registered after the clear (the reset still runs, so a manifest re-import's
-    duplicate guard is unaffected). Suites that isolate the registry snapshot this
-    baseline and restore it."""
+    registered (each registry runs the test fresh, and the process's own registrations
+    come back after it), AND the default is kept registered across ``start()``'s
+    registry reset."""
     from tai42_identity_redis.redis_api_key_provider import RedisApiKeyProvider
     from tai42_kit.access_control import registry
     from tai42_kit.accounts import registry as accounts_registry
-    from tai42_kit.registry.staged import StagedGeneration
 
-    import tai42_skeleton.app.lifecycle as lifecycle
-
-    monkeypatch.setattr(registry._PROVIDERS, "_generation", StagedGeneration(dict))
-    monkeypatch.setattr(accounts_registry._PROVIDERS, "_generation", StagedGeneration(dict))
-
-    def _ensure() -> None:
-        # Guard/register against the WRITE TARGET (the staged generation during an epoch
-        # build, else the committed map), so a reload's staged registry gets the default
-        # even though the committed one already holds it.
-        if "redis" not in registry.iter_identity_provider_names_staged():
-            registry.register_identity_provider("redis", RedisApiKeyProvider)
-
-    real_reset = lifecycle.reset_identity_registry
-
-    def _reset_then_ensure() -> None:
-        real_reset()
-        _ensure()
-
-    monkeypatch.setattr(lifecycle, "reset_identity_registry", _reset_then_ensure)
-    _ensure()
+    with registry.registrations_fresh(), accounts_registry.registrations_fresh():
+        keep_identity_provider_registered(monkeypatch, DEFAULT_IDENTITY_PROVIDER, RedisApiKeyProvider)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -738,11 +907,7 @@ def _identity_probe_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     probe's own tests re-patch it to drive the failure branches."""
     import tai42_identity_redis.redis_api_key_provider as redis_provider
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield _ProbeRedis()
-
-    monkeypatch.setattr(redis_provider, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(redis_provider, "client_ctx", client_ctx_yielding(_ProbeRedis()))
     # The setup-token fix (``ensure_setup_token``) runs on the same AC-enabled boot and
     # opens the AC Redis through its OWN ``client_ctx`` for the SET NX; point that seam at
     # the same fake so an offline boot fixes the token without a real Redis.
@@ -769,6 +934,25 @@ def preset_manager_restored():
     finally:
         app.preset_manager._specs = specs
         app.preset_manager._quarantine = quarantine
+
+
+@pytest.fixture
+def unbound_with_registries_restored():
+    """Run the test with no app bound, then restore the process-global operation and route registries.
+
+    An app left bound reports ``effective_routers`` as its own router alone, pinning every later
+    ``load_*_routes()`` in the process to the registry restored here."""
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.operations.registry import operation_registry
+
+    routes_snapshot = dict(route_registry._routes)
+    with tai42_app.bound(None), operation_registry.registrations_kept():
+        try:
+            yield
+        finally:
+            route_registry._routes = routes_snapshot
 
 
 @pytest.fixture

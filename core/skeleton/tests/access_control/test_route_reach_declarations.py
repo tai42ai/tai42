@@ -30,7 +30,6 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_kit.utils.data import run_jq_first
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_gate
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
@@ -43,7 +42,7 @@ from tai42_skeleton.app.mount_map import bind_module
 from tai42_skeleton.app.route_registry import _SpecApp, load_api_routes, route_registry
 
 from ..app._fixtures import synthetic_reach_plugin
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 
 @pytest.fixture
@@ -203,8 +202,7 @@ async def _guard_status(monkeypatch, path: str) -> int:
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     pg.add_policy("scoped-key", scopes=["reports"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-scoped-key"})
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     guard = ResourceGuardMiddleware(
         _asgi_ok, AccessControlVerifier(settings, providers=[]), settings.public_resource_id
     )
@@ -277,8 +275,7 @@ def test_an_operator_prefix_still_feeds_the_pre_auth_skip() -> None:
 async def test_asset_door_is_public_with_the_defaults_empty(monkeypatch, method: str) -> None:
     settings = AccessControlSettings()
     assert settings.always_public_route_patterns == ()
-    install_access_control_pg(monkeypatch, FakeAccessControlPg())
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), FakeRedis())
     verifier = AccessControlVerifier(settings, providers=[])
     ids = await verifier.resolve_resource_ids("/api/plugins/acme-panel/studio/assets/index.js", method)
     assert ids == [settings.public_resource_id]
@@ -286,8 +283,7 @@ async def test_asset_door_is_public_with_the_defaults_empty(monkeypatch, method:
 
 async def test_asset_door_unserved_method_falls_to_resolution(monkeypatch) -> None:
     settings = AccessControlSettings()
-    install_access_control_pg(monkeypatch, FakeAccessControlPg())
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), FakeRedis())
     verifier = AccessControlVerifier(settings, providers=[])
     ids = await verifier.resolve_resource_ids("/api/plugins/acme-panel/studio/assets/index.js", "POST")
     assert settings.public_resource_id not in ids

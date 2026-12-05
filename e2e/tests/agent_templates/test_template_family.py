@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import TEMPLATES_NETWORK_CEILING
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.stack import TaiStack
@@ -64,7 +65,7 @@ async def test_create_version_tag_rollback_rename_and_delete(
     assert await api.get(f"/api/agents/{name}", expect=404) == {"error": f"agent {name} is not yours or does not exist"}
 
     assert await api.delete(f"/api/agents/{renamed_to}") == {"name": renamed_to}
-    assert renamed_to not in {row["name"] for row in (await api.get("/api/agents"))["items"]}
+    assert renamed_to not in await listed_rows(api, "/api/agents")
 
 
 async def test_validate_refuses_an_unknown_tool_and_a_network_above_the_ceiling(
@@ -86,7 +87,7 @@ async def test_validate_refuses_an_unknown_tool_and_a_network_above_the_ceiling(
     assert await api.post("/api/agents", json={**_template(tools=["no_such_tool"]), "name": name}, expect=400) == {
         "error": "unknown tool no_such_tool"
     }
-    assert name not in {row["name"] for row in (await api.get("/api/agents"))["items"]}
+    assert name not in await listed_rows(api, "/api/agents")
 
 
 async def test_a_template_saved_with_no_network_stores_none(
@@ -132,8 +133,7 @@ async def test_the_kinds_listing_reports_each_installed_kind(
     agent_templates_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     _, api = _person(agent_templates_stack, uniq)
-    listing = await api.get("/api/agent-kinds")
-    by_name = {row["name"]: row for row in listing["items"]}
+    by_name = await listed_rows(api, "/api/agent-kinds")
     assert set(by_name) == {FAKE_KIND, SIGNIN_KIND}
     fake = by_name[FAKE_KIND]
     assert fake["description"] == "A scripted engine that answers each turn from its script."
@@ -150,12 +150,12 @@ async def test_the_share_publishes_a_template_into_the_sharee_s_one_list(
     sharee, bob = _person(agent_templates_stack, uniq)
     name = uniq("tpl")
     await alice.post("/api/agents", json={**_template(), "name": name})
-    assert name not in {row["name"] for row in (await bob.get("/api/agents"))["items"]}
+    assert name not in await listed_rows(bob, "/api/agents")
     assert await bob.get(f"/api/agents/{name}", expect=404) == {"error": f"agent {name} is not yours or does not exist"}
 
     shared = await alice.post(f"/api/agents/{name}/share", json={"with": [sharee]})
     assert (shared["visibility"], shared["shared_with"]) == ("shared", [sharee])
-    rows = {row["name"]: row for row in (await bob.get("/api/agents"))["items"]}
+    rows = await listed_rows(bob, "/api/agents")
     assert rows[name] == {
         "name": name,
         "kind": FAKE_KIND,
@@ -170,7 +170,7 @@ async def test_the_share_publishes_a_template_into_the_sharee_s_one_list(
     }
 
     await alice.post(f"/api/agents/{name}/unshare")
-    assert name not in {row["name"] for row in (await bob.get("/api/agents"))["items"]}
+    assert name not in await listed_rows(bob, "/api/agents")
 
 
 async def test_the_one_list_is_the_template_store_s_alone(

@@ -10,7 +10,6 @@ the CLI wiring, not the real MCP app.
 from __future__ import annotations
 
 import gc
-import logging
 import os
 import socket
 import types
@@ -21,17 +20,15 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
-from tai42_kit.logging import redaction as kit_redaction
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 
-from .conftest import (  # noqa: F401
+from .._worker_bus import enable_bus
+from .conftest import (
     _HTTP_SCOPE,
     _FakeApp,
-    _FakeConfigManager,
     _FakeInnerApp,
-    _FakeLifecycle,
     _FakeUvicorn,
     _stale_uds_socket,
 )
@@ -39,18 +36,7 @@ from .conftest import (  # noqa: F401
 _LOGGING_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
 
-@pytest.fixture(autouse=True)
-def _restore_log_record_factory():
-    """Save/restore the process-global record factory and its monotonic redaction
-    scope around every test: the CLI seams install the connector-secret redactor at
-    process scope, so this keeps one test's install from leaking onward."""
-    saved_factory = logging.getLogRecordFactory()
-    saved_scope = kit_redaction._SCOPE
-    try:
-        yield
-    finally:
-        logging.setLogRecordFactory(saved_factory)
-        kit_redaction._SCOPE = saved_scope
+pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
 
 
 @pytest.fixture(autouse=True)
@@ -60,8 +46,7 @@ def _bus_configured(monkeypatch: pytest.MonkeyPatch):
     (nothing here opens a real bus — uvicorn.run and the in-process servers are faked)."""
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     try:
         yield
     finally:

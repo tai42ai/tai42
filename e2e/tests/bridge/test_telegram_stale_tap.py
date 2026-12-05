@@ -15,15 +15,10 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import (
-    TELEGRAM_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_channel_send_count,
-    wait_probe_record,
-)
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, post_inbound, wait_channel_send_count
 from ._rejection_support import REJECTION_NOTICES, notices_to
 
 pytestmark = [
@@ -66,7 +61,7 @@ async def test_a_tap_no_live_question_holds_is_bridged_as_the_users_message_with
         resp = await post_inbound(media_bridge.stack, TELEGRAM_INBOUND_PATH, tap, port=media_bridge.stack.port_b)
         assert resp.status_code in (200, 204), resp.text
 
-        (turn,) = await wait_probe_record(media_bridge, probe)
+        (turn,) = await wait_decoded_records(media_bridge.stack, probe)
         assert json.loads(turn["value"]) == {"message": label, "reply_to": str(message_id)}
         await wait_channel_send_count(media_bridge.fake_telegram, reply, 1)
     finally:

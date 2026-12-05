@@ -22,7 +22,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -88,16 +88,6 @@ _DISCOVERED = pytest.mark.needs(
     "topology:replicas",
     "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origins+https-test-origin",
 )
-
-
-@pytest.fixture
-def server() -> Iterator[OAuthMcpServer]:
-    fixture = OAuthMcpServer()
-    fixture.start()
-    try:
-        yield fixture
-    finally:
-        fixture.stop()
 
 
 class _Administrator:

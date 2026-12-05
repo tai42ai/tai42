@@ -31,7 +31,7 @@ from tai42_channel_whatsapp.correlation import (
     whatsapp_correlation_store,
 )
 
-from .conftest import FakeRedis
+from .conftest import FakeRedis, cache_form
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
@@ -439,7 +439,7 @@ async def test_missing_redis_url_raises_on_every_store_function(fake_redis: Fake
 
 
 async def test_endpoint_form_sidecar_round_trips(fake_redis: FakeRedis):
-    from tai42_channel_whatsapp.correlation import EndpointForm, cache_endpoint_form, get_endpoint_form
+    from tai42_channel_whatsapp.correlation import EndpointForm, get_endpoint_form
 
     form = EndpointForm(
         schema={"type": "object", "properties": {"a": {"type": "string", "format": "email"}}},
@@ -450,7 +450,7 @@ async def test_endpoint_form_sidecar_round_trips(fake_redis: FakeRedis):
         required={"a": "We need your address"},
         lines={"error_line": "Please check the form", "update_failed": "Not refreshed: {reason}"},
     )
-    await cache_endpoint_form("int-9", form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form("int-9", form)
 
     assert await get_endpoint_form("int-9") == form
     # The TTL is the remaining answer budget.
@@ -554,7 +554,6 @@ async def test_release_pending_for_drops_the_pair_only_for_its_own_ask(fake_redi
 async def test_drop_endpoint_form_deletes_the_sidecar_and_is_idempotent(fake_redis: FakeRedis):
     from tai42_channel_whatsapp.correlation import (
         EndpointForm,
-        cache_endpoint_form,
         drop_endpoint_form,
         get_endpoint_form,
     )
@@ -562,7 +561,7 @@ async def test_drop_endpoint_form_deletes_the_sidecar_and_is_idempotent(fake_red
     form = EndpointForm(
         schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}, lines={}
     )
-    await cache_endpoint_form("int-9", form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_form("int-9", form)
     await drop_endpoint_form("int-9")
     assert await get_endpoint_form("int-9") is None
     await drop_endpoint_form("int-9")

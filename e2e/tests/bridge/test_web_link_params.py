@@ -24,10 +24,10 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.webchat import SESSION_COOKIE, WebChatClient, get_chat_page
 
-from ._bridge_support import BridgeHarness, wait_probe_record
+from ._bridge_support import BridgeHarness, create_web_tool_route, wait_probe_entries
 
 # An https callback with no server behind it — the api-door tool legs map their reply to null
 # and wait inline, so the callback is suppressed and never dialled; it names no reachable host.
@@ -44,39 +44,6 @@ def _base_url(bridge: BridgeHarness) -> str:
     return bridge.stack.origin(bridge.stack.port_b)
 
 
-async def _web_tool_route(bridge: BridgeHarness, uniq: Callable[[str], str], tag: str, *, start_expr: str) -> str:
-    """Create a ``target_kind=tool`` web route whose tool records the delivered payload, and
-    return its identity. The reply maps to null so the turn runs (the record side effect
-    lands) but nothing is appended to the visitor transcript."""
-    identity = uniq(f"{tag}-site").replace("_", "-")
-    route_name = uniq(f"{tag}-route").replace("_", "-")
-    exec_key = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
-    await bridge.create_tool_channel_route(
-        route_name=route_name,
-        tool="e2e_record",
-        runs_as=exec_key,
-        channel="web",
-        our_identity=identity,
-        start_expr=start_expr,
-        reply_expr="null",
-    )
-    return identity
-
-
-async def _wait_record_count(bridge: BridgeHarness, key: str, count: int, *, deadline: float = 20.0) -> list[dict]:
-    """Wait until the ``e2e_record`` list under ``key`` holds ``count`` entries; assert it
-    settled at exactly ``count`` and return them decoded."""
-
-    async def probe() -> list[dict] | None:
-        records = bridge.stack.records(key)
-        return [json.loads(raw) for raw in records] if len(records) >= count else None
-
-    entries = await wait_for_async(probe, deadline=deadline, message=f"fewer than {count} records under {key!r}")
-    assert len(entries) == count, f"expected exactly {count} records under {key!r}, saw {len(entries)}"
-    return entries
-
-
 pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control")
 
 
@@ -89,7 +56,14 @@ async def test_link_params_reach_the_tool_and_sender_is_the_unspoofable_visitor_
     under ``.params.sender``, never over the address the platform attests)."""
     probe = uniq("l22-sender")
     value_expr = "({x: .params.x, y: .params.y, sender: .sender, spoofed: .params.sender} | tojson)"
-    identity = await _web_tool_route(bridge, uniq, "l22a", start_expr=_record_expr(json.dumps(probe), value_expr))
+    _, identity = await create_web_tool_route(
+        bridge,
+        uniq,
+        "l22a",
+        start_expr=_record_expr(json.dumps(probe), value_expr),
+        tool="e2e_record",
+        reply_expr="null",
+    )
 
     web, _page = await WebChatClient.open_page(
         _base_url(bridge),
@@ -99,7 +73,7 @@ async def test_link_params_reach_the_tool_and_sender_is_the_unspoofable_visitor_
     )
     assert (await web.send(uniq("l22a-msg"))).status_code == 200
 
-    (entry,) = await _wait_record_count(bridge, probe, 1)
+    (entry,) = await wait_probe_entries(bridge, probe, 1, deadline=20.0)
     payload = json.loads(entry["value"])
     assert payload["x"] == "1"
     assert payload["y"] == "2"
@@ -117,7 +91,9 @@ async def test_params_persist_across_every_message_of_the_session(
     first — the tool sees them on message two and three exactly as on message one."""
     value = uniq("l22-persist-val")
     start_expr = _record_expr(".message", '(.params.x // "none")')
-    identity = await _web_tool_route(bridge, uniq, "l22b", start_expr=start_expr)
+    _, identity = await create_web_tool_route(
+        bridge, uniq, "l22b", start_expr=start_expr, tool="e2e_record", reply_expr="null"
+    )
 
     web, _page = await WebChatClient.open_page(
         _base_url(bridge), identity, store_url=bridge.stack.resources.redis_url, query={"x": value}
@@ -127,7 +103,7 @@ async def test_params_persist_across_every_message_of_the_session(
         assert (await web.send(text)).status_code == 200
 
     for text in texts:
-        (entry,) = await _wait_record_count(bridge, text, 1)
+        (entry,) = await wait_probe_entries(bridge, text, 1, deadline=20.0)
         assert entry["value"] == value, "a later message of the same session dropped the captured params"
 
 
@@ -138,14 +114,16 @@ async def test_renavigation_replaces_params_and_a_bare_renavigation_keeps_them(
     """Re-opening the chat page on the SAME session with new params rewrites them; re-opening
     with NO params leaves the stored ones untouched (same token, same visitor id throughout)."""
     start_expr = _record_expr(".message", '(.params.x // "none")')
-    identity = await _web_tool_route(bridge, uniq, "l22c", start_expr=start_expr)
+    _, identity = await create_web_tool_route(
+        bridge, uniq, "l22c", start_expr=start_expr, tool="e2e_record", reply_expr="null"
+    )
     store_url = bridge.stack.resources.redis_url
 
     first = uniq("l22c-first")
     web, _page = await WebChatClient.open_page(_base_url(bridge), identity, store_url=store_url, query={"x": first})
     text1 = uniq("l22c-msg-1")
     assert (await web.send(text1)).status_code == 200
-    (entry1,) = await _wait_record_count(bridge, text1, 1)
+    (entry1,) = await wait_probe_entries(bridge, text1, 1, deadline=20.0)
     assert entry1["value"] == first
 
     # Re-navigate the same session (present the cookie) with a DIFFERENT param → replaced.
@@ -154,7 +132,7 @@ async def test_renavigation_replaces_params_and_a_bare_renavigation_keeps_them(
     assert reload_ok.status_code == 200
     text2 = uniq("l22c-msg-2")
     assert (await web.send(text2)).status_code == 200
-    (entry2,) = await _wait_record_count(bridge, text2, 1)
+    (entry2,) = await wait_probe_entries(bridge, text2, 1, deadline=20.0)
     assert entry2["value"] == second
 
     # Re-navigate with NO params → the stored params are left as they are.
@@ -162,7 +140,7 @@ async def test_renavigation_replaces_params_and_a_bare_renavigation_keeps_them(
     assert bare.status_code == 200
     text3 = uniq("l22c-msg-3")
     assert (await web.send(text3)).status_code == 200
-    (entry3,) = await _wait_record_count(bridge, text3, 1)
+    (entry3,) = await wait_probe_entries(bridge, text3, 1, deadline=20.0)
     assert entry3["value"] == second, "a param-less re-navigation must not clear the stored params"
 
 
@@ -172,8 +150,13 @@ async def test_rotate_mints_a_clean_registration_with_no_params(
 ) -> None:
     """A rotation is the visitor's "new conversation": its fresh registration carries NO link
     params, so the tool payload for a rotated session has no ``params`` key at all."""
-    identity = await _web_tool_route(
-        bridge, uniq, "l22d", start_expr=_record_expr(".message", '(has("params") | tostring)')
+    _, identity = await create_web_tool_route(
+        bridge,
+        uniq,
+        "l22d",
+        start_expr=_record_expr(".message", '(has("params") | tostring)'),
+        tool="e2e_record",
+        reply_expr="null",
     )
     store_url = bridge.stack.resources.redis_url
 
@@ -185,7 +168,7 @@ async def test_rotate_mints_a_clean_registration_with_no_params(
 
     text = uniq("l22d-msg")
     assert (await rotated.send(text)).status_code == 200
-    (entry,) = await _wait_record_count(bridge, text, 1)
+    (entry,) = await wait_probe_entries(bridge, text, 1, deadline=20.0)
     assert entry["value"] == "false", "a rotated session must deliver a payload with no params key"
 
 
@@ -199,12 +182,14 @@ async def test_a_no_params_visitor_delivers_a_byte_identical_payload(
     subset so unrelated additive keys do not re-break this fence; the invariant under test is
     that a no-params entry adds no ``params`` key."""
     start_expr = _record_expr(".message", '(keys | join(","))')
-    identity = await _web_tool_route(bridge, uniq, "l22e", start_expr=start_expr)
+    _, identity = await create_web_tool_route(
+        bridge, uniq, "l22e", start_expr=start_expr, tool="e2e_record", reply_expr="null"
+    )
 
     web, _page = await WebChatClient.open_page(_base_url(bridge), identity, store_url=bridge.stack.resources.redis_url)
     text = uniq("l22e-msg")
     assert (await web.send(text)).status_code == 200
-    (entry,) = await _wait_record_count(bridge, text, 1)
+    (entry,) = await wait_probe_entries(bridge, text, 1, deadline=20.0)
     # jq ``keys`` is sorted; the base set is always present and carries no ``params`` for a
     # no-params entry.
     keys = set(entry["value"].split(","))
@@ -219,7 +204,9 @@ async def test_bounds_violations_answer_a_400_page_and_mint_no_session(
     """Each params bound — too many, oversize value, bad key charset, duplicate key — is a
     byte-constant 400 refusal PAGE carrying ``link_params_invalid`` in its meta, and NO
     session cookie is minted (the door refused before establishing one)."""
-    identity = await _web_tool_route(bridge, uniq, "l22f", start_expr=_record_expr(".message", ".params.x"))
+    _, identity = await create_web_tool_route(
+        bridge, uniq, "l22f", start_expr=_record_expr(".message", ".params.x"), tool="e2e_record", reply_expr="null"
+    )
     base = _base_url(bridge)
 
     too_many = {f"k{i}": "v" for i in range(17)}
@@ -243,8 +230,13 @@ async def test_reserved_query_names_never_reach_the_delivered_params(
     params are built, so a navigation carrying them delivers only the real params and never
     ``tai_pair`` / ``tai_entry`` under ``.params``."""
     probe = uniq("l22-reserved")
-    identity = await _web_tool_route(
-        bridge, uniq, "l22g", start_expr=_record_expr(json.dumps(probe), '(.params | keys | join(","))')
+    _, identity = await create_web_tool_route(
+        bridge,
+        uniq,
+        "l22g",
+        start_expr=_record_expr(json.dumps(probe), '(.params | keys | join(","))'),
+        tool="e2e_record",
+        reply_expr="null",
     )
 
     web, _page = await WebChatClient.open_page(
@@ -254,7 +246,7 @@ async def test_reserved_query_names_never_reach_the_delivered_params(
         query={"tai_pair": "PAIRVAL", "tai_entry": "ENTRYVAL", "a": "1"},
     )
     assert (await web.send(uniq("l22g-msg"))).status_code == 200
-    (entry,) = await _wait_record_count(bridge, probe, 1)
+    (entry,) = await wait_probe_entries(bridge, probe, 1, deadline=20.0)
     delivered_keys = entry["value"].split(",") if entry["value"] else []
     assert delivered_keys == ["a"], f"only real params are delivered, got {delivered_keys!r}"
     assert "tai_pair" not in delivered_keys
@@ -288,7 +280,7 @@ async def test_api_door_carries_params_and_refuses_an_invalid_value_without_echo
         json={"external_user_id": uniq("l22h-user"), "text": "ping", "params": {"x": delivered}, "wait_seconds": 20},
         expect=200,
     )
-    recorded = await wait_probe_record(bridge, probe)
+    recorded = await wait_decoded_records(bridge.stack, probe)
     assert [entry["value"] for entry in recorded] == [delivered]
 
     # An oversize value: the door refuses 400 naming the bound, never echoing the value.

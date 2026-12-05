@@ -31,9 +31,11 @@ from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.epoch_retire import retire_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 
-from .test_epoch import _install_boot, _reset_epoch_state  # noqa: F401 - _reset_epoch_state is the autouse fixture
+from .._coroutine_running import turn_the_loop
+from ._boot_generation import epoch_state_reset, install_boot
+from ._drain_report import DRAIN_ERROR
 
-pytestmark = pytest.mark.usefixtures("serving_here")
+pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__, "serving_here")
 
 
 class _Job:
@@ -67,13 +69,8 @@ class _Job:
         self.events.append(f"job ended, its resource {state}")
 
 
-async def _settle() -> None:
-    for _ in range(20):
-        await asyncio.sleep(0)
-
-
 async def test_a_retire_waits_for_a_job_on_the_serving_loop_before_closing_its_resources() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
 
@@ -101,7 +98,7 @@ async def test_a_retire_waits_for_a_job_on_the_serving_loop_before_closing_its_r
 
 
 async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
     retire_returned = asyncio.Event()
@@ -121,7 +118,7 @@ async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended(
         await retire_returned.wait()
     [tail] = epoch_retire_mod.deferred_retires()
     assert old.engaged
-    await _settle()
+    await turn_the_loop()
     assert job.events == [], "the deferred tail closed under the job driving its reload"
 
     job.may_end.set()
@@ -132,7 +129,7 @@ async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended(
 
 
 async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
     in_wait = asyncio.Event()
@@ -164,7 +161,7 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
     [tail] = epoch_retire_mod.deferred_retires()
 
     wait_ends.set()
-    await _settle()
+    await turn_the_loop()
     assert counts == [1, 0, 1]
     assert job.events == []
 
@@ -176,7 +173,7 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
 
 
 async def test_a_job_stays_counted_when_it_asks_for_the_drain_exemption_of_a_served_stream() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
 
     with tai42_app.lifecycle.admitted_job():
@@ -190,7 +187,7 @@ async def test_a_job_stays_counted_when_it_asks_for_the_drain_exemption_of_a_ser
 
 
 async def test_a_job_on_another_event_loop_records_nothing() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     seen: list[tuple[object, int]] = []
 
@@ -207,7 +204,7 @@ async def test_a_job_on_another_event_loop_records_nothing() -> None:
 
 
 async def test_a_job_with_no_serving_loop_bound_records_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     monkeypatch.setattr(instance, "_app", SimpleNamespace(serving_loop=lambda: None))
 
@@ -219,7 +216,7 @@ async def test_a_job_with_no_serving_loop_bound_records_nothing(monkeypatch: pyt
 async def test_a_job_past_the_drain_budget_is_logged_and_the_retire_proceeds(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
 
@@ -235,7 +232,7 @@ async def test_a_job_past_the_drain_budget_is_logged_and_the_retire_proceeds(
         async with asyncio.timeout(2.0):
             await retire_epoch(old, advance_client_epoch(), 0.05)
     assert [r.getMessage() for r in caplog.records if r.name == epoch_mod.__name__] == [
-        f"epoch {old.number} retire: 1 unit(s) of work still in flight after the drain budget"
+        f"epoch {old.number} retire: 1 unit(s) of work {DRAIN_ERROR}"
     ]
     assert job.events == ["resource closed"]
 

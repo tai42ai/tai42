@@ -3,46 +3,17 @@ renders through a registered in-memory Storage provider."""
 
 from __future__ import annotations
 
-import mimetypes
 from contextlib import nullcontext
 
 import pytest
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
-
-
-class _InMemoryStorage(Storage):
-    def __init__(self, items: dict[str, str] | None = None) -> None:
-        self.items: dict[str, str] = dict(items or {})
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
 
 
 async def test_dead_by_default_raises_loudly() -> None:
@@ -64,7 +35,7 @@ async def test_render_by_id_with_registered_provider() -> None:
     registry = StorageRegistry()
 
     @registry.register_storage
-    class Provider(_InMemoryStorage):
+    class Provider(InMemoryTextStorage):
         def __init__(self) -> None:
             super().__init__({"greeting.j2": "Hello {{ name }}!"})
 
@@ -92,7 +63,7 @@ async def test_render_by_content_needs_no_provider() -> None:
 async def test_upload_then_render() -> None:
     """A template uploaded through the manager is rendered back by id."""
     registry = StorageRegistry()
-    registry.register_storage(_InMemoryStorage)
+    registry.register_storage(InMemoryTextStorage)
 
     manager = ResourceManager(
         registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
@@ -113,7 +84,7 @@ async def test_load_rejects_traversal_id() -> None:
     from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
 
     registry = StorageRegistry()
-    registry.register_storage(_InMemoryStorage)
+    registry.register_storage(InMemoryTextStorage)
     manager = ResourceManager(
         registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
     )
@@ -126,7 +97,7 @@ async def test_load_accepts_clean_id() -> None:
     registry = StorageRegistry()
 
     @registry.register_storage
-    class Provider(_InMemoryStorage):
+    class Provider(InMemoryTextStorage):
         def __init__(self) -> None:
             super().__init__({"clean/name.j2": "hello"})
 
@@ -144,7 +115,7 @@ async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(
     registry = StorageRegistry()
 
     @registry.register_storage
-    class Provider(_InMemoryStorage):
+    class Provider(InMemoryTextStorage):
         def __init__(self) -> None:
             super().__init__({"a": "x", "b": "y", "a/b.txt": "z"})
 
@@ -166,7 +137,7 @@ async def test_resolve_image_rejects_traversal_id() -> None:
     from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
 
     registry = StorageRegistry()
-    registry.register_storage(_InMemoryStorage)
+    registry.register_storage(InMemoryTextStorage)
     manager = ResourceManager(
         registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
     )
@@ -188,7 +159,7 @@ async def test_render_and_fetch_by_id_reject_traversal() -> None:
     registry = StorageRegistry()
 
     @registry.register_storage
-    class Provider(_InMemoryStorage):
+    class Provider(InMemoryTextStorage):
         def __init__(self) -> None:
             super().__init__({"greeting.j2": "Hello {{ name }}!"})
 
@@ -220,7 +191,7 @@ async def test_delete_template_missing_is_noop_at_the_store_seam() -> None:
     registry = StorageRegistry()
 
     @registry.register_storage
-    class _RaisingProvider(_InMemoryStorage):
+    class _RaisingProvider(InMemoryTextStorage):
         async def delete(self, path: str) -> None:
             raise FileNotFoundError(f"Object not found: {path}")
 

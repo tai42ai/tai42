@@ -9,9 +9,6 @@ logic is exercised in isolation.
 
 from __future__ import annotations
 
-import copy
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -22,130 +19,11 @@ from tai42_contract.presets.errors import (
     PresetNotFoundError,
     PresetVersionNotFoundError,
 )
-from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
-from tai42_contract.versioning.errors import (
-    DocumentExistsError,
-    DocumentNotFoundError,
-    DocumentVersionNotFoundError,
-)
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
 from tai42_skeleton.presets.store import PresetStoreView, stored_preset_body
 
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
-
-
-class _MemTx:
-    """The in-memory unit-of-work handle (an opaque token, like the real store's)."""
-
-
-class _MemStore(VersionedStore):
-    """Faithful in-memory ``VersionedStore`` for view tests (one active row per key)."""
-
-    def __init__(self) -> None:
-        self.docs: dict[tuple[str, str], dict[str, Any]] = {}
-
-    @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[VersionedStoreTransaction]:
-        # Apply-or-discard: snapshot the docs on enter, restore them on any exception so
-        # every write done under the yielded handle commits or rolls back together.
-        snapshot = copy.deepcopy(self.docs)
-        try:
-            yield _MemTx()
-        except BaseException:
-            self.docs = snapshot
-            raise
-
-    async def create(
-        self, kind, name, body, tags=None, *, tx: VersionedStoreTransaction | None = None, ownership=None
-    ) -> DocumentRecord:
-        key = (kind, name)
-        if key in self.docs:
-            raise DocumentExistsError(kind, name)
-        self.docs[key] = {"active": 1, "versions": {1: (dict(body), list(tags or []))}, "ownership": ownership}
-        return self._record(kind, name)
-
-    async def set_ownership(self, kind, name, ownership) -> None:
-        self._require(kind, name)["ownership"] = ownership
-
-    def _record(self, kind, name) -> DocumentRecord:
-        doc = self._require(kind, name)
-        return DocumentRecord(
-            kind=kind,
-            name=name,
-            active_version=doc["active"],
-            is_active=True,
-            created_at="t",
-            ownership=doc["ownership"],
-        )
-
-    async def save_version(
-        self, kind, name, body, tags=None, *, tx: VersionedStoreTransaction | None = None
-    ) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        new_version = max(doc["versions"]) + 1
-        doc["versions"][new_version] = (dict(body), list(tags or []))
-        doc["active"] = new_version
-        return DocumentVersion(version=new_version, body=body, tags=list(tags or []), created_at="t", is_current=True)
-
-    async def list(self, kind) -> list[DocumentRecord]:
-        return [self._record(k, n) for (k, n) in self.docs if k == kind]
-
-    async def get(self, kind, name) -> DocumentRecord:
-        return self._record(kind, name)
-
-    async def get_active_body(self, kind, name, *, tx=None, for_update=False) -> dict[str, Any]:
-        if for_update and tx is None:
-            raise ValueError("get_active_body(for_update=True) requires a tx")
-        doc = self._require(kind, name)
-        return dict(doc["versions"][doc["active"]][0])
-
-    async def list_versions(self, kind, name) -> list[DocumentVersion]:
-        doc = self._require(kind, name)
-        return [
-            DocumentVersion(version=v, body=body, tags=tags, created_at="t", is_current=v == doc["active"])
-            for v, (body, tags) in sorted(doc["versions"].items())
-        ]
-
-    async def get_version(self, kind, name, version, *, tx=None) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        body, tags = doc["versions"][version]
-        return DocumentVersion(
-            version=version, body=body, tags=tags, created_at="t", is_current=version == doc["active"]
-        )
-
-    async def rollback(self, kind, name, version) -> DocumentRecord:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        doc["active"] = version
-        return self._record(kind, name)
-
-    async def soft_delete(self, kind, name) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def delete(self, kind, name) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def rename(self, kind, name, new_name) -> DocumentRecord:
-        if (kind, new_name) in self.docs:
-            raise DocumentExistsError(kind, new_name)
-        doc = self._require(kind, name)
-        self.docs[(kind, new_name)] = doc
-        del self.docs[(kind, name)]
-        return self._record(kind, new_name)
-
-    def _require(self, kind, name) -> dict[str, Any]:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        return doc
 
 
 def _spec(name: str = "p", *, base_tool: str = "weather", description: str = "d", fixed_kwargs=None) -> PresetSpec:
@@ -153,12 +31,12 @@ def _spec(name: str = "p", *, base_tool: str = "weather", description: str = "d"
 
 
 @pytest.fixture
-def store() -> _MemStore:
-    return _MemStore()
+def store() -> MemoryVersionedStore:
+    return MemoryVersionedStore()
 
 
 @pytest.fixture
-def view(store: _MemStore) -> PresetStoreView:
+def view(store: MemoryVersionedStore) -> PresetStoreView:
     return PresetStoreView(store)
 
 

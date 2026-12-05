@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from tai42_kit.fork_gate import ForkGate, fork_gate
+from tai42_kit.fork_guard import ForkGuard
 
 # Budget for an event that MUST fire (generous: only a real hang exceeds it).
 _ARRIVES = 5.0
@@ -35,18 +36,6 @@ _POLL = 0.005
 # promptly finishes in milliseconds, one that waits out its budget takes _SLOW_BUDGET.
 _SLOW_BUDGET = 30.0
 _PROMPT = 3.0
-
-
-@pytest.fixture
-def gate() -> Iterator[ForkGate]:
-    """A private gate per test — the module singleton is process-wide state.
-
-    A guard a test installs stays registered with the interpreter's fork hooks (they
-    cannot be undone), so the fixture drops it: the hooks of an unguarded gate do nothing.
-    """
-    private = ForkGate()
-    yield private
-    private._fork_hooks.guard = None
 
 
 @pytest.fixture
@@ -262,6 +251,24 @@ def _hold_rebuild(gate: ForkGate, joined: list[threading.Thread]) -> threading.E
     _spawn(joined, rebuild)
     assert held.wait(_ARRIVES)
     return release
+
+
+def _assert_a_fork_in_waits_for_a_held_rebuild(
+    gate: ForkGate, joined: list[threading.Thread], context: contextvars.Context
+) -> None:
+    """A fork in ``context`` on a helper thread waits while a rebuild holds the gate and goes once it is released."""
+    release = _hold_rebuild(gate, joined)
+    forked = threading.Event()
+
+    def fork() -> None:
+        code, _ = context.run(_fork_reporting, gate, lambda: b"")
+        assert code == 0
+        forked.set()
+
+    _spawn(joined, fork)
+    assert not forked.wait(_STAYS_CLEAR)
+    release.set()
+    assert forked.wait(_ARRIVES)
 
 
 def _release_on_tick(release: threading.Event, ticks: list[float], count: int) -> Callable[[], None]:
@@ -1113,18 +1120,7 @@ def test_a_fork_from_a_finished_rebuilds_context_waits_for_a_later_rebuild(
     gate.guard_forks(timeout=_ARRIVES)
     with gate.exclusive(timeout=_ARRIVES):
         inherited = contextvars.copy_context()
-    release = _hold_rebuild(gate, joined)
-    forked = threading.Event()
-
-    def fork() -> None:
-        code, _ = inherited.run(_fork_reporting, gate, lambda: b"")
-        assert code == 0
-        forked.set()
-
-    _spawn(joined, fork)
-    assert not forked.wait(_STAYS_CLEAR)
-    release.set()
-    assert forked.wait(_ARRIVES)
+    _assert_a_fork_in_waits_for_a_held_rebuild(gate, joined, inherited)
 
 
 _request_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_scope", default=None)
@@ -1150,18 +1146,7 @@ async def test_a_step_of_the_rebuild_run_in_a_fresh_context_forks_without_waitin
 def test_a_fresh_context_off_any_rebuild_forks_like_any_other(gate: ForkGate, joined: list[threading.Thread]):
     gate.guard_forks(timeout=_ARRIVES)
     fresh = gate.fresh_context()
-    release = _hold_rebuild(gate, joined)
-    forked = threading.Event()
-
-    def fork() -> None:
-        code, _ = fresh.run(_fork_reporting, gate, lambda: b"")
-        assert code == 0
-        forked.set()
-
-    _spawn(joined, fork)
-    assert not forked.wait(_STAYS_CLEAR)
-    release.set()
-    assert forked.wait(_ARRIVES)
+    _assert_a_fork_in_waits_for_a_held_rebuild(gate, joined, fresh)
 
 
 @_needs_fork
@@ -1190,21 +1175,23 @@ def _pend_rebuild(gate: ForkGate, joined: list[threading.Thread]) -> threading.E
     return rebuilt
 
 
+def _time_a_nested_job_span(gate: ForkGate) -> float:
+    """Enter a job span inside the one already open, assert it registers nothing, and return how long it took."""
+    started = time.monotonic()
+    with gate.job_span(timeout=_SLOW_BUDGET):
+        assert gate.live_spans == 1
+    return time.monotonic() - started
+
+
 def test_a_job_span_nests_in_a_worker_thread_that_carries_the_jobs_context(
     gate: ForkGate, joined: list[threading.Thread]
 ):
     """A sync step a job hands to ``asyncio.to_thread`` runs inside the job's span: its own
     span enters at once behind a pending rebuild and registers nothing."""
 
-    def step() -> float:
-        started = time.monotonic()
-        with gate.job_span(timeout=_SLOW_BUDGET):
-            assert gate.live_spans == 1
-        return time.monotonic() - started
-
     with gate.job_span(timeout=_ARRIVES):
         rebuilt = _pend_rebuild(gate, joined)
-        assert asyncio.run(asyncio.to_thread(step)) < _PROMPT
+        assert asyncio.run(asyncio.to_thread(_time_a_nested_job_span, gate)) < _PROMPT
         assert not rebuilt.is_set()
     assert rebuilt.wait(_ARRIVES)
     assert gate.live_spans == 0
@@ -1215,16 +1202,10 @@ def test_a_job_span_nests_in_a_fresh_context_taken_inside_the_job(gate: ForkGate
     context still runs inside the job's span: its own span enters at once behind a pending
     rebuild and registers nothing."""
 
-    def step() -> float:
-        started = time.monotonic()
-        with gate.job_span(timeout=_SLOW_BUDGET):
-            assert gate.live_spans == 1
-        return time.monotonic() - started
-
     with gate.job_span(timeout=_ARRIVES):
         rebuilt = _pend_rebuild(gate, joined)
         with ThreadPoolExecutor(max_workers=1) as executor:
-            assert executor.submit(gate.fresh_context().run, step).result() < _PROMPT
+            assert executor.submit(gate.fresh_context().run, _time_a_nested_job_span, gate).result() < _PROMPT
         assert not rebuilt.is_set()
     assert rebuilt.wait(_ARRIVES)
     assert gate.live_spans == 0
@@ -1306,19 +1287,48 @@ def test_a_second_guard_with_other_arguments_raises(gate: ForkGate):
         gate.guard_forks(timeout=_ARRIVES + 1)
 
 
+def test_fork_guard_reads_the_guard_installed_or_none(gate: ForkGate):
+    def in_child() -> None:
+        return None
+
+    assert gate.fork_guard is None
+
+    gate.guard_forks(timeout=_ARRIVES, after_in_child=in_child)
+
+    assert gate.fork_guard == ForkGuard(timeout=_ARRIVES, after_in_child=in_child)
+
+
 def test_a_second_guard_with_the_same_arguments_changes_nothing(gate: ForkGate):
     gate.guard_forks(timeout=_ARRIVES)
-    installed = gate._fork_hooks.guard
+    installed = gate.fork_guard
 
     gate.guard_forks(timeout=_ARRIVES)
 
-    assert gate._fork_hooks.guard is installed
+    assert gate.fork_guard is installed
+
+
+def test_without_fork_guard_holds_no_guard_for_the_block_and_the_entry_guard_after_it(gate: ForkGate):
+    gate.guard_forks(timeout=_ARRIVES)
+    installed = gate.fork_guard
+
+    with gate.without_fork_guard():
+        assert gate.fork_guard is None
+
+    assert gate.fork_guard is installed
+
+
+def test_a_guard_installed_inside_without_fork_guard_is_dropped_on_exit(gate: ForkGate):
+    with gate.without_fork_guard():
+        gate.guard_forks(timeout=_ARRIVES)
+        assert gate.fork_guard is not None
+
+    assert gate.fork_guard is None
 
 
 def test_a_guard_with_non_positive_seconds_is_refused(gate: ForkGate):
     with pytest.raises(ValueError, match="timeout must be positive seconds"):
         gate.guard_forks(timeout=0.0)
-    assert gate._fork_hooks.guard is None
+    assert gate.fork_guard is None
 
 
 # -- the job span of a job that runs as a coroutine on an event loop ---------------------
@@ -1434,19 +1444,13 @@ async def test_spans_inside_an_async_job_span_nest(gate: ForkGate, joined: list[
     """Inside a coroutine job's span, a nested async span and a sync span on a
     ``to_thread`` worker enter at once behind a pending rebuild and register nothing."""
 
-    def sync_step() -> float:
-        started = time.monotonic()
-        with gate.job_span(timeout=_SLOW_BUDGET):
-            assert gate.live_spans == 1
-        return time.monotonic() - started
-
     async with gate.job_span_async(timeout=_ARRIVES):
         rebuilt = await asyncio.to_thread(_pend_rebuild, gate, joined)
         started = time.monotonic()
         async with gate.job_span_async(timeout=_SLOW_BUDGET):
             assert gate.live_spans == 1
         assert time.monotonic() - started < _PROMPT
-        assert await asyncio.to_thread(sync_step) < _PROMPT
+        assert await asyncio.to_thread(_time_a_nested_job_span, gate) < _PROMPT
         assert not rebuilt.is_set()
     assert await asyncio.to_thread(rebuilt.wait, _ARRIVES)
     assert gate.live_spans == 0
@@ -1902,18 +1906,7 @@ def test_a_fork_in_a_rebuild_context_waits_for_a_later_rebuild(gate: ForkGate, j
     gate.guard_forks(timeout=_ARRIVES)
     with gate.job_span(timeout=_ARRIVES), gate.exclusive(timeout=_ARRIVES):
         context = gate.rebuild_context()
-    release = _hold_rebuild(gate, joined)
-    forked = threading.Event()
-
-    def fork() -> None:
-        code, _ = context.run(_fork_reporting, gate, lambda: b"")
-        assert code == 0
-        forked.set()
-
-    _spawn(joined, fork)
-    assert not forked.wait(_STAYS_CLEAR)
-    release.set()
-    assert forked.wait(_ARRIVES)
+    _assert_a_fork_in_waits_for_a_held_rebuild(gate, joined, context)
 
 
 def test_a_rebuild_context_carries_none_of_its_callers_other_variables(gate: ForkGate):

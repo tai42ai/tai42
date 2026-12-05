@@ -12,8 +12,6 @@ import asyncio
 import contextvars
 import logging
 import os
-import time
-from collections.abc import Iterator
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
@@ -21,40 +19,22 @@ from tai42_kit.fork_gate import fork_gate
 from tai42_skeleton.app import epoch_retire
 from tai42_skeleton.app.epoch import Epoch, _outside_any_request
 
+from .._fork_timing import fork_and_time, forks_guarded
+
 pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 
-# A guarded fork that waited on its own rebuild would take this long; one that does not, milliseconds.
-_GUARD_WAIT = 30.0
 _PROMPT = 3.0
 
 _request_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_scope", default=None)
 
 
-@pytest.fixture
-def guarded() -> Iterator[None]:
-    """Guard the process's forks for one test; the fork hooks stay registered but do nothing after it."""
-    fork_gate.guard_forks(timeout=_GUARD_WAIT)
-    yield
-    fork_gate._fork_hooks.guard = None
-
-
-def _fork_and_time() -> float:
-    started = time.monotonic()
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - runs in the child
-        os._exit(0)
-    _, status = os.waitpid(pid, 0)
-    assert os.waitstatus_to_exitcode(status) == 0
-    return time.monotonic() - started
-
-
-@pytest.mark.usefixtures("guarded")
+@pytest.mark.usefixtures(forks_guarded.__name__)
 async def test_a_fork_in_the_serving_app_step_does_not_wait_on_its_rebuild(caplog: pytest.LogCaptureFixture) -> None:
     _request_scope.set("the driving request")
 
     async def step() -> float:
         assert _request_scope.get() is None
-        return _fork_and_time()
+        return fork_and_time()
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         async with fork_gate.exclusive_async(timeout=_PROMPT):
@@ -64,7 +44,7 @@ async def test_a_fork_in_the_serving_app_step_does_not_wait_on_its_rebuild(caplo
     assert "could not enter" not in caplog.text
 
 
-@pytest.mark.usefixtures("guarded")
+@pytest.mark.usefixtures(forks_guarded.__name__)
 async def test_a_fork_in_the_deferred_retire_tail_does_not_wait_on_its_rebuild(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -73,7 +53,7 @@ async def test_a_fork_in_the_deferred_retire_tail_does_not_wait_on_its_rebuild(
 
     async def tail(old: Epoch, retired: int, budget: float) -> None:
         assert _request_scope.get() is None
-        forked.append(_fork_and_time())
+        forked.append(fork_and_time())
 
     async def no_pool_drain(epoch: int, deadline: float) -> None:
         return None

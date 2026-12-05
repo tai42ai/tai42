@@ -14,6 +14,8 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 
 from tai42_skeleton.interactions import InteractionStore
 
+from .._interactions_store import configure_interactions_store
+
 
 def _every_park(_request: InteractionRequest) -> bool:
     return True
@@ -21,7 +23,7 @@ def _every_park(_request: InteractionRequest) -> bool:
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 def _park(

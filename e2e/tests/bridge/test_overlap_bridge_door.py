@@ -27,9 +27,10 @@ from urllib.parse import urlencode
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_probe_record, wait_send_to
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_send_to
 from ._overlap_support import probe_start_expr
 
 pytestmark = [
@@ -85,7 +86,7 @@ async def test_the_bridge_arm_schedules_an_overlap_turn_under_a_cancel_route(
     #    ladder's bridge arm; that turn holds (its probe entry is the barrier).
     inbound1 = bridge.twilio_inbound(our_identity=identity, client=client, text=t1, port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound1, port=port)).status_code == 204
-    await wait_probe_record(bridge, marker)
+    await wait_decoded_records(bridge.stack, marker)
 
     # 2. A newer uncorrelated inbound is bridged too; its accept refreshes the cancel marker, so the
     #    held bridged turn is superseded and the newer bridged turn survives and replies.

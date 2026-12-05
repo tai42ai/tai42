@@ -13,12 +13,10 @@ from __future__ import annotations
 
 import base64
 import re
-from contextlib import asynccontextmanager
 from typing import cast
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.app import tai42_app
 from tai42_contract.channels import (
     NOTIFICATION_ADDRESS_MAX_CHARS,
     NOTIFICATION_MESSAGE_MAX_CHARS,
@@ -40,47 +38,22 @@ from tai42_contract.interactions.models import (
     MediaKind,
     Wording,
 )
-from tests._helpers import AddressingChannel
+from tai42_kit.clients.testing import client_ctx_yielding
+from tests._fakes.addressing_channels import AddressingChannel, NotifyRecordingChannel
 
 from tai42_skeleton.access_control.write_audience import AudienceOutsidePersonError, UnknownAudienceError
-from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.interactions import media as media_module
-from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
+from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.principal_rows import principal_rows
-from .._fakes.recording_monitoring import RecordingMonitoring
-from .._helpers import set_public_base_url
 
 
-class RecordingChannel(AddressingChannel):
-    """Records every notification handed to ``notify``. Its ``notify`` returns an
-    outcome carrying no outbound ids."""
-
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
-
-
-class IdReturningChannel(AddressingChannel):
-    """Records every notification and returns the medium-assigned outbound ids."""
-
-    def __init__(self, ids: list[str]) -> None:
-        self.notifications: list[ChannelNotification] = []
-        self._ids = ids
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, self._ids)
-
-
-class RichChannel(AddressingChannel):
+class RichChannel(NotifyRecordingChannel):
     """A channel advertising ALL richer-notify capabilities via the OPTIONAL
     class-attribute convention; records every notification it receives."""
 
@@ -89,13 +62,6 @@ class RichChannel(AddressingChannel):
     supports_interactive_notifications = True
     supports_location_notifications = True
     supports_form_notifications = True
-
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
 
 
 class FormHookChannel(RichChannel):
@@ -149,25 +115,11 @@ def _principals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return principal_rows(monkeypatch, {"alice": "human", "bob": "human", "robot": "service"})
 
 
-@pytest.fixture
-def register_channel():
-    """Yield a registrar that installs a channel under a name; the registry is
-    reset around every test."""
-    app._channel_registry.reset()
-
-    def _register(name, channel):
-        tai42_app.channels.register(name, channel)
-        return channel
-
-    yield _register
-    app._channel_registry.reset()
-
-
 # -- the send -------------------------------------------------------------------
 
 
 async def test_notify_sends_through_the_named_channel(register_channel, sink_redis):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     await notify_user("Deploy finished", channel="fake")
 
@@ -175,7 +127,7 @@ async def test_notify_sends_through_the_named_channel(register_channel, sink_red
 
 
 async def test_notify_forwards_recipient_verbatim(register_channel, sink_redis):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     await notify_user("Ping", channel="fake", recipient="123456")
 
@@ -185,7 +137,7 @@ async def test_notify_forwards_recipient_verbatim(register_channel, sink_redis):
 async def test_notify_sends_from_the_channels_own_identity(register_channel, sink_redis):
     # The helper builds a notification with no sender_identity, so the channel sends
     # from its configured identity.
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     await notify_user("Ping", channel="fake", recipient="123")
 
@@ -196,7 +148,7 @@ async def test_notify_sends_from_the_channels_own_identity(register_channel, sin
 async def test_notify_returns_channel_outbound_ids(register_channel, sink_redis):
     # A channel that returns outbound ids: the helper surfaces the medium-assigned
     # ids (one per split part) so a later delivery receipt can be correlated back.
-    register_channel("ids", IdReturningChannel(["m1", "m2"]))
+    register_channel("ids", NotifyRecordingChannel(["m1", "m2"]))
 
     assert await notify_user("split message", channel="ids") == ["m1", "m2"]
 
@@ -204,7 +156,7 @@ async def test_notify_returns_channel_outbound_ids(register_channel, sink_redis)
 async def test_notify_outcome_without_ids_yields_empty_id_list(register_channel, sink_redis):
     # A channel whose outcome carries no outbound ids yields an EMPTY id set: an accepted
     # send with no correlatable id, never an error.
-    register_channel("no-ids", RecordingChannel())
+    register_channel("no-ids", NotifyRecordingChannel())
 
     assert await notify_user("hi", channel="no-ids") == []
 
@@ -235,7 +187,7 @@ async def test_notify_threads_template_to_a_capable_channel(register_channel, si
 async def test_media_to_channel_without_capability_is_not_implemented(register_channel):
     # A channel that does not advertise supports_media_notifications refuses the media
     # send loudly (NotImplementedError → 501) — never a silent freeform downgrade.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support media notifications"):
         await notify_user("photo", channel="plain", media=[_IMAGE])
@@ -243,7 +195,7 @@ async def test_media_to_channel_without_capability_is_not_implemented(register_c
 
 
 async def test_template_to_channel_without_capability_is_not_implemented(register_channel):
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support template notifications"):
         await notify_user("hi", channel="plain", template=_TEMPLATE)
@@ -325,7 +277,7 @@ async def test_blank_message_with_options_still_refused(register_channel):
 async def test_options_to_channel_without_capability_is_not_implemented(register_channel):
     # A channel that does not advertise supports_interactive_notifications refuses the
     # options send loudly (NotImplementedError → 501) — never a silent text downgrade.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support interactive notifications"):
         await notify_user("pick one", channel="plain", options=[ReplyOption(text="Item A"), ReplyOption(text="Item B")])
@@ -336,7 +288,7 @@ async def test_options_capability_guard_fires_before_the_feed_record(register_ch
     # A refused options send leaves NO phantom feed entry: the guard precedes the audience
     # in-app record, so an audience-addressed options send to an incapable channel writes
     # nothing.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support interactive notifications"):
         await notify_user("pick one", channel="plain", options=[ReplyOption(text="Item A")], audience="alice")
@@ -366,7 +318,7 @@ async def test_capability_guard_fires_before_the_feed_record(register_channel, s
     # A refused rich send must leave NO phantom feed entry: the guard precedes the
     # audience in-app record, so an audience-addressed media send to an incapable
     # channel writes nothing.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support media notifications"):
         await notify_user("photo", channel="plain", media=[_IMAGE], audience="alice")
@@ -380,7 +332,7 @@ async def test_capability_guard_fires_before_the_feed_record_template(register_c
     # Symmetric to the media case: a refused TEMPLATE send to an incapable channel
     # (NotImplementedError → 501) precedes the audience in-app record, so an
     # audience-addressed template send writes NO phantom feed entry.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support template notifications"):
         await notify_user("hi", channel="plain", template=_TEMPLATE, audience="alice")
@@ -485,7 +437,7 @@ async def test_location_only_notify_sends_blank_message_with_location(register_c
 async def test_location_to_channel_without_capability_is_not_implemented(register_channel):
     # Mirrors delivery.py's gating: location rides supports_location_notifications; a channel
     # without it refuses loudly (NotImplementedError → 501), never a silent drop.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support location notifications"):
         await notify_user("here", channel="plain", location=_LOCATION)
@@ -495,7 +447,7 @@ async def test_location_to_channel_without_capability_is_not_implemented(registe
 async def test_location_capability_guard_fires_before_the_feed_record(register_channel, sink_redis):
     # A refused location send leaves NO phantom feed entry: the guard precedes the audience
     # in-app record, exactly as the media/options guards do.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support location notifications"):
         await notify_user("here", channel="plain", location=_LOCATION, audience="alice")
@@ -516,7 +468,7 @@ async def test_notify_threads_sections_to_a_capable_channel(register_channel, si
 async def test_sections_to_channel_without_capability_is_not_implemented(register_channel):
     # A sectioned list IS an interactive choice surface — the SAME supports_interactive_notifications
     # flag flat options ride, mirroring the delivery path. A channel without it refuses loudly.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support interactive notifications"):
         await notify_user("pick a row", channel="plain", sections=[_SECTION])
@@ -661,7 +613,7 @@ async def test_notify_threads_choice_wording_to_channel_and_feed(register_channe
 async def test_schema_to_channel_without_capability_is_not_implemented(register_channel):
     # A channel that does not advertise supports_form_notifications refuses the form
     # send loudly (NotImplementedError → 501) — never a silent prompt-only downgrade.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support form notifications"):
         await notify_user("fill this in", channel="plain", schema=_FORM_SCHEMA)
@@ -671,7 +623,7 @@ async def test_schema_to_channel_without_capability_is_not_implemented(register_
 async def test_schema_capability_guard_fires_before_the_feed_record(register_channel, sink_redis):
     # A refused form send leaves NO phantom feed entry: the guard precedes the audience
     # in-app record, exactly as the media/template/options guards do.
-    channel = register_channel("plain", RecordingChannel())
+    channel = register_channel("plain", NotifyRecordingChannel())
 
     with pytest.raises(NotImplementedError, match="does not support form notifications"):
         await notify_user("fill this in", channel="plain", schema=_FORM_SCHEMA, audience="alice")
@@ -1035,11 +987,7 @@ async def test_notify_data_image_substituted_to_absolute_url(register_channel, s
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, "https://box.example")
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notify_module, "client_ctx", _ctx)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
     monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
 
     await notify_user("hi", channel="rich", media=[MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG)])
@@ -1057,11 +1005,7 @@ async def test_channel_send_records_the_data_image_as_given_on_the_feed(
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, "https://box.example")
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notify_module, "client_ctx", _ctx)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
     monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
 
     with bound_caller_identity("root", is_admin=True):
@@ -1083,11 +1027,7 @@ async def test_notify_data_image_http_localhost_base_validates_end_to_end(
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, "http://127.0.0.1:8000")
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notify_module, "client_ctx", _ctx)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
     monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
 
     await notify_user("hi", channel="rich", media=[MediaItem(kind=MediaKind.IMAGE, url=_DATA_PNG)])
@@ -1107,11 +1047,7 @@ async def test_notify_relative_route_ref_absolutized_for_the_channel(
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, "https://box.example")
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notify_module, "client_ctx", _ctx)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
 
     route_ref = MediaItem(kind=MediaKind.DOCUMENT, url=MEDIA_ROUTE_PREFIX + "d" * 43, filename="receipt.pdf")
     await notify_user("your receipt", channel="rich", media=[route_ref])
@@ -1132,12 +1068,7 @@ async def test_notify_relative_route_ref_passes_through_when_no_public_base_url(
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, None)
 
-    @asynccontextmanager
-    async def _no_store(client_cls, settings=None, *, fresh=False, **kwargs):
-        raise AssertionError("the media store was opened")
-        yield
-
-    monkeypatch.setattr(notify_module, "client_ctx", _no_store)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_raising(AssertionError, "the media store was opened"))
 
     route_ref = MediaItem(kind=MediaKind.DOCUMENT, url=MEDIA_ROUTE_PREFIX + "d" * 43, filename="receipt.pdf")
     await notify_user("your receipt", channel="rich", media=[route_ref])
@@ -1169,11 +1100,7 @@ async def test_notify_dict_media_coerced_and_data_image_substituted(
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, "https://box.example")
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notify_module, "client_ctx", _ctx)
+    monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
     monkeypatch.setattr(media_module.secrets, "token_urlsafe", lambda n: "N" * 43)
 
     await notify_user(
@@ -1219,7 +1146,7 @@ async def test_cannot_notify_channel_surfaces_not_implemented(register_channel, 
 
 
 async def test_channel_none_records_to_sink(register_channel, sink_redis):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     await notify_user("build passed")
 
@@ -1321,7 +1248,7 @@ async def test_channel_none_over_cap_audience_rejected(sink_redis):
 
 
 async def test_channel_recipient_at_cap_forwarded(register_channel, sink_redis):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
     at_cap = "x" * NOTIFICATION_ADDRESS_MAX_CHARS
 
     await notify_user("hi", channel="fake", recipient=at_cap)
@@ -1332,7 +1259,7 @@ async def test_channel_recipient_at_cap_forwarded(register_channel, sink_redis):
 async def test_channel_over_cap_recipient_rejected(register_channel):
     # On the channel path the recipient rides the ChannelNotification, so the contract's
     # address cap refuses it (a ValidationError → 400) before the channel is touched.
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
     over_cap = "x" * (NOTIFICATION_ADDRESS_MAX_CHARS + 1)
 
     with pytest.raises(ValidationError, match="address must be at most"):
@@ -1341,7 +1268,7 @@ async def test_channel_over_cap_recipient_rejected(register_channel):
 
 
 async def test_channel_audience_at_cap_records_and_sends(register_channel, sink_redis, monkeypatch):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
     at_cap = "x" * NOTIFICATION_ADDRESS_MAX_CHARS
     principal_rows(monkeypatch, {at_cap: "human"})
 
@@ -1356,7 +1283,7 @@ async def test_channel_audience_at_cap_records_and_sends(register_channel, sink_
 async def test_channel_over_cap_audience_rejected(register_channel, sink_redis):
     # The audience cap fires at the top, before the channel is resolved: an over-cap
     # audience touches neither the channel nor the feed.
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
     over_cap = "x" * (NOTIFICATION_ADDRESS_MAX_CHARS + 1)
 
     with pytest.raises(ValueError, match="audience must be at most"):
@@ -1371,7 +1298,7 @@ async def test_channel_over_cap_audience_rejected(register_channel, sink_redis):
 async def test_channel_with_audience_records_in_app_and_sends(register_channel, sink_redis):
     # The two axes coexist: the channel delivers to ``recipient`` (an address) AND
     # the record lands in ``audience``'s in-app feed (an identity).
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     await notify_user("done", channel="fake", recipient="123", audience="alice")
 
@@ -1415,7 +1342,7 @@ async def test_channel_send_with_audience_records_template_on_feed(register_chan
 
 
 async def test_an_administrator_s_channel_send_without_audience_is_deployment_wide(register_channel, sink_redis):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     with bound_caller_identity("root", is_admin=True):
         await notify_user("to all", channel="fake")
@@ -1426,7 +1353,7 @@ async def test_an_administrator_s_channel_send_without_audience_is_deployment_wi
 
 
 async def test_a_platform_channel_send_without_audience_is_deployment_wide(register_channel, sink_redis):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     await notify_user("from the platform", channel="fake")
 
@@ -1492,7 +1419,7 @@ async def test_a_member_s_note_to_another_person_is_refused_before_any_write(sin
 
 
 async def test_a_note_naming_no_principal_is_refused_before_any_write(sink_redis, register_channel):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
     with pytest.raises(UnknownAudienceError, match="audience ghost names no principal"):
         await notify_user("hi", channel="fake", audience="ghost")
     assert channel.notifications == []
@@ -1520,7 +1447,7 @@ async def test_empty_channel_name_rejected(register_channel):
 async def test_blank_message_without_media_rejected(register_channel, bad_message):
     # The contract's blank-vs-media rule: with no media to carry the content, a blank
     # message has nothing to deliver and the door refuses it before any send.
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     with pytest.raises(ValueError, match="message must be non-blank unless media or location"):
         await notify_user(bad_message, channel="fake")
@@ -1528,7 +1455,7 @@ async def test_blank_message_without_media_rejected(register_channel, bad_messag
 
 
 async def test_non_string_message_rejected(register_channel):
-    channel = register_channel("fake", RecordingChannel())
+    channel = register_channel("fake", NotifyRecordingChannel())
 
     with pytest.raises(ValueError, match="message must be a string"):
         await notify_user(42, channel="fake")  # type: ignore[arg-type]
@@ -1539,27 +1466,23 @@ async def test_non_string_message_rejected(register_channel):
 
 
 @pytest.fixture
-def recording_backend(monkeypatch):
-    """Install a recording monitoring backend and stub the tier-2 index write so the
-    seam's call args can be asserted without a Redis. Reset around the test."""
-    reset_monitoring()
-    backend = RecordingMonitoring()
-    init_monitoring(backend)
+def recording_backend(monkeypatch, recording_monitoring):
+    """The installed recording monitoring backend, with the tier-2 index write stubbed so the
+    seam's call args can be asserted without a Redis."""
     indexed: list[dict] = []
 
     async def _index(channel, provider_message_ids, *, trace_id, span_id):
         indexed.append({"channel": channel, "ids": provider_message_ids, "trace_id": trace_id, "span_id": span_id})
 
     monkeypatch.setattr(notify_module, "index_send", _index)
-    backend.indexed = indexed  # type: ignore[attr-defined]
-    yield backend
-    reset_monitoring()
+    recording_monitoring.indexed = indexed  # type: ignore[attr-defined]
+    return recording_monitoring
 
 
 async def test_notify_emits_send_span_and_indexes_ids(register_channel, sink_redis, recording_backend):
     recording_backend.writer.active_trace_id = "trace-1"
     recording_backend.writer.next_span_id = "span-7"
-    register_channel("ids", IdReturningChannel(["m1", "m2"]))
+    register_channel("ids", NotifyRecordingChannel(["m1", "m2"]))
 
     assert await notify_user("split", channel="ids", recipient="+15550001111") == ["m1", "m2"]
 
@@ -1583,7 +1506,7 @@ async def test_notify_index_failure_does_not_fail_the_send_or_taint_the_span(
     # ids and the span stays SUCCESS-shaped (only its success output update, no ERROR level).
     recording_backend.writer.active_trace_id = "trace-1"
     recording_backend.writer.next_span_id = "span-7"
-    register_channel("ids", IdReturningChannel(["m1", "m2"]))
+    register_channel("ids", NotifyRecordingChannel(["m1", "m2"]))
 
     async def _boom(channel, provider_message_ids, *, trace_id, span_id):
         raise ConnectionError("interactions redis down")
@@ -1618,7 +1541,7 @@ async def test_notify_failure_marks_error_span_and_reraises(register_channel, si
 
 async def test_notify_no_trace_emits_no_span_and_no_index(register_channel, sink_redis, recording_backend):
     recording_backend.writer.active_trace_id = None
-    register_channel("ids", IdReturningChannel(["m1"]))
+    register_channel("ids", NotifyRecordingChannel(["m1"]))
 
     assert await notify_user("hi", channel="ids") == ["m1"]
 

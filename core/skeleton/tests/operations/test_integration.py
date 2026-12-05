@@ -5,7 +5,7 @@ dispatches — and survives a reload with its MCP tool edge intact."""
 from __future__ import annotations
 
 import asyncio
-from typing import cast
+from typing import Any
 
 import pytest
 
@@ -15,24 +15,13 @@ from tai42_skeleton.authz.resolver import resolve_dispatch
 from tai42_skeleton.cli.openapi import build_openapi_spec
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.registry import operation_registry
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
+from .._fakes.mcp_surface import clean_server
+from .._fakes.sub_mcp_servers import build_sub_mcp_server
 from ..app._fixtures.reload import reload_with
 
-pytestmark = pytest.mark.usefixtures("door_context")
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+pytestmark = [pytest.mark.usefixtures("door_context"), pytest.mark.usefixtures(clean_server.__name__)]
 
 
 def _manifest() -> Manifest:
@@ -251,26 +240,12 @@ def _index_of(middleware, cls) -> int:
     pytest.fail(f"{cls.__name__} middleware not found in the add-order")
 
 
-def test_mcp_tool_edge_registered_innermost_on_main_and_sub_mcp(monkeypatch):
+def test_mcp_tool_edge_registered_innermost_on_main_and_sub_mcp(built_sub_mcp_servers: list[Any]):
     """The shared dispatch scope (run-attribution stamp, turn budget, invoked-tool deposit,
     and the preset row/trace root) is armed at the MCP tool-call edge: its middleware is
     installed on the main server AND on every sub-MCP mount, always LAST in the add-order.
     fastmcp runs ``reversed(self.middleware)``, so the last-added edge is the innermost — a
     rejected call arms no scope."""
-    from starlette.applications import Starlette
-
-    import tai42_skeleton.app.sub_mcp_app as sub_mod
-    from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
-
-    instances: list = []
-    real_fastmcp = sub_mod.FastMCP
-
-    class _RecordingFastMCP(real_fastmcp):
-        def __init__(self, *a, **k) -> None:
-            super().__init__(*a, **k)
-            instances.append(self)
-
-    monkeypatch.setattr(sub_mod, "FastMCP", _RecordingFastMCP)
 
     async def run():
         async with app.app_context(_manifest()):
@@ -278,17 +253,14 @@ def test_mcp_tool_edge_registered_innermost_on_main_and_sub_mcp(monkeypatch):
             main = app._fast_mcp.middleware
             assert _index_of(main, McpToolEdgeMiddleware) == len(main) - 1
 
-            router = cast("SubMcpAppRouter", app.sub_app.mcp_sub_app_router)
-            async with router.lifespan(cast("Starlette", None)):
-                await router.register_sub_mcp_app("http_svc", ["sample_greet"], transport="http")
-                assert await router._get_or_build_app("http_svc") is not None
+            await build_sub_mcp_server("http_svc", ["sample_greet"])
 
     asyncio.run(run())
 
     # Every sub-MCP mount re-adds the MCP tool edge middleware (the main server's never reach a
     # sub-mount), last there too.
-    assert instances, "no sub-MCP FastMCP was built"
-    for inst in instances:
+    assert built_sub_mcp_servers, "no sub-MCP FastMCP was built"
+    for inst in built_sub_mcp_servers:
         assert _index_of(inst.middleware, McpToolEdgeMiddleware) == len(inst.middleware) - 1
 
 

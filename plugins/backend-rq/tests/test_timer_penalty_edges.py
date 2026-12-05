@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from rq.timeouts import JobTimeoutException
+from tai42_kit.backend.fork_safety_testing import started_daemon_thread
 
 from tai42_backend_rq.death_penalties import JobStopped, WatchedDeathPenalty, WatchedTimerDeathPenalty
 
@@ -44,12 +45,6 @@ def _nothing_lands_past_the_budget() -> None:
         pytest.fail(f"raised into the job's thread after its section ended: {type(stray).__name__}: {stray}")
 
 
-def _start(target: Callable[[], Any]) -> threading.Thread:
-    thread = threading.Thread(target=target, daemon=True)
-    thread.start()
-    return thread
-
-
 def test_a_stop_delivered_while_the_section_ends_leaves_nothing_armed(monkeypatch: pytest.MonkeyPatch) -> None:
     """The stop holds the guard while the job's thread, its body done, waits on it to end the section.
 
@@ -69,7 +64,7 @@ def test_a_stop_delivered_while_the_section_ends_leaves_nothing_armed(monkeypatc
     stopped: list[bool] = []
 
     with penalty:
-        stop = _start(lambda: stopped.append(WatchedDeathPenalty.interrupt(_JOB)))
+        stop = started_daemon_thread(lambda: stopped.append(WatchedDeathPenalty.interrupt(_JOB)))
         delivering.wait(timeout=5)
 
     stop.join(timeout=5)
@@ -113,7 +108,7 @@ def test_a_stop_delivered_as_the_section_opens_leaves_nothing_armed(monkeypatch:
         stopped.append(WatchedDeathPenalty.interrupt(_JOB))
         guard.delivered.set()
 
-    stop = _start(stop_once_open)
+    stop = started_daemon_thread(stop_once_open)
     body_ran = False
     with pytest.raises(JobStopped), penalty:
         body_ran = True
@@ -133,7 +128,7 @@ def test_a_timer_that_fires_once_its_section_has_ended_raises_nothing() -> None:
     with penalty:
         pass
 
-    late = _start(penalty.handle_death_penalty)
+    late = started_daemon_thread(penalty.handle_death_penalty)
     _nothing_lands_past_the_budget()
     late.join(timeout=5)
 
@@ -155,7 +150,7 @@ def _stop_when_told(stopped: list[bool]) -> tuple[threading.Thread, threading.Ev
         told.wait(timeout=5)
         stopped.append(WatchedDeathPenalty.interrupt(_JOB))
 
-    return _start(stop), told
+    return started_daemon_thread(stop), told
 
 
 def test_a_section_that_caught_its_budget_s_timeout_takes_no_stop_and_stays_overdue() -> None:

@@ -22,22 +22,24 @@ from __future__ import annotations
 import asyncio
 import secrets
 from collections.abc import Callable
-from urllib.parse import urlencode
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
     BridgeHarness,
-    cancel_and_join,
-    post_inbound,
+    post_twilio_text,
     redis_keys_naming,
     request_mentions,
     script_reply,
-    wait_twilio_send,
+    thread_delete_path,
+    transcript_path,
+    twilio_turn,
 )
 
 # The scripted LLM turns are the 'llm' mock leg; the twilio signed inbound the 'twilio' one.
@@ -61,16 +63,6 @@ pytestmark = [
 _AGENT = "tools_agent"
 
 
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    """The transcript read door's URL — the thread id is a query value there."""
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}"
-
-
-def _thread_delete_path(route_name: str, thread_id: str) -> str:
-    """The delete door's URL — the thread id is a query value there, the same as the read door."""
-    return f"/api/conversations/{route_name}/thread?{urlencode({'thread_id': thread_id})}"
-
-
 async def test_deleting_a_thread_forgets_its_memory_and_its_transcript(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -91,14 +83,11 @@ async def test_deleting_a_thread_forgets_its_memory_and_its_transcript(
     # ask again after the delete (no longer holds it).
     script_reply(bridge.llm_stub, ans1, ans2, ans3)
 
-    async def twilio_turn(text: str, answer: str) -> None:
-        inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)
-        assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-        await wait_twilio_send(bridge.fake_twilio, answer)
-
     # Turn 0 states the fact; turn 1 (LLM request 1) runs against the checkpoint that holds it.
-    await twilio_turn(f"my secret is {fact}", ans1)
-    await twilio_turn("what is my secret?", ans2)
+    await twilio_turn(
+        bridge, f"my secret is {fact}", ans1, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port
+    )
+    await twilio_turn(bridge, "what is my secret?", ans2, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port)
     assert request_mentions(bridge.llm_stub, 1, fact), (
         "the agent did not hold the fact across turns before the delete; there is no memory to forget"
     )
@@ -107,21 +96,21 @@ async def test_deleting_a_thread_forgets_its_memory_and_its_transcript(
     (listed,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
     thread_id = listed["thread_id"]
     assert listed["client_address"] == BRIDGE_TWILIO_CLIENT
-    transcript = await bridge.api().get(_transcript_path(route_name, thread_id))
+    transcript = await bridge.api().get(transcript_path(route_name, thread_id))
     assert transcript["total"] == 2
 
     # Forget it — the memory delete door.
-    removed = await bridge.api().delete(_thread_delete_path(route_name, thread_id))
+    removed = await bridge.api().delete(thread_delete_path(route_name, thread_id))
     assert removed["thread_id"] == thread_id
     assert removed["removed"] == 2
 
     # The records and indexes are gone: the transcript is the uniform 404 and the listing empties.
-    await bridge.api().get(_transcript_path(route_name, thread_id), expect=404)
+    await bridge.api().get(transcript_path(route_name, thread_id), expect=404)
     assert (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["total"] == 0
 
     # Turn 2 (LLM request 2) on the SAME address no longer carries the fact: the agent
     # checkpoint was forgotten, so its memory restarts from empty.
-    await twilio_turn("what is my secret?", ans3)
+    await twilio_turn(bridge, "what is my secret?", ans3, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port)
     assert not request_mentions(bridge.llm_stub, 2, fact), (
         "the deleted thread's memory survived into a new turn; the checkpoint was not forgotten"
     )
@@ -149,33 +138,29 @@ async def test_deleting_a_thread_forgets_every_key_that_names_its_sends(
         reply_expr=f'"{reply}"',
     )
     try:
-
-        async def twilio_message(text: str) -> None:
-            inbound = bridge.twilio_inbound(
-                our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text=text, port=port
-            )
-            assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-
-        await twilio_message("hello")
-        sids = [(await wait_twilio_send(bridge.fake_twilio, text))["sid"] for text in (notice, reply)]
+        await post_twilio_text(bridge, "hello", our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port)
+        sids = [(await wait_one_send(bridge.fake_twilio, text))["sid"] for text in (notice, reply)]
 
         question = uniq("l23-question")
         answer = uniq("l23-answer")
 
-        async def ask() -> object:
-            async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-                return (await mcp.call_tool("ask", {"question": question, "channel": "twilio"})).data.answer
-
-        task = asyncio.create_task(ask())
+        task = asyncio.create_task(
+            ask_over(
+                bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+                {"question": question, "channel": "twilio"},
+            )
+        )
         try:
-            sids.append((await wait_twilio_send(bridge.fake_twilio, question))["sid"])
-            await twilio_message(answer)
+            sids.append((await wait_one_send(bridge.fake_twilio, question))["sid"])
+            await post_twilio_text(
+                bridge, answer, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port
+            )
             assert await asyncio.wait_for(task, timeout=15.0) == answer
         finally:
-            await cancel_and_join(task)
+            await cancel_and_wait(task)
 
         thread_id = f"bridge:{route_name}:{BRIDGE_TWILIO_CLIENT}"
-        items = (await bridge.api().get(_transcript_path(route_name, thread_id)))["items"]
+        items = (await bridge.api().get(transcript_path(route_name, thread_id)))["items"]
         assert sorted((item["origin"], item["sent_by"]) for item in items) == [
             ("client", None),
             ("send", "ask"),
@@ -185,10 +170,10 @@ async def test_deleting_a_thread_forgets_every_key_that_names_its_sends(
         needles = [*(item["message_id"] for item in items), *sids, asked["ask"]["interaction_id"]]
         assert redis_keys_naming(bridge, needles), "the scan found no key naming the thread's messages"
 
-        removed = await bridge.api().delete(_thread_delete_path(route_name, thread_id))
+        removed = await bridge.api().delete(thread_delete_path(route_name, thread_id))
         assert removed["removed"] == 3
 
-        await bridge.api().get(_transcript_path(route_name, thread_id), expect=404)
+        await bridge.api().get(transcript_path(route_name, thread_id), expect=404)
         assert redis_keys_naming(bridge, needles) == {}
     finally:
         await bridge.api().delete(f"/api/conversations/{route_name}")

@@ -29,12 +29,11 @@ import hashlib
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from tai42_e2e.catalog_seed import seed_iota_listing, seed_kappa_listing
-from tai42_e2e.connections import set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connector_directory, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.fixture_catalog import (
     IOTA_CONNECTOR_ID,
     IOTA_NAME,
@@ -50,12 +49,13 @@ from tai42_e2e.fixture_catalog import (
     render_iota_descriptor,
 )
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._market_support import cli_env, installed_refs, ok_json, persisted_manifest, run_cli
+from ._market_support import cli_env, ok_json, persisted_manifest, run_cli
 
 pytestmark = [
     pytest.mark.backendless,
@@ -78,11 +78,6 @@ def _manifest_connector_ids(stack: TaiStack) -> set[str]:
 
 def _manifest_titles(stack: TaiStack) -> set[str]:
     return {entry["title"] for entry in persisted_manifest(stack).get("mcp") or []}
-
-
-async def _connectors(stack: TaiStack) -> dict[str, dict[str, Any]]:
-    listed = await stack.api().get("/api/connections/connectors")
-    return {connector["id"]: connector for connector in listed["connectors"]}
 
 
 @pytest.fixture
@@ -127,7 +122,7 @@ async def test_install_iota_with_no_env_lists_its_connector_and_attributes_spec(
     idp_base = iota_seeded
 
     # Precondition: iota's connector is neither listed nor in the manifest.
-    assert IOTA_CONNECTOR_ID not in await _connectors(stack)
+    assert IOTA_CONNECTOR_ID not in await connector_directory(stack.api())
     assert IOTA_CONNECTOR_ID not in _manifest_connector_ids(stack)
 
     # The install takes no env: the item names no client; its vendor app is set after it.
@@ -137,7 +132,7 @@ async def test_install_iota_with_no_env_lists_its_connector_and_attributes_spec(
     assert result["package"] is None, result
     assert result["pip_output"] is None, result
 
-    connector = (await _connectors(stack))[IOTA_CONNECTOR_ID]
+    connector = (await connector_directory(stack.api()))[IOTA_CONNECTOR_ID]
     assert connector["item"] == IOTA_NAME, connector
     assert [(way["id"], way["kind"]) for way in connector["ways"]] == [("signin", "oauth")], connector
     assert IOTA_CONNECTOR_ID in _manifest_connector_ids(stack)
@@ -147,7 +142,7 @@ async def test_install_iota_with_no_env_lists_its_connector_and_attributes_spec(
     assert (vendor_app["issuer"], vendor_app["secret_set"]) == (idp_base, True), vendor_app
 
     # Attribution: source='spec', delivery='descriptor'.
-    row = (await installed_refs(stack))[IOTA_REF]
+    row = (await installed_refs(stack.api()))[IOTA_REF]
     assert row["source"] == "spec", row
     assert row["delivery"] == "descriptor", row
 
@@ -160,10 +155,10 @@ async def test_install_iota_with_no_env_lists_its_connector_and_attributes_spec(
     # Uninstall: the connector, its managed entry and its vendor app go with the item.
     descriptor_cleanup.remove(IOTA_REF)
     await stack.api().post("/api/marketplace/uninstall", json={"ref": IOTA_REF})
-    assert IOTA_CONNECTOR_ID not in await _connectors(stack)
+    assert IOTA_CONNECTOR_ID not in await connector_directory(stack.api())
     assert IOTA_CONNECTOR_ID not in _manifest_connector_ids(stack)
     assert f"{IOTA_NAME}_default" not in _manifest_titles(stack)
-    assert IOTA_REF not in await installed_refs(stack)
+    assert IOTA_REF not in await installed_refs(stack.api())
     gone = await stack.api().request_raw("GET", vendor_app_path(IOTA_NAME, IOTA_CONNECTOR_ID))
     assert gone.status_code == 404, gone.text
 
@@ -176,15 +171,15 @@ async def test_update_iota_surfaces_the_new_scope(
 
     descriptor_cleanup.append(IOTA_REF)
     await stack.api().post("/api/marketplace/install", json={"ref": IOTA_REF, "version": IOTA_VERSION_V1})
-    scopes = (await _connectors(stack))[IOTA_CONNECTOR_ID]["sub_services"][0]["scopes"]
+    scopes = (await connector_directory(stack.api()))[IOTA_CONNECTOR_ID]["sub_services"][0]["scopes"]
     assert IOTA_SCOPE_V2_ADDED not in scopes, scopes
 
     # Update to 0.2.0: the new scope becomes visible on the listed connector (the item's
     # connector was replaced in the manifest and re-registered on reload).
     await stack.api().post("/api/marketplace/update", json={"ref": IOTA_REF, "version": IOTA_VERSION_V2})
-    row = (await installed_refs(stack))[IOTA_REF]
+    row = (await installed_refs(stack.api()))[IOTA_REF]
     assert row["version"] == IOTA_VERSION_V2, row
-    updated = (await _connectors(stack))[IOTA_CONNECTOR_ID]
+    updated = (await connector_directory(stack.api()))[IOTA_CONNECTOR_ID]
     assert IOTA_SCOPE_V2_ADDED in updated["sub_services"][0]["scopes"], updated
 
 
@@ -204,7 +199,7 @@ async def test_cli_install_and_dry_run(
     # The CLI door installs by ref.
     descriptor_cleanup.append(IOTA_REF)
     ok_json(run_cli(env, "install", IOTA_REF, "--version", IOTA_VERSION_V1))
-    assert IOTA_CONNECTOR_ID in await _connectors(stack)
+    assert IOTA_CONNECTOR_ID in await connector_directory(stack.api())
 
 
 # ---- kappa: a form way, no env dialog, connects with the person's values ----------
@@ -237,7 +232,7 @@ async def test_kappa_installs_with_no_env_and_connects_with_its_fields(
     result = await stack.api().post("/api/marketplace/install", json={"ref": KAPPA_REF})
     assert result["package"] is None, result
     assert result["pip_output"] is None, result
-    assert KAPPA_CONNECTOR_ID in await _connectors(stack)
+    assert KAPPA_CONNECTOR_ID in await connector_directory(stack.api())
 
     # Connect with the form way's values: they reach the managed server's stdio env on the
     # item's managed entry, and its reflect_env tool reads one back.

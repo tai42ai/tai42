@@ -11,25 +11,21 @@ import asyncio
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
-from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 
-from .conftest import blocked, get_run, held_run, hook, real_hook, settle_loop
+from ..._coroutine_running import turn_the_loop
+from ..._fakes.hanging_call import hang_signalling
+from .conftest import (
+    blocked,
+    get_run,
+    held_run,
+    hook,
+    real_hook,
+    record_evaluated_contracts,
+)
 
 _GRACE = 0.05
-
-
-def _count_evaluations(monkeypatch) -> list[str]:
-    seen: list[str] = []
-    real = base_hooks_manager.evaluate_door_contract
-
-    async def _evaluate(contract, payload, parked):
-        seen.append(contract.name)
-        return await real(contract, payload, parked)
-
-    monkeypatch.setattr(base_hooks_manager, "evaluate_door_contract", _evaluate)
-    return seen
 
 
 async def _serve_again(hook_runs) -> None:
@@ -71,7 +67,7 @@ async def test_a_flagged_tool_blocked_past_the_grace_is_released_and_replayed(
     world.tools.flagged = {"probe"}
     gate, started = asyncio.Event(), asyncio.Event()
     world.tools.behave["probe"] = blocked(gate, started)
-    evaluations = _count_evaluations(monkeypatch)
+    evaluations = record_evaluated_contracts(monkeypatch)
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     await started.wait()
@@ -110,12 +106,7 @@ async def test_an_attempt_blocked_inside_a_resumed_continuation_fails(
     await manager.register(real_hook("a", resume_expr=TemplatedText(content='{id: "i1", payload: {value: 1}}')))
     await real_world.park("i1")
     entered = asyncio.Event()
-
-    async def _drive_forever(*args, **kwargs):
-        entered.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(visit_module, "drive_and_deliver", _drive_forever)
+    monkeypatch.setattr(visit_module, "drive_and_deliver", hang_signalling(entered))
 
     [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
     await entered.wait()
@@ -131,5 +122,5 @@ async def test_an_attempt_blocked_inside_a_resumed_continuation_fails(
     )
     assert await real_world.status("i1") == "answered"
     assert [n for n in notices if run_id in n]
-    await settle_loop()
+    await turn_the_loop()
     assert (await held_run(manager, run_id)).status == "failed"

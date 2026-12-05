@@ -49,6 +49,10 @@ from .engine_peer import (
 # Large enough that the client's socket buffer is full when stdin ends.
 _PAYLOAD = b"conf-stdin\n" * 400_000
 
+# An engine's output that piles up past the sockets' buffers while nothing reads it: its frames and their count.
+_OUTPUT_FRAME = b"o" * (1 << 15)
+_OUTPUT_FRAME_COUNT = 64
+
 CARRIERS = ["tls", "tcp", "unix"]
 
 # How long a peer waits on the test before it fails instead of hanging.
@@ -118,6 +122,13 @@ def _accept_until_closed(listener: socket.socket) -> None:
         conn.settimeout(_PEER_WAIT_SECONDS)
         while conn.recv(1 << 16):
             pass
+
+
+def _send_more_output_than_the_socket_holds(conn: PeerConnection) -> None:
+    conn.answer()
+    for _ in range(_OUTPUT_FRAME_COUNT):
+        conn.send_frame(1, _OUTPUT_FRAME)
+    conn.end_output()
 
 
 async def _read_all(attachment: ExecAttachment) -> list[SandboxStreamChunk]:
@@ -228,21 +239,13 @@ async def test_output_frames_are_demultiplexed_into_stdout_and_stderr(engine: _E
 
 
 async def test_output_the_reader_has_not_taken_holds_the_engine_until_it_is_read(engine: _Engine) -> None:
-    frame = b"o" * (1 << 15)
-
-    def script(conn: PeerConnection) -> None:
-        conn.answer()
-        for _ in range(64):
-            conn.send_frame(1, frame)
-        conn.end_output()
-
-    peer = engine.peer(script)
+    peer = engine.peer(_send_more_output_than_the_socket_holds)
     attachment = await engine.open(peer)
     await asyncio.sleep(0.3)  # the engine's output piles up unread
 
     chunks = await _read_all(attachment)
 
-    assert [chunk.data for chunk in chunks] == [frame] * 64
+    assert [chunk.data for chunk in chunks] == [_OUTPUT_FRAME] * _OUTPUT_FRAME_COUNT
     await asyncio.to_thread(peer.join)
 
 
@@ -269,15 +272,7 @@ async def test_taking_the_received_output_returns_it_without_a_read_and_leaves_t
 
 
 async def test_taking_the_received_output_frees_an_engine_held_by_unread_output(engine: _Engine) -> None:
-    frame = b"o" * (1 << 15)
-
-    def script(conn: PeerConnection) -> None:
-        conn.answer()
-        for _ in range(64):
-            conn.send_frame(1, frame)
-        conn.end_output()
-
-    peer = engine.peer(script)
+    peer = engine.peer(_send_more_output_than_the_socket_holds)
     attachment = await engine.open(peer)
     await asyncio.sleep(0.3)  # the engine's output piles up unread until the attachment stops reading
 
@@ -285,7 +280,7 @@ async def test_taking_the_received_output_frees_an_engine_held_by_unread_output(
     rest = await _read_all(attachment)
 
     assert taken
-    assert [chunk.data for chunk in taken + rest] == [frame] * 64
+    assert [chunk.data for chunk in taken + rest] == [_OUTPUT_FRAME] * _OUTPUT_FRAME_COUNT
     await asyncio.to_thread(peer.join)
 
 

@@ -17,6 +17,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -24,24 +25,13 @@ from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
-from .conftest import create_record, standing_person
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
-from .test_read_doors import _Caller, _DictManager
+from .conftest import RecordingSaver, ResolvedCaller, conversations_router, create_record, standing_person
+from .fake_record_redis import FakeRecordRedis
+from .read_doors_harness import SingleRouteManager
 
 #: An OIDC-minted principal — the case a path-borne id cannot carry at all.
 _PRINCIPAL = "oidc:google:1234"
 _THREAD = f"bridge:chat:{quote(_PRINCIPAL, safe='')}/user-7"
-
-
-def _router():
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import app as skeleton_app
-
-    with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import conversations as router
-
-    return router
 
 
 @pytest.fixture
@@ -60,15 +50,15 @@ def client(monkeypatch) -> TestClient:
     monkeypatch.setattr(
         importlib.import_module("tai42_skeleton.conversations.records"),
         "client_ctx",
-        make_record_client_ctx(fake),
+        client_ctx_yielding(fake),
     )
-    router = _router()
+    router = conversations_router()
 
     async def _resolve():
-        return _Caller("root", is_admin=True)
+        return ResolvedCaller("root", is_admin=True)
 
     seam_pkg = router._list_conversation_threads_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: _DictManager())
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager())
     monkeypatch.setattr(seam_pkg, "resolve_caller", _resolve)
     routes = [
         Route("/api/conversations/{route_name}/threads", router.list_conversation_threads, methods=["GET"]),
@@ -241,50 +231,21 @@ async def test_a_page_past_the_maximum_is_a_loud_400(client):
 _DELETE_THREAD = "bridge:chat:+15550001111"
 
 
-class _RecordingSaver:
-    def __init__(self) -> None:
-        self.deleted: list[str] = []
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        self.deleted.append(thread_id)
-
-
 @pytest.fixture
-def delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver]:
+def delete_client(monkeypatch, checkpoint_saver: RecordingSaver) -> tuple[TestClient, RecordingSaver]:
     """The delete door mounted over the same fake redis, with the checkpoint access path
     stubbed so the door's memory delete is captured rather than dialled at a real provider."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
     fake.seed_route("chat")
-    ctx = make_record_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.thread_lease"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
-    router = _router()
+    router = conversations_router()
 
     seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: _DictManager())
-
-    saver = _RecordingSaver()
-
-    class _FakeRegistry:
-        async def get_checkpointer(self, provider: str, conn_string: str | None) -> _RecordingSaver:
-            return saver
-
-    class _FakeProviderSettings:
-        checkpoint = "memory"
-        checkpoint_conn_string = None
-
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.checkpoint.checkpoint_registry"),
-        "checkpoint_registry",
-        lambda: _FakeRegistry(),
-    )
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.settings"),
-        "llm_provider_settings",
-        lambda: _FakeProviderSettings(),
-    )
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager())
 
     routes = [
         Route(
@@ -293,7 +254,7 @@ def delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver]:
             methods=["DELETE"],
         )
     ]
-    return TestClient(Starlette(routes=routes)), saver
+    return TestClient(Starlette(routes=routes)), checkpoint_saver
 
 
 async def _seed_channel_record(
@@ -425,7 +386,9 @@ async def test_delete_thread_door_answers_503_when_a_foreign_worker_holds_the_le
 
 
 @pytest.fixture
-def person_delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver, FakeRecordRedis]:
+def person_delete_client(
+    monkeypatch, checkpoint_saver: RecordingSaver
+) -> tuple[TestClient, RecordingSaver, FakeRecordRedis]:
     """The person-erase door mounted over the same fake redis (records AND the person store
     share it), with the checkpoint access path stubbed so the aggregated thread's memory
     delete is captured rather than dialled at a real provider. Answers the client, the saver and
@@ -433,38 +396,17 @@ def person_delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver, Fake
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
     fake.seed_route("chat")
-    ctx = make_record_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.thread_lease"), "client_ctx", ctx)
-    router = _router()
+    router = conversations_router()
 
     seam_pkg = router._delete_conversation_person_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: _DictManager())
-
-    saver = _RecordingSaver()
-
-    class _FakeRegistry:
-        async def get_checkpointer(self, provider: str, conn_string: str | None) -> _RecordingSaver:
-            return saver
-
-    class _FakeProviderSettings:
-        checkpoint = "memory"
-        checkpoint_conn_string = None
-
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.checkpoint.checkpoint_registry"),
-        "checkpoint_registry",
-        lambda: _FakeRegistry(),
-    )
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.settings"),
-        "llm_provider_settings",
-        lambda: _FakeProviderSettings(),
-    )
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager())
 
     routes = [Route("/api/conversations/persons/{person_id}", router.delete_conversation_person, methods=["DELETE"])]
-    return TestClient(Starlette(routes=routes), raise_server_exceptions=False), saver, fake
+    return TestClient(Starlette(routes=routes), raise_server_exceptions=False), checkpoint_saver, fake
 
 
 async def test_delete_person_door_erases_an_unknown_person_idempotently(person_delete_client):

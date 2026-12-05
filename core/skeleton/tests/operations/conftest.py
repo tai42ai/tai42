@@ -28,6 +28,8 @@ at collection, as ``tests/routers/conftest`` does for the routers.
 
 The handle is process-global, so the fixture below binds the singleton itself SCOPED
 to the test and restores whatever it found.
+
+The ``hooks_manager`` fixture pins the hook operations to one in-memory hooks manager.
 """
 
 from __future__ import annotations
@@ -37,6 +39,9 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.route_registry import load_api_routes, route_registry
+from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
+from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import reregister_operations
 from tai42_skeleton.operations.registry import operation_registry
 
@@ -66,11 +71,17 @@ def _isolate_registries():
         # reinstating a snapshot would drop another suite's routes with nothing to
         # re-record them.
         routes_before = set(route_registry._routes)
-        ops_snapshot = dict(operation_registry._generation.committed())
         try:
-            yield
+            with operation_registry.registrations_kept():
+                yield
         finally:
             for key in set(route_registry._routes) - routes_before:
                 del route_registry._routes[key]
-            operation_registry._generation.committed().clear()
-            operation_registry._generation.committed().update(ops_snapshot)
+
+
+@pytest.fixture
+def hooks_manager(monkeypatch: pytest.MonkeyPatch) -> InMemoryHooksManager:
+    """Pin the hook operations to a single real in-memory manager instance."""
+    mgr = InMemoryHooksManager(HooksSettings())
+    monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: mgr)
+    return mgr

@@ -24,11 +24,12 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tai42_kit.clients.impl import redis as redis_mod
 
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from ._event_loops import on_every_loop
 from ._redis_kit_connections import async_kit_connection, kit_options, sync_kit_connection
 from ._redis_log import LOGGER, kit_warnings, on_warning
 from ._redis_socket_opens import count_async_connects, count_sync_connects
-from ._redis_stub import HANDSHAKE_DROP, closed_loopback_port, serving_stub
+from ._redis_stub import HANDSHAKE_DROP, serving_stub
 
 
 async def test_async_the_pool_connect_retries_a_refused_port_with_warnings(

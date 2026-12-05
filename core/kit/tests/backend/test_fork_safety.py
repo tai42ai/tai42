@@ -10,18 +10,18 @@ import os
 import signal
 import time
 from collections.abc import Callable, Iterator
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
 
 from tai42_kit.backend import fork_safety
 from tai42_kit.compute import ComputePoolClient, compute_pool, stop_compute_pool
+from tai42_kit.compute.testing import one_compute_worker
 from tai42_kit.fork_gate import ForkGate
 
+from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 from .preludes import RESHAPING_PRELUDES, run_reshaped
 
 _WAIT = 5.0
@@ -37,16 +37,8 @@ def _no_prelude(monkeypatch: pytest.MonkeyPatch) -> None:
 def writer() -> Iterator[Mock]:
     """The app's active monitoring writer, a mock that notes its shutdowns."""
     active = Mock()
-    with tai42_app.bound(SimpleNamespace(monitoring=SimpleNamespace(active=SimpleNamespace(writer=active)))):
+    with bound_monitoring_writer(active):
         yield active
-
-
-@pytest.fixture
-def gate() -> Iterator[ForkGate]:
-    """A private gate per test; its guard is dropped afterwards, so its registered hooks do nothing."""
-    private = ForkGate()
-    yield private
-    private._fork_hooks.guard = None
 
 
 @pytest.fixture
@@ -80,8 +72,8 @@ def test_every_child_evicts_the_writer_once_its_gate_is_reset(
     fork_safety.guard_forks(gate, timeout=_WAIT)
     child_hooks = [hooks["after_in_child"] for hooks in registrations]
     assert gate._fork_hooks.after_in_child in child_hooks
-    assert gate._fork_hooks.guard is not None
-    assert gate._fork_hooks.guard.after_in_child is fork_safety.evict_inherited_monitoring
+    assert gate.fork_guard is not None
+    assert gate.fork_guard.after_in_child is fork_safety.evict_inherited_monitoring
 
     with gate.job_span(timeout=_WAIT):
         gate._fork_hooks.after_in_child()
@@ -134,8 +126,8 @@ def test_a_process_started_through_a_prelude_asks_the_share_to_decide_and_is_sti
     fork_safety.guard_forks(gate, timeout=_WAIT)
 
     assert shares == [None]
-    assert gate._fork_hooks.guard is not None
-    assert gate._fork_hooks.guard.after_in_child is fork_safety.evict_inherited_monitoring
+    assert gate.fork_guard is not None
+    assert gate.fork_guard.after_in_child is fork_safety.evict_inherited_monitoring
 
 
 # A process started through the prelude in argv[1], which names it in its environment: inside its
@@ -162,7 +154,7 @@ bind_future_chaining()
 async def main():
     gate = ForkGate()
     fork_safety.guard_forks(gate, timeout=5.0)
-    seen = {"shared": process_pool._share is not None, "guarded": gate._fork_hooks.guard is not None}
+    seen = {"shared": process_pool._share is not None, "guarded": gate.fork_guard is not None}
     share_compute_pool()
     seen["shared_on_a_direct_call"] = process_pool._share is not None
     return seen
@@ -186,21 +178,17 @@ def test_under_a_prelude_neither_the_guard_nor_a_direct_call_shares_the_pool(pre
 
 
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
-def test_guard_forks_shares_the_processs_compute_pool_with_every_forked_child(
-    writer: Mock, gate: ForkGate, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("COMPUTE_WORKERS", "1")
-    stop_compute_pool()  # the guarded process forked below inherits no running pool
+def test_guard_forks_shares_the_processs_compute_pool_with_every_forked_child(writer: Mock, gate: ForkGate) -> None:
+    with one_compute_worker():
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - the guarded process, which exits through os._exit
+            code = 1
+            try:
+                code = _guarded_process(gate)
+            finally:
+                os._exit(code)
 
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - the guarded process, which exits through os._exit
-        code = 1
-        try:
-            code = _guarded_process(gate)
-        finally:
-            os._exit(code)
-
-    assert _exit_code_within(pid, 30) == 0
+        assert _exit_code_within(pid, 30) == 0
 
 
 def _guarded_process(gate: ForkGate) -> int:  # pragma: no cover - runs in a forked process

@@ -20,21 +20,21 @@ stub and every delivery is HMAC-signed here with the topic's own secret.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import hashlib
-import hmac
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.hook_runs_index import listed
 from tai42_e2e.pending_asks import visible_pending
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stripe_signatures import stripe_signature
 from tai42_e2e.stripe_stub import FakeStripe
 from tai42_e2e.waiting import wait_for_async
 
@@ -127,13 +127,6 @@ def _reset_stripe(fake_stripe: FakeStripe) -> None:
     fake_stripe.reset()
 
 
-def _sign(secret: bytes, body: bytes, *, timestamp: int | None = None) -> dict[str, str]:
-    """A Stripe-Signature header over ``"<ts>.<raw body>"``, as the verifier recomputes it."""
-    ts = timestamp if timestamp is not None else int(time.time())
-    digest = hmac.new(secret, f"{ts}".encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
-    return {"Stripe-Signature": f"t={ts},v1={digest}"}
-
-
 def _completed_event(session: dict[str, Any]) -> dict[str, Any]:
     """A Stripe ``checkout.session.completed`` envelope carrying ``session`` on
     ``.data.object`` — the ENVELOPE shape the canonical expr projects (a flat payload
@@ -149,7 +142,10 @@ async def _deliver(stack: TaiStack, topic: str, secret: bytes, event: dict[str, 
     # Content-Type application/json is load-bearing: the ingress parses the event only under
     # it (as Stripe sends), and the hook condition reads ``.type`` off the parsed dict. The
     # signature is over the raw bytes, unaffected by the header.
-    headers = {**_sign(secret, body), "Content-Type": "application/json"}
+    headers = {
+        "Stripe-Signature": stripe_signature(secret, body, timestamp=int(time.time())),
+        "Content-Type": "application/json",
+    }
     url = f"{stack.origin(stack.port_a)}/universal_webhook/{topic}"
     async with httpx.AsyncClient(timeout=10.0) as client:
         return await client.post(url, content=body, headers=headers)
@@ -238,15 +234,6 @@ def _parse_frame(frame: str) -> tuple[str | None, dict[str, Any] | None]:
     return event, data
 
 
-async def _iter_frames(response: httpx.Response) -> AsyncIterator[str]:
-    buffer = ""
-    async for chunk in response.aiter_text():
-        buffer += chunk
-        while "\n\n" in buffer:
-            frame, buffer = buffer.split("\n\n", 1)
-            yield frame
-
-
 class _StreamCollector:
     """Reads an interactions SSE stream held open across both deliveries, appending every
     frame to a list the test scans. Keying the terminal count on the ``event:`` line (not the
@@ -259,7 +246,7 @@ class _StreamCollector:
     async def _run(self, url: str, token: str) -> None:
         headers = {"Authorization": f"Bearer {token}"}
         async with httpx.AsyncClient(timeout=None) as client, client.stream("GET", url, headers=headers) as response:
-            async for frame in _iter_frames(response):
+            async for frame in sse_frames(response):
                 self.frames.append(frame)
 
     def start(self, url: str, token: str) -> None:
@@ -267,9 +254,7 @@ class _StreamCollector:
 
     async def stop(self) -> None:
         if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, httpx.HTTPError):
-                await self._task
+            await cancel_and_wait(self._task)
 
     def answered_count(self, interaction_id: str) -> int:
         count = 0

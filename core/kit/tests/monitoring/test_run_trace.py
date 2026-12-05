@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import (
     MONITORING_PARENT_SPAN_ID_KEY,
@@ -35,31 +34,13 @@ from tai42_kit.monitoring import (
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel import attributes as attr
 
+from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 from .conftest import attrs, decoded, finished
 
 AMBIENT = "a" * 32
 ANCHOR = "b" * 16
 PARENT = "c" * 16
 T1 = "1" * 32
-
-
-class _Monitoring:
-    def __init__(self, writer: Any) -> None:
-        self.writer = writer
-
-
-class _MonitoringFacet:
-    def __init__(self, writer: Any) -> None:
-        self._backend = _Monitoring(writer)
-
-    @property
-    def active(self) -> _Monitoring:
-        return self._backend
-
-
-class _FakeApp:
-    def __init__(self, writer: Any) -> None:
-        self.monitoring = _MonitoringFacet(writer)
 
 
 class _SilentWriter:
@@ -74,14 +55,14 @@ class _SilentWriter:
 
 @pytest.fixture
 def bound(writer: OtelWriter) -> Iterator[OtelWriter]:
-    with tai42_app.bound(_FakeApp(writer)):
+    with bound_monitoring_writer(writer):
         yield writer
 
 
 @pytest.fixture
 def silent() -> Iterator[_SilentWriter]:
     w = _SilentWriter()
-    with tai42_app.bound(_FakeApp(w)):
+    with bound_monitoring_writer(w):
         yield w
 
 

@@ -41,23 +41,16 @@ from tai42_skeleton.config.deployment_env import (
     published_env_readers,
 )
 
+from .._deployment_env import env_cleared_of, recapture_deployment_env
 from .._fakes.bus import FakeBus, _row
-from .._helpers import recapture_deployment_env
-from .fake_pipeline import _reset_settings_after  # noqa: F401  — autouse fixture, active on import
 
 _PREFIXES = ("FLEETRD_", "FASTMCP_DOCKET")
 
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for key in list(os.environ):
-        if key.upper().startswith(_PREFIXES):
-            monkeypatch.delenv(key)
-    monkeypatch.setattr(applied_env, "_loaded_env_keys", set())
-    yield
-    for key in list(os.environ):
-        if key.upper().startswith(_PREFIXES):
-            del os.environ[key]
+    with env_cleared_of(monkeypatch, _PREFIXES):
+        yield
 
 
 @pytest.fixture

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -28,19 +27,6 @@ from tai42_kit.llm.checkpoint import providers as providers_mod
 from tai42_kit.settings import reset_all_settings
 
 SWITCH = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUES"
-
-
-@pytest.fixture
-def registry() -> Iterator[None]:
-    """Restore the registry after a test that registers its own providers."""
-    held = dict(providers_mod._PROVIDERS._generation.committed())
-    instances = dict(providers_mod._instances)
-    yield
-    committed = providers_mod._PROVIDERS._generation.committed()
-    committed.clear()
-    committed.update(held)
-    providers_mod._instances.clear()
-    providers_mod._instances.update(instances)
 
 
 class _Hooks(CheckpointProvider):
@@ -139,7 +125,7 @@ def test_a_facts_row_outside_its_meaning_is_refused(overrides, message):
 # --------------------------------------------------------------------------- #
 # Registration
 # --------------------------------------------------------------------------- #
-def test_a_registered_store_is_selected_by_its_name(registry):
+def test_a_registered_store_is_selected_by_its_name(restored_checkpoint_providers):
     @register_checkpoint_provider
     class Selected(_Hooks):
         name: ClassVar[str] = "selected-store"
@@ -151,7 +137,7 @@ def test_a_registered_store_is_selected_by_its_name(registry):
     assert "selected-store" in durable_checkpoint_providers()
 
 
-def test_the_same_class_registered_again_changes_nothing(registry):
+def test_the_same_class_registered_again_changes_nothing(restored_checkpoint_providers):
     class Again(_Hooks):
         name: ClassVar[str] = "again-store"
         facts: ClassVar[CheckpointProviderFacts] = _facts()
@@ -162,7 +148,7 @@ def test_the_same_class_registered_again_changes_nothing(registry):
     assert checkpoint_provider("again-store") is first
 
 
-def test_another_class_under_a_held_name_is_refused(registry):
+def test_another_class_under_a_held_name_is_refused(restored_checkpoint_providers):
     class Holder(_Hooks):
         name: ClassVar[str] = "held-store"
         facts: ClassVar[CheckpointProviderFacts] = _facts()
@@ -177,7 +163,7 @@ def test_another_class_under_a_held_name_is_refused(registry):
     assert isinstance(checkpoint_provider("held-store"), Holder)
 
 
-def test_a_built_in_name_cannot_be_taken(registry):
+def test_a_built_in_name_cannot_be_taken(restored_checkpoint_providers):
     class Imposter(_Hooks):
         name: ClassVar[str] = "redis"
         facts: ClassVar[CheckpointProviderFacts] = _facts()
@@ -186,8 +172,25 @@ def test_a_built_in_name_cannot_be_taken(registry):
         register_checkpoint_provider(Imposter)
 
 
+def test_a_store_registered_inside_registrations_kept_is_gone_after_it():
+    before = dict(checkpoint_providers())
+
+    with providers_mod.registrations_kept():
+
+        @register_checkpoint_provider
+        class Passing(_Hooks):
+            name: ClassVar[str] = "passing-store"
+            facts: ClassVar[CheckpointProviderFacts] = _facts()
+
+        assert isinstance(checkpoint_provider("passing-store"), Passing)
+
+    assert dict(checkpoint_providers()) == before
+    with pytest.raises(UnknownCheckpointProviderError):
+        checkpoint_provider("passing-store")
+
+
 @pytest.mark.parametrize("name", ["", "Upper", "9lives", "has space", "dot.ted", None])
-def test_a_malformed_name_is_refused(registry, name):
+def test_a_malformed_name_is_refused(restored_checkpoint_providers, name):
     class Named(_Hooks):
         facts: ClassVar[CheckpointProviderFacts] = _facts()
 
@@ -197,7 +200,7 @@ def test_a_malformed_name_is_refused(registry, name):
         register_checkpoint_provider(Named)
 
 
-def test_facts_that_are_not_a_facts_row_are_refused(registry):
+def test_facts_that_are_not_a_facts_row_are_refused(restored_checkpoint_providers):
     class Loose(_Hooks):
         name: ClassVar[str] = "loose-store"
         facts: ClassVar[Any] = {"durable": True, "retention": "sweep", "channel_storage": "per_version"}
@@ -206,7 +209,7 @@ def test_facts_that_are_not_a_facts_row_are_refused(registry):
         register_checkpoint_provider(Loose)
 
 
-def test_a_store_kept_by_its_keys_ttl_needs_a_saver_with_its_own_waiting(registry):
+def test_a_store_kept_by_its_keys_ttl_needs_a_saver_with_its_own_waiting(restored_checkpoint_providers):
     class Keyed(_Hooks):
         name: ClassVar[str] = "keyed-store"
         facts: ClassVar[CheckpointProviderFacts] = _facts(retention="native_ttl")
@@ -224,7 +227,7 @@ def test_a_store_kept_by_its_keys_ttl_needs_a_saver_with_its_own_waiting(registr
     assert checkpoint_provider_facts("keyed-store").retention == "native_ttl"
 
 
-def test_a_store_missing_a_hook_is_refused_naming_it(registry):
+def test_a_store_missing_a_hook_is_refused_naming_it(restored_checkpoint_providers):
     class Partial(CheckpointProvider):
         name: ClassVar[str] = "partial-store"
         facts: ClassVar[CheckpointProviderFacts] = _facts()
@@ -239,7 +242,7 @@ def test_a_store_missing_a_hook_is_refused_naming_it(registry):
         checkpoint_provider("partial-store")
 
 
-def test_only_a_provider_class_registers(registry):
+def test_only_a_provider_class_registers(restored_checkpoint_providers):
     with pytest.raises(TypeError, match="CheckpointProvider subclass"):
         register_checkpoint_provider(object)  # type: ignore[arg-type]
 
@@ -321,7 +324,7 @@ def test_latest_park_deadline_of_a_non_durable_provider_is_none(provider):
     assert latest_park_deadline(provider) is None
 
 
-def test_a_registered_durable_store_has_a_park_horizon(registry, monkeypatch):
+def test_a_registered_durable_store_has_a_park_horizon(restored_checkpoint_providers, monkeypatch):
     @register_checkpoint_provider
     class Durable(_Hooks):
         name: ClassVar[str] = "durable-store"
@@ -375,7 +378,7 @@ def test_the_switch_on_stores_values_once_on_every_store(switch, provider):
     assert shared_value_threshold(provider) == 2048
 
 
-def test_a_registered_store_takes_its_default_from_its_channel_storage(switch, registry):
+def test_a_registered_store_takes_its_default_from_its_channel_storage(switch, restored_checkpoint_providers):
     class Copying(_Hooks):
         name: ClassVar[str] = "copying-store"
         facts: ClassVar[CheckpointProviderFacts] = _facts(channel_storage="per_checkpoint")

@@ -17,13 +17,11 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.presets import PresetBody, PresetSeed
-from tai42_contract.presets.errors import PresetNotFoundError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -44,11 +42,10 @@ from tai42_skeleton.operations.reference_graph import (
     kwargs_references,
 )
 
-from ..._fakes.access_control_gate import set_access_control
-from ..._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
-from .conftest import _create
+from ..._fakes.preset_ownership import DEPLOYMENT_PRESET, store_preset_body
+from .conftest import _create, preset_stored
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", "access_control_off")
 
 _AGENT = "authorable_agent"
 
@@ -85,54 +82,12 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
 
 
-@pytest.fixture(autouse=True)
-def _gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_access_control(monkeypatch, enable=False)
-
-
-@pytest.fixture
-def hooks(monkeypatch: pytest.MonkeyPatch) -> InMemoryHooksManager:
-    mgr = InMemoryHooksManager(HooksSettings())
-    monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: mgr)
-    return mgr
-
-
-@pytest.fixture
-def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The schedule door's dispatch, recorded instead of run: a refused create records nothing."""
-    calls: list[str] = []
-
-    async def _dispatch(dispatch_name: str, coro_factory: Any) -> Any:
-        calls.append(dispatch_name)
-        return {"scheduled": dispatch_name}
-
-    async def _allow(tool_name: str, arguments: dict[str, Any]) -> None:
-        return None
-
-    monkeypatch.setattr(schedules_ops, "_dispatch_schedule_creation", _dispatch)
-    monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _allow)
-    return calls
-
-
 async def _register_hook(tool: str, tool_kwargs: dict[str, Any]) -> dict[str, Any]:
     return await hooks_ops.register_hook(name="h", topic="events", tool=tool, tool_kwargs=tool_kwargs)
 
 
 async def _hook_names(mgr: InMemoryHooksManager) -> list[str]:
     return sorted(await mgr.list_hooks())
-
-
-async def _seed_body(name: str, base_tool: str, fixed_kwargs: dict[str, Any]) -> None:
-    body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
-
-
-async def _stored(name: str) -> bool:
-    try:
-        await instance.app.presets.store.get_preset(name)
-    except PresetNotFoundError:
-        return False
-    return True
 
 
 async def _save(name: str, fixed_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -160,13 +115,13 @@ _TWO_MISSES = (
 )
 
 
-def test_create_names_every_unresolved_composed_tool(pg) -> None:
+def test_create_names_every_unresolved_composed_tool(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError) as caught:
                 await _create("p", base_tool="sited_refs_tool")
             assert caught.value.message == _TWO_MISSES
-            assert not await _stored("p")
+            assert not await preset_stored("p")
             verdict = await preset_ops.validate_preset(name="p", base_tool="sited_refs_tool", description="d")
             assert verdict["valid"] is False
             assert verdict["error"] == _TWO_MISSES
@@ -180,7 +135,7 @@ _PLAN_MISS_TEXT = (
 )
 
 
-def test_save_version_and_validate_refuse_an_unresolved_composed_tool(pg) -> None:
+def test_save_version_and_validate_refuse_an_unresolved_composed_tool(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p", base_tool="plan_tool", fixed_kwargs={"plan": {"refs": ["echo"]}})
@@ -194,7 +149,7 @@ def test_save_version_and_validate_refuse_an_unresolved_composed_tool(pg) -> Non
     asyncio.run(run())
 
 
-def test_rollback_refuses_a_version_whose_composed_tool_is_gone(pg, monkeypatch) -> None:
+def test_rollback_refuses_a_version_whose_composed_tool_is_gone(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p", base_tool="plan_tool", fixed_kwargs={"plan": {"refs": ["echo"]}})
@@ -228,13 +183,13 @@ def test_rollback_refuses_a_version_whose_composed_tool_is_gone(pg, monkeypatch)
         ("boom_tool", "tool_refs extractor of base tool 'boom_tool' raised RuntimeError"),
     ],
 )
-def test_a_broken_extractor_is_a_500_storing_nothing(pg, caplog, base: str, error: str) -> None:
+def test_a_broken_extractor_is_a_500_storing_nothing(versioning_pg, caplog, base: str, error: str) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with caplog.at_level(logging.ERROR), pytest.raises(OperationFailedError) as caught:
                 await _create("p", base_tool=base)
             assert caught.value.message == error
-            assert not await _stored("p")
+            assert not await preset_stored("p")
             faults = [r for r in caplog.records if r.levelno == logging.ERROR and r.getMessage() == error]
             assert len(faults) == 1
             with pytest.raises(OperationFailedError, match=f"^{error}$"):
@@ -243,7 +198,7 @@ def test_a_broken_extractor_is_a_500_storing_nothing(pg, caplog, base: str, erro
     asyncio.run(run())
 
 
-def test_a_raising_extractor_logs_its_traceback(pg, caplog) -> None:
+def test_a_raising_extractor_logs_its_traceback(versioning_pg, caplog) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with caplog.at_level(logging.ERROR), pytest.raises(OperationFailedError):
@@ -255,19 +210,19 @@ def test_a_raising_extractor_logs_its_traceback(pg, caplog) -> None:
     asyncio.run(run())
 
 
-def test_an_extractor_value_error_is_a_400(pg) -> None:
+def test_an_extractor_value_error_is_a_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError, match=r"^plan must be a list$"):
                 await _create("p", base_tool="shape_refs_tool")
-            assert not await _stored("p")
+            assert not await preset_stored("p")
             verdict = await preset_ops.validate_preset(name="p", base_tool="shape_refs_tool", description="d")
             assert verdict == {"valid": False, "error": "plan must be a list"}
 
     asyncio.run(run())
 
 
-def test_the_write_validator_answers_before_the_extractor_is_called(pg) -> None:
+def test_the_write_validator_answers_before_the_extractor_is_called(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # The module's tools register against the booted manifest, which names it.
@@ -296,28 +251,28 @@ def test_the_write_validator_answers_before_the_extractor_is_called(pg) -> None:
 # -- an agent's spec ---------------------------------------------------------------------
 
 
-def test_an_agent_preset_refuses_an_unregistered_subagent_tool(pg) -> None:
+def test_an_agent_preset_refuses_an_unregistered_subagent_tool(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError) as caught:
                 await _create("p", base_tool=_AGENT, fixed_kwargs={"subagents": [{"tool_names": ["ghost"]}]})
             assert caught.value.message == "fixed_kwargs.subagents[0].tool_names entry 'ghost' is not a registered tool"
-            assert not await _stored("p")
+            assert not await preset_stored("p")
 
     asyncio.run(run())
 
 
-def test_a_plain_tool_preset_carrying_tool_names_is_not_walked(pg) -> None:
+def test_a_plain_tool_preset_carrying_tool_names_is_not_walked(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("plainish", "weather", {"tool_names": ["ghost"]})
+            await store_preset_body("plainish", "weather", {"tool_names": ["ghost"]})
             rows = {row["name"]: row for row in await preset_ops.list_presets()}
             assert rows["plainish"]["uses"] == []
 
     asyncio.run(run())
 
 
-def test_a_malformed_agent_spec_is_a_400(pg) -> None:
+def test_a_malformed_agent_spec_is_a_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # The agent-authoring check reads a typed field before the reference walk does.
@@ -336,7 +291,7 @@ def test_a_malformed_agent_spec_is_a_400(pg) -> None:
                     base_tool="plan_tool",
                     fixed_kwargs={"plan": {"steps": [{"id": "a", "tool": _AGENT, "tool_kwargs": {"subagents": "x"}}]}},
                 )
-            assert not await _stored("p")
+            assert not await preset_stored("p")
 
     asyncio.run(run())
 
@@ -357,7 +312,7 @@ def _three_deep(tool: str) -> dict[str, Any]:
     return {"plan": {"steps": [{"id": "outer", "tool": "plan_tool", "tool_kwargs": mid}]}}
 
 
-def test_sites_chain_through_inline_presets_and_nested_steps(pg) -> None:
+def test_sites_chain_through_inline_presets_and_nested_steps(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError) as caught:
@@ -371,13 +326,13 @@ def test_sites_chain_through_inline_presets_and_nested_steps(pg) -> None:
                 "composed tool 'ghost' at step 'outer' > tool_kwargs > step 'mid' > tool_kwargs > step 'fetch' "
                 "is not a registered tool"
             )
-            assert not await _stored("p")
+            assert not await preset_stored("p")
 
     asyncio.run(run())
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_a_stored_preset_named_deep_inside_a_body_is_held(pg) -> None:
+def test_a_stored_preset_named_deep_inside_a_body_is_held(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
@@ -395,18 +350,18 @@ def test_a_stored_preset_named_deep_inside_a_body_is_held(pg) -> None:
     asyncio.run(run())
 
 
-def test_a_walk_deeper_than_the_limit_is_a_400(pg, hooks) -> None:
+def test_a_walk_deeper_than_the_limit_is_a_400(versioning_pg, hooks_manager) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError) as caught:
                 await _register_hook(_AGENT, _nested_subagents(33))
             assert caught.value.message.endswith("nests more than 32 levels deep")
-            assert await _hook_names(hooks) == []
+            assert await _hook_names(hooks_manager) == []
 
     asyncio.run(run())
 
 
-def test_a_self_holding_blob_is_refused_and_returns(pg) -> None:
+def test_a_self_holding_blob_is_refused_and_returns(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             blob: dict[str, Any] = {"subagents": []}
@@ -455,21 +410,25 @@ async def _agent_preset() -> None:
 
 @pytest.mark.parametrize("target", [_AGENT, "agent_p"])
 @pytest.mark.parametrize(("tool_kwargs", "error"), _AGENT_CASES)
-def test_a_hook_on_an_agent_target_refuses_an_unresolved_name(pg, hooks, target, tool_kwargs, error) -> None:
+def test_a_hook_on_an_agent_target_refuses_an_unresolved_name(
+    versioning_pg, hooks_manager, target, tool_kwargs, error
+) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _agent_preset()
             with pytest.raises(BadRequestError) as caught:
                 await _register_hook(target, tool_kwargs)
             assert caught.value.message == error
-            assert await _hook_names(hooks) == []
+            assert await _hook_names(hooks_manager) == []
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("target", [_AGENT, "agent_p"])
 @pytest.mark.parametrize(("tool_kwargs", "error"), _AGENT_CASES)
-def test_a_schedule_on_an_agent_target_refuses_an_unresolved_name(pg, scheduled, target, tool_kwargs, error) -> None:
+def test_a_schedule_on_an_agent_target_refuses_an_unresolved_name(
+    versioning_pg, scheduled, target, tool_kwargs, error
+) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _agent_preset()
@@ -482,7 +441,9 @@ def test_a_schedule_on_an_agent_target_refuses_an_unresolved_name(pg, scheduled,
 
 
 @pytest.mark.parametrize(("tool_kwargs", "error"), _EXTRACTOR_CASES)
-def test_the_hook_and_schedule_doors_read_an_extractor_target(pg, hooks, scheduled, tool_kwargs, error) -> None:
+def test_the_hook_and_schedule_doors_read_an_extractor_target(
+    versioning_pg, hooks_manager, scheduled, tool_kwargs, error
+) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError) as caught:
@@ -491,13 +452,13 @@ def test_the_hook_and_schedule_doors_read_an_extractor_target(pg, hooks, schedul
             with pytest.raises(BadRequestError) as caught:
                 await schedules_ops.create_schedule("plan_tool", tool_kwargs)
             assert caught.value.message == error
-            assert await _hook_names(hooks) == []
+            assert await _hook_names(hooks_manager) == []
             assert scheduled == []
 
     asyncio.run(run())
 
 
-def test_the_hook_and_schedule_doors_refuse_an_unknown_tool(pg, hooks, scheduled) -> None:
+def test_the_hook_and_schedule_doors_refuse_an_unknown_tool(versioning_pg, hooks_manager, scheduled) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError, match=r"^hook tool 'ghost' is not a registered tool$"):
@@ -507,13 +468,13 @@ def test_the_hook_and_schedule_doors_refuse_an_unknown_tool(pg, hooks, scheduled
             with pytest.raises(BadRequestError) as caught:
                 await schedules_ops.create_schedule(_AGENT, {"presets": [{"name": "x"}]})
             assert caught.value.message.startswith("tool_kwargs.presets[0] is not a valid preset spec:")
-            assert await _hook_names(hooks) == []
+            assert await _hook_names(hooks_manager) == []
             assert scheduled == []
 
     asyncio.run(run())
 
 
-def test_a_plain_tool_target_reads_no_kwargs(pg, hooks, scheduled) -> None:
+def test_a_plain_tool_target_reads_no_kwargs(versioning_pg, hooks_manager, scheduled) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             blob = {"tool_names": ["ghost"], "presets": [{"base_tool": "ghost"}]}
@@ -524,7 +485,7 @@ def test_a_plain_tool_target_reads_no_kwargs(pg, hooks, scheduled) -> None:
     asyncio.run(run())
 
 
-def test_an_authored_input_preset_reads_no_kwargs(pg, hooks, scheduled) -> None:
+def test_an_authored_input_preset_reads_no_kwargs(versioning_pg, hooks_manager, scheduled) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await preset_ops.create_preset(
@@ -543,13 +504,13 @@ def test_an_authored_input_preset_reads_no_kwargs(pg, hooks, scheduled) -> None:
     asyncio.run(run())
 
 
-def test_a_hook_naming_a_stored_preset_inside_its_kwargs_is_no_rename_holder(pg, hooks) -> None:
+def test_a_hook_naming_a_stored_preset_inside_its_kwargs_is_no_rename_holder(versioning_pg, hooks_manager) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
             await _create("leaf")
             await _register_hook(_AGENT, {"tool_names": ["leaf"]})
-            assert await _hook_names(hooks) == ["h"]
+            assert await _hook_names(hooks_manager) == ["h"]
             renamed = await preset_ops.rename_preset(name="leaf", new_name="leaf2")
             assert renamed["name"] == "leaf2"
 
@@ -559,7 +520,7 @@ def test_a_hook_naming_a_stored_preset_inside_its_kwargs_is_no_rename_holder(pg,
 # -- the seed applier --------------------------------------------------------------------
 
 
-def test_a_seed_composing_an_unserved_tool_is_refused(pg, serve_tools) -> None:
+def test_a_seed_composing_an_unserved_tool_is_refused(versioning_pg, serve_tools) -> None:
     seed = PresetSeed(
         name="seeded", description="d", base_tool="plan_tool", fixed_kwargs={"plan": {"refs": ["absent_tool"]}}
     )
@@ -573,14 +534,14 @@ def test_a_seed_composing_an_unserved_tool_is_refused(pg, serve_tools) -> None:
                 "preset seed 'seeded' cannot be created: preset 'seeded' over base tool 'plan_tool' — "
                 "composed tool 'absent_tool' is not a registered tool"
             )
-            assert not await _stored("seeded")
+            assert not await preset_stored("seeded")
 
     async def run_served() -> None:
         async with instance.app.app_context(_manifest()):
             serve_tools("absent_tool")
             instance.app.presets.register_seed(seed)
             await preset_ops.apply_preset_seeds()
-            assert await _stored("seeded")
+            assert await preset_stored("seeded")
 
     asyncio.run(run_refused())
     asyncio.run(run_served())
@@ -592,11 +553,11 @@ _BAD_TEXT = "stored preset 'bad': fixed_kwargs.tool_names must be a list of tool
 _BAD_EXTRA = {"code": STORED_PRESET_UNREADABLE, "preset": "bad"}
 
 
-def test_a_malformed_stored_body_fails_every_read_that_walks_it(pg) -> None:
+def test_a_malformed_stored_body_fails_every_read_that_walks_it(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("ok")
-            await _seed_body("bad", _AGENT, {"tool_names": "x"})
+            await store_preset_body("bad", _AGENT, {"tool_names": "x"})
             for read in (
                 preset_ops.list_presets(),
                 preset_ops.get_preset(name="bad"),
@@ -611,7 +572,7 @@ def test_a_malformed_stored_body_fails_every_read_that_walks_it(pg) -> None:
     asyncio.run(run())
 
 
-def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(pg) -> None:
+def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(versioning_pg) -> None:
     class _Tools:
         def __init__(self) -> None:
             self.funcs: dict[str, Any] = {}
@@ -630,7 +591,7 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(pg) 
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("bad", _AGENT, {"tool_names": "x"})
+            await store_preset_body("bad", _AGENT, {"tool_names": "x"})
             async with reload_gate.driving():
                 with pytest.raises(ToolError, match=f"^{_BAD_TEXT}$"):
                     await projected.tools.funcs["list_presets"]()
@@ -638,10 +599,10 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(pg) 
     asyncio.run(run())
 
 
-def test_a_stored_body_whose_extractor_raises_fails_the_listing(pg) -> None:
+def test_a_stored_body_whose_extractor_raises_fails_the_listing(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("bad", "boom_tool", {})
+            await store_preset_body("bad", "boom_tool", {})
             with pytest.raises(OperationFailedError) as caught:
                 await preset_ops.list_presets()
             assert (
@@ -653,23 +614,23 @@ def test_a_stored_body_whose_extractor_raises_fails_the_listing(pg) -> None:
     asyncio.run(run())
 
 
-def test_a_create_beside_a_malformed_stored_body_stores_nothing(pg) -> None:
+def test_a_create_beside_a_malformed_stored_body_stores_nothing(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("bad", _AGENT, {"tool_names": "x"})
+            await store_preset_body("bad", _AGENT, {"tool_names": "x"})
             for _ in range(2):
                 with pytest.raises(OperationFailedError) as caught:
                     await _create("q")
                 assert caught.value.message == _BAD_TEXT
                 assert caught.value.extra == _BAD_EXTRA
-                assert not await _stored("q")
+                assert not await preset_stored("q")
             with pytest.raises(OperationFailedError, match=f"^{_BAD_TEXT}$"):
                 await instance.app.presets.create("q", "weather", "d", {})
-            assert not await _stored("q")
+            assert not await preset_stored("q")
 
             instance.app.presets.register_seed(PresetSeed(name="seeded", description="d", base_tool="weather"))
             await preset_ops.apply_preset_seeds()
-            assert await _stored("seeded")
+            assert await preset_stored("seeded")
 
             await preset_ops.delete_preset(name="bad")
             await preset_ops.list_presets()
@@ -685,7 +646,7 @@ async def _create_view(name: str) -> dict[str, Any]:
     )
 
 
-def test_the_create_response_is_built_from_the_cross_references_handed_to_it(pg) -> None:
+def test_the_create_response_is_built_from_the_cross_references_handed_to_it(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             view = _create_response(

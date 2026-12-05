@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -32,19 +31,14 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.db import skeleton_entry
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresAccessControlStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres access-control store test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs UNIQUE constraints + "
-            "array_remove + row locking — no fake)"
-        )
+    require_real_pg("UNIQUE constraints + array_remove + row locking")
     # This suite's autouse ``_default_database`` pins the password to a fake value for the
     # offline transport; under the real-Postgres opt-in it stands down (see conftest), so the
     # operator-provided TAI_DATABASE_DEFAULT_PG_* is honored — rebuild the cached settings to

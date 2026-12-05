@@ -25,7 +25,7 @@ from tai42_kit.utils.schedule_subject import (
 from tai42_backend_arq import tasks
 from tai42_backend_arq.settings import ArqSettings, TaskFailedError, arq_settings
 
-from .conftest import handle_of
+from .conftest import FakeJob, handle_of
 
 _CONTEXT = {
     "door": "api",
@@ -52,17 +52,17 @@ class _Ctx:
 
 
 async def test_tool_execution_runs_named_tool(stub_app) -> None:
-    stub_app.tools.run_tool_mock = AsyncMock(return_value={"out": 1})
+    stub_app.tools.reply = AsyncMock(return_value={"out": 1})
     ctx = {"redis": _Ctx(), "job_id": "job-9"}
 
     out = await tasks.tool_execution(ctx, backend_tool_name="mytool", text="hi")
 
     assert out == {"out": 1}
-    stub_app.tools.run_tool_mock.assert_awaited_once_with("mytool", {"text": "hi"})
+    stub_app.tools.reply.assert_awaited_once_with("mytool", {"text": "hi"})
 
 
 async def test_tool_execution_chains_the_callback_after_the_tool_succeeds(stub_app) -> None:
-    stub_app.tools.run_tool_mock = AsyncMock(return_value={"out": 1})
+    stub_app.tools.reply = AsyncMock(return_value={"out": 1})
     redis = _Ctx()
     ctx = {"redis": redis, "job_id": "job-9"}
 
@@ -72,7 +72,7 @@ async def test_tool_execution_chains_the_callback_after_the_tool_succeeds(stub_a
 
 
 async def test_tool_execution_chains_no_callback_when_the_tool_fails(stub_app) -> None:
-    stub_app.tools.run_tool_mock = AsyncMock(side_effect=RuntimeError("tool blew up"))
+    stub_app.tools.reply = AsyncMock(side_effect=RuntimeError("tool blew up"))
     redis = _Ctx()
     ctx = {"redis": redis, "job_id": "job-9"}
 
@@ -85,31 +85,14 @@ async def test_tool_execution_chains_no_callback_when_the_tool_fails(stub_app) -
 # -- callback_job ------------------------------------------------------------------------
 
 
-class _FakeJob:
-    def __init__(self, *, statuses: list[Any], result: Any) -> None:
-        self._statuses = list(statuses)
-        self._result = result
-
-    async def status(self) -> Any:
-        value = self._statuses.pop(0) if len(self._statuses) > 1 else self._statuses[0]
-        if isinstance(value, Exception):
-            raise value
-        return value
-
-    async def result(self, timeout: float | None = None) -> Any:
-        if isinstance(self._result, BaseException):
-            raise self._result
-        return self._result
-
-
-def _bind_job(monkeypatch, job: _FakeJob, callback_timeout: int = 5) -> None:
+def _bind_job(monkeypatch, job: FakeJob, callback_timeout: int = 5) -> None:
     monkeypatch.setattr(tasks, "job_handle", handle_of(lambda *a, **kw: job))
     monkeypatch.setattr(tasks, "arq_settings", lambda: ArqSettings(callback_timeout=callback_timeout))
 
 
 async def test_callback_job_runs_callback_over_result(monkeypatch, stub_app) -> None:
-    _bind_job(monkeypatch, _FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
-    stub_app.tools.run_tool_mock = AsyncMock(return_value="chained")
+    _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
+    stub_app.tools.reply = AsyncMock(return_value="chained")
 
     out = await tasks.callback_job(
         {"redis": object()},
@@ -118,17 +101,17 @@ async def test_callback_job_runs_callback_over_result(monkeypatch, stub_app) -> 
     )
 
     assert out == "chained"
-    stub_app.tools.run_tool_mock.assert_awaited_once_with("next_tool", {"v": 3})
+    stub_app.tools.reply.assert_awaited_once_with("next_tool", {"v": 3})
 
 
 async def test_callback_job_raises_on_a_missing_predecessor(monkeypatch) -> None:
-    _bind_job(monkeypatch, _FakeJob(statuses=[JobStatus.not_found], result=None))
+    _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.not_found], result=None))
     with pytest.raises(RuntimeError, match=r"^callback predecessor job job-1 not found$"):
         await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
 
 
 async def test_callback_job_raises_on_a_predecessor_unfinished_at_the_timeout(monkeypatch) -> None:
-    _bind_job(monkeypatch, _FakeJob(statuses=[JobStatus.in_progress], result=None), callback_timeout=0)
+    _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.in_progress], result=None), callback_timeout=0)
     with pytest.raises(TimeoutError, match=r"^callback predecessor job job-1 still in_progress after 0 seconds$"):
         await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
 
@@ -136,7 +119,7 @@ async def test_callback_job_raises_on_a_predecessor_unfinished_at_the_timeout(mo
 async def test_callback_job_propagates_unexpected_poll_error(monkeypatch) -> None:
     # An unexpected polling error (a Redis fault reading the predecessor's status)
     # is not a domain outcome: it propagates so arq marks the callback job failed.
-    _bind_job(monkeypatch, _FakeJob(statuses=[ConnectionError("redis gone")], result=None))
+    _bind_job(monkeypatch, FakeJob(statuses=[ConnectionError("redis gone")], result=None))
     with pytest.raises(ConnectionError, match="redis gone"):
         await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
 
@@ -144,7 +127,7 @@ async def test_callback_job_propagates_unexpected_poll_error(monkeypatch) -> Non
 async def test_callback_job_raises_the_failed_predecessors_failure(monkeypatch) -> None:
     _bind_job(
         monkeypatch,
-        _FakeJob(statuses=[JobStatus.complete], result=TaskFailedError("ValueError", "ValueError('job failed')", None)),
+        FakeJob(statuses=[JobStatus.complete], result=TaskFailedError("ValueError", "ValueError('job failed')", None)),
     )
     with pytest.raises(TaskFailedError, match="job failed"):
         await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
@@ -154,7 +137,7 @@ async def test_callback_job_raises_when_callback_execution_fails(monkeypatch, st
     # The predecessor succeeds, but the callback's own execution fails: that
     # follow-up delivery failure raises into arq's failed-job machinery rather
     # than being swallowed into a status dict.
-    _bind_job(monkeypatch, _FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
+    _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
     monkeypatch.setattr(tasks, "callback_execution", AsyncMock(side_effect=RuntimeError("callback blew up")))
     with pytest.raises(RuntimeError, match="callback blew up"):
         await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema(tool="next"))
@@ -164,7 +147,7 @@ async def test_callback_job_raises_an_aborted_predecessor_as_a_failure(monkeypat
     """An aborted predecessor replays its stored abort as a revived ``CancelledError``; the
     callback job raises it as ``TaskFailedError`` with the stored detail instead of letting it
     read as a cancellation of the callback job itself."""
-    _bind_job(monkeypatch, _FakeJob(statuses=[JobStatus.complete], result=asyncio.CancelledError("CancelledError()")))
+    _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.complete], result=asyncio.CancelledError("CancelledError()")))
     with pytest.raises(TaskFailedError, match=r"CancelledError\(\)"):
         await tasks.callback_job({"redis": object()}, "job-1", CallbackSchema())
 
@@ -173,7 +156,7 @@ async def test_callback_job_raises_an_aborted_predecessor_as_a_failure(monkeypat
 
 
 async def test_callback_condition_pass_runs_tool(stub_app) -> None:
-    stub_app.tools.run_tool_mock = AsyncMock(return_value="ran")
+    stub_app.tools.reply = AsyncMock(return_value="ran")
     cb = CallbackSchema(
         condition=TemplatedText(content=".ok"),
         expr=TemplatedText(content="{x: .value}"),
@@ -183,7 +166,7 @@ async def test_callback_condition_pass_runs_tool(stub_app) -> None:
     out = await callback_execution({"ok": True, "value": 5}, cb, settings=arq_settings())
 
     assert out == "ran"
-    stub_app.tools.run_tool_mock.assert_awaited_once_with("next", {"x": 5})
+    stub_app.tools.reply.assert_awaited_once_with("next", {"x": 5})
 
 
 async def test_callback_runs_tool_detached(stub_app) -> None:
@@ -210,7 +193,7 @@ async def test_callback_condition_fail_returns_none(stub_app) -> None:
     )
     out = await callback_execution({"ok": False, "value": 5}, cb, settings=arq_settings())
     assert out is None
-    stub_app.tools.run_tool_mock.assert_not_called()
+    stub_app.tools.reply.assert_not_called()
 
 
 async def test_callback_condition_empty_pipeline_skips(stub_app) -> None:
@@ -223,13 +206,13 @@ async def test_callback_condition_empty_pipeline_skips(stub_app) -> None:
     )
     out = await callback_execution({"errors": [{"fatal": False}], "value": 5}, cb, settings=arq_settings())
     assert out is None
-    stub_app.tools.run_tool_mock.assert_not_called()
+    stub_app.tools.reply.assert_not_called()
 
 
 async def test_callback_expr_empty_pipeline_yields_empty_mapping(stub_app) -> None:
     # An expr that evaluates to an EMPTY pipeline yields {} (default), passed to the
     # tool as {} — never the opaque RuntimeError.
-    stub_app.tools.run_tool_mock = AsyncMock(return_value="ran")
+    stub_app.tools.reply = AsyncMock(return_value="ran")
     cb = CallbackSchema(
         condition=TemplatedText(content=".ok"),
         expr=TemplatedText(content=".errors[] | select(.fatal)"),
@@ -237,7 +220,7 @@ async def test_callback_expr_empty_pipeline_yields_empty_mapping(stub_app) -> No
     )
     out = await callback_execution({"ok": True, "errors": [{"fatal": False}]}, cb, settings=arq_settings())
     assert out == "ran"
-    stub_app.tools.run_tool_mock.assert_awaited_once_with("next", {})
+    stub_app.tools.reply.assert_awaited_once_with("next", {})
 
 
 async def test_callback_without_tool_returns_expr_output() -> None:
@@ -247,11 +230,11 @@ async def test_callback_without_tool_returns_expr_output() -> None:
 
 
 async def test_callback_without_expr_yields_empty_kwargs(stub_app) -> None:
-    stub_app.tools.run_tool_mock = AsyncMock(return_value="ran")
+    stub_app.tools.reply = AsyncMock(return_value="ran")
     cb = CallbackSchema(tool="next")
     out = await callback_execution({"value": 4}, cb, settings=arq_settings())
     assert out == "ran"
-    stub_app.tools.run_tool_mock.assert_awaited_once_with("next", {})
+    stub_app.tools.reply.assert_awaited_once_with("next", {})
 
 
 async def test_callback_jq_eval_is_timeout_bounded(stub_app, monkeypatch) -> None:
@@ -318,7 +301,7 @@ async def test_callback_job_that_asks_parks_under_the_forwarded_identity(monkeyp
     # re-park sentinel — the ask is never returned as the callback's value.
     sentinel = SuspendedInteraction(interaction_id="i-1", caller_interaction_ids=["i-1"])
     stub_app.interactions.park_sentinel = sentinel
-    _bind_job(monkeypatch, _FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
+    _bind_job(monkeypatch, FakeJob(statuses=[JobStatus.complete], result={"value": 3}))
     cb = CallbackSchema(tool="follow", carried_kwargs=dict(_FORWARDED))
 
     out = await tasks.callback_job({"redis": object()}, "job-1", cb)

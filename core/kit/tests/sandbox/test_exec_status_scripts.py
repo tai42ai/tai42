@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import signal
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 import pytest
 
+from tai42_kit.process_testing import kill_process
 from tai42_kit.sandbox.exec_group_scripts import (
     KILL_SIGNALLED,
     KILL_SIGNALLED_OUTPUT_HELD,
@@ -123,8 +123,7 @@ async def test_a_kill_after_the_argv_exited_reports_the_status_the_argv_ended_wi
             await asyncio.wait_for(_until_gone(int((tmp_path / "tai-exec.exited").read_text())), _SCRIPT_TIMEOUT)
             assert await _run_kill(tmp_path, "exited") == _reported(finding, 3)
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(holder_pid, signal.SIGKILL)
+            kill_process(holder_pid)
         assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 3
 
 

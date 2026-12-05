@@ -5,6 +5,8 @@ api-key / context-var utilities.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthenticationError
@@ -43,43 +45,27 @@ from tai42_skeleton.access_control.user import (
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 
+from .._identity_provider import install_sole_identity_provider
+from .._process_app import record_active_auth_provider
+
 # -- AuthAdapter -------------------------------------------------------------
 
 
 class _StubProvider(IdentityProvider):
-    def __init__(self, settings: AccessControlSettings) -> None:
-        self.settings = settings
-
     async def validate_token(self, token: str) -> AuthIdentity | None:
         return AuthIdentity(user_id="stub-user", claims={"src": "stub"})
 
 
 @pytest.fixture(autouse=True)
-def _clear_active_providers():
+def _bound_to_the_serving_app(active_auth_providers: dict[str, IdentityProvider]) -> Iterator[None]:
     """The adapter resolves the CURRENT epoch's recorded providers through
-    ``tai42_app.accounts``, so bind the forwarding handle to the serving app and record
-    into (and isolate on) its ``active_auth_providers`` for each test."""
+    ``tai42_app.accounts``, so bind the forwarding handle to the serving app for each test."""
     from tai42_contract.app import tai42_app
 
     from tai42_skeleton.app.instance import app
 
-    core = app._serving_core
-    saved = dict(core.active_auth_providers)
-    core.active_auth_providers.clear()
-    try:
-        with tai42_app.bound(app):
-            yield
-    finally:
-        core.active_auth_providers.clear()
-        core.active_auth_providers.update(saved)
-
-
-def _record_active_provider(name: str, provider: IdentityProvider) -> None:
-    """Record a provider on the serving core as the epoch build's ``probe`` would, so
-    the adapter's ``active_provider`` resolution finds it."""
-    from tai42_skeleton.app.instance import app
-
-    app._serving_core.active_auth_providers[name] = provider
+    with tai42_app.bound(app):
+        yield
 
 
 def test_adapter_builds_middleware_stack_without_resolving_provider():
@@ -99,7 +85,7 @@ def test_adapter_get_identity_providers_resolves_redis_from_active_providers():
     # The adapter resolves the epoch's recorded provider instance (the epoch build's
     # ``probe`` instantiates and records it), not a per-request registry rebuild.
     settings = AccessControlSettings()
-    _record_active_provider("redis", RedisApiKeyProvider(settings))
+    record_active_auth_provider("redis", RedisApiKeyProvider(settings))
     adapter = AuthAdapter(settings)
     providers = adapter._get_identity_providers()
     assert len(providers) == 1
@@ -109,8 +95,8 @@ def test_adapter_get_identity_providers_resolves_redis_from_active_providers():
 def test_adapter_resolves_every_configured_provider_in_order():
     # A two-provider chain resolves both names in configured order.
     settings = AccessControlSettings(auth_providers=["first-stub", "second-stub"])
-    _record_active_provider("first-stub", _StubProvider(settings))
-    _record_active_provider("second-stub", _StubProvider(settings))
+    record_active_auth_provider("first-stub", _StubProvider())
+    record_active_auth_provider("second-stub", _StubProvider())
     adapter = AuthAdapter(settings)
     providers = adapter._get_identity_providers()
     assert len(providers) == 2
@@ -136,7 +122,7 @@ async def test_adapter_resolves_provider_lazily_after_registration():
     # verify_token resolves through the lazily-selected recorded provider.
     settings = AccessControlSettings(auth_providers=["lazy-stub"])
     adapter = AuthAdapter(settings)
-    _record_active_provider("lazy-stub", _StubProvider(settings))
+    record_active_auth_provider("lazy-stub", _StubProvider())
     token = await adapter.verify_token("raw")
     assert token is not None
     assert token.client_id == "stub-user"
@@ -175,8 +161,8 @@ async def test_provider_resolved_once_and_memoized():
     # so every later verify_token reuses the SAME recorded instance rather than
     # re-resolving it from the epoch.
     settings = AccessControlSettings(auth_providers=["memo-stub"])
-    recorded = _StubProvider(settings)
-    _record_active_provider("memo-stub", recorded)
+    recorded = _StubProvider()
+    record_active_auth_provider("memo-stub", recorded)
     adapter = AuthAdapter(settings)
     await adapter.verify_token("a")
     await adapter.verify_token("b")
@@ -277,16 +263,8 @@ def test_settings_carry_no_route_knowledge_by_default():
 def test_auth_providers_derives_from_any_registered_provider(monkeypatch):
     # A NEUTRAL (non-redis) identity provider boots under the derived chain with NO env and
     # NO hardcoded default — the agnostic proof that another provider can use the contract.
-    from tai42_kit.access_control import registry
-
-    saved = dict(registry._PROVIDERS._generation.write_target())
-    registry._PROVIDERS._generation.write_target().clear()
-    try:
-        registry.register_identity_provider("neutral-idp", lambda s: _StubProvider(s))
-        assert AccessControlSettings().resolved_auth_providers() == ["neutral-idp"]
-    finally:
-        registry._PROVIDERS._generation.write_target().clear()
-        registry._PROVIDERS._generation.write_target().update(saved)
+    install_sole_identity_provider(_StubProvider(), "neutral-idp")
+    assert AccessControlSettings().resolved_auth_providers() == ["neutral-idp"]
 
 
 def test_auth_providers_parses_json_list_from_env(monkeypatch):

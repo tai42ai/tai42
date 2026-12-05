@@ -11,13 +11,11 @@ while ``GET /api/state-templates`` lists modules), and every door refuses 501
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     StatesError,
@@ -40,6 +38,9 @@ from tai42_skeleton.routers import states as router
 
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._http_requests import json_request
+from .._http_responses import response_data, response_json
 
 tai42_app.bind(instance.build_app())
 
@@ -116,22 +117,6 @@ def test_modules_sibling_keeps_the_state_name_reachable() -> None:
     assert ("GET", "/api/states/modules") not in by_path
 
 
-def _request(method: str, path: str, **path_params: str) -> Request:
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    return Request(scope, receive)
-
-
 def test_list_states_operation_refuses_501_when_unbound() -> None:
     # With no states database bound, the read door refuses loudly rather than serving empty.
     with pytest.raises(NotSupportedError) as excinfo:
@@ -142,11 +127,11 @@ def test_list_states_operation_refuses_501_when_unbound() -> None:
 
 def test_route_answers_501_body_with_the_stable_code_when_unbound() -> None:
     async def _call():
-        return await router.list_states(_request("GET", "/api/states"))
+        return await router.list_states(json_request("GET", "/api/states"))
 
     resp = asyncio.run(_call())
     assert resp.status_code == 501
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["code"] == "states-not-configured"
 
 
@@ -217,7 +202,7 @@ def test_validate_body_extractor_passes_a_non_object_through(monkeypatch: pytest
     # The edge reader does NOT refuse a non-object document: it hands it to the op, which
     # answers 422 (the schema check's verdict) rather than a 400 at the edge.
     extracted = asyncio.run(
-        router._extract_validate_body(_request_with_body("POST", "/api/states/alerts/records/validate", {"n": 1}))
+        router._extract_validate_body(json_request("POST", "/api/states/alerts/records/validate", body={"n": 1}))
     )
     assert extracted == {"data": {"n": 1}}
 
@@ -358,14 +343,14 @@ def test_declaration_reads_serve_updated_at_as_an_iso_string_through_the_encoder
     monkeypatch.setattr(ops, "_states", lambda: _ServingStates())
     # The list route encodes its body through the real JSON encoder — a raw datetime would
     # raise here; ``mode="json"`` renders ``updated_at`` an ISO string the response carries.
-    list_resp = _run(router.list_states(_request("GET", "/api/states")))
+    list_resp = _run(router.list_states(json_request("GET", "/api/states")))
     assert list_resp.status_code == 200
-    listed = json.loads(bytes(list_resp.body))["data"]
+    listed = response_data(list_resp)
     assert listed[0]["updated_at"] == "2026-09-06T12:00:00Z"
     # The single read serves the same ISO timestamp.
-    get_resp = _run(router.get_state(_request("GET", "/api/states/alerts", name="alerts")))
+    get_resp = _run(router.get_state(json_request("GET", "/api/states/alerts", name="alerts")))
     assert get_resp.status_code == 200
-    got = json.loads(bytes(get_resp.body))["data"]
+    got = response_data(get_resp)
     # The single read serves the same ISO ``…Z`` format as the list, never a second shape.
     assert got["updated_at"] == "2026-09-06T12:00:00Z"
 
@@ -455,12 +440,12 @@ def test_the_attachment_referees_route_serves_the_detach_preview(monkeypatch: py
     monkeypatch.setattr(ops, "_states", _AttachedOnce)
     monkeypatch.setattr(ops, "detach_holders", _gather)
     path = "/api/states/alerts/attachments/tagmod/referees"
-    resp = _run(router.state_template_referees(_request("GET", path, name="alerts", template="tagmod")))
+    resp = _run(router.state_template_referees(json_request("GET", path, name="alerts", template="tagmod")))
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body))["data"] == {"action": "detach", "holders": [holder.model_dump()]}
+    assert response_data(resp) == {"action": "detach", "holders": [holder.model_dump()]}
 
     absent = "/api/states/alerts/attachments/nope/referees"
-    resp = _run(router.state_template_referees(_request("GET", absent, name="alerts", template="nope")))
+    resp = _run(router.state_template_referees(json_request("GET", absent, name="alerts", template="nope")))
     assert resp.status_code == 404
 
 
@@ -546,35 +531,18 @@ def test_the_declare_door_answers_the_declaration_and_the_held_saves(monkeypatch
     assert answered["held"] == [_HELD_WIRE]
 
 
-def _request_with_body(method: str, path: str, body: dict[str, Any], **path_params: str) -> Request:
-    raw = json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    return Request(scope, receive)
-
-
 def test_extract_attach_declarations_carries_options_only_when_present() -> None:
     with_opts = asyncio.run(
         router._extract_attach_declarations(
-            _request_with_body(
-                "PATCH", "/api/states/alerts/attachments/m", {"declarations": {"n": 1}, "options": {"x": 2}}
+            json_request(
+                "PATCH", "/api/states/alerts/attachments/m", body={"declarations": {"n": 1}, "options": {"x": 2}}
             )
         )
     )
     assert with_opts == {"declarations": {"n": 1}, "options": {"x": 2}}
     without = asyncio.run(
         router._extract_attach_declarations(
-            _request_with_body("PATCH", "/api/states/alerts/attachments/m", {"declarations": {"n": 1}})
+            json_request("PATCH", "/api/states/alerts/attachments/m", body={"declarations": {"n": 1}})
         )
     )
     assert without == {"declarations": {"n": 1}}
@@ -616,26 +584,22 @@ _TEMPLATE_JQ_STORED = {"stored-any-due": "(.ledger // []) | length > 0"}
 _STORED_BINARY_ID = "stored-image.png"
 
 
-class _ProgramResourceManager:
-    """Renders a program body: inline ``content`` verbatim, a stored ``id`` from the
-    map, a loud not-text refusal for the stored binary object, and a loud not-found for
-    an unmapped id (the real manager's behavior)."""
+class _ProgramResourceManager(FakeTemplateRenderer):
+    """Renders a program body from ``_TEMPLATE_JQ_STORED``, with a loud not-text refusal for
+    the stored binary object."""
+
+    def __init__(self) -> None:
+        super().__init__(_TEMPLATE_JQ_STORED)
 
     async def render_templated_text(self, text, locale=None):
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError, TemplateNotTextError
+        if text.id == _STORED_BINARY_ID:
+            from tai42_contract.template import TemplateNotTextError
 
-            if text.id == _STORED_BINARY_ID:
-                raise TemplateNotTextError(
-                    f"references stored id {text.id!r}, which could not be fetched: "
-                    f"Template {text.id!r} is not a text template"
-                )
-            if text.id not in _TEMPLATE_JQ_STORED:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _TEMPLATE_JQ_STORED[text.id]
-        return text.content
+            raise TemplateNotTextError(
+                f"references stored id {text.id!r}, which could not be fetched: "
+                f"Template {text.id!r} is not a text template"
+            )
+        return await super().render_templated_text(text, locale)
 
 
 def _real_states_door(monkeypatch: pytest.MonkeyPatch):

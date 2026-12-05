@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from contextlib import asynccontextmanager
 
 import pytest
 from tai42_contract.conversations import (
@@ -24,7 +23,6 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
-from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
@@ -40,11 +38,12 @@ from .conftest import (
     _tool_channel_route,
     _wire,
     _wire_tool,
+    denying_bind,
     durable_manager,
 )
 
 
-async def test_tool_target_delivers_its_string_reply(env, monkeypatch):
+async def test_tool_target_delivers_its_string_reply(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     tools = _wire_tool(monkeypatch, lambda kw: f"tool saw {kw['message']} from {kw['sender']}")
@@ -99,7 +98,7 @@ async def test_tool_target_delivers_its_string_reply(env, monkeypatch):
 
 
 @pytest.mark.parametrize("reply", [None, "", "   "])
-async def test_tool_target_none_or_blank_reply_is_silent(env, monkeypatch, reply):
+async def test_tool_target_none_or_blank_reply_is_silent(conversations_env, monkeypatch, reply):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: reply)
@@ -125,7 +124,7 @@ async def test_tool_target_none_or_blank_reply_is_silent(env, monkeypatch, reply
     assert channel.sends == []
 
 
-async def test_tool_target_start_expr_maps_the_kwargs(env, monkeypatch):
+async def test_tool_target_start_expr_maps_the_kwargs(conversations_env, monkeypatch):
     # A preset-shaped payload: an expr emitting {"example_config_kwargs": {...}}.
     channel = FakeChannel()
     route = _tool_channel_route(start_expr="{example_config_kwargs: {text: .message, from: .sender}}")
@@ -160,7 +159,7 @@ def _asks_record(route):
     )
 
 
-async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(env, monkeypatch):
+async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(conversations_env, monkeypatch):
     # A non-agent tool (a composed tool) that caller-asks under a tool route
     # with NO reply/resume. What the tool turn does with that caller-ask: the
     # ask surfaces as an ``asks`` outcome and, with no ``reply_expr``, is dropped SILENTLY — the
@@ -193,7 +192,7 @@ async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(env, monk
     assert isinstance(outcome, outcome_module._SilentOutcome)
 
 
-async def test_a_tool_caller_ask_with_reply_and_resume_lands(env, monkeypatch):
+async def test_a_tool_caller_ask_with_reply_and_resume_lands(conversations_env, monkeypatch):
     # The counterpart: WITH both exprs the same caller-ask lands — its entries map through
     # ``reply_expr`` to a delivered question, so landing is exactly reply_expr + resume_expr.
     from tai42_contract.interactions import ParkedEntry, VisitOutcome
@@ -222,7 +221,7 @@ async def test_a_tool_caller_ask_with_reply_and_resume_lands(env, monkeypatch):
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
 
 
-async def test_tool_target_parked_bound_as_jq_has_no_null_keys(env, monkeypatch):
+async def test_tool_target_parked_bound_as_jq_has_no_null_keys(conversations_env, monkeypatch):
     # A parked entry's unset optional fields are ABSENT from ``$parked``, never null-valued keys:
     # the door binds the one compact shape.
     from tai42_contract.interactions import ParkedEntry
@@ -254,7 +253,7 @@ async def test_tool_target_parked_bound_as_jq_has_no_null_keys(env, monkeypatch)
     assert tools.calls[0]["arguments"] == {"parked_nulls": []}
 
 
-async def test_tool_target_kwargs_carry_the_turn_thread_id(env, monkeypatch):
+async def test_tool_target_kwargs_carry_the_turn_thread_id(conversations_env, monkeypatch):
     # Composed accept→turn→dispatch: the routed tool's received kwargs carry the thread_id
     # matching the thread this turn ran under — the same opaque id the thread doors address.
     channel = FakeChannel()
@@ -283,7 +282,7 @@ async def test_tool_target_kwargs_carry_the_turn_thread_id(env, monkeypatch):
     assert record.thread_id == expected_thread
 
 
-async def test_tool_target_reply_expr_over_an_envelope_dict(env, monkeypatch):
+async def test_tool_target_reply_expr_over_an_envelope_dict(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.reply // null")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -307,7 +306,7 @@ async def test_tool_target_reply_expr_over_an_envelope_dict(env, monkeypatch):
     assert [n.message for n in channel.sends] == ["from the envelope"]
 
 
-async def test_tool_target_reply_expr_yielding_null_is_silent(env, monkeypatch):
+async def test_tool_target_reply_expr_yielding_null_is_silent(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.reply // null")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -331,7 +330,7 @@ async def test_tool_target_reply_expr_yielding_null_is_silent(env, monkeypatch):
     assert channel.sends == []
 
 
-async def test_tool_target_success_status_maps_through_reply_expr(env, monkeypatch):
+async def test_tool_target_success_status_maps_through_reply_expr(conversations_env, monkeypatch):
     # The success terminal is the mapped one — unchanged.
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.reply // null")
@@ -376,7 +375,9 @@ async def test_tool_target_success_status_maps_through_reply_expr(env, monkeypat
         {"status": ["error"], "result": {"reply": "all done"}},
     ],
 )
-async def test_a_returned_value_maps_through_reply_expr_regardless_of_any_status_key(env, monkeypatch, result):
+async def test_a_returned_value_maps_through_reply_expr_regardless_of_any_status_key(
+    conversations_env, monkeypatch, result
+):
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.reply // null")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -400,7 +401,7 @@ async def test_a_returned_value_maps_through_reply_expr_regardless_of_any_status
     assert [n.message for n in channel.sends] == ["all done"]
 
 
-async def test_tool_target_suspended_interaction_ends_the_turn_silently(env, monkeypatch):
+async def test_tool_target_suspended_interaction_ends_the_turn_silently(conversations_env, monkeypatch):
     # A tool that async-parks the caller returns the generic SuspendedInteraction
     # sentinel; the turn recognizes it by TYPE (never a reply_expr mapping) and ends
     # silently — the parked continuation resumes work out of band.
@@ -430,7 +431,7 @@ async def test_tool_target_suspended_interaction_ends_the_turn_silently(env, mon
     assert channel.sends == []
 
 
-async def test_tool_target_wrong_typed_result_is_an_error(env, monkeypatch):
+async def test_tool_target_wrong_typed_result_is_an_error(conversations_env, monkeypatch):
     # No reply_expr, so a non-null/non-string result is a turn error, not a silent drop.
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
@@ -455,7 +456,7 @@ async def test_tool_target_wrong_typed_result_is_an_error(env, monkeypatch):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_that_raises_is_an_error(env, monkeypatch):
+async def test_tool_target_that_raises_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
 
@@ -484,7 +485,7 @@ async def test_tool_target_that_raises_is_an_error(env, monkeypatch):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_a_channel_tool_error_uses_the_route_reply_texts_error_when_set(env, monkeypatch):
+async def test_a_channel_tool_error_uses_the_route_reply_texts_error_when_set(conversations_env, monkeypatch):
     # A route carrying ``reply_texts.error`` sends THAT participant-facing reply on a failed turn,
     # while the record's internal ``error`` detail keeps the diagnosable wording unchanged.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
@@ -519,7 +520,7 @@ async def test_a_channel_tool_error_uses_the_route_reply_texts_error_when_set(en
     assert "tool blew up" in record.error
 
 
-async def test_a_channel_tool_error_falls_back_to_the_default_when_unset(env, monkeypatch):
+async def test_a_channel_tool_error_falls_back_to_the_default_when_unset(conversations_env, monkeypatch):
     # With no ``reply_texts.error`` the same failure delivers the built-in default reply.
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
@@ -548,7 +549,7 @@ async def test_a_channel_tool_error_falls_back_to_the_default_when_unset(env, mo
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_start_expr_multi_emit_is_an_error(env, monkeypatch):
+async def test_tool_target_start_expr_multi_emit_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".message, .sender")  # two emits
     _wire(monkeypatch, FakeManager(route), channel)
@@ -573,7 +574,7 @@ async def test_tool_target_start_expr_multi_emit_is_an_error(env, monkeypatch):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_start_expr_non_object_is_an_error(env, monkeypatch):
+async def test_tool_target_start_expr_non_object_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".message")  # emits a string, not an object
     _wire(monkeypatch, FakeManager(route), channel)
@@ -598,7 +599,7 @@ async def test_tool_target_start_expr_non_object_is_an_error(env, monkeypatch):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_reply_expr_multi_emit_is_an_error(env, monkeypatch):
+async def test_tool_target_reply_expr_multi_emit_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".a, .b")  # two emits
     _wire(monkeypatch, FakeManager(route), channel)
@@ -622,7 +623,7 @@ async def test_tool_target_reply_expr_multi_emit_is_an_error(env, monkeypatch):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_reply_expr_non_string_is_an_error(env, monkeypatch):
+async def test_tool_target_reply_expr_non_string_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".count")  # emits a number
     _wire(monkeypatch, FakeManager(route), channel)
@@ -646,17 +647,12 @@ async def test_tool_target_reply_expr_non_string_is_an_error(env, monkeypatch):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_denied_dispatch_is_an_error(env, monkeypatch):
+async def test_tool_target_denied_dispatch_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: "unreachable")
 
-    @asynccontextmanager
-    async def _deny_bind(runs_as, *, bound_fingerprint, door, owner=None):
-        raise PermissionDeniedError("the key carries no authority")
-        yield  # pragma: no cover - makes this an async generator
-
-    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _deny_bind)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", denying_bind)
 
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
 
@@ -680,7 +676,7 @@ async def test_tool_target_denied_dispatch_is_an_error(env, monkeypatch):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_dispatch_is_offloaded_off_the_event_loop(env, monkeypatch):
+async def test_tool_target_dispatch_is_offloaded_off_the_event_loop(conversations_env, monkeypatch):
     # A synchronous tool must run off the loop, or a blocking dispatch starves the turn
     # engine; the bridge always dispatches with offload_sync set.
     _wire(monkeypatch, FakeManager(_tool_channel_route()), FakeChannel())
@@ -701,7 +697,7 @@ async def test_tool_target_dispatch_is_offloaded_off_the_event_loop(env, monkeyp
     assert tools.calls[0]["offload_sync"] is True
 
 
-async def test_tool_target_start_expr_reads_our_identity_and_channel(env, monkeypatch):
+async def test_tool_target_start_expr_reads_our_identity_and_channel(conversations_env, monkeypatch):
     # our_identity and channel reach the tool through start_expr; on the channel door they
     # carry the route's real values.
     channel = FakeChannel()
@@ -724,7 +720,7 @@ async def test_tool_target_start_expr_reads_our_identity_and_channel(env, monkey
     assert tools.calls[0]["arguments"] == {"oid": "+15550001111", "ch": "twilio"}
 
 
-async def test_tool_target_start_expr_our_identity_and_channel_are_null_on_the_api_door(env, monkeypatch):
+async def test_tool_target_start_expr_our_identity_and_channel_are_null_on_the_api_door(conversations_env, monkeypatch):
     # An api route carries no channel/our_identity, so both read as null through start_expr.
     route = _tool_api_route(start_expr="{oid: .our_identity, ch: .channel}")
     _wire(monkeypatch, FakeManager(route))
@@ -739,7 +735,7 @@ async def test_tool_target_start_expr_our_identity_and_channel_are_null_on_the_a
     assert tools.calls[0]["arguments"] == {"oid": None, "ch": None}
 
 
-async def test_tool_target_start_expr_reads_the_route_name(env, monkeypatch):
+async def test_tool_target_start_expr_reads_the_route_name(conversations_env, monkeypatch):
     # The name of the route the turn entered through reaches the tool through start_expr, so a tool
     # bound to several routes can tell them apart.
     route = _tool_channel_route(route_name="line-a", start_expr="{r: .route}")
@@ -761,7 +757,7 @@ async def test_tool_target_start_expr_reads_the_route_name(env, monkeypatch):
     assert tools.calls[0]["arguments"] == {"r": "line-a"}
 
 
-async def test_tool_target_start_expr_reads_the_route_name_on_the_api_door(env, monkeypatch):
+async def test_tool_target_start_expr_reads_the_route_name_on_the_api_door(conversations_env, monkeypatch):
     # On the api door the route name is honest too — never null — so the same start_expr works there.
     route = _tool_api_route(route_name="chat-a", start_expr="{r: .route}")
     _wire(monkeypatch, FakeManager(route))
@@ -774,7 +770,7 @@ async def test_tool_target_start_expr_reads_the_route_name_on_the_api_door(env, 
     assert tools.calls[0]["arguments"] == {"r": "chat-a"}
 
 
-async def test_tool_target_default_kwargs_on_the_api_door_null_line_honest_route(env, monkeypatch):
+async def test_tool_target_default_kwargs_on_the_api_door_null_line_honest_route(conversations_env, monkeypatch):
     # A no-start_expr tool route on the api door dispatches the default kwargs: the api door carries
     # no line, so our_identity and channel are null, while the route name is honest (never null).
     route = _tool_api_route(route_name="chat-a")
@@ -792,18 +788,18 @@ async def test_tool_target_default_kwargs_on_the_api_door_null_line_honest_route
     assert kwargs["route"] == "chat-a"
 
 
-async def test_tool_target_over_the_api_door_silent_delivers_a_signed_silent_callback(env, monkeypatch):
+async def test_tool_target_over_the_api_door_silent_delivers_a_signed_silent_callback(conversations_env, monkeypatch):
     # A silent api-door tool turn keeps its 202 promise through a signed callback carrying
     # the explicit silent marker and NO answer field.
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     _wire_tool(monkeypatch, lambda kw: None)
     posted: list = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append((url, signature, json.loads(body)))
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(
+        delivery_module,
+        "_post_callback",
+        _accepting_callback(posted, record=lambda url, body, signature: (url, signature, json.loads(body))),
+    )
 
     result = await turn_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=0, client_connected=_connected
@@ -824,18 +820,13 @@ async def test_tool_target_over_the_api_door_silent_delivers_a_signed_silent_cal
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_tool_target_over_the_api_door_silent_sync_wait_returns_the_marker(env, monkeypatch):
+async def test_tool_target_over_the_api_door_silent_sync_wait_returns_the_marker(conversations_env, monkeypatch):
     # A silent turn finishing inside the sync wait returns the silent marker inline (200)
     # with its callback suppressed, exactly as an answered turn is.
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     _wire_tool(monkeypatch, lambda kw: None)
     posted: list = []
-
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
@@ -851,7 +842,9 @@ async def test_tool_target_over_the_api_door_silent_sync_wait_returns_the_marker
     assert posted == []  # the sync wait delivered it; no callback fired
 
 
-async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocation(env, monkeypatch) -> None:
+async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocation(
+    conversations_env, monkeypatch
+) -> None:
     # The real ``_run_tool_turn`` seam reads the target config's binding and deposits it on the
     # ambient ToolInvocation around the tool dispatch, so the chokepoint carries it forward.
     from tai42_contract.states import StateAttach, StateBinding
@@ -901,7 +894,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
     assert seen["binding"] == binding
 
 
-async def test_a_tool_target_turn_drains_its_subjects_once_at_its_visit(env, monkeypatch):
+async def test_a_tool_target_turn_drains_its_subjects_once_at_its_visit(conversations_env, monkeypatch):
     from .._drain_spy import spy_on_drains, subject_key
 
     spy = spy_on_drains(monkeypatch)

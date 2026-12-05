@@ -22,7 +22,6 @@ from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
     SandboxPathOutsideWorkspaceError,
     SandboxSession,
-    SandboxSessionSpec,
     SandboxSpecRejectedError,
     SandboxStreamExit,
     SandboxVerbNotSupportedError,
@@ -30,13 +29,14 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import (
     ComputeHolder,
     LabelledObject,
-    permissive_policy,
     read_standing_computes,
     write_compute_record,
 )
-from tai42_kit.sandbox.conformance_harness import held_runtime, moved_clock
+from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, held_runtime, moved_clock
 
 import tai42_sandbox_local
+
+from .conftest import local_sandbox, session_spec
 
 LocalSandbox = tai42_sandbox_local.LocalSandbox
 
@@ -64,33 +64,6 @@ def stat_start_time(pid: int) -> int:
     return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
 
 
-def _spec(
-    *,
-    workspace_key: str = "ws-unit",
-    durability: str = "ephemeral",
-    network: str = "egress",
-    isolation: str | None = "none",
-    image: str = "host",
-    env: dict[str, SecretStr] | None = None,
-    cpu: float | None = None,
-    memory_mb: int | None = None,
-    labels: dict[str, str] | None = None,
-    ttl_seconds: int = 300,
-) -> SandboxSessionSpec:
-    return SandboxSessionSpec(
-        image=image,
-        workspace_key=workspace_key,
-        durability=durability,  # pyright: ignore[reportArgumentType]
-        network=network,  # pyright: ignore[reportArgumentType]
-        isolation=isolation,  # pyright: ignore[reportArgumentType]
-        env=env or {},
-        cpu=cpu,
-        memory_mb=memory_mb,
-        labels=labels or {},
-        ttl_seconds=ttl_seconds,
-    )
-
-
 async def _reap_expired(sandbox: LocalSandbox, session: SandboxSession) -> list[str]:
     """Reap with the kit's clock moved past ``session``'s expiry."""
     expires_at = (await session.info()).expires_at
@@ -111,7 +84,7 @@ def test_import_registers_the_provider(stub_app: Any) -> None:
 
 async def test_exec_uses_clean_env_not_host_environ(sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOST_ONLY_VAR", "host-value")
-    session = await sandbox.create_session(_spec(env={"SPEC_VAR": SecretStr("spec-value")}))
+    session = await sandbox.create_session(session_spec(env={"SPEC_VAR": SecretStr("spec-value")}))
     try:
         result = await session.exec(["printenv"], timeout_seconds=30)
         assert "HOST_ONLY_VAR" not in result.stdout, "the child inherited a host env var"
@@ -121,7 +94,7 @@ async def test_exec_uses_clean_env_not_host_environ(sandbox: LocalSandbox, monke
 
 
 async def test_exec_feeds_and_half_closes_stdin(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         result = await session.exec(["cat"], stdin=b"piped-in", timeout_seconds=30)
         assert result.exit_code == 0
@@ -131,7 +104,7 @@ async def test_exec_feeds_and_half_closes_stdin(sandbox: LocalSandbox) -> None:
 
 
 async def test_unset_cwd_defaults_to_workspace(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         result = await session.exec(["pwd"], timeout_seconds=30)
         assert result.stdout.strip() == session.workspace_path
@@ -140,7 +113,7 @@ async def test_unset_cwd_defaults_to_workspace(sandbox: LocalSandbox) -> None:
 
 
 async def test_relative_cwd_resolves_within_workspace(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         await session.put_file("sub/marker.txt", b"x")
         result = await session.exec(["pwd"], cwd="sub", timeout_seconds=30)
@@ -151,7 +124,7 @@ async def test_relative_cwd_resolves_within_workspace(sandbox: LocalSandbox) -> 
 
 
 async def test_relative_cwd_escaping_workspace_raises(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         with pytest.raises(SandboxError):
             await session.exec(["pwd"], cwd="../..", timeout_seconds=30)
@@ -162,7 +135,7 @@ async def test_relative_cwd_escaping_workspace_raises(sandbox: LocalSandbox) -> 
 async def test_absolute_cwd_runs_as_given(sandbox: LocalSandbox, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         # isolation="none" -> the subprocess already has full host reach, so an
         # absolute cwd is allowed as given (no containment gain claimed).
@@ -177,7 +150,7 @@ async def test_absolute_cwd_runs_as_given(sandbox: LocalSandbox, tmp_path: Path)
 
 
 async def test_persistent_dir_survives_reap_and_adopt(sandbox: LocalSandbox, local_root: Path) -> None:
-    first = await sandbox.create_session(_spec(workspace_key="dur-keep", durability="persistent"))
+    first = await sandbox.create_session(session_spec(workspace_key="dur-keep", durability="persistent"))
     await first.put_file("kept.txt", b"survives")
     persistent_dir = local_root / "dur-keep"
     assert persistent_dir.is_dir()
@@ -188,7 +161,7 @@ async def test_persistent_dir_survives_reap_and_adopt(sandbox: LocalSandbox, loc
     assert (persistent_dir / "kept.txt").read_bytes() == b"survives"
 
     # A second create on the same key adopts the existing dir (no wipe, no second dir).
-    second = await sandbox.create_session(_spec(workspace_key="dur-keep", durability="persistent"))
+    second = await sandbox.create_session(session_spec(workspace_key="dur-keep", durability="persistent"))
     try:
         assert await second.get_file("kept.txt") == b"survives"
     finally:
@@ -196,7 +169,7 @@ async def test_persistent_dir_survives_reap_and_adopt(sandbox: LocalSandbox, loc
 
 
 async def test_ephemeral_dir_gone_after_reap(sandbox: LocalSandbox, local_root: Path) -> None:
-    session = await sandbox.create_session(_spec(workspace_key="dur-scratch", durability="ephemeral"))
+    session = await sandbox.create_session(session_spec(workspace_key="dur-scratch", durability="ephemeral"))
     scratch = session.workspace_path
     assert os.path.isdir(scratch)
 
@@ -208,11 +181,11 @@ async def test_ephemeral_dir_gone_after_reap(sandbox: LocalSandbox, local_root: 
 async def test_an_ephemeral_create_lands_on_a_fresh_scratch_inside_its_compute_directory(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    first = await sandbox.create_session(_spec(workspace_key="eph-key"))
+    first = await sandbox.create_session(session_spec(workspace_key="eph-key"))
     first_path = first.workspace_path
     [first_compute] = _compute_dirs(local_root, "eph-key")
     await first.destroy()
-    second = await sandbox.create_session(_spec(workspace_key="eph-key"))
+    second = await sandbox.create_session(session_spec(workspace_key="eph-key"))
     try:
         [second_compute] = _compute_dirs(local_root, "eph-key")
         assert os.path.dirname(first_path) == os.path.realpath(first_compute)
@@ -224,7 +197,9 @@ async def test_an_ephemeral_create_lands_on_a_fresh_scratch_inside_its_compute_d
 
 
 async def test_a_spec_naming_home_path_is_refused_naming_the_facet(sandbox: LocalSandbox) -> None:
-    spec = _spec(workspace_key="with-home", durability="persistent").model_copy(update={"home_path": "/home/user"})
+    spec = session_spec(workspace_key="with-home", durability="persistent").model_copy(
+        update={"home_path": "/home/user"}
+    )
     with pytest.raises(SandboxSpecRejectedError, match="home_path"):
         await sandbox.create_session(spec)
 
@@ -236,14 +211,13 @@ async def test_a_spec_naming_home_path_is_refused_naming_the_facet(sandbox: Loca
 async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_as_before(
     sandbox: LocalSandbox, verb: str
 ) -> None:
-    session = await sandbox.create_session(_spec(workspace_key="refusing", durability="persistent"))
+    session = await sandbox.create_session(session_spec(workspace_key="refusing", durability="persistent"))
     try:
         calls = {
             "sleep_session": lambda: sandbox.sleep_session(session.id),
             "remove_workspace": lambda: sandbox.remove_workspace("rowless-key"),
             "list_dir": lambda: session.list_dir("."),
-            # A tar of no entry: its two end-of-archive blocks.
-            "put_file(directory=True)": lambda: session.put_file(".", bytes(1024), directory=True),
+            "put_file(directory=True)": lambda: session.put_file(".", EMPTY_TAR, directory=True),
             "prepare_environment": lambda: sandbox.prepare_environment(
                 PreparedEnvironment(image="host", home_path="/home/user")
             ),
@@ -263,12 +237,11 @@ async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_a
 async def test_a_destroy_removing_the_workspace_from_a_worker_not_holding_the_session_is_refused_with_nothing_ended(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    session = await sandbox.create_session(_spec(workspace_key="unheld-destroy", durability="persistent"))
+    session = await sandbox.create_session(session_spec(workspace_key="unheld-destroy", durability="persistent"))
     row = await sandbox.session_ledger.read_row(session.id)
     assert row is not None
     compute = Path(row.object_descriptor)
-    peer = LocalSandbox()
-    peer.bind_policy(permissive_policy())
+    peer = local_sandbox()
 
     with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by LocalSandbox$") as refused:
         await peer.destroy_session(session.id)
@@ -290,12 +263,12 @@ async def test_a_destroy_removing_the_workspace_from_a_worker_not_holding_the_se
 
 
 async def test_idempotent_adopt_keeps_existing_file(sandbox: LocalSandbox, local_root: Path) -> None:
-    first = await sandbox.create_session(_spec(workspace_key="adopt", durability="persistent"))
+    first = await sandbox.create_session(session_spec(workspace_key="adopt", durability="persistent"))
     await first.put_file("pre.txt", b"pre-existing")
 
     await first.destroy(remove_workspace=False)
 
-    second = await sandbox.create_session(_spec(workspace_key="adopt", durability="persistent"))
+    second = await sandbox.create_session(session_spec(workspace_key="adopt", durability="persistent"))
     try:
         assert first.workspace_path == second.workspace_path, "adopt produced a second directory"
         assert await second.get_file("pre.txt") == b"pre-existing"
@@ -309,7 +282,7 @@ async def test_image_recorded_in_sidecar(sandbox: LocalSandbox, local_root: Path
     import json
 
     session = await sandbox.create_session(
-        _spec(workspace_key="img", durability="persistent", image="registry.example/app@sha256:abc")
+        session_spec(workspace_key="img", durability="persistent", image="registry.example/app@sha256:abc")
     )
     try:
         sidecar = local_root / ".tai-sandbox" / "img.json"
@@ -327,7 +300,7 @@ async def test_unwritable_root_raises_naming_root(sandbox: LocalSandbox, local_r
     os.chmod(local_root, 0o500)
     try:
         with pytest.raises(SandboxError) as excinfo:
-            await sandbox.create_session(_spec(workspace_key="denied", durability="persistent"))
+            await sandbox.create_session(session_spec(workspace_key="denied", durability="persistent"))
         assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
     finally:
         os.chmod(local_root, 0o700)
@@ -339,11 +312,11 @@ async def test_unwritable_root_raises_naming_root(sandbox: LocalSandbox, local_r
 @pytest.mark.parametrize("isolation", ["container", "vm"])
 async def test_isolation_above_none_rejected(sandbox: LocalSandbox, isolation: str) -> None:
     with pytest.raises(SandboxSpecRejectedError):
-        await sandbox.create_session(_spec(isolation=isolation))
+        await sandbox.create_session(session_spec(isolation=isolation))
 
 
 async def test_isolation_none_accepted(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(_spec(isolation="none"))
+    session = await sandbox.create_session(session_spec(isolation="none"))
     try:
         result = await session.exec(["printf", "ok"], timeout_seconds=30)
         assert result.stdout == "ok"
@@ -354,14 +327,14 @@ async def test_isolation_none_accepted(sandbox: LocalSandbox) -> None:
 @pytest.mark.parametrize("network", ["none", "internal"])
 async def test_network_below_egress_rejected(sandbox: LocalSandbox, network: str) -> None:
     with pytest.raises(SandboxSpecRejectedError):
-        await sandbox.create_session(_spec(network=network))
+        await sandbox.create_session(session_spec(network=network))
 
 
 async def test_caps_rejected(sandbox: LocalSandbox) -> None:
     with pytest.raises(SandboxSpecRejectedError):
-        await sandbox.create_session(_spec(cpu=1.0))
+        await sandbox.create_session(session_spec(cpu=1.0))
     with pytest.raises(SandboxSpecRejectedError):
-        await sandbox.create_session(_spec(memory_mb=256))
+        await sandbox.create_session(session_spec(memory_mb=256))
 
 
 # -- secret hygiene --------------------------------------------------------------
@@ -369,7 +342,7 @@ async def test_caps_rejected(sandbox: LocalSandbox) -> None:
 
 async def test_secret_never_in_repr_or_error(sandbox: LocalSandbox) -> None:
     secret = "top-secret-value"
-    session = await sandbox.create_session(_spec(env={"CREDENTIAL": SecretStr(secret)}))
+    session = await sandbox.create_session(session_spec(env={"CREDENTIAL": SecretStr(secret)}))
     try:
         assert secret not in repr(session)
 
@@ -390,7 +363,7 @@ async def test_secret_never_in_repr_or_error(sandbox: LocalSandbox) -> None:
 async def test_interactive_exec_stream_and_lifetime(sandbox: LocalSandbox) -> None:
     from tai42_contract.sandbox import SandboxStreamChunk
 
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         handle = await session.exec_start(["cat"], timeout_seconds=30)
         await handle.write_stdin(b"echo-me\n")
@@ -417,7 +390,7 @@ async def test_interactive_exec_stream_and_lifetime(sandbox: LocalSandbox) -> No
 
 
 async def test_exec_timeout_kills_and_reports_lengths(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         with pytest.raises(SandboxExecTimeoutError) as excinfo:
             await session.exec(["sleep", "5"], timeout_seconds=0.2)
@@ -432,7 +405,7 @@ async def test_exec_timeout_kills_and_reports_lengths(sandbox: LocalSandbox) -> 
 
 
 async def test_file_transfer_round_trip_and_containment(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         await session.put_file("dir/note.txt", b"contents")
         assert await session.get_file("dir/note.txt") == b"contents"
@@ -454,7 +427,7 @@ async def test_a_link_into_an_alias_of_the_workspace_root_is_refused_as_outside(
 ) -> None:
     """A link names its target by its own text: one that reaches the workspace through another host spelling of
     the root is outside the workspace, and nothing is read or written through it."""
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         await session.put_file("note.txt", b"inside")
         alias = tmp_path / "alias"
@@ -473,7 +446,7 @@ async def test_a_link_into_an_alias_of_the_workspace_root_is_refused_as_outside(
 
 
 async def test_destroy_removes_persistent_and_is_idempotent(sandbox: LocalSandbox, local_root: Path) -> None:
-    session = await sandbox.create_session(_spec(workspace_key="teardown", durability="persistent"))
+    session = await sandbox.create_session(session_spec(workspace_key="teardown", durability="persistent"))
     persistent_dir = local_root / "teardown"
     sidecar = local_root / ".tai-sandbox" / "teardown.json"
     assert persistent_dir.is_dir()
@@ -493,8 +466,8 @@ async def test_destroy_removes_persistent_and_is_idempotent(sandbox: LocalSandbo
 async def test_the_listing_names_a_live_session_s_compute_persistent_and_ephemeral(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    live = await sandbox.create_session(_spec(workspace_key="eph-live"))
-    persistent = await sandbox.create_session(_spec(workspace_key="kept-ws", durability="persistent"))
+    live = await sandbox.create_session(session_spec(workspace_key="eph-live"))
+    persistent = await sandbox.create_session(session_spec(workspace_key="kept-ws", durability="persistent"))
     (local_root / ".tai-sandbox" / "no-record.0").mkdir()
     try:
         [ephemeral_compute] = _compute_dirs(local_root, "eph-live")
@@ -544,7 +517,7 @@ async def test_the_listing_is_empty_with_no_control_directory_or_no_root(sandbox
 async def test_the_destroy_of_a_listed_object_ends_its_execs_and_removes_it_whole_with_its_scratch(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    session = await sandbox.create_session(_spec(workspace_key="eph-destroyed"))
+    session = await sandbox.create_session(session_spec(workspace_key="eph-destroyed"))
     await session.put_file("residue.txt", b"x")
     handle = await session.exec_start(["sleep", "60"], timeout_seconds=60)
     [obj] = await sandbox._list_labelled_objects()
@@ -580,7 +553,7 @@ async def test_the_recovery_under_another_spelling_of_the_root_leaves_a_running_
 ) -> None:
     from tai42_kit.settings import reset_all_settings
 
-    session = await sandbox.create_session(_spec(workspace_key="kept-ws", durability="persistent"))
+    session = await sandbox.create_session(session_spec(workspace_key="kept-ws", durability="persistent"))
     try:
         link = tmp_path / "link-root"
         link.symlink_to(local_root, target_is_directory=True)
@@ -612,7 +585,7 @@ async def test_an_unwritable_control_directory_names_root(sandbox: LocalSandbox,
     os.chmod(control, 0o500)
     try:
         with pytest.raises(SandboxError) as excinfo:
-            await sandbox.create_session(_spec(workspace_key="eph-denied", durability="ephemeral"))
+            await sandbox.create_session(session_spec(workspace_key="eph-denied", durability="ephemeral"))
         assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
     finally:
         os.chmod(control, 0o700)
@@ -628,7 +601,7 @@ async def test_ephemeral_mkdtemp_failure_names_root_and_removes_the_compute_dire
 
     monkeypatch.setattr(tempfile, "mkdtemp", refused)
     with pytest.raises(SandboxError) as excinfo:
-        await sandbox.create_session(_spec(workspace_key="eph-denied", durability="ephemeral"))
+        await sandbox.create_session(session_spec(workspace_key="eph-denied", durability="ephemeral"))
     assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
     assert _compute_dirs(local_root, "eph-denied") == []
 
@@ -643,7 +616,7 @@ async def test_sidecar_write_failure_names_root(sandbox: LocalSandbox, local_roo
     os.chmod(sidecar_dir, 0o500)
     try:
         with pytest.raises(SandboxError) as excinfo:
-            await sandbox.create_session(_spec(workspace_key="sc-denied", durability="persistent"))
+            await sandbox.create_session(session_spec(workspace_key="sc-denied", durability="persistent"))
         assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
     finally:
         os.chmod(sidecar_dir, 0o700)
@@ -673,7 +646,7 @@ def test_remove_file_non_miss_oserror_surfaces_typed(sandbox: LocalSandbox, tmp_
 async def test_absolute_path_under_workspace_round_trips(sandbox: LocalSandbox) -> None:
     """An ABSOLUTE path built from ``workspace_path`` is accepted and round-trips
     through ``put_file`` / ``get_file`` — the contract's every-provider guarantee."""
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         abs_under = os.path.join(session.workspace_path, "nested", "note.txt")
         await session.put_file(abs_under, b"contained")
@@ -686,7 +659,7 @@ async def test_absolute_path_outside_workspace_refused(sandbox: LocalSandbox, tm
     """An ABSOLUTE path resolving OUTSIDE the workspace is refused LOUDLY on both
     transfers — on this host provider it would be a real host read/write (the permitted
     direct-host containment tightening)."""
-    session = await sandbox.create_session(_spec())
+    session = await sandbox.create_session(session_spec())
     try:
         outside = str(tmp_path / "outside.txt")
         with pytest.raises(SandboxPathOutsideWorkspaceError, match="escapes the workspace root"):

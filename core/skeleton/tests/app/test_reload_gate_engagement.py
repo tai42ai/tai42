@@ -17,7 +17,6 @@ import logging
 import pytest
 from tests._fakes.rebuild import no_rebuild
 
-from tai42_skeleton.app import epoch_retire as epoch_retire_mod
 from tai42_skeleton.app.admission import (
     admit_session_call,
     mark_current_request_drain_exempt,
@@ -27,17 +26,13 @@ from tai42_skeleton.app.epoch import build_and_swap_epoch, current_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-from ._deferred_retire_tail import DEFERRED_TAIL_BOUND_S
-from .test_epoch import (  # noqa: F401 - _reset_epoch_state is the autouse fixture these cases need
-    _ClosingSupervisor,
-    _install_boot,
-    _reset_epoch_state,
-    _serve,
-    _served_request,
-)
-from .test_session_call_admission import _reply_event
+from ._admitted_request import served_request
+from ._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot, serve_sentinel
+from ._deferred_retire_tail import deferred_tails_finished
+from ._drain_report import DRAIN_ERROR
+from ._session_stream_reply import reply_event
 
-DRAIN_ERROR = "still in flight after the drain budget"
+pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
 
 # The drain budget of the cases that tell a drain which waited on a request from one which did
 # not: a drain waiting on a request that cannot finish runs out this budget and reports it,
@@ -46,18 +41,13 @@ DRAIN_ERROR = "still in flight after the drain budget"
 DRAIN_BUDGET_S = 10.0
 
 
-async def _deferred_tails_finished() -> None:
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-        await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
-
-
 async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_its_own_retire() -> None:
     """An agent run as a background run calls its tools in child tasks (its tool node gathers
     them); the call that drives a reload is still the run's work, so the retire it drives
     leaves the run running and it records its real outcome."""
     from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     outcome: list[str] = []
 
@@ -66,7 +56,7 @@ async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_it
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.5,
                 ownership=DeploymentOwnership(),
             )
@@ -85,7 +75,7 @@ async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_it
     except asyncio.CancelledError as exc:
         outcome.append(f"cancelled: {exc}")
     assert outcome == ["tool call completed", "run completed"]
-    await _deferred_tails_finished()
+    await deferred_tails_finished()
     assert not boot.driving_tasks
 
 
@@ -93,7 +83,7 @@ async def test_a_task_outliving_its_supervisor_drives_nothing() -> None:
     """A task that copied a supervised run's context and outlived the run acts for no run."""
     from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     spawned: list[asyncio.Task[None]] = []
     go = asyncio.Event()
@@ -120,7 +110,7 @@ async def test_a_task_outliving_its_supervisor_drives_nothing() -> None:
 async def test_a_request_waiting_on_the_gate_leaves_the_in_flight_count_while_it_waits() -> None:
     """While a request waits on the gate it cannot move, so it is not counted; once it holds
     the gate without driving it is ordinary in-flight work again."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     acquired = asyncio.Event()
     release = asyncio.Event()
@@ -131,7 +121,7 @@ async def test_a_request_waiting_on_the_gate_leaves_the_in_flight_count_while_it
             await release.wait()
 
     async with reload_gate.synchronized():
-        request = _served_request(boot, _lookup)
+        request = served_request(boot, _lookup)
         while not boot.waiting:
             await asyncio.sleep(0)
         assert boot.in_flight == 0
@@ -149,10 +139,10 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
     """A bus-delivered reload (no driver) drains synchronously; a request of the retiring
     generation that starts waiting on the gate meanwhile is not waited for and not reported:
     the retire defers, and the request is never severed while it waits."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     go = asyncio.Event()
 
     async def _lookup() -> None:
@@ -161,7 +151,7 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
             log.append("waited out")
         log.append("answered")
 
-    request = _served_request(boot, _lookup)
+    request = served_request(boot, _lookup)
     await asyncio.sleep(0)
     loop = asyncio.get_running_loop()
     with caplog.at_level(logging.ERROR):
@@ -171,14 +161,14 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=DRAIN_BUDGET_S,
                 ownership=DeploymentOwnership(),
             )
             took = loop.time() - start
             assert log == [], "the retire closed under a request waiting on the gate"
         await request
-        await _deferred_tails_finished()
+        await deferred_tails_finished()
     assert took < DRAIN_BUDGET_S, f"the synchronous drain waited {took:.3f}s on a request blocked on the gate"
     assert log == ["waited out", "answered", "closed"]
     assert DRAIN_ERROR not in caplog.text
@@ -192,10 +182,10 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
     generation starts waiting on the gate (the synchronous drain stops waiting) and then gives
     up before the retire reads the generation again. The ordinary request still in flight is
     drained before the transports close, within the budget, and nothing is reported."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     go = asyncio.Event()
     budget = 1.0
 
@@ -208,8 +198,8 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
         async with reload_gate.synchronized():
             log.append("waiter acquired")
 
-    ordinary = _served_request(boot, _ordinary)
-    waiter = _served_request(boot, _lookup)
+    ordinary = served_request(boot, _ordinary)
+    waiter = served_request(boot, _lookup)
     await asyncio.sleep(0)
     loop = asyncio.get_running_loop()
 
@@ -236,12 +226,12 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
                 ownership=DeploymentOwnership(),
             )
         await asyncio.gather(ordinary, waiter, return_exceptions=True)
-        await _deferred_tails_finished()
+        await deferred_tails_finished()
     assert log == ["answered", "closed"], f"the retire closed under an in-flight request: {log}"
     assert boot.in_flight == 0
     assert DRAIN_ERROR not in caplog.text
@@ -251,10 +241,10 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
     """The retire's tail has let the gate turn over and waits for its driver; another reload
     then holds the gate and a request of the retiring generation starts waiting on it. The
     tail closes the transports only after that request has acquired the gate and answered."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     driver_answers = asyncio.Event()
     other_holds = asyncio.Event()
     release_other = asyncio.Event()
@@ -264,7 +254,7 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.05,
                 ownership=DeploymentOwnership(),
             )
@@ -282,9 +272,9 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
             log.append("late waiter acquired")
         log.append("late waiter answered")
 
-    driver = _served_request(boot, _driver)
+    driver = served_request(boot, _driver)
     await asyncio.sleep(0.2)  # swapped; the tail turned the gate over, drained, and waits for the driver
-    late = _served_request(boot, _late_lookup)
+    late = served_request(boot, _late_lookup)
     other = asyncio.create_task(_other_reload())
     await other_holds.wait()
     while not boot.waiting:
@@ -296,14 +286,14 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
     release_other.set()
     await other
     await late
-    await _deferred_tails_finished()
+    await deferred_tails_finished()
     assert log == ["driver answered", "late waiter acquired", "late waiter answered", "closed"]
 
 
 async def test_two_calls_sharing_one_request_record_wait_on_the_gate_independently() -> None:
     """Two tasks acting for one request (child tasks copy its record) wait on the gate
     together; one giving up leaves the other recorded as waiting."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     waiters: list[asyncio.Task[None]] = []
     finish = asyncio.Event()
@@ -317,7 +307,7 @@ async def test_two_calls_sharing_one_request_record_wait_on_the_gate_independent
         await finish.wait()
 
     async with reload_gate.synchronized():
-        request = _served_request(boot, _session)
+        request = served_request(boot, _session)
         while len(waiters) < 2:
             await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -339,10 +329,10 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
     session stream, which exempted itself from the drain) defers the retire, so the reload
     answers at once; the call is its own request, so the close, which ends the session,
     waits until the call has answered and its reply is written."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     loop = asyncio.get_running_loop()
     took: list[float] = []
     answer = asyncio.Event()
@@ -354,7 +344,7 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=DRAIN_BUDGET_S,
                 ownership=DeploymentOwnership(),
             )
@@ -367,10 +357,10 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
         replies = track_current_stream_replies()
         assert replies is not None
         await asyncio.create_task(_session_call())
-        replies.wrote(_reply_event(1))
+        replies.wrote(reply_event(1))
 
     with caplog.at_level(logging.ERROR):
-        stream = _served_request(boot, _session_stream)
+        stream = served_request(boot, _session_stream)
         async with asyncio.timeout(2 * DRAIN_BUDGET_S):
             while not took:
                 await asyncio.sleep(0)
@@ -378,7 +368,7 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
         assert log == [], "the close ran before the session's driver answered"
         answer.set()
         await stream
-        await _deferred_tails_finished()
+        await deferred_tails_finished()
     assert log == ["driver answered", "closed"]
     assert took[0] < DRAIN_BUDGET_S, "the reload drained synchronously inside its own driver"
     assert (boot.driving, boot.in_flight) == (set(), 0)
@@ -388,7 +378,7 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
 async def test_a_session_call_driving_a_body_that_does_not_swap_drives_nothing_once_it_answered() -> None:
     """A call of an SSE session drives a gated body that keeps the generation (an MCP
     re-probe); once the call answered, the open session leaves nothing driving."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     hold = asyncio.Event()
     seen: dict[str, object] = {}
@@ -404,11 +394,11 @@ async def test_a_session_call_driving_a_body_that_does_not_swap_drives_nothing_o
         assert replies is not None
         await asyncio.create_task(_session_call())
         await asyncio.sleep(0)
-        replies.wrote(_reply_event(1))
+        replies.wrote(reply_event(1))
         seen["after"] = (boot.engaged, boot.in_flight)
         await hold.wait()
 
-    stream = _served_request(boot, _session_stream)
+    stream = served_request(boot, _session_stream)
     async with asyncio.timeout(2.0):
         while "after" not in seen:
             await asyncio.sleep(0)

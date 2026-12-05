@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tai42_kit.process_testing import kill_process, kill_process_group
 from tai42_kit.sandbox.exec_group_scripts import (
     KILL_NOTHING_RUNNING,
     KILL_NOTHING_RUNNING_OUTPUT_HELD,
@@ -388,8 +389,7 @@ def _stopped_at_exit(pidfile_path: Path) -> Iterator[None]:
         yield
     finally:
         if pidfile_path.exists():
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(pidfile_path.read_text()), signal.SIGKILL)
+            kill_process(int(pidfile_path.read_text()))
 
 
 def test_the_output_identity_is_named_by_the_exec_id_in_the_directory_given() -> None:
@@ -817,8 +817,7 @@ async def test_a_kill_reads_processes_that_close_files_as_they_are_listed(tmp_pa
             assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
     finally:
         if churner.exists():
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(int(churner.read_text()), signal.SIGKILL)
+            kill_process_group(int(churner.read_text()))
 
 
 async def test_a_kill_skips_a_process_that_ends_while_its_open_files_are_listed(tmp_path: Path) -> None:

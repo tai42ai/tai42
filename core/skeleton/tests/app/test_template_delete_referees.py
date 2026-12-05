@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -28,7 +27,6 @@ import tai42_skeleton.operations.schedules as schedules_ops
 import tai42_skeleton.states.db as states_db
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
-from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.template_door import template_door
@@ -38,6 +36,7 @@ from tai42_skeleton.tools.holder_kinds import HolderKind
 from .._fakes.caller_reach import bound_caller
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
+from .._process_app import run_in_app_context
 from ..template._manager_fixtures import _manager
 
 GATE = frozenset({"jq/gate"})
@@ -59,14 +58,6 @@ def _holder(kind: HolderKind, name: str, site: str, **locator: Any) -> Reference
         locator={"template": "jq/gate", "site": site, **locator},
         summary=f"{kind.kind} {name!r} names 'jq/gate' at {site}",
     )
-
-
-def _within_app(body: Any) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(Manifest.model_validate(_MANIFEST)):
-            await body()
-
-    asyncio.run(run())
 
 
 async def _boom(*args: Any, **kwargs: Any) -> Any:
@@ -136,7 +127,7 @@ def test_the_preset_referee_answers_a_schema_id_a_fixed_kwargs_id_and_a_binding_
         ]
         assert await template_delete_referees._preset_referee(OTHER) == []
 
-    _within_app(body)
+    run_in_app_context(_MANIFEST, body)
 
 
 async def test_the_preset_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,7 +186,7 @@ def test_the_hook_referee_reads_the_tool_arguments_at_the_site_the_walk_names(mo
         monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
         assert await template_delete_referees._hook_referee(GATE) == [_holder(holder_kinds.HOOK, "h", "jq_expression")]
 
-    _within_app(body)
+    run_in_app_context(_MANIFEST, body)
 
 
 async def _answer(value: Any) -> Any:
@@ -484,7 +475,7 @@ async def test_the_setting_referee_reads_every_templated_text_setting_the_store_
 
 
 async def test_the_setting_referee_reads_a_setting_the_hosting_layer_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    from .._helpers import recapture_deployment_env
+    from .._deployment_env import recapture_deployment_env
 
     register_prompted_settings(monkeypatch)
     monkeypatch.setenv(PROMPT_ENV, json.dumps({"id": "jq/gate"}))

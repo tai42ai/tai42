@@ -20,7 +20,6 @@ from tai42_contract.access_control.context import caller_may_read_secrets
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.access_control import decision as decision_module
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
@@ -31,7 +30,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .conftest import FakeAccessControlPg
 
 _REJECT_LINE = re.compile(r"^audit: principal=(?P<principal>\S+) .* reason=(?P<reason>\S+)$")
 
@@ -44,14 +43,6 @@ class _Verifier:
             return None
         user_id = token.removeprefix("t-")
         return AccessToken(token=token, client_id=user_id, scopes=[], claims={"sub": user_id})
-
-
-@pytest.fixture
-def store_pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
-    fake = FakeAccessControlPg()
-    install_access_control_pg(monkeypatch, fake)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -108,34 +99,34 @@ def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership
 
 
 async def test_a_condition_naming_a_file_its_principal_owns_passes(
-    files: MemoryStoredFileOwnership, store_pg: FakeAccessControlPg
+    files: MemoryStoredFileOwnership, ac_env: FakeAccessControlPg
 ) -> None:
     stage_stored_file(files, "cond.jq", '.sub == "p"', owner="p")
-    store_pg.add_policy("p", scopes=["*"], condition={"id": "cond.jq"})
+    ac_env.add_policy("p", scopes=["*"], condition={"id": "cond.jq"})
     seen: dict[str, Any] = {}
     assert await _request(_stack(seen), "p") == (200, b"ok")
 
 
 async def test_a_condition_naming_a_file_shared_with_everyone_passes(
-    files: MemoryStoredFileOwnership, store_pg: FakeAccessControlPg
+    files: MemoryStoredFileOwnership, ac_env: FakeAccessControlPg
 ) -> None:
     stage_stored_file(files, "cond.jq", '.sub == "p"', owner="admin", visibility="shared", shared_with="*")
-    store_pg.add_policy("p", scopes=["*"], condition={"id": "cond.jq"})
+    ac_env.add_policy("p", scopes=["*"], condition={"id": "cond.jq"})
     assert await _request(_stack({}), "p") == (200, b"ok")
 
 
 async def test_a_condition_naming_another_maker_s_private_file_denies(
-    files: MemoryStoredFileOwnership, store_pg: FakeAccessControlPg
+    files: MemoryStoredFileOwnership, ac_env: FakeAccessControlPg
 ) -> None:
     stage_stored_file(files, "cond.jq", "true", owner="admin")
-    store_pg.add_policy("p", scopes=["*"], condition={"id": "cond.jq"})
+    ac_env.add_policy("p", scopes=["*"], condition={"id": "cond.jq"})
     seen: dict[str, Any] = {}
     assert await _request(_stack(seen), "p") == (403, b'{"error":"Forbidden"}')
     assert seen == {}
 
 
 async def test_the_route_runs_under_the_identity_the_decision_bound_and_it_is_released_after(
-    store_pg: FakeAccessControlPg,
+    ac_env: FakeAccessControlPg,
 ) -> None:
     owned = CallerIdentity(user_id="key-1", principal="alice", key_fingerprint="fp-1")
 
@@ -143,7 +134,7 @@ async def test_the_route_runs_under_the_identity_the_decision_bound_and_it_is_re
         assert user_id == "key-1"
         return owned
 
-    store_pg.add_policy("key-1", scopes=["*"])
+    ac_env.add_policy("key-1", scopes=["*"])
     seen: dict[str, Any] = {}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(decision_module, "rebuild_execution_identity", _rebuild)
@@ -154,10 +145,10 @@ async def test_the_route_runs_under_the_identity_the_decision_bound_and_it_is_re
 
 
 async def test_an_admin_caller_is_secret_capable_under_the_bind_and_reset_after(
-    store_pg: FakeAccessControlPg,
+    ac_env: FakeAccessControlPg,
 ) -> None:
-    store_pg.add_policy("root", scopes=["*"])
-    store_pg.add_policy("editor", scopes=["*"])
+    ac_env.add_policy("root", scopes=["*"])
+    ac_env.add_policy("editor", scopes=["*"])
     seen: dict[str, Any] = {}
     await _request(_stack(seen), "root")
     assert seen["secret_capable"] is True
@@ -166,7 +157,7 @@ async def test_an_admin_caller_is_secret_capable_under_the_bind_and_reset_after(
     assert caller_may_read_secrets() is False
 
 
-async def test_an_unauthenticated_request_runs_with_no_identity_bound(store_pg: FakeAccessControlPg) -> None:
+async def test_an_unauthenticated_request_runs_with_no_identity_bound(ac_env: FakeAccessControlPg) -> None:
     seen: dict[str, Any] = {}
     assert await _request(_stack(seen), None) == (200, b"ok")
     assert seen["identity"] is None
@@ -174,7 +165,7 @@ async def test_an_unauthenticated_request_runs_with_no_identity_bound(store_pg: 
 
 
 async def test_a_rebuild_with_no_authority_refuses_503_with_the_bind_text_before_any_condition_renders(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, store_pg: FakeAccessControlPg
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, ac_env: FakeAccessControlPg
 ) -> None:
     async def _rebuild(_user_id: str) -> None:
         return None
@@ -185,7 +176,7 @@ async def test_a_rebuild_with_no_authority_refuses_503_with_the_bind_text_before
     monkeypatch.setattr(decision_module, "rebuild_execution_identity", _rebuild)
     monkeypatch.setattr(decision_module, "door_for_request", lambda path, method: "api:tools")
     monkeypatch.setattr("tai42_skeleton.access_control.backend.render_condition", _never_rendered)
-    store_pg.add_policy("key-1", scopes=["*"], condition={"content": "true"})
+    ac_env.add_policy("key-1", scopes=["*"], condition={"content": "true"})
     seen: dict[str, Any] = {}
     with caplog.at_level(logging.INFO):
         status, body = await _request(_stack(seen), "key-1")
@@ -201,14 +192,14 @@ async def test_a_rebuild_with_no_authority_refuses_503_with_the_bind_text_before
 
 
 async def test_the_bind_refusal_names_the_caller_door_when_no_route_covers_the_request(
-    monkeypatch: pytest.MonkeyPatch, store_pg: FakeAccessControlPg
+    monkeypatch: pytest.MonkeyPatch, ac_env: FakeAccessControlPg
 ) -> None:
     async def _rebuild(_user_id: str) -> None:
         return None
 
     monkeypatch.setattr(decision_module, "rebuild_execution_identity", _rebuild)
     monkeypatch.setattr(decision_module, "door_for_request", lambda path, method: None)
-    store_pg.add_policy("key-1", scopes=["*"])
+    ac_env.add_policy("key-1", scopes=["*"])
     status, body = await _request(_stack({}), "key-1")
     assert status == 503
     assert b"the caller door's identity cannot be bound" in body

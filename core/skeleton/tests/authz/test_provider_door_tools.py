@@ -18,7 +18,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from .test_caller_fence import _decide_as, _denied_as, ac  # noqa: F401  (ac: the policy-store fixture)
+from ._caller_decision import decide_as, denied_as
 
 _DOOR = ("marketplace_discover", "get_vendor_app", "discover_vendor_app", "delete_vendor_app", "put_vendor_app")
 _VENDOR_APP = {"item": "acme", "connector": "acme"}
@@ -42,7 +42,7 @@ def _projected(manifest: Manifest) -> set[str]:
     return asyncio.run(run()) & set(_DOOR)
 
 
-def test_by_default_setting_a_vendor_app_stays_off_while_the_other_four_are_projected(ac) -> None:  # noqa: F811
+def test_by_default_setting_a_vendor_app_stays_off_while_the_other_four_are_projected(config_route_policies) -> None:
     assert _projected(_manifest()) == {
         "marketplace_discover",
         "get_vendor_app",
@@ -51,7 +51,7 @@ def test_by_default_setting_a_vendor_app_stays_off_while_the_other_four_are_proj
     }
 
 
-def test_with_destructive_tools_withheld_removing_a_vendor_app_is_not_projected(ac) -> None:  # noqa: F811
+def test_with_destructive_tools_withheld_removing_a_vendor_app_is_not_projected(config_route_policies) -> None:
     assert _projected(_manifest(expose_destructive=False)) == {
         "marketplace_discover",
         "get_vendor_app",
@@ -59,7 +59,7 @@ def test_with_destructive_tools_withheld_removing_a_vendor_app_is_not_projected(
     }
 
 
-def test_setting_a_vendor_app_is_projected_only_when_included(ac) -> None:  # noqa: F811
+def test_setting_a_vendor_app_is_projected_only_when_included(config_route_policies) -> None:
     assert "put_vendor_app" in _projected(_manifest(include=["put_vendor_app"]))
 
 
@@ -73,13 +73,15 @@ def test_setting_a_vendor_app_is_projected_only_when_included(ac) -> None:  # no
         ("put_vendor_app", {**_VENDOR_APP, "client_id": "app"}),
     ],
 )
-def test_a_non_administrator_is_refused_each_door_tool_before_it_runs(ac, tool: str, arguments: dict) -> None:  # noqa: F811
+def test_a_non_administrator_is_refused_each_door_tool_before_it_runs(
+    config_route_policies, tool: str, arguments: dict
+) -> None:
     manifest = _manifest(include=["put_vendor_app"])
 
     async def run() -> PermissionDeniedError:
         async with app.app_context(manifest):
-            denied = await _denied_as("editor-key", ("*",), tool, arguments)
-            await _decide_as("root", ("*",), tool, arguments)
+            denied = await denied_as("editor-key", ("*",), tool, arguments)
+            await decide_as("root", ("*",), tool, arguments)
             return denied
 
     assert "is not permitted for 'editor-key'" in str(asyncio.run(run()))

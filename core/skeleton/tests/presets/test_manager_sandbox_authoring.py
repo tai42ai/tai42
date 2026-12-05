@@ -44,7 +44,7 @@ _SANDBOX_INPUT_SCHEMA = {
 _SANDBOX_FIXED_KWARGS = {"argv": ["echo"], "image": "img@sha256:" + "0" * 64}
 
 
-def test_plain_preset_over_sandbox_exec_authors(pg: FakeVersioningPg):
+def test_plain_preset_over_sandbox_exec_authors(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_sandbox_manifest()):
             mgr = app.preset_manager
@@ -66,7 +66,7 @@ def test_plain_preset_over_sandbox_exec_authors(pg: FakeVersioningPg):
 
 
 def test_input_schema_preset_over_sandbox_exec_authors_validates_and_routes(
-    pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
 ):
     # ``sandbox_exec`` is a ``fenced`` tool, so the run-seam tier fence admits only an
     # admin. This test exercises the preset ROUTING mechanics, not the fence: run with

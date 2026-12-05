@@ -183,7 +183,7 @@ async def test_bridge_only_deployment_no_recipients_does_not_misconfigure(
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "accepted"}}
     assert len(conversations.accept_calls) == 1
-    assert conversations.accept_calls[0].client_address == "555"
+    assert conversations.accept_calls[0]["client_address"] == "555"
 
 
 async def test_reply_from_allowlisted_chat_reaches_the_ladder(http_recorder, fake_redis, channels):
@@ -264,20 +264,20 @@ async def test_uncorrelated_routed_message_reaches_bridge_with_verbatim_args(htt
     assert http_recorder.requests == []  # bridge makes no forward call
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.channel == "telegram"
-    assert call.our_identity == "123456"
-    assert call.client_address == "777"
-    assert call.text == "hello bridge"
-    assert call.provider_message_id == "7"
-    assert call.medium_message_id == "1001"  # the message id a quote names
-    assert call.locale is None  # no sender language_code on this update
+    assert call["channel"] == "telegram"
+    assert call["our_identity"] == "123456"
+    assert call["client_address"] == "777"
+    assert call["text"] == "hello bridge"
+    assert call["provider_message_id"] == "7"
+    assert call["medium_message_id"] == "1001"  # the message id a quote names
+    assert call["locale"] is None  # no sender language_code on this update
 
 
 async def test_bridge_maps_the_sender_language_code_to_the_turn_locale(http_recorder, fake_redis, conversations):
     response = await inbound(make_inbound_request(_text_update(language_code="pt-br"), headers=_VALID_HEADERS))
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
-    assert conversations.accept_calls[0].locale == "pt-BR"
+    assert conversations.accept_calls[0]["locale"] == "pt-BR"
 
 
 async def test_inbound_bridges_and_makes_no_chat_action(http_recorder, fake_redis, conversations):
@@ -302,10 +302,10 @@ async def test_uncorrelated_unrouted_message_is_acked_no_turn(http_recorder, fak
 
 def _assert_one_unreadable_text_notice(conversations: Any) -> None:
     (rejected,) = conversations.rejected_calls
-    assert rejected.channel_id == "telegram"
-    assert rejected.recipient == "777"
-    assert rejected.kind == "text"
-    assert rejected.reason is InboundRejectionReason.UNREADABLE
+    assert rejected["channel_id"] == "telegram"
+    assert rejected["recipient"] == "777"
+    assert rejected["kind"] == "text"
+    assert rejected["reason"] is InboundRejectionReason.UNREADABLE
 
 
 async def test_a_blank_text_gets_one_unreadable_notice_and_no_turn(http_recorder, fake_redis, conversations):
@@ -355,10 +355,10 @@ async def test_expired_force_reply_falls_through_to_bridge(http_recorder, fake_r
     assert http_recorder.requests == []  # bridge makes no forward call
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.client_address == "777"
-    assert call.text == "the blue one"
-    assert call.provider_message_id == "5"
-    assert call.medium_message_id == "1001"
+    assert call["client_address"] == "777"
+    assert call["text"] == "the blue one"
+    assert call["provider_message_id"] == "5"
+    assert call["medium_message_id"] == "1001"
 
 
 async def test_bridge_client_address_is_numeric_chat_id_even_with_username(http_recorder, fake_redis, conversations):
@@ -368,7 +368,7 @@ async def test_bridge_client_address_is_numeric_chat_id_even_with_username(http_
     )
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
-    assert conversations.accept_calls[0].client_address == "424242"
+    assert conversations.accept_calls[0]["client_address"] == "424242"
 
 
 async def test_bridge_cap_key_is_the_attested_chat_id(http_recorder, fake_redis, conversations):
@@ -378,8 +378,8 @@ async def test_bridge_cap_key_is_the_attested_chat_id(http_recorder, fake_redis,
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.cap_key == "555"
-    assert call.cap_key == call.client_address
+    assert call["cap_key"] == "555"
+    assert call["cap_key"] == call["client_address"]
 
 
 async def test_signature_failure_short_circuits_before_bridge(http_recorder, fake_redis, conversations):
@@ -663,9 +663,9 @@ async def test_notify_option_tap_bridges_on_correlation_miss(http_recorder, fake
     assert _body(response) == {"data": {"status": "accepted"}}
     assert len(channels.inbound_calls) == 1  # the ladder was consulted first
     assert len(conversations.accept_calls) == 1
-    assert conversations.accept_calls[0].text == "c"  # options[2]
-    assert conversations.accept_calls[0].client_address == "777"
-    assert conversations.accept_calls[0].medium_message_id is None
+    assert conversations.accept_calls[0]["text"] == "c"  # options[2]
+    assert conversations.accept_calls[0]["client_address"] == "777"
+    assert conversations.accept_calls[0]["medium_message_id"] is None
 
 
 async def test_authored_id_tap_bridges_with_reply_id_and_description_params(
@@ -685,8 +685,8 @@ async def test_authored_id_tap_bridges_with_reply_id_and_description_params(
     assert _body(response) == {"data": {"status": "accepted"}}
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "Yes"  # resolved by the authored-id token, not an index
-    assert call.params == {"reply_id": "yes-1", "reply_description": "the affirmative"}
+    assert call["text"] == "Yes"  # resolved by the authored-id token, not an index
+    assert call["params"] == {"reply_id": "yes-1", "reply_description": "the affirmative"}
 
 
 async def test_answering_tap_forwards_reply_id_on_the_bridge_seam(http_recorder, fake_redis, channels):
@@ -713,8 +713,8 @@ async def test_minted_option_tap_bridges_without_params(http_recorder, fake_redi
     await inbound(make_inbound_request(_callback_update(data="1"), headers=_VALID_HEADERS))
 
     assert len(conversations.accept_calls) == 1
-    assert conversations.accept_calls[0].text == "b"
-    assert conversations.accept_calls[0].params is None
+    assert conversations.accept_calls[0]["text"] == "b"
+    assert conversations.accept_calls[0]["params"] is None
 
 
 async def test_tap_from_non_recipient_chat_bridges_without_ladder(http_recorder, fake_redis, channels, conversations):
@@ -727,7 +727,7 @@ async def test_tap_from_non_recipient_chat_bridges_without_ladder(http_recorder,
     assert _body(response) == {"data": {"status": "accepted"}}
     assert channels.inbound_calls == []
     assert len(conversations.accept_calls) == 1
-    assert conversations.accept_calls[0].text == "x"
+    assert conversations.accept_calls[0]["text"] == "x"
 
 
 async def test_tap_with_no_option_record_bridges_the_tapped_label(http_recorder, fake_redis, channels, conversations):
@@ -743,11 +743,11 @@ async def test_tap_with_no_option_record_bridges_the_tapped_label(http_recorder,
     assert _body(response) == {"data": {"status": "accepted"}}
     assert channels.inbound_calls == []
     (call,) = conversations.accept_calls
-    assert call.text == "Blue"
-    assert call.client_address == "777"
-    assert call.medium_message_id is None
-    assert call.reply_to_medium_message_id == "42"
-    assert call.params is None
+    assert call["text"] == "Blue"
+    assert call["client_address"] == "777"
+    assert call["medium_message_id"] is None
+    assert call["reply_to_medium_message_id"] == "42"
+    assert call["params"] is None
     assert conversations.rejected_calls == []
     # The callback query is still answered so the button spinner clears.
     assert len(_answered_callbacks(http_recorder)) == 1
@@ -769,9 +769,9 @@ async def test_tap_matching_no_live_option_bridges_the_tapped_label(
     assert _body(response) == {"data": {"status": "accepted"}}
     assert channels.inbound_calls == []
     (call,) = conversations.accept_calls
-    assert call.text == "Another"
-    assert call.reply_to_medium_message_id == "42"
-    assert call.params is None
+    assert call["text"] == "Another"
+    assert call["reply_to_medium_message_id"] == "42"
+    assert call["params"] is None
     assert fake_redis.data["channel:telegram:opts:777:42"] == stored
 
 
@@ -798,11 +798,11 @@ async def test_stale_tap_whose_label_cannot_be_read_sends_the_choice_unavailable
     assert channels.inbound_calls == []
     assert conversations.accept_calls == []
     (rejected,) = conversations.rejected_calls
-    assert rejected.channel_id == "telegram"
-    assert rejected.recipient == "777"
-    assert rejected.sender_identity == "123456"
-    assert rejected.kind == "callback_query"
-    assert rejected.reason is InboundRejectionReason.CHOICE_UNAVAILABLE
+    assert rejected["channel_id"] == "telegram"
+    assert rejected["recipient"] == "777"
+    assert rejected["sender_identity"] == "123456"
+    assert rejected["kind"] == "callback_query"
+    assert rejected["reason"] is InboundRejectionReason.CHOICE_UNAVAILABLE
     assert len(_answered_callbacks(http_recorder)) == 1
 
 
@@ -896,8 +896,8 @@ async def test_cross_chat_tap_finds_no_option_record_and_does_not_resolve(
     assert _body(response) == {"data": {"status": "accepted"}}
     assert channels.inbound_calls == []
     (call,) = conversations.accept_calls
-    assert call.client_address == "888"
-    assert call.text == "Blue"
+    assert call["client_address"] == "888"
+    assert call["text"] == "Blue"
     # Chat 999's own side record is untouched.
     assert fake_redis.data["channel:telegram:opts:999:42"]
 
@@ -1064,12 +1064,12 @@ async def test_captioned_photo_fetches_ingests_and_bridges_served_attachment(
     assert _body(response) == {"data": {"status": "accepted"}}
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "look at this"
-    assert call.params["media_kind"] == "image"
-    assert call.params["media_id"] == _SERVED_ID
-    assert call.params["media_sha256"] == media.ingest_result.sha256  # the seam's digest of the served bytes
-    assert call.params["media_size"] == "900"
-    assert call.attachments == [media.ingest_result.item]
+    assert call["text"] == "look at this"
+    assert call["params"]["media_kind"] == "image"
+    assert call["params"]["media_id"] == _SERVED_ID
+    assert call["params"]["media_sha256"] == media.ingest_result.sha256  # the seam's digest of the served bytes
+    assert call["params"]["media_size"] == "900"
+    assert call["attachments"] == [media.ingest_result.item]
     # The largest photo size's file_id was the one fetched; the vendor gives photos no mime, so the
     # seam's declared_mime falls back to the stream's content type.
     ingest = media.ingest_calls[0]
@@ -1095,13 +1095,13 @@ async def test_captionless_document_bridges_served_attachment_and_sanitised_plac
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "[document: report.pdf]"
-    assert call.params["media_kind"] == "document"
-    assert call.params["media_id"] == _SERVED_ID
-    assert call.params["media_sha256"] == media.ingest_result.sha256  # the seam's digest of the served bytes
-    assert call.params["media_filename"] == "report.pdf"
-    assert call.params["media_mime_type"] == "application/pdf"
-    assert call.attachments == [media.ingest_result.item]
+    assert call["text"] == "[document: report.pdf]"
+    assert call["params"]["media_kind"] == "document"
+    assert call["params"]["media_id"] == _SERVED_ID
+    assert call["params"]["media_sha256"] == media.ingest_result.sha256  # the seam's digest of the served bytes
+    assert call["params"]["media_filename"] == "report.pdf"
+    assert call["params"]["media_mime_type"] == "application/pdf"
+    assert call["attachments"] == [media.ingest_result.item]
     # The seam is handed the vendor-declared mime and the RAW filename to sanitise.
     assert media.ingest_calls[0].declared_mime == "application/pdf"
     assert media.ingest_calls[0].filename == "report.pdf"
@@ -1125,9 +1125,9 @@ async def test_animation_with_document_member_bridges_as_animation_video(
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.params["media_kind"] == "video"
-    assert call.params["media_kind"] != "document"
-    assert call.params["media_id"] == _SERVED_ID
+    assert call["params"]["media_kind"] == "video"
+    assert call["params"]["media_kind"] != "document"
+    assert call["params"]["media_id"] == _SERVED_ID
 
 
 async def test_voice_note_bridges_as_voice_audio(
@@ -1143,10 +1143,10 @@ async def test_voice_note_bridges_as_voice_audio(
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "[voice message]"
-    assert call.params["media_kind"] == "audio"
-    assert call.params["media_voice"] == "true"
-    assert call.params["media_id"] == _SERVED_ID
+    assert call["text"] == "[voice message]"
+    assert call["params"]["media_kind"] == "audio"
+    assert call["params"]["media_voice"] == "true"
+    assert call["params"]["media_id"] == _SERVED_ID
     assert media.ingest_calls[0].declared_mime == "audio/ogg"
 
 
@@ -1163,10 +1163,10 @@ async def test_animated_sticker_bridges_with_animated_flag(
     assert response.status_code == 200
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "[sticker]"
-    assert call.params["media_kind"] == "sticker"
-    assert call.params["sticker_animated"] == "true"
-    assert call.params["media_id"] == _SERVED_ID
+    assert call["text"] == "[sticker]"
+    assert call["params"]["media_kind"] == "sticker"
+    assert call["params"]["sticker_animated"] == "true"
+    assert call["params"]["media_id"] == _SERVED_ID
 
 
 async def test_media_bridge_dedupe_key_is_the_update_id(
@@ -1179,8 +1179,8 @@ async def test_media_bridge_dedupe_key_is_the_update_id(
     media.ingest_result = _ingested(MediaKind.IMAGE)
     update = _media_update(photo=[{"file_id": "big", "file_size": 900}], update_id=4242)
     await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
-    assert conversations.accept_calls[0].provider_message_id == "4242"
-    assert conversations.accept_calls[0].medium_message_id == "1001"
+    assert conversations.accept_calls[0]["provider_message_id"] == "4242"
+    assert conversations.accept_calls[0]["medium_message_id"] == "1001"
     assert media.ingest_calls[0].origin.message_id == "4242"
 
 
@@ -1197,8 +1197,8 @@ async def test_getfile_permanent_failure_rejects_could_not_receive(
     assert conversations.accept_calls == []
     assert len(conversations.rejected_calls) == 1
     rejected = conversations.rejected_calls[0]
-    assert rejected.kind == "image"
-    assert rejected.reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert rejected["kind"] == "image"
+    assert rejected["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_a_redelivered_rejected_media_sends_no_second_notice(
@@ -1218,8 +1218,8 @@ async def test_a_redelivered_rejected_media_sends_no_second_notice(
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "accepted"}}
     (rejected,) = conversations.rejected_calls
-    assert rejected.reason is InboundRejectionReason.COULD_NOT_RECEIVE
-    assert [call.text for call in conversations.accept_calls] == ["the blue one", "the blue one"]
+    assert rejected["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert [call["text"] for call in conversations.accept_calls] == ["the blue one", "the blue one"]
 
 
 async def test_getfile_transient_5xx_raises_for_redelivery(
@@ -1260,8 +1260,8 @@ async def test_getfile_ok_false_body_rejects_could_not_receive(
     assert _body(response) == {"data": {"status": "ignored"}}
     assert conversations.accept_calls == []
     assert len(conversations.rejected_calls) == 1
-    assert conversations.rejected_calls[0].kind == "image"
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert conversations.rejected_calls[0]["kind"] == "image"
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_getfile_missing_file_path_rejects_could_not_receive(
@@ -1281,7 +1281,7 @@ async def test_getfile_missing_file_path_rejects_could_not_receive(
     assert _body(response) == {"data": {"status": "ignored"}}
     assert conversations.accept_calls == []
     assert len(conversations.rejected_calls) == 1
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_over_cap_media_rejects_too_large(
@@ -1298,8 +1298,8 @@ async def test_over_cap_media_rejects_too_large(
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "ignored"}}
     assert conversations.accept_calls == []
-    assert conversations.rejected_calls[0].kind == "document"
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.TOO_LARGE
+    assert conversations.rejected_calls[0]["kind"] == "document"
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.TOO_LARGE
 
 
 async def test_disallowed_media_type_rejects_unsupported_type_and_bridges_caption(
@@ -1318,16 +1318,16 @@ async def test_disallowed_media_type_rejects_unsupported_type_and_bridges_captio
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "accepted"}}  # the caption turn bridged
-    assert conversations.rejected_calls[0].kind == "document"
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert conversations.rejected_calls[0]["kind"] == "document"
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "have a look"
-    assert call.medium_message_id == "1001"
-    assert call.attachments is None
-    assert "media_id" not in call.params
-    assert call.params["media_kind"] == "document"
-    assert call.params["media_mime_type"] == "image/svg+xml"
+    assert call["text"] == "have a look"
+    assert call["medium_message_id"] == "1001"
+    assert call["attachments"] is None
+    assert "media_id" not in call["params"]
+    assert call["params"]["media_kind"] == "document"
+    assert call["params"]["media_mime_type"] == "image/svg+xml"
 
 
 async def test_media_store_unavailable_rejects_could_not_receive(
@@ -1343,8 +1343,8 @@ async def test_media_store_unavailable_rejects_could_not_receive(
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "ignored"}}
     assert conversations.accept_calls == []
-    assert conversations.rejected_calls[0].kind == "image"
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert conversations.rejected_calls[0]["kind"] == "image"
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_url_guard_reject_at_open_rejects_could_not_receive(
@@ -1363,7 +1363,7 @@ async def test_url_guard_reject_at_open_rejects_could_not_receive(
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "ignored"}}
     assert conversations.accept_calls == []
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_torn_body_read_raises_for_redelivery(
@@ -1405,7 +1405,7 @@ async def test_stream_open_permanent_fetch_fault_rejects_could_not_receive(
     update = _media_update(photo=[{"file_id": "big", "file_size": 900}])
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_fetch_fault_never_leaks_the_bot_token(http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch):
@@ -1441,15 +1441,15 @@ async def test_rejected_media_with_caption_also_bridges_the_caption(
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "accepted"}}
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.TOO_LARGE
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.TOO_LARGE
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "please review"
-    assert call.attachments is None
-    assert "media_id" not in call.params
-    assert "media_filename" not in call.params
-    assert call.params["media_kind"] == "document"
-    assert call.params["media_mime_type"] == "application/pdf"
+    assert call["text"] == "please review"
+    assert call["attachments"] is None
+    assert "media_id" not in call["params"]
+    assert "media_filename" not in call["params"]
+    assert call["params"]["media_kind"] == "document"
+    assert call["params"]["media_mime_type"] == "application/pdf"
 
 
 async def test_media_reply_to_pending_ask_resolves_the_ask_with_ingested_params(
@@ -1494,9 +1494,9 @@ async def test_media_reply_to_unknown_message_bridges_as_a_turn(
     assert len(channels.inbound_calls) == 1  # the ladder was consulted first
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "look"
-    assert call.attachments == [media.ingest_result.item]  # the typed attachment rides the bridge alone
-    assert call.params["media_id"] == _SERVED_ID
+    assert call["text"] == "look"
+    assert call["attachments"] == [media.ingest_result.item]  # the typed attachment rides the bridge alone
+    assert call["params"]["media_id"] == _SERVED_ID
 
 
 async def test_rejected_media_reply_leaves_the_ask_pending(
@@ -1516,12 +1516,12 @@ async def test_rejected_media_reply_leaves_the_ask_pending(
     assert response.status_code == 200
     assert _body(response) == {"data": {"status": "accepted"}}  # the caption turn bridged
     assert channels.inbound_calls == []  # the ask was never resolved
-    assert conversations.rejected_calls[0].reason is InboundRejectionReason.TOO_LARGE
+    assert conversations.rejected_calls[0]["reason"] is InboundRejectionReason.TOO_LARGE
     assert len(conversations.accept_calls) == 1
     call = conversations.accept_calls[0]
-    assert call.text == "please review"
-    assert call.attachments is None
-    assert "media_id" not in call.params
+    assert call["text"] == "please review"
+    assert call["attachments"] is None
+    assert "media_id" not in call["params"]
 
 
 async def test_telegram_parity_media_filename_equals_sanitised(
@@ -1540,8 +1540,8 @@ async def test_telegram_parity_media_filename_equals_sanitised(
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
     call = conversations.accept_calls[0]
-    assert call.params["media_filename"] == sanitised
-    assert all(raw_name not in value and "‮" not in value for value in call.params.values())
+    assert call["params"]["media_filename"] == sanitised
+    assert all(raw_name not in value and "‮" not in value for value in call["params"].values())
     # The seam receives the RAW vendor filename to sanitise; the raw name never leaves via params.
     assert media.ingest_calls[0].filename == raw_name
 
@@ -1562,9 +1562,9 @@ async def test_telegram_placeholder_label_uses_sanitised_filename(
     response = await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
     assert response.status_code == 200
     call = conversations.accept_calls[0]
-    assert call.text == f"[document: {sanitised}]"
-    assert raw_name not in call.text
-    assert all(raw_name not in value for value in call.params.values())
+    assert call["text"] == f"[document: {sanitised}]"
+    assert raw_name not in call["text"]
+    assert all(raw_name not in value for value in call["params"].values())
 
 
 async def test_unmappable_content_notifies_rejection_and_makes_no_turn(http_recorder, fake_redis, conversations):
@@ -1578,11 +1578,11 @@ async def test_unmappable_content_notifies_rejection_and_makes_no_turn(http_reco
     assert conversations.accept_calls == []
     assert len(conversations.rejected_calls) == 1
     rejected = conversations.rejected_calls[0]
-    assert rejected.channel_id == "telegram"
-    assert rejected.recipient == "777"
-    assert rejected.sender_identity == "123456"
-    assert rejected.kind == "poll"
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["channel_id"] == "telegram"
+    assert rejected["recipient"] == "777"
+    assert rejected["sender_identity"] == "123456"
+    assert rejected["kind"] == "poll"
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
 
 def test_each_content_member_without_a_reader_emits_a_neutral_kind():
@@ -1616,8 +1616,8 @@ async def test_user_sent_content_without_a_reader_notifies_rejection(
     assert response.status_code == 200
     assert conversations.accept_calls == []
     (rejected,) = conversations.rejected_calls
-    assert rejected.kind == kind
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["kind"] == kind
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
 
 async def test_a_message_with_no_content_member_is_rejected_as_other(http_recorder, fake_redis, conversations):
@@ -1626,8 +1626,8 @@ async def test_a_message_with_no_content_member_is_rejected_as_other(http_record
     assert response.status_code == 200
     assert conversations.accept_calls == []
     (rejected,) = conversations.rejected_calls
-    assert rejected.kind == "other"
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["kind"] == "other"
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
 
 @pytest.mark.parametrize("member", sorted(_SERVICE_MEMBERS))
@@ -1842,8 +1842,8 @@ async def test_a_content_member_without_a_label_is_rejected_as_other(
     assert response.status_code == 200
     assert conversations.accept_calls == []
     (rejected,) = conversations.rejected_calls
-    assert rejected.kind == "other"
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["kind"] == "other"
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
     assert any(record.levelname == "WARNING" and member in record.getMessage() for record in caplog.records)
 
 
@@ -1870,7 +1870,7 @@ async def test_an_over_cap_reply_param_value_is_dropped_with_a_warning_and_count
     with caplog.at_level("WARNING"):
         await inbound(make_inbound_request(_callback_update(data="yes-1"), headers=_VALID_HEADERS))
 
-    assert conversations.accept_calls[0].params == {"reply_id": "yes-1"}
+    assert conversations.accept_calls[0]["params"] == {"reply_id": "yes-1"}
     assert _dropped("value") == before + 1
     drops = [r for r in caplog.records if r.levelname == "WARNING" and "reply_description" in r.getMessage()]
     assert len(drops) == 1
@@ -1897,8 +1897,8 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
         )
 
     (call,) = conversations.accept_calls
-    assert call.params is None
-    assert call.text == "hello"
+    assert call["params"] is None
+    assert call["text"] == "hello"
     assert _dropped("set") == before + 1
     assert [r for r in caplog.records if "channel:telegram entry params dropped" in r.getMessage()]
 
@@ -1922,7 +1922,7 @@ async def test_a_reply_whose_ask_is_gone_bridges_with_the_replied_message_id(
     await inbound(make_inbound_request(_reply_update(replied_message_id=7), headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id == "7"
+    assert call["reply_to_medium_message_id"] == "7"
 
 
 async def test_a_reply_from_a_chat_outside_the_ask_list_bridges_with_the_replied_message_id(
@@ -1932,7 +1932,7 @@ async def test_a_reply_from_a_chat_outside_the_ask_list_bridges_with_the_replied
 
     assert channels.inbound_calls == []
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id == "7"
+    assert call["reply_to_medium_message_id"] == "7"
 
 
 async def test_a_message_replying_to_nothing_bridges_with_no_replied_message_id(
@@ -1941,7 +1941,7 @@ async def test_a_message_replying_to_nothing_bridges_with_no_replied_message_id(
     await inbound(make_inbound_request(_text_update(), headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] is None
 
 
 def _topic_update(*, thread_id: int, replied_message_id: int) -> dict[str, Any]:
@@ -1960,7 +1960,7 @@ async def test_a_topic_message_whose_reply_is_the_topic_start_replies_to_nothing
     await inbound(make_inbound_request(_topic_update(thread_id=50, replied_message_id=50), headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] is None
 
 
 async def test_a_reply_inside_a_topic_names_the_replied_message(http_recorder, fake_redis, conversations, channels):
@@ -1968,7 +1968,7 @@ async def test_a_reply_inside_a_topic_names_the_replied_message(http_recorder, f
     await inbound(make_inbound_request(_topic_update(thread_id=50, replied_message_id=61), headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id == "61"
+    assert call["reply_to_medium_message_id"] == "61"
 
 
 async def test_an_external_reply_only_replies_to_nothing(http_recorder, fake_redis, conversations):
@@ -1978,7 +1978,7 @@ async def test_an_external_reply_only_replies_to_nothing(http_recorder, fake_red
     await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] is None
 
 
 @pytest.mark.parametrize("replied_message_id", ["7", True, None])
@@ -1990,7 +1990,7 @@ async def test_a_reply_without_an_integer_replied_id_replies_to_nothing(
     await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] is None
 
 
 @pytest.mark.parametrize("outcome", [InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED])
@@ -2013,7 +2013,7 @@ async def test_a_keyboard_tap_bridged_on_a_miss_carries_the_keyboard_message_id(
     await inbound(make_inbound_request(_callback_update(message_id=9, data="1"), headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id == "9"
+    assert call["reply_to_medium_message_id"] == "9"
 
 
 async def test_a_keyboard_tap_from_a_chat_outside_the_ask_list_carries_the_keyboard_message_id(
@@ -2024,7 +2024,7 @@ async def test_a_keyboard_tap_from_a_chat_outside_the_ask_list_carries_the_keybo
 
     assert channels.inbound_calls == []
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id == "9"
+    assert call["reply_to_medium_message_id"] == "9"
 
 
 @pytest.mark.parametrize("outcome", [InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED])
@@ -2053,7 +2053,7 @@ async def test_a_media_reply_to_an_unknown_message_bridges_with_the_replied_mess
     await inbound(make_inbound_request(update, headers=_VALID_HEADERS))
 
     (call,) = conversations.accept_calls
-    assert call.reply_to_medium_message_id == "99"
+    assert call["reply_to_medium_message_id"] == "99"
 
 
 @pytest.mark.parametrize("fault", ["getfile", "ingest"])
@@ -2072,5 +2072,5 @@ async def test_a_refused_media_reply_bridges_its_caption_with_the_replied_messag
 
     assert channels.inbound_calls == []
     (call,) = conversations.accept_calls
-    assert call.text == "please"
-    assert call.reply_to_medium_message_id == "42"
+    assert call["text"] == "please"
+    assert call["reply_to_medium_message_id"] == "42"

@@ -7,7 +7,6 @@ claim's entries are still open, and nothing more.
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,30 +24,22 @@ from tai42_contract.interactions import (
     VisitAct,
     VisitRequestError,
 )
-from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.utils.state_context import state_context
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.mcp_surface import clean_server
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import bind_no_identity, resume_tool_app, visit_candidates, visit_state_context
 
 _MOD = "tests.app._fixtures.resume_tool"
 
-
-def _candidates() -> SubjectCandidates:
-    return SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"})
-
-
-def _context() -> StateContext:
-    return StateContext(
-        door="api:conversations-messages", candidates=_candidates(), thread=None, actor="u-1", turn_id="t-1"
-    )
+pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 def _park(store: InteractionStore, iid: str, *, gid: str = "g1", fmt: AnswerFormat = AnswerFormat.FREE):
@@ -66,14 +57,14 @@ def _park(store: InteractionStore, iid: str, *, gid: str = "g1", fmt: AnswerForm
         to="caller",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=_context(),
+        continuation_state_context=visit_state_context(),
         expiry_at=expiry,
     )
 
 
 @pytest.fixture(autouse=True)
 def _wired(monkeypatch, fake_redis, fake_client_ctx):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
     monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
@@ -86,38 +77,13 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint="", door, owner=None):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
     return settings
 
 
 @pytest.fixture
 def store(_wired) -> InteractionStore:
     return InteractionStore(_wired.key_prefix)
-
-
-async def _clear_server() -> None:
-    provider = instance.app._fast_mcp.local_provider
-    for tool in list(await provider.list_tools()):
-        remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    asyncio.run(_clear_server())
-    yield
-    asyncio.run(_clear_server())
-
-
-@asynccontextmanager
-async def _app():
-    await _clear_server()
-    async with instance.app.app_context(Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})):
-        with state_context(_context()):
-            yield
 
 
 async def _seed(store: InteractionStore, fake_redis, iid: str, **kwargs: Any) -> None:
@@ -131,7 +97,7 @@ async def _seed_outcome(store: InteractionStore, fake_redis, cid: str, status: s
         interaction_id=cid,
         status=status,  # type: ignore[arg-type]
         result={"error": "upstream refused"} if status == "failed" else {"v": 1},
-        candidates=_candidates(),
+        candidates=visit_candidates(),
         retention_ttl=3600,
     )
 
@@ -190,7 +156,7 @@ async def _started(extras) -> dict[str, Any]:
 
 async def test_a_cancel_and_start_hears_cancel_then_start(store, fake_redis, log) -> None:
     await _seed(store, fake_redis, "i1")
-    with state_context(_context()):
+    with state_context(visit_state_context()):
         outcome = await visit_module.visit(
             target_name="t", cancel=["i1"], resume=[], start=_started, extras={}, on_act=log.on_act
         )
@@ -201,7 +167,7 @@ async def test_a_cancel_and_start_hears_cancel_then_start(store, fake_redis, log
 async def test_each_sibling_resume_is_heard_around_its_claim(store, fake_redis, log) -> None:
     await _seed(store, fake_redis, "i1")
     await _seed(store, fake_redis, "i2")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -224,7 +190,7 @@ async def test_each_sibling_resume_is_heard_around_its_claim(store, fake_redis, 
 async def test_each_take_is_heard_around_its_claim(store, fake_redis, log) -> None:
     await _seed_outcome(store, fake_redis, "c1")
     await _seed_outcome(store, fake_redis, "c2")
-    with state_context(_context()):
+    with state_context(visit_state_context()):
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -246,7 +212,7 @@ async def test_each_take_is_heard_around_its_claim(store, fake_redis, log) -> No
 
 async def test_a_failed_outcome_take_is_heard_committed_before_it_raises(store, fake_redis, log) -> None:
     await _seed_outcome(store, fake_redis, "c1", status="failed")
-    with state_context(_context()), pytest.raises(ParkableRunFailedError):
+    with state_context(visit_state_context()), pytest.raises(ParkableRunFailedError):
         await visit_module.visit(
             target_name="t", cancel=[], resume=[TakeItem(id="c1")], start=None, extras={}, on_act=log.on_act
         )
@@ -271,7 +237,7 @@ async def test_a_pre_check_refusal_hears_nothing(kwargs, error, store, fake_redi
     await _seed(store, fake_redis, "i1")
     await _seed(store, fake_redis, "t1", gid="g2", fmt=AnswerFormat.TEXT)
     await _seed_outcome(store, fake_redis, "c1")
-    with state_context(_context()), pytest.raises(error):
+    with state_context(visit_state_context()), pytest.raises(error):
         await visit_module.visit(target_name="t", start=_started, on_act=log.on_act, **{"extras": {}, **kwargs})
     assert log.events == []
     assert await _status(store, fake_redis, "i1") == "pending"
@@ -286,7 +252,7 @@ async def test_a_raising_run_entry_drain_hears_nothing(store, fake_redis, log, m
         yield
 
     monkeypatch.setattr(visit_module, "run_entry_drain", _held)
-    with state_context(_context()), pytest.raises(TimeoutError):
+    with state_context(visit_state_context()), pytest.raises(TimeoutError):
         await visit_module.visit(
             target_name="t", cancel=["i1"], resume=[], start=_started, extras={}, on_act=log.on_act
         )
@@ -294,7 +260,7 @@ async def test_a_raising_run_entry_drain_hears_nothing(store, fake_redis, log, m
 
 
 async def test_a_visit_that_does_nothing_hears_nothing(log) -> None:
-    with state_context(_context()):
+    with state_context(visit_state_context()):
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[], start=None, extras={}, on_act=log.on_act
         )
@@ -310,7 +276,7 @@ async def test_a_claim_that_loses_its_race_hears_before_and_no_committed(store, 
         return False
 
     monkeypatch.setattr(InteractionStore, "record_answer", _lost)
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(ParkedEntryGoneError, match="resolved by another caller"):
             await visit_module.visit(
                 target_name="t",
@@ -325,7 +291,7 @@ async def test_a_claim_that_loses_its_race_hears_before_and_no_committed(store, 
 
 async def test_a_take_that_loses_its_race_hears_before_and_no_committed(store, fake_redis, log) -> None:
     await _seed_outcome(store, fake_redis, "c1")
-    with state_context(_context()):
+    with state_context(visit_state_context()):
         # Another taker claims the outcome after the pre-check read and before this claim.
         async def _taken_first(act: VisitAct) -> None:
             await log.on_act(act)
@@ -350,7 +316,7 @@ async def test_a_raising_cancel_notice_cancels_and_starts_nothing(store, fake_re
     async def _start(extras):
         started.append(extras)
 
-    with state_context(_context()), pytest.raises(ConnectionError):
+    with state_context(visit_state_context()), pytest.raises(ConnectionError):
         await visit_module.visit(target_name="t", cancel=["i1"], resume=[], start=_start, extras={}, on_act=log.on_act)
     assert started == []
     assert await _status(store, fake_redis, "i1") == "pending"
@@ -359,7 +325,7 @@ async def test_a_raising_cancel_notice_cancels_and_starts_nothing(store, fake_re
 async def test_a_raising_resume_before_notice_leaves_the_entry_pending(store, fake_redis, log) -> None:
     await _seed(store, fake_redis, "i1")
     log.raise_on = ("resume", "before")
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(ConnectionError):
             await visit_module.visit(
                 target_name="t",
@@ -377,7 +343,7 @@ async def test_a_raising_resume_before_notice_leaves_the_entry_pending(store, fa
 async def test_a_raising_committed_notice_leaves_the_claim_and_its_due_record(store, fake_redis, log) -> None:
     await _seed(store, fake_redis, "i1")
     log.raise_on = ("resume", "committed")
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(ConnectionError):
             await visit_module.visit(
                 target_name="t",
@@ -415,7 +381,7 @@ async def test_settle_reads_a_resume_open_until_it_is_answered(store, fake_redis
 
 async def test_settle_reads_a_resume_answered_by_this_visit_as_gone(store, fake_redis) -> None:
     await _seed(store, fake_redis, "i1")
-    async with _app():
+    async with resume_tool_app():
         await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
@@ -429,7 +395,7 @@ async def test_settle_reads_a_take_open_while_its_outcome_waits(store, fake_redi
     act = VisitAct(action="take", interaction_ids=("c1", "c2", "c3"), phase="before")
     assert await parked_runs_module.settle_visit_claim(act) == ()
 
-    with state_context(_context()):
+    with state_context(visit_state_context()):
         await visit_module.visit(target_name="t", cancel=[], resume=[TakeItem(id="c1")], start=None, extras={})
     await store.claim_outcome(fake_redis, "c2")
     assert await parked_runs_module.settle_visit_claim(act) == ("c1", "c2")

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
-from collections.abc import AsyncIterator
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
+import fakeredis
 import pytest
+
+from tai42_kit.sandbox.conformance_harness import ledger_on
 
 # The ``ls`` on the host's PATH (coreutils on a Debian image), and busybox's applet, which a
 # session image may carry instead: each lists an fd link it cannot read in its own way.
@@ -32,17 +33,8 @@ def ls_command(
 
 
 @pytest.fixture(autouse=True)
-def ledger_redis(monkeypatch: pytest.MonkeyPatch) -> Any:
+def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
     """Every sandbox the test builds keeps its ledger on one in-process Redis with Lua, as two workers share one."""
-    import fakeredis
-
-    from tai42_kit.sandbox import ledger
-
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
-
-    @contextlib.asynccontextmanager
-    async def _client(_settings: Any) -> AsyncIterator[Any]:
+    with ledger_on(redis):
         yield redis
-
-    monkeypatch.setattr(ledger, "default_ledger_client", _client)
-    return redis

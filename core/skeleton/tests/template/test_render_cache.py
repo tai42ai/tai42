@@ -17,7 +17,7 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
-from ._manager_fixtures import _manager
+from ._manager_fixtures import _manager, compiled_cache_size
 
 # --- construction: cache enabled vs disabled --------------------------------
 
@@ -100,7 +100,7 @@ async def test_a_cached_template_keeps_nothing_of_the_loading_task(monkeypatch: 
     gc.collect()
 
     assert held() is None
-    assert _compiled_size(manager) == 1
+    assert compiled_cache_size(manager) == 1
     assert await manager.render_by_id("a.j2", {"x": 2}) == "2"
     assert store.loads == ["a.j2"]
 
@@ -114,10 +114,10 @@ async def test_evict_compiled_public_seam_drops_one_key(monkeypatch: pytest.Monk
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, _ = _manager({"m.j2": "{{ x }}"})
     await manager.render_by_id("m.j2", {"x": 1})
-    assert _compiled_size(manager) == 1
+    assert compiled_cache_size(manager) == 1
 
     manager.evict_compiled("m.j2")
-    assert _compiled_size(manager) == 0
+    assert compiled_cache_size(manager) == 0
     manager.evict_compiled("m.j2")  # idempotent: no-op, must not raise
     manager.evict_compiled("never-cached.j2")  # unknown key: no-op
 
@@ -129,10 +129,10 @@ async def test_evict_dir_public_seam_drops_under_prefix(monkeypatch: pytest.Monk
     manager, _ = _manager({"dir/a.j2": "{{ x }}", "other.j2": "{{ y }}"})
     await manager.render_by_id("dir/a.j2", {"x": 1})
     await manager.render_by_id("other.j2", {"y": 2})
-    assert _compiled_size(manager) == 2
+    assert compiled_cache_size(manager) == 2
 
     manager.evict_dir("dir")
-    assert _compiled_size(manager) == 1
+    assert compiled_cache_size(manager) == 1
     assert await manager.render_by_id("other.j2", {"y": 7}) == "7"
 
 
@@ -147,7 +147,7 @@ async def test_an_id_the_lru_evicted_is_read_again(monkeypatch: pytest.MonkeyPat
     await manager.render_by_id("a.j2", {"x": 1})
     await manager.render_by_id("b.j2", {"y": 1})
     await manager.render_by_id("c.j2", {"z": 1})  # evicts a.j2 (LRU)
-    assert _compiled_size(manager) == 2
+    assert compiled_cache_size(manager) == 2
 
     await manager.render_by_id("b.j2", {"y": 2})
     await manager.render_by_id("c.j2", {"z": 2})
@@ -166,10 +166,10 @@ async def test_an_id_past_its_ttl_is_read_again_with_an_unbounded_size(monkeypat
     assert manager.get_cache_info() == (2, None)
 
     await asyncio.sleep(1.3)
-    assert _compiled_size(manager) == 0
+    assert compiled_cache_size(manager) == 0
     await manager.render_by_id("a.j2", {"x": 2})
     assert store.loads == ["a.j2", "b.j2", "a.j2"]
-    assert _compiled_size(manager) == 1
+    assert compiled_cache_size(manager) == 1
 
 
 async def test_a_dir_delete_drops_only_the_ids_under_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,15 +180,9 @@ async def test_a_dir_delete_drops_only_the_ids_under_it(monkeypatch: pytest.Monk
     await manager.render_by_id("dir/gone.j2", {"y": 2})
 
     await manager.delete_template_dir("dir", ["dir/gone.j2"], standing=nullcontext())
-    assert _compiled_size(manager) == 1
+    assert compiled_cache_size(manager) == 1
     assert await manager.render_by_id("keep.j2", {"x": 3}) == "3"
     assert store.loads == ["keep.j2", "dir/gone.j2"]
-
-
-def _compiled_size(manager: rm_mod.ResourceManager) -> int:
-    info = manager.get_cache_info()
-    assert info is not None
-    return info.currsize
 
 
 # --- eviction frees the engine-cached {% include %}/{% extends %} targets ----

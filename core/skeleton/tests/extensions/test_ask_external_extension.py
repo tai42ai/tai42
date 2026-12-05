@@ -24,36 +24,21 @@ from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import validate as validate_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from .._helpers import await_add_event, set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._fakes.mcp_surface import clean_server
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._interactions_store import await_add_event, configure_interactions_store
 
 _BUILTIN_MODULE = "tai42_skeleton.extensions.builtin.ask_external"
 
 
+pytestmark = pytest.mark.usefixtures(clean_server.__name__)
+
+
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    # the interactions surface is OFF with no Redis. These tests exercise the ON
-    # feature, so configure its store — the fake connection still stands in; only the
-    # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """Clear the singleton FastMCP server's tools around each test — it outlives
-    one ``app_context``, so a tool a prior apply-site test bound would collide
-    with this test's bind under ``on_duplicate="error"``."""
-    from tai42_skeleton.app.instance import app
-
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+    configure_interactions_store(monkeypatch)
 
 
 async def _answer_first_add(fake_redis, store: InteractionStore, answer) -> None:
@@ -423,26 +408,14 @@ _ANSWER_SCHEMA_RESOURCES = {
 }
 
 
-class _AnswerResourceManager:
-    async def render_templated_text(self, text, locale=None):
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError
-
-            if text.id not in _ANSWER_SCHEMA_RESOURCES:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _ANSWER_SCHEMA_RESOURCES[text.id]
-        assert text.content is not None
-        return text.content
-
-
 class _AnswerStorage:
-    resource_manager = _AnswerResourceManager()
+    def __init__(self) -> None:
+        self.resource_manager = FakeTemplateRenderer(_ANSWER_SCHEMA_RESOURCES)
 
 
 class _AnswerApp:
-    storage = _AnswerStorage()
+    def __init__(self) -> None:
+        self.storage = _AnswerStorage()
 
 
 async def test_answer_schema_by_id_is_rendered_and_passed_to_ask(monkeypatch) -> None:

@@ -17,11 +17,9 @@ from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.roles import editor_jq
 from tai42_skeleton.app.instance import app
 
@@ -30,8 +28,7 @@ from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
     _FakeApp,
-    install_access_control_pg,
-    make_client_ctx,
+    install_access_control_stores,
 )
 
 _EDITOR_KEY = "editor-raw-key"
@@ -46,16 +43,10 @@ def _access_control(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(app, "_scaffold_core", app._build_serving_core())
     identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(_EDITOR_KEY)}"
     fake = FakeRedis(hashes={identity_key: {"user_id": "ed-key", "description": "d", "owner_user_id": "ed-owner"}})
-    # The policy store resolves its Postgres through the registry; a fake transport models a
-    # configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     pg = FakeAccessControlPg()
     pg.add_policy("ed-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "ed-owner"})
     pg.add_policy("ed-owner", scopes=["*"], condition={"content": editor_jq()})
-    ctx = make_client_ctx(fake)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    install_access_control_pg(monkeypatch, pg)
+    install_access_control_stores(monkeypatch, pg, fake)
     with tai42_app.bound(_FakeApp()):
         yield
 

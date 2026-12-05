@@ -35,18 +35,6 @@ _ACCOUNTS_DISTRIBUTION = "tai42-accounts-postgres"
 _ACCOUNTS_IMPORT_PACKAGE = "tai42_accounts_postgres"
 
 
-@pytest.fixture(scope="module")
-def harness_settings() -> HarnessSettings:
-    return HarnessSettings()
-
-
-@pytest.fixture(scope="module")
-def pg_admin(harness_settings: HarnessSettings) -> PostgresAdmin:
-    admin = PostgresAdmin(harness_settings)
-    admin.check_reachable()
-    return admin
-
-
 @pytest.fixture
 def scratch_store(
     monkeypatch: pytest.MonkeyPatch, harness_settings: HarnessSettings, pg_admin: PostgresAdmin

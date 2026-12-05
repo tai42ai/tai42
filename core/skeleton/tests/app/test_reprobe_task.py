@@ -42,8 +42,10 @@ from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from .._fakes.bus import FakeBus
+from .conftest import record_reload_gate_at_apply
 
 
 def _row(category: str = "error", message: str = "", http_status: int | None = None) -> dict:
@@ -372,14 +374,7 @@ async def test_a_recovered_server_is_bound_as_a_reload_body(monkeypatch):
     m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     m._failed_mcps = {"svc": _row()}
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-    seen: list[bool] = []
-    apply = m._apply_probe_outcome
-
-    async def recording(title, config, outcome, *, awaited):
-        seen.append(reload_gate.reloading)
-        return await apply(title, config, outcome, awaited=awaited)
-
-    monkeypatch.setattr(m, "_apply_probe_outcome", recording)
+    seen = record_reload_gate_at_apply(monkeypatch, m)
 
     results, still_failed = await m._probe_and_apply_failed({"svc": _cfg("svc")})
 
@@ -612,9 +607,7 @@ async def test_dead_reprobe_marks_and_requests_graceful_exit(monkeypatch, caplog
 
     cancelled = asyncio.create_task(runs(), name="tai-failed-mcp-reprobe")
     cancelled.add_done_callback(m2._on_perpetual_task_done)
-    cancelled.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await cancelled
+    await cancel_and_wait(cancelled)
     await asyncio.sleep(0)
     assert m2._dead_perpetual_task is None
     assert bus2.exit_requests == []

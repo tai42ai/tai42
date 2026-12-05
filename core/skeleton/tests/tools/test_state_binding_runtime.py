@@ -35,13 +35,11 @@ from tai42_contract.states.errors import (
     SubjectRefusedError,
     ValueValidationError,
 )
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.template import TemplatedText
 from tai42_kit.states.template_jq import select_template_jq
 from tai42_kit.utils.data import JqCompileError
 
 from tai42_skeleton.states.service.subjects import _SubjectMixin
-from tai42_skeleton.storage import StorageRegistry
-from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.tools.state_binding import (
     apply_binding_injections,
     apply_binding_updates,
@@ -51,12 +49,11 @@ from tai42_skeleton.tools.state_binding import (
     validate_restored_binding,
 )
 
+from .._fakes.memory_resource_manager import resource_manager_holding
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
-from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
-from ..template.test_resource_manager import _InMemoryStorage
+from .._fakes.template_renderer import FakeTemplateRenderer
 
 _DECL = StateDeclaration(
     name="status", schema={"type": "object"}, subject_kinds=["thread"], default_subject_kind="thread"
@@ -210,26 +207,6 @@ class FakeStates(_SubjectMixin):
         return self._templates.get(name)
 
 
-class FakeResourceManager:
-    """The subset of the resource manager the binding render seam calls. Renders a slot's
-    templated text to its jq program: an inline ``content`` is its own text; a stored ``id``
-    is looked up in ``resources`` and a MISSING id raises the manager's not-found refusal, so
-    the door's by-id save check fails just as it would against a real store."""
-
-    def __init__(self, resources: dict[str, str] | None = None) -> None:
-        self._resources = resources or {}
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            if text.id not in self._resources:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return self._resources[text.id]
-        assert text.content is not None
-        return text.content
-
-
 # The stored files the by-id slots below name; the stored-id check asks their records.
 _BY_ID_PROVIDER = RecordingStorage(dict.fromkeys(("subj", "scope", "inj", "upd", "op", "broken-expr"), (b".", None)))
 
@@ -246,7 +223,7 @@ def _storage(resource_manager: Any) -> SimpleNamespace:
 
 
 def _app(states: FakeStates, resources: dict[str, str] | None = None) -> Any:
-    return SimpleNamespace(states=states, storage=_storage(FakeResourceManager(resources)))
+    return SimpleNamespace(states=states, storage=_storage(FakeTemplateRenderer(resources or {})))
 
 
 # -- merge / precedence -------------------------------------------------------
@@ -1058,26 +1035,12 @@ async def test_by_id_slots_resolve_and_compile_at_save() -> None:
     assert states.attached_now == []
 
 
-def _real_resource_manager(resources: dict[str, str]) -> ResourceManager:
-    """A real resource manager over an in-memory store holding ``resources``."""
-
-    class _Store(_InMemoryStorage):
-        def __init__(self) -> None:
-            super().__init__(resources)
-
-    registry = StorageRegistry()
-    registry.register_storage(_Store)
-    return ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
-    )
-
-
 async def test_by_id_slot_whose_stored_body_cannot_be_rendered_fails_the_save_loudly() -> None:
     # A stored slot body with broken Jinja fails its render at save: a LOUD refusal naming the
     # slot and the id, never an unmapped template-engine error.
     states = FakeStates(attached={"status": []}, templates={})
     b = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(id="broken-expr"))])
-    app: Any = SimpleNamespace(states=states, storage=_storage(_real_resource_manager({"broken-expr": "{{ oops"})))
+    app: Any = SimpleNamespace(states=states, storage=_storage(resource_manager_holding({"broken-expr": "{{ oops"})))
     with pytest.raises(
         ValueValidationError,
         match=r"state binding subject_expr for state 'status' references stored id 'broken-expr', "
@@ -1089,7 +1052,7 @@ async def test_by_id_slot_whose_stored_body_cannot_be_rendered_fails_the_save_lo
 async def test_inline_slot_that_cannot_be_rendered_fails_the_save_loudly() -> None:
     states = FakeStates(attached={"status": []}, templates={})
     b = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content='"{{ oops"'))])
-    app: Any = SimpleNamespace(states=states, storage=_storage(_real_resource_manager({})))
+    app: Any = SimpleNamespace(states=states, storage=_storage(resource_manager_holding({})))
     with pytest.raises(
         ValueValidationError,
         match=r"state binding subject_expr for state 'status' is not a renderable template",

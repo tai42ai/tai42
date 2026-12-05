@@ -15,14 +15,14 @@ from tai42_contract.presets import PresetBody
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
-from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS, store_preset_body
 from .._fakes.recording_storage import RecordingStorage
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 
-def test_rehydrate_reregisters_only_store_backed_presets(pg: FakeVersioningPg):
+def test_rehydrate_reregisters_only_store_backed_presets(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -45,7 +45,7 @@ def test_rehydrate_reregisters_only_store_backed_presets(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_rehydrate_quarantines_foreign_name(pg: FakeVersioningPg):
+def test_rehydrate_quarantines_foreign_name(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -71,7 +71,7 @@ def test_rehydrate_quarantines_foreign_name(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_rehydrate_quarantines_missing_base_tool(pg: FakeVersioningPg):
+def test_rehydrate_quarantines_missing_base_tool(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -88,7 +88,7 @@ def test_rehydrate_quarantines_missing_base_tool(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_rehydrate_quarantines_preset_owned_base(pg: FakeVersioningPg):
+def test_rehydrate_quarantines_preset_owned_base(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -110,7 +110,7 @@ def test_rehydrate_quarantines_preset_owned_base(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_rehydrate_quarantines_a_base_derived_from_a_preset_in_every_load_order(pg: FakeVersioningPg):
+def test_rehydrate_quarantines_a_base_derived_from_a_preset_in_every_load_order(versioning_pg: FakeVersioningPg):
     expected = "its base tool 'mid_exta' is derived from preset 'mid'"
 
     async def run():
@@ -146,7 +146,7 @@ def test_rehydrate_quarantines_a_base_derived_from_a_preset_in_every_load_order(
     asyncio.run(run())
 
 
-def test_rehydrate_idempotent_self_registration_no_conflict(pg: FakeVersioningPg):
+def test_rehydrate_idempotent_self_registration_no_conflict(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -162,7 +162,7 @@ def test_rehydrate_idempotent_self_registration_no_conflict(pg: FakeVersioningPg
     asyncio.run(run())
 
 
-def test_quarantine_reason_readable_and_cleared(pg: FakeVersioningPg):
+def test_quarantine_reason_readable_and_cleared(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -187,7 +187,7 @@ def test_quarantine_reason_readable_and_cleared(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_quarantine_reason_bulk_reset_is_coherent(pg: FakeVersioningPg):
+def test_quarantine_reason_bulk_reset_is_coherent(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -209,7 +209,7 @@ def test_quarantine_reason_bulk_reset_is_coherent(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_reconcile_quarantines_on_reregister_failure(pg: FakeVersioningPg, monkeypatch):
+def test_reconcile_quarantines_on_reregister_failure(versioning_pg: FakeVersioningPg, monkeypatch):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -230,7 +230,9 @@ def test_reconcile_quarantines_on_reregister_failure(pg: FakeVersioningPg, monke
     asyncio.run(run())
 
 
-def test_rehydrate_quarantines_a_preset_whose_secret_reference_is_unset(pg: FakeVersioningPg, monkeypatch, caplog):
+def test_rehydrate_quarantines_a_preset_whose_secret_reference_is_unset(
+    versioning_pg: FakeVersioningPg, monkeypatch, caplog
+):
     async def run():
         # A stored preset whose ``fixed_kwargs`` references an env var that is not set:
         # the bind at rehydrate raises loudly, so the preset is quarantined (never a
@@ -258,14 +260,13 @@ def test_rehydrate_quarantines_a_preset_whose_secret_reference_is_unset(pg: Fake
     asyncio.run(run())
 
 
-def test_rehydrate_quarantines_a_stored_name_that_violates_the_preset_name_law(pg: FakeVersioningPg, caplog):
+def test_rehydrate_quarantines_a_stored_name_that_violates_the_preset_name_law(versioning_pg: FakeVersioningPg, caplog):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
             # A stored row whose name the preset-name law refuses (a path separator) reaches
             # rehydrate through the generic store, as a restored backup writes it.
-            body = PresetBody(base_tool="weather", description="d", fixed_kwargs={}, extensions=[])
-            await app.versioning.store.create("preset", "a/b", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
+            await store_preset_body("a/b", "weather")
             with caplog.at_level(logging.ERROR, logger="tai42_skeleton.presets.manager"):
                 await mgr.rehydrate()
 
@@ -278,7 +279,9 @@ def test_rehydrate_quarantines_a_stored_name_that_violates_the_preset_name_law(p
     asyncio.run(run())
 
 
-def test_rehydrate_quarantines_an_output_schema_beside_a_shape_declaring_extension(pg: FakeVersioningPg, caplog):
+def test_rehydrate_quarantines_an_output_schema_beside_a_shape_declaring_extension(
+    versioning_pg: FakeVersioningPg, caplog
+):
     # A stored body (a restored backup, say) setting ``output_schema`` beside an extension entry that
     # declares the output shape is the shape declared twice: quarantined, never bound.
     async def run():
@@ -325,7 +328,7 @@ _OPEN_SCHEMA = {"type": "object", "properties": {"where": {"type": "string"}}, "
     ],
 )
 def test_rehydrate_quarantines_a_stored_body_its_input_or_output_rules_refuse(
-    pg: FakeVersioningPg, caplog, monkeypatch: pytest.MonkeyPatch, over, reason
+    versioning_pg: FakeVersioningPg, caplog, monkeypatch: pytest.MonkeyPatch, over, reason
 ):
     # A stored body (a restored backup, say) the preset's input and output rules refuse is
     # quarantined with the rule's own text, never bound. The store is empty, so a by-id map

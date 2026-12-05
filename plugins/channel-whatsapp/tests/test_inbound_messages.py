@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
+from tai42_kit.clients.testing import queued_response
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 
@@ -21,7 +22,6 @@ from .conftest import (
     _seed_pending,
     interactive_payload,
     message_payload,
-    response,
     signed_request,
 )
 
@@ -123,7 +123,7 @@ async def test_read_receipt_delivery_failure_is_logged_and_batch_survives(
     # A 5xx on the read-receipt send is classified by `send_request` into ChannelDeliveryError,
     # caught, and logged at WARNING — the inbound still 200-acks (never a 5xx that
     # would make Meta redeliver the whole batch) and the message still bridges.
-    fake_httpx.typing_response = response(500, text="messages endpoint down")
+    fake_httpx.typing_response = queued_response(500, text="messages endpoint down")
 
     with caplog.at_level("WARNING"):
         result = await handler(signed_request(message_payload(text="ship it")))

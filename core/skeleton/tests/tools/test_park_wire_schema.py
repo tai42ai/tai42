@@ -37,6 +37,8 @@ from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError, val
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MOD = "tests.app._fixtures.suspend_tool"
@@ -258,45 +260,7 @@ def test_a_resume_buffered_partial_from_a_tool_that_does_not_declare_it_can_paus
 def test_a_resume_buffered_partial_records_the_same_run_outcome_at_the_mcp_edge_as_in_process(
     preset_manager_restored: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyStore:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            pass
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            terminals.append({"outcome": outcome, "interaction_id": interaction_id})
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyStore())
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     async def run() -> Any:
         async with app.app_context(_manifest()):
@@ -308,7 +272,7 @@ def test_a_resume_buffered_partial_records_the_same_run_outcome_at_the_mcp_edge_
     result = asyncio.run(run())
     assert read_resume_buffered_marker(result.structured_content) == {"remaining_ids": ["r1", "r2"]}
     # The run stays parked on both doors; the still-open sibling ids are no park of this dispatch.
-    assert terminals == [{"outcome": "parked", "interaction_id": None}] * 2
+    assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", None)] * 2
 
 
 def test_in_process_readers_keep_the_declared_schema() -> None:

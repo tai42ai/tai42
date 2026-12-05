@@ -8,12 +8,11 @@ is a notice about that run, read by the principal and key of its runs-index row.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.runs.store as runs_store
 from tai42_skeleton.channels import notifications_sink
@@ -25,6 +24,8 @@ from tai42_skeleton.states.outbox import loud
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 from tai42_skeleton.states.outbox.models import OutboxRow
 
+from .._deployment_settings import turn_default_database_on
+from .._fakes.client_ctx import client_ctx_raising
 from ..runs.conftest import FakeRunIndexPg
 
 
@@ -87,14 +88,10 @@ def feed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, NotificationSubject
 @pytest.fixture
 async def run_index(monkeypatch: pytest.MonkeyPatch) -> runs_store.PostgresRunIndexStore:
     """The runs index over an in-memory table, holding the key-bound run ``run-1`` of ``alice``."""
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    turn_default_database_on(monkeypatch)
     fake = FakeRunIndexPg()
 
-    @asynccontextmanager
-    async def _client_ctx(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[FakeRunIndexPg]:
-        yield fake
-
-    monkeypatch.setattr(runs_store, "client_ctx", _client_ctx)
+    monkeypatch.setattr(runs_store, "client_ctx", client_ctx_yielding(fake))
     store = runs_store.get_run_index_store()
     await store.insert_start(
         "run-1",
@@ -211,12 +208,9 @@ async def test_a_run_index_read_that_raises_still_writes_the_notice_about_the_ru
     feed: list[tuple[str, NotificationSubject | None]],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    @asynccontextmanager
-    async def _unreachable(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[None]:
-        raise ConnectionError("runs index unreachable")
-        yield
+    _unreachable = client_ctx_raising(ConnectionError, "runs index unreachable")
 
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    turn_default_database_on(monkeypatch)
 
     monkeypatch.setattr(runs_store, "client_ctx", _unreachable)
     lookups = outbox_metrics().notice_reader_lookup_failures

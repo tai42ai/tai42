@@ -17,6 +17,7 @@ from tai42_skeleton.operations.interactions import _add_data
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, _stream_events
 
+from ..._http_responses import response_json
 from ._harness import (
     _EXPECTED_MEDIA_FRAME,
     _MEDIA_ITEMS,
@@ -35,6 +36,7 @@ from ._harness import (
     _seed,
     _seed_addressed,
     _sensitive_request,
+    _stream_request,
     _tail_add_frames,
     _tail_collect,
     make_request,
@@ -137,24 +139,8 @@ async def test_stream_tail_keepalive_then_disconnect(wired):
     # and a client disconnect ends the generator instead of blocking forever. A
     # zero window makes the deadline due on the first idle iteration.
     wired.monkeypatch.setattr(router, "_KEEPALIVE_SECONDS", 0)
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/s",
-        "query_string": b"",
-        "headers": [],
-        "client": ("1.2.3.4", 1),
-    }
-    msgs = iter([{}, {"type": "http.disconnect"}])
-
-    async def receive():
-        try:
-            return next(msgs)
-        except StopIteration:
-            return {"type": "http.disconnect"}
-
     cursor = await _events_cursor(wired)
-    frames = await _collect_stream(_stream_events(Request(scope, receive), wired.store, cursor))
+    frames = await _collect_stream(_stream_events(_stream_request(), wired.store, cursor))
     # The connect comment flushes first (at connect, before the tail's first XREAD), then
     # the idle window's due keepalive.
     assert frames == [_CONNECT_FRAME, ": keepalive\n\n"]
@@ -337,7 +323,7 @@ async def _seed_add_and_gap_answer(wired) -> None:
 
 def _refusal(resp) -> tuple[int, dict]:
     assert isinstance(resp, JSONResponse), type(resp)
-    return resp.status_code, json.loads(bytes(resp.body))
+    return resp.status_code, response_json(resp)
 
 
 async def test_stream_resume_refuses_a_trimmed_last_event_id_with_410(wired, caplog):
@@ -561,6 +547,6 @@ async def test_stream_off_when_store_unconfigured_returns_501(wired):
     assert isinstance(resp, JSONResponse)
     assert not isinstance(resp, StreamingResponse)
     assert resp.status_code == 501
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["code"] == "interactions-not-configured"
     assert "error" in body

@@ -182,20 +182,20 @@ def test_run_async_runs_on_the_task_loop() -> None:
 
 
 async def test_run_tool_pops_tool_name_arg(stub_app) -> None:
-    stub_app.tools.run_tool_result = "result"
+    stub_app.tools.run_result = "result"
     out = await run_tool(backend_tool_name="my_tool", a=1)
     assert out == "result"
-    assert stub_app.tools.run_tool_calls == [("my_tool", {"a": 1})]
+    assert stub_app.tools.run_calls == [("my_tool", {"a": 1})]
 
 
 def test_tool_execution_runs_tool_through_app(stub_app) -> None:
-    stub_app.tools.run_tool_result = {"ok": True}
+    stub_app.tools.run_result = {"ok": True}
     try:
         out = tool_execution.apply(kwargs={"backend_tool_name": "my_tool", "x": 2}).get()
     finally:
         tool_execution.close_loop()  # close the task loop opened by apply()
     assert out == {"ok": True}
-    assert stub_app.tools.run_tool_calls == [("my_tool", {"x": 2})]
+    assert stub_app.tools.run_calls == [("my_tool", {"x": 2})]
 
 
 def test_neither_task_carries_an_autoretry_wrapper() -> None:
@@ -252,7 +252,7 @@ def test_callback_task_with_a_transient_error_runs_once(stub_app, monkeypatch: p
         return await recorded_run_tool(key, arguments, **kwargs)  # pragma: no cover - never re-run
 
     monkeypatch.setattr(stub_app.tools, "run_tool", fails_once_then_runs)
-    monkeypatch.setattr(stub_app.tools, "run_tool_result", {"ran": True})
+    monkeypatch.setattr(stub_app.tools, "run_result", {"ran": True})
     callback = CallbackSchema(
         expr=TemplatedText(content="."),
         tool="follow_up",

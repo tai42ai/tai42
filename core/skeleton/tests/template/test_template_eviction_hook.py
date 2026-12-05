@@ -7,13 +7,11 @@ the id of every stored template a render resolves or probes.
 
 from __future__ import annotations
 
-import mimetypes
 from collections.abc import Iterator
 from contextlib import nullcontext
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import TemplatedText, TemplateEviction
 
 from tai42_skeleton.app.bus.ops import ClearTemplateCache, EvictTemplate
@@ -23,38 +21,11 @@ from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 
 tai42_app.bind(app)
-
-
-class _Store(Storage):
-    def __init__(self, items: dict[str, str] | None = None) -> None:
-        self.items: dict[str, str] = dict(items or {})
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
 
 
 @pytest.fixture
@@ -76,7 +47,7 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
     registry = StorageRegistry()
 
     @registry.register_storage
-    class _Provider(_Store):
+    class _Provider(InMemoryTextStorage):
         def __init__(self) -> None:
             super().__init__(
                 {

@@ -6,20 +6,12 @@ import pytest
 
 from tai42_skeleton.webhooks.registry import WebhookVerifierRegistry
 
-
-class _V:
-    async def verify(self, body, headers, config) -> None:
-        return None
-
-    def replay_defense(self, body, headers, config):
-        from tai42_contract.webhooks import FreshnessWindow
-
-        return FreshnessWindow()
+from .._fakes.webhook_verifier import RecordingVerifier
 
 
 def test_register_get_round_trip() -> None:
     reg = WebhookVerifierRegistry()
-    v = _V()
+    v = RecordingVerifier()
     reg.register("prov", v)
     assert reg.get("prov") is v
     assert reg.names() == ["prov"]
@@ -27,9 +19,9 @@ def test_register_get_round_trip() -> None:
 
 def test_duplicate_name_raises() -> None:
     reg = WebhookVerifierRegistry()
-    reg.register("prov", _V())
+    reg.register("prov", RecordingVerifier())
     with pytest.raises(ValueError, match="already registered"):
-        reg.register("prov", _V())
+        reg.register("prov", RecordingVerifier())
 
 
 def test_unknown_name_raises_loudly() -> None:
@@ -40,7 +32,7 @@ def test_unknown_name_raises_loudly() -> None:
 
 def test_reset_clears() -> None:
     reg = WebhookVerifierRegistry()
-    reg.register("prov", _V())
+    reg.register("prov", RecordingVerifier())
     reg.reset()
     assert reg.names() == []
 
@@ -54,7 +46,7 @@ def test_facet_registers_and_resolves_through_app() -> None:
     tai42_app.bind(app)
     app._webhook_verifier_registry.reset()
     try:
-        v = _V()
+        v = RecordingVerifier()
         tai42_app.webhook_verifiers.register("facet-prov", v)
         assert tai42_app.webhook_verifiers.get("facet-prov") is v
     finally:

@@ -20,7 +20,6 @@ bridged turn open past several refresh intervals.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable
 
@@ -28,6 +27,7 @@ import pytest
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 from tai42_e2e.manifests.bridge import WORKING_SIGNAL_CAPPED_MAX_SECONDS, WORKING_SIGNAL_STUB_EXPIRY_SECONDS
+from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -122,7 +122,7 @@ async def _drive_stub_inbound(
 
 def _signal_records(stack: TaiStack, provider_message_id: str) -> list[dict]:
     """Every ``signal_working`` call recorded for one turn, oldest first."""
-    return [json.loads(raw) for raw in stack.records(f"working_signal:{provider_message_id}")]
+    return decoded_records(stack, f"working_signal:{provider_message_id}")
 
 
 def _active_count(records: list[dict]) -> int:
@@ -135,7 +135,7 @@ def _all_signal_recipients(stack: TaiStack) -> set[str]:
     for key in stack.record_keys():
         if not key.startswith("working_signal:"):
             continue
-        recipients.update(json.loads(raw)["recipient"] for raw in stack.records(key))
+        recipients.update(record["recipient"] for record in decoded_records(stack, key))
     return recipients
 
 

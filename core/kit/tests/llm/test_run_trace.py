@@ -12,12 +12,13 @@ from typing import Any
 import pytest
 from langchain_core.callbacks import BaseCallbackHandler
 from opentelemetry import context as otel_context
-from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import TraceContext
 
 from tai42_kit.llm.model_call_usage import DispatchUsageCallbackHandler
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler
 from tai42_kit.llm.run_trace import bind_run_trace
+
+from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 
 T1 = "1" * 32
 PARENT = "c" * 16
@@ -37,29 +38,10 @@ class _RecordingWriter:
         return self.recording
 
 
-class _Monitoring:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self.writer = writer
-
-
-class _MonitoringFacet:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self._backend = _Monitoring(writer)
-
-    @property
-    def active(self) -> _Monitoring:
-        return self._backend
-
-
-class _FakeApp:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self.monitoring = _MonitoringFacet(writer)
-
-
 @pytest.fixture
 def writer() -> Any:
     recording = _RecordingWriter()
-    with tai42_app.bound(_FakeApp(recording)):
+    with bound_monitoring_writer(recording):
         yield recording
 
 

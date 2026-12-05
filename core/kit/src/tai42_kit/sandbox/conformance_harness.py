@@ -1,4 +1,4 @@
-"""The conformance harness: what a provider tells the suite, the policy it binds, the specs and stops it drives.
+"""The conformance harness: what a provider tells the suite, the policy it binds, the specs, stops and tars it drives.
 
 Two harness rules: every spec pins ``network="egress"`` explicitly, the one tier a direct-host
 provider accepts, and the suite binds a permissive :class:`SandboxPolicy` before driving
@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+import io
+import tarfile
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -27,9 +29,12 @@ from tai42_contract.sandbox import (
     SandboxVerbNotSupportedError,
 )
 
+from tai42_kit.sandbox import ledger
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 
 if TYPE_CHECKING:
+    from redis.asyncio import Redis as AsyncRedis
+
     from tai42_kit.sandbox.base import ManagedSandbox
     from tai42_kit.sandbox.session import ManagedSandboxSession
     from tai42_kit.sandbox.settings import SandboxSettings
@@ -41,6 +46,9 @@ _BEYOND_ANY_OUTPUT = 1 << 62
 # The bound of the one-shot exec that stops a descendant a case started.
 _DESCENDANT_STOP_TIMEOUT_SECONDS = 10.0
 
+
+# A tar of no entry: its two end-of-archive blocks.
+EMPTY_TAR = bytes(1024)
 
 # The verbs a provider may answer with the refusal of a verb it lacks, as a config names them.
 REFUSABLE_VERBS: frozenset[str] = frozenset(
@@ -166,6 +174,25 @@ def held_runtime(session: SandboxSession) -> ManagedSandboxSession:
 
 
 @contextlib.contextmanager
+def ledger_on(client: AsyncRedis) -> Iterator[None]:
+    """Keep every sandbox ledger on ``client`` for the block: what ``default_ledger_client`` yields.
+
+    ``client`` decodes responses, as the kit's own ledger client does.
+    """
+    saved = ledger.default_ledger_client
+
+    @contextlib.asynccontextmanager
+    async def _client(_settings: SandboxSettings) -> AsyncIterator[AsyncRedis]:
+        yield client
+
+    ledger.default_ledger_client = _client
+    try:
+        yield
+    finally:
+        ledger.default_ledger_client = saved
+
+
+@contextlib.contextmanager
 def moved_clock(sandbox: ManagedSandbox, instant: datetime) -> Iterator[None]:
     """Hold the kit's clock of ``sandbox`` at ``instant`` for the block (its ``_now`` seam)."""
     sandbox._now = lambda: instant  # type: ignore[method-assign]
@@ -255,8 +282,42 @@ async def expect_file_as_put(session: SandboxSession, path: str, expected: bytes
         raise AssertionError(clause)
 
 
+def with_permissive_policy[S: ManagedSandbox](sandbox: S) -> S:
+    """``sandbox`` with the permissive policy bound, as a conformance check drives a provider."""
+    sandbox.bind_policy(permissive_policy())
+    return sandbox
+
+
 def peer_of(config: SandboxConformanceConfig) -> ManagedSandbox:
     """A second worker on the ledger — a new instance of the provider — with the suite's policy bound."""
-    peer = config.make_peer()
-    peer.bind_policy(permissive_policy())
-    return peer
+    return with_permissive_policy(config.make_peer())
+
+
+def tar_of(*entries: tuple[str, str, bytes | str | None]) -> bytes:
+    """A tar stream of ``(kind, name, value)`` entries.
+
+    A ``file`` holds the bytes ``value``; a ``dir`` takes no value; a ``sym`` or a ``hard`` links to ``value``.
+    """
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for kind, name, value in entries:
+            entry = tarfile.TarInfo(name)
+            if kind == "file":
+                if not isinstance(value, bytes):
+                    raise TypeError(f"the file entry {name!r} holds {value!r}, not bytes")
+                entry.size = len(value)
+                archive.addfile(entry, io.BytesIO(value))
+            elif kind == "dir":
+                if value is not None:
+                    raise TypeError(f"the dir entry {name!r} holds {value!r}, but a dir takes no value")
+                entry.type = tarfile.DIRTYPE
+                archive.addfile(entry)
+            elif kind in ("sym", "hard"):
+                if not isinstance(value, str):
+                    raise TypeError(f"the link entry {name!r} links to {value!r}, not a path")
+                entry.type = tarfile.SYMTYPE if kind == "sym" else tarfile.LNKTYPE
+                entry.linkname = value
+                archive.addfile(entry)
+            else:
+                raise ValueError(f"the entry {name!r} is of no tar entry kind: {kind!r}")
+    return stream.getvalue()

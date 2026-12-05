@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator
 from typing import Any, cast
 
 import pytest
@@ -19,8 +18,8 @@ from tai42_kit.llm.store.store_registry import store_registry
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.rebuild import no_rebuild
 
-from tai42_skeleton.app import applied_env, epoch_retire, instance
 from tai42_skeleton.app import epoch as epoch_mod
+from tai42_skeleton.app import epoch_retire, instance
 from tai42_skeleton.app.epoch import Epoch, build_and_discard_epoch
 from tai42_skeleton.app.recycle import orchestrate_recycle
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -136,18 +135,6 @@ async def test_a_reload_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def _epoch_state() -> Iterator[None]:
-    """Restore the epoch spine globals and the applied-env record a real build path touches."""
-    loaded_before = set(applied_env._loaded_env_keys)
-    try:
-        yield
-    finally:
-        for name in ("_current", "_serving_slot"):
-            setattr(epoch_mod, name, None)
-        applied_env._loaded_env_keys = loaded_before
-
-
 class _ProofBuildError(RuntimeError):
     pass
 
@@ -164,7 +151,7 @@ async def _failing_rebuild(_epoch: Epoch) -> None:
     raise _ProofBuildError("the proposed env does not build")
 
 
-@pytest.mark.usefixtures("_epoch_state")
+@pytest.mark.usefixtures("serving_generation_cleared")
 async def test_a_discarded_build_leaves_the_current_registries_open() -> None:
     closed: list[str] = []
     await _cache_resources(closed, "current")
@@ -181,7 +168,7 @@ async def test_a_discarded_build_leaves_the_current_registries_open() -> None:
     assert store_registry().has_live_resources is True
 
 
-@pytest.mark.usefixtures("_epoch_state")
+@pytest.mark.usefixtures("serving_generation_cleared")
 async def test_a_failed_build_leaves_the_current_registries_open() -> None:
     closed: list[str] = []
     await _cache_resources(closed, "current")

@@ -10,7 +10,6 @@ The message-ref read has no HTTP door, so the leg reads its key from the stack's
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import urlencode
 
 import pytest
 import redis
@@ -26,6 +25,7 @@ from ._bridge_support import (
     post_inbound,
     script_reply,
     tool_text,
+    transcript_path,
     wait_channel_send_count,
 )
 
@@ -47,10 +47,6 @@ pytestmark = [
         reason="FakeTelegram + scripted-LLM are the 'telegram'/'llm' mock leg",
     ),
 ]
-
-
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id, 'order': 'asc'})}"
 
 
 async def test_a_notify_to_a_handle_is_recorded_under_the_numeric_chat(
@@ -84,7 +80,7 @@ async def test_a_notify_to_a_handle_is_recorded_under_the_numeric_chat(
 
     (listed,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
     assert (listed["thread_id"], listed["client_address"]) == (thread_id, chat)
-    (send,) = (await bridge.api().get(_transcript_path(route_name, thread_id)))["items"]
+    (send,) = (await bridge.api().get(transcript_path(route_name, thread_id, order="asc")))["items"]
     assert (send["origin"], send["sent_by"], send["answer"]) == ("send", "notify", notice)
     assert send["sends"] == [{"part": 0, "chars": len(notice), "provider_message_ids": [str(sent["message_id"])]}]
 
@@ -95,7 +91,7 @@ async def test_a_notify_to_a_handle_is_recorded_under_the_numeric_chat(
     await wait_channel_send_count(fake, answer, 1)
 
     async def continued() -> list[dict] | None:
-        items = (await bridge.api().get(_transcript_path(route_name, thread_id)))["items"]
+        items = (await bridge.api().get(transcript_path(route_name, thread_id, order="asc")))["items"]
         return items if len(items) == 2 and items[1]["answer"] == answer else None
 
     first, turn = await wait_for_async(continued, deadline=15.0, message="the chat's message never continued it")

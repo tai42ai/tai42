@@ -39,14 +39,6 @@ def _gone(pid: int) -> bool:
 
 
 @pytest.fixture
-def pool() -> Iterator[ComputePool]:
-    pool = ComputePool(1, max_tasks=10_000)
-    pool.start()
-    yield pool
-    pool.stop()
-
-
-@pytest.fixture
 def two_worker_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[ComputePool]:
     """A pool whose workers, like the caller, import the job modules in ``worker_modules`` by name."""
     monkeypatch.syspath_prepend(str(_WORKER_MODULES))  # a spawned worker starts with the caller's path
@@ -246,6 +238,28 @@ async def test_a_pool_broken_by_an_idle_worker_dying_refuses_jobs(pool: ComputeP
     assert pool.broken
 
 
+async def test_a_job_scheduled_as_an_idle_worker_dies_raises_unavailable(
+    pool: ComputePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    idle_worker = await pool.run(os.getpid)
+    check_pool_status = ProcessPool._check_pool_status
+
+    # The library breaks between accepting the job and queueing it, so its abort of the jobs it holds misses it.
+    def break_after_the_check(library_pool: ProcessPool) -> None:
+        check_pool_status(library_pool)
+        os.kill(idle_worker, signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while library_pool.active:
+            assert time.monotonic() < deadline, "the library never reported the pool broken"
+            time.sleep(0.01)
+
+    monkeypatch.setattr(ProcessPool, "_check_pool_status", break_after_the_check)
+
+    with pytest.raises(ComputePoolUnavailableError, match="broke while running"):
+        await asyncio.wait_for(pool.run(operator.add, 1, 1), 10)
+    assert pool.broken
+
+
 async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
     pool: ComputePool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -259,6 +273,31 @@ async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
 
     with pytest.raises(ComputePoolUnavailableError, match="broke while running"):
         await pool.run(operator.add, 1, 1)
+
+
+class _CancelledAsItIsFailed(ProcessFuture):
+    """A job's future whose caller cancels it the instant before the pool fails it."""
+
+    def set_exception(self, exception: BaseException | None) -> None:
+        self.cancel()
+        super().set_exception(exception)
+
+
+async def test_a_job_cancelled_as_the_pool_stops_stays_cancelled_and_the_rest_fail(
+    pool: ComputePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    futures = iter((_CancelledAsItIsFailed(), ProcessFuture()))
+    monkeypatch.setattr(ProcessPool, "schedule", lambda *_, **__: next(futures))
+    cancelled_meanwhile = asyncio.ensure_future(pool.run(operator.add, 1, 1))
+    queued = asyncio.ensure_future(pool.run(operator.add, 1, 1))
+    await asyncio.sleep(0)
+
+    await asyncio.to_thread(pool.stop)
+
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled_meanwhile
+    with pytest.raises(ComputePoolUnavailableError, match="stopped before the job finished"):
+        await queued
 
 
 def test_a_pool_not_started_running_or_stopped_is_not_broken(pool: ComputePool) -> None:

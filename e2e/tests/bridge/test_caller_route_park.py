@@ -14,15 +14,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
-from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.tool_runs import await_status, submit
 from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import BridgeHarness, wait_probe_record
+from ._bridge_support import BridgeHarness
 
 pytestmark = [
     pytest.mark.needs(
@@ -85,7 +85,7 @@ async def test_a_route_parked_caller_ask_is_listed_once_and_resumed_by_the_door(
     marker = uniq("crp-msg")
     sent = await web.send(marker)
     assert sent.status_code == 200, sent.text
-    parked = await wait_probe_record(bridge, f"held_route_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"held_route_park:{marker}", deadline=20.0)
     assert len(parked) == 1, f"expected exactly one park record, got {parked!r}"
     replayed = await web.frames()
     directions = [data["direction"] for event, data in replayed if event == "chat.message"]
@@ -117,7 +117,7 @@ async def test_a_route_parked_caller_ask_resumes_from_a_direct_run_on_its_subjec
     marker = uniq("crp-dr-msg")
     sent = await web.send(marker)
     assert sent.status_code == 200, sent.text
-    parked = await wait_probe_record(bridge, f"held_route_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"held_route_park:{marker}", deadline=20.0)
     assert len(parked) == 1, f"expected exactly one park record, got {parked!r}"
     park = json.loads(parked[0]) if isinstance(parked[0], str) else parked[0]
     subject = park["subject"]
@@ -131,18 +131,9 @@ async def test_a_route_parked_caller_ask_resumes_from_a_direct_run_on_its_subjec
         "key": subject["by_kind"]["thread"],
     }
     api = bridge.api(port=bridge.stack.port_a, token=bridge.root_token)
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "caller_relay", "arguments": {"payload": "direct-answer"}, "subject": resume_subject},
-        expect=202,
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, "caller_relay", {"payload": "direct-answer"}, resume_subject)
 
-    async def _succeeded() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(_succeeded, deadline=20.0, message="the direct-run resume never succeeded")
+    view = await await_status(api, run_id, "succeeded", deadline=20.0)
     outcome = view["result"]
     assert outcome["action"] == "resumed"
     assert outcome["result"]["answer"] == "direct-answer"
@@ -157,7 +148,7 @@ async def test_a_route_parked_caller_ask_resumes_from_a_hook_on_its_subject(
     marker = uniq("crp-hook-msg")
     sent = await web.send(marker)
     assert sent.status_code == 200, sent.text
-    parked = await wait_probe_record(bridge, f"held_route_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"held_route_park:{marker}", deadline=20.0)
     assert len(parked) == 1, f"expected exactly one park record, got {parked!r}"
     park = json.loads(parked[0]) if isinstance(parked[0], str) else parked[0]
     subject = park["subject"]

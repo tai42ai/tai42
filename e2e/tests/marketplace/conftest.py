@@ -74,6 +74,7 @@ from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.started_servers import started
 
 from ._market_support import MarketInstaller
 
@@ -241,12 +242,7 @@ def package_index() -> Iterator[FixturePackageIndex]:
     """A fresh, empty package index per module. Registration is staged by
     ``seed_fixture_catalog`` (and the webhook-ingest spec) against this module's
     own registry, so a per-module index keeps the staged publish order clean."""
-    index = FixturePackageIndex()
-    index.start()
-    try:
-        yield index
-    finally:
-        index.stop()
+    yield from started(FixturePackageIndex())
 
 
 @pytest.fixture(scope="module")

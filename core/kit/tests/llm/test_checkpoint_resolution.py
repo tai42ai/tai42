@@ -34,7 +34,8 @@ from tai42_kit.llm.checkpoint.stores.memory import MemoryFinishedThreadLedger
 from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 
-from .test_checkpoint_codec_redis import VALUES
+from ._checkpoint_values import VALUES
+from .conftest import install_counting_encode
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
 
@@ -537,7 +538,6 @@ async def test_a_postgres_write_with_sharing_off_is_the_librarys_own(monkeypatch
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
     handed: list[Any] = []
-    encodes: list[int] = []
 
     async def library_aput(self: Any, config: Any, checkpoint: Any, metadata: Any, new_versions: Any) -> Any:
         handed.append((checkpoint, new_versions))
@@ -546,15 +546,9 @@ async def test_a_postgres_write_with_sharing_off_is_the_librarys_own(monkeypatch
     async def library_aput_writes(self: Any, config: Any, writes: Any, task_id: str, task_path: str = "") -> None:
         handed.append(writes)
 
-    original_encode = MsgpackValueEncoding.encode
-
-    def counting_encode(self: Any, value: Any) -> Any:
-        encodes.append(1)
-        return original_encode(self, value)
-
     monkeypatch.setattr(AsyncPostgresSaver, "aput", library_aput)
     monkeypatch.setattr(AsyncPostgresSaver, "aput_writes", library_aput_writes)
-    monkeypatch.setattr(MsgpackValueEncoding, "encode", counting_encode)
+    encodes = install_counting_encode(monkeypatch)
     saver = _saver("postgres", object(), None, _NoValueStore())
     checkpoint = _checkpoint_with({"docs": _LARGE, "text": "t" * 5000})
     versions: Any = {"docs": "1", "text": "1"}

@@ -28,17 +28,11 @@ from tai42_e2e.manifests import (
     BRIDGE_TWILIO_FROM,
     BRIDGE_TWILIO_FROM_B,
 )
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import (
-    ERROR_ANSWER_TEXT,
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_probe_record,
-    wait_record_status,
-    wait_twilio_send,
-)
+from ._bridge_support import ERROR_ANSWER_TEXT, TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_record_status
 
 # An https callback URL with no server behind it — the delivery POST connection-refuses, so
 # an api-door async record exhausts its (shortened) attempts and lands terminal ``failed``.
@@ -104,7 +98,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound_echo, port=port)).status_code == 204
 
     # The tool echoed the inbound message verbatim, delivered FROM the texted identity.
-    send = await wait_twilio_send(bridge.fake_twilio, marker_echo)
+    send = await wait_one_send(bridge.fake_twilio, marker_echo)
     assert send["from"] == BRIDGE_TWILIO_FROM
     assert send["to"] == BRIDGE_TWILIO_CLIENT
     assert send["body"] == marker_echo
@@ -112,7 +106,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     # Barrier: the silent turn's tool ran to completion (its side effect landed). The echo
     # turn — fired after and carrying a full outbound send round-trip — has also settled, so
     # any errant send the silent turn produced would already be recorded.
-    recorded = await wait_probe_record(bridge, silent_probe)
+    recorded = await wait_decoded_records(bridge.stack, silent_probe)
     assert [entry["value"] for entry in recorded] == [marker_silent]
 
     # The silent route sent NOTHING: no outbound touching its conversation at all — not marker

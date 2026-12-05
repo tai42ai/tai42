@@ -62,7 +62,7 @@ async def _fire_agent(**kw):
         return await turn_module.deliver_agent_completion(**kw)
 
 
-async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(env, monkeypatch):
+async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conversations_env, monkeypatch):
     # A conversation route to a GENERIC parking tool binds the generic tool-route
     # completion (naming THIS thread as the opaque delivery address) around the dispatch and
     # parks silently; when the tool's own resumer later fires deliver_tool_completion with the
@@ -140,7 +140,7 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(env,
     assert len(channel.sends) == sends_before
 
 
-async def test_deliver_tool_completion_non_success_delivers_error_notice(env, monkeypatch, caplog):
+async def test_deliver_tool_completion_non_success_delivers_error_notice(conversations_env, monkeypatch, caplog):
     # A non-success terminal (the route carries no error mapping) delivers the uniform
     # client-safe notice — the DELIVERY route's ``reply_texts.error`` when set, never the raw
     # internal detail, never a silent drop. The participant-facing notice resolves through the
@@ -176,7 +176,7 @@ async def test_deliver_tool_completion_non_success_delivers_error_notice(env, mo
     assert "'failed'" in warnings[0]
 
 
-async def test_deliver_tool_completion_unmappable_success_delivers_error_notice(env, monkeypatch):
+async def test_deliver_tool_completion_unmappable_success_delivers_error_notice(conversations_env, monkeypatch):
     # A success terminal the route's reply_expr cannot map is delivered as the client-safe
     # notice rather than crashing the resumer or dropping the outcome.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
@@ -199,7 +199,7 @@ async def test_deliver_tool_completion_unmappable_success_delivers_error_notice(
     assert rec.answer == spanish
 
 
-async def test_deliver_tool_completion_silent_reply_delivers_nothing(env, monkeypatch):
+async def test_deliver_tool_completion_silent_reply_delivers_nothing(conversations_env, monkeypatch):
     # A success whose reply_expr maps to null is a designed silent outcome: nothing delivered,
     # and — naturally idempotent — no record anchors it.
     channel = FakeChannel()
@@ -218,7 +218,7 @@ async def test_deliver_tool_completion_silent_reply_delivers_nothing(env, monkey
     assert channel.sends == []
 
 
-async def test_deliver_tool_completion_unresolvable_thread_raises(env, monkeypatch):
+async def test_deliver_tool_completion_unresolvable_thread_raises(conversations_env, monkeypatch):
     # An unresolvable delivery address raises loudly so the resumer's at-least-once seam
     # retains and retries rather than dropping the outcome. PRESENT but unresolvable is the
     # retriable case — a route can be restored — unlike an ABSENT address, which is dropped.
@@ -227,7 +227,7 @@ async def test_deliver_tool_completion_unresolvable_thread_raises(env, monkeypat
         await _fire_tool(thread_id="not-a-bridge-thread", completion_id="x1", result="hi")
 
 
-async def test_deliver_tool_completion_without_a_completion_id_raises(env, monkeypatch):
+async def test_deliver_tool_completion_without_a_completion_id_raises(conversations_env, monkeypatch):
     # The idempotency id is the exactly-once key. A key-less (or blank-id) fire is never a
     # legitimate ladder fire — nothing authorized it — so the delivery-authorisation guard refuses
     # it before any mint, never delivering under a guessed id.
@@ -248,7 +248,7 @@ async def test_deliver_tool_completion_without_a_completion_id_raises(env, monke
     assert channel.sends == []
 
 
-async def test_deliver_tool_completion_without_an_address_is_a_logged_no_op(env, monkeypatch, caplog):
+async def test_deliver_tool_completion_without_an_address_is_a_logged_no_op(conversations_env, monkeypatch, caplog):
     # A fire whose completion binding carried NO address: nothing reverses a completion id to a
     # thread, so it is a LOGGED drop — never the retriable CompletionDeliveryError, which would
     # buy an unending retry storm against a fire no attempt can ever land.
@@ -280,7 +280,7 @@ async def test_deliver_tool_completion_without_an_address_is_a_logged_no_op(env,
     assert any("orphan-2" in message for message in errors)
 
 
-async def test_deliver_tool_completion_omitted_status_delivers_notice_and_warns(env, monkeypatch, caplog):
+async def test_deliver_tool_completion_omitted_status_delivers_notice_and_warns(conversations_env, monkeypatch, caplog):
     # FAIL-SAFE: an omitted status takes this tool's PUBLISHED default (FAILED), so it delivers
     # the client-safe notice and NEVER pushes an unmapped payload through reply_expr as if it had
     # succeeded. The fire still returns a delivered record, so pairing a new skeleton with an old
@@ -306,7 +306,7 @@ async def test_deliver_tool_completion_omitted_status_delivers_notice_and_warns(
     assert "'failed'" in warnings[0]
 
 
-async def test_deliver_tool_completion_explicit_none_status_warns_as_unstamped(env, monkeypatch, caplog):
+async def test_deliver_tool_completion_explicit_none_status_warns_as_unstamped(conversations_env, monkeypatch, caplog):
     # A resumer that puts ``status: None`` ON THE WIRE is an unstamped fire, and is reported as
     # one — the shape is distinguishable from a terminal that genuinely failed, which is what
     # makes the log usable for telling a version skew apart from a failing fleet.
@@ -331,7 +331,9 @@ async def test_deliver_tool_completion_explicit_none_status_warns_as_unstamped(e
     assert "NO status" in warnings[0]
 
 
-async def test_deliver_tool_completion_unrecognized_status_delivers_notice_and_warns(env, monkeypatch, caplog):
+async def test_deliver_tool_completion_unrecognized_status_delivers_notice_and_warns(
+    conversations_env, monkeypatch, caplog
+):
     # A status outside the contract vocabulary is non-success, exactly like the unstamped fire:
     # a value this tool cannot read must never be mapped as though it were the success terminal.
     # Same invisible version skew, so it warns and names the value that arrived.
@@ -356,7 +358,7 @@ async def test_deliver_tool_completion_unrecognized_status_delivers_notice_and_w
     assert "'weird'" in warnings[0]
 
 
-async def test_deliver_tool_completion_success_maps_the_reply_and_warns_nothing(env, monkeypatch, caplog):
+async def test_deliver_tool_completion_success_maps_the_reply_and_warns_nothing(conversations_env, monkeypatch, caplog):
     # The counterpart pin: the ONE recognized success status maps through reply_expr and is
     # silent, so the warnings above discriminate a degraded fire from a healthy one.
     channel = FakeChannel()
@@ -378,7 +380,7 @@ async def test_deliver_tool_completion_success_maps_the_reply_and_warns_nothing(
     assert _completion_warnings(caplog, "ok1") == []
 
 
-async def test_deliver_tool_completion_maps_via_the_pinned_originating_route(env, monkeypatch):
+async def test_deliver_tool_completion_maps_via_the_pinned_originating_route(conversations_env, monkeypatch):
     # A park started under route A; the linked person then wrote from route B, so
     # resolve_completion_target reverses the thread to route B (where they last wrote). The
     # completion must still map the terminal through the ORIGINATING route A's reply_expr — not
@@ -388,7 +390,7 @@ async def test_deliver_tool_completion_maps_via_the_pinned_originating_route(env
     route_a = _tool_channel_route(route_name="tool-a", reply_expr=".a.text")
     route_b = _tool_channel_route(route_name="tool-b", our_identity="+15550009999", reply_expr=".b.text")
     _wire(monkeypatch, FakeManager(route_a, route_b), channel)
-    env.seed_person(standing_person("PID1", "tool-a", "tool-b"))
+    conversations_env.seed_person(standing_person("PID1", "tool-a", "tool-b"))
 
     # Simulate the linked person having last written from route B: the thread reverses to B.
     async def _resolve_to_b(_thread_id):
@@ -413,7 +415,7 @@ async def test_deliver_tool_completion_maps_via_the_pinned_originating_route(env
     assert rec.route_name == "tool-b"
 
 
-async def test_deliver_tool_completion_raises_on_vanished_originating_route(env, monkeypatch):
+async def test_deliver_tool_completion_raises_on_vanished_originating_route(conversations_env, monkeypatch):
     # The pinned originating route no longer exists (deleted between park and resume): raise
     # loudly so the resumer retries rather than mapping through the wrong route.
     channel = FakeChannel()
@@ -430,7 +432,7 @@ async def test_deliver_tool_completion_raises_on_vanished_originating_route(env,
         )
 
 
-async def test_agent_route_park_binds_the_thread_as_the_completion_context(env, monkeypatch):
+async def test_agent_route_park_binds_the_thread_as_the_completion_context(conversations_env, monkeypatch):
     # The AGENT-kind mirror of the tool-route leg: a route whose AGENT async-parks binds the
     # completion naming THIS thread in the OPAQUE context, keyed by the delivery tool's own
     # routing parameter. A resuming driver fires the generic contract payload
@@ -500,7 +502,7 @@ async def test_agent_route_park_binds_the_thread_as_the_completion_context(env, 
     assert [n.message for n in channel.sends] == ["the deferred answer"]
 
 
-async def test_completion_tools_refuse_outside_the_delivery_fire(env, monkeypatch):
+async def test_completion_tools_refuse_outside_the_delivery_fire(conversations_env, monkeypatch):
     # an address tool delivers ONLY inside the platform's delivery-fire context for its own
     # completion. Named at the run-tool door or the MCP edge (no ambient fire), BOTH tools refuse a
     # well-formed fire before any record read or mint; from the ladder's context the tool delivers.
@@ -538,7 +540,7 @@ async def test_completion_tools_refuse_outside_the_delivery_fire(env, monkeypatc
     assert [n.message for n in channel.sends] == ["delivered once"]
 
 
-async def test_deliver_tool_completion_reply_reads_turn_rebuilt_from_the_intake_record(env, monkeypatch):
+async def test_deliver_tool_completion_reply_reads_turn_rebuilt_from_the_intake_record(conversations_env, monkeypatch):
     # the late path rebuilds ``$turn`` from the originating intake record the completion
     # binding's ``message_id`` names, so a resumed reply reads ``$turn`` symmetric to a live turn;
     # a record that has aged out reads ``$turn`` as null.
@@ -590,7 +592,9 @@ async def _never_resolved(thread_id: str) -> Any:
 
 
 @pytest.mark.parametrize("fire", ["tool", "agent"])
-async def test_deliver_completion_withdrawn_delivers_nothing_and_warns_nothing(env, monkeypatch, caplog, fire):
+async def test_deliver_completion_withdrawn_delivers_nothing_and_warns_nothing(
+    conversations_env, monkeypatch, caplog, fire
+):
     # A run the platform took down on purpose has no outcome and nothing to say to the person:
     # neither tool reads a record, resolves the thread, mints, sends or announces anything.
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
@@ -621,7 +625,7 @@ async def test_deliver_completion_withdrawn_delivers_nothing_and_warns_nothing(e
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
-async def test_deliver_completion_withdrawn_is_refused_outside_the_delivery_fire(env, monkeypatch):
+async def test_deliver_completion_withdrawn_is_refused_outside_the_delivery_fire(conversations_env, monkeypatch):
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN, ParkDeliveryUnauthorizedError
 
     channel = FakeChannel()
@@ -644,7 +648,7 @@ async def test_deliver_completion_withdrawn_is_refused_outside_the_delivery_fire
     assert channel.sends == []
 
 
-async def test_withdrawn_anchors_no_record_so_the_runs_later_real_terminal_is_delivered(env, monkeypatch):
+async def test_withdrawn_anchors_no_record_so_the_runs_later_real_terminal_is_delivered(conversations_env, monkeypatch):
     # A run that continues after a kill inside its own chain re-parks under the same completion id:
     # the kill's ``withdrawn`` fire anchors nothing, so the run's later real terminal still lands.
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN

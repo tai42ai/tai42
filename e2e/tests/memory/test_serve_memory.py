@@ -101,6 +101,7 @@ from tai42_e2e.memory_budget import (
     check_idle_return,
     check_turnover,
 )
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.rss import ServeMemory, serve_memory
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -172,10 +173,6 @@ async def _direct(api: ApiClient) -> None:
     assert len(document["items"]) == MEMORY_DOCUMENT_ITEMS, (
         f"e2e_document answered {len(document['items'])} entries, not {MEMORY_DOCUMENT_ITEMS}"
     )
-
-
-def _record_values(stack: TaiStack, key: str) -> list[str]:
-    return [json.loads(record)["value"] for record in stack.records(key)]
 
 
 def _assert_allocator_env(pid: int) -> None:
@@ -282,7 +279,7 @@ async def test_serve_memory_stays_bounded_under_repeated_jq_load(
         memory_stack.config.workers,
         f'{{key: "{probe_key}", value: (.items | length | tostring)}}',
     )
-    assert _record_values(memory_stack, probe_key) == [str(MEMORY_DOCUMENT_ITEMS)] * probe_calls, (
+    assert record_values(memory_stack, probe_key) == [str(MEMORY_DOCUMENT_ITEMS)] * probe_calls, (
         f"jq did not receive the document as an array of {MEMORY_DOCUMENT_ITEMS} entries: "
         f"{memory_stack.records(probe_key)}"
     )
@@ -330,6 +327,6 @@ async def test_serve_memory_stays_bounded_under_repeated_jq_load(
     check_turnover(warm, end)
     for index, key in enumerate(keys):
         expected = [f"item-{index}"] * MEMORY_REPLAYS
-        assert _record_values(memory_stack, key) == expected, (
+        assert record_values(memory_stack, key) == expected, (
             f"program {index} did not record once per replay: {memory_stack.records(key)}"
         )

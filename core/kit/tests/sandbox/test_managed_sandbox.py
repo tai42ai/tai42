@@ -35,36 +35,18 @@ from tai42_kit.sandbox import (
     LabelledObject,
     ManagedSandbox,
     ManagedSandboxSession,
-    permissive_policy,
 )
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError
-from tai42_kit.sandbox.conformance_harness import held_runtime, overridden_settings, raising, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import (
+    held_runtime,
+    overridden_settings,
+    raising,
+    with_permissive_policy,
+    wrapped_primitive,
+)
 
-from .fakes import FakeSandbox, FakeSandboxSession
-
-
-def _spec(**overrides: object) -> SandboxSessionSpec:
-    base: dict[str, object] = {
-        "image": "fake:image",
-        "workspace_key": "ws",
-        "durability": "ephemeral",
-        "network": "egress",
-        "ttl_seconds": 300,
-    }
-    base.update(overrides)
-    return SandboxSessionSpec(**base)  # pyright: ignore[reportArgumentType]
-
-
-def _bound() -> FakeSandbox:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
-
-
-def _peer(sandbox: FakeSandbox) -> FakeSandbox:
-    peer = sandbox.peer()
-    peer.bind_policy(permissive_policy())
-    return peer
+from .fakes import FakeSandbox, FakeSandboxSession, session_spec
+from .slowed_call import slowed_call
 
 
 def _runtime_id(sandbox: FakeSandbox, session_id: str) -> str:
@@ -74,8 +56,8 @@ def _runtime_id(sandbox: FakeSandbox, session_id: str) -> str:
 
 
 async def test_create_writes_the_running_row_and_holds_its_session() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="alpha"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="alpha"))
 
     assert await sandbox.get_session(session.id) is session
     row, hold = await sandbox.session_ledger.read_key("alpha")
@@ -84,8 +66,8 @@ async def test_create_writes_the_running_row_and_holds_its_session() -> None:
 
 
 async def test_standard_labels_are_stamped_on_the_effective_spec() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="alpha", labels={"team": "x"}))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="alpha", labels={"team": "x"}))
 
     # The provider-facing effective spec carries the reserved markers...
     labels = sandbox.created_specs[-1].labels
@@ -103,44 +85,44 @@ async def test_standard_labels_are_stamped_on_the_effective_spec() -> None:
 
 
 async def test_the_spec_a_wake_brings_up_carries_the_woken_row_s_id() -> None:
-    sandbox = _bound()
-    first = await sandbox.create_session(_spec(workspace_key="wake-label", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    first = await sandbox.create_session(session_spec(workspace_key="wake-label", durability="persistent"))
     await sandbox.sleep_session(first.id)
 
-    woken = await sandbox.create_session(_spec(workspace_key="wake-label", durability="persistent"))
+    woken = await sandbox.create_session(session_spec(workspace_key="wake-label", durability="persistent"))
 
     assert woken.id == first.id
     assert sandbox.created_specs[-1].labels[LABEL_SESSION] == first.id
 
 
 async def test_a_consumer_label_in_the_reserved_namespace_is_rejected_loudly() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with pytest.raises(SandboxSpecRejectedError):
-        await sandbox.create_session(_spec(workspace_key="alpha", labels={LABEL_SANDBOX: "spoof"}))
+        await sandbox.create_session(session_spec(workspace_key="alpha", labels={LABEL_SANDBOX: "spoof"}))
 
     # Rejected at the chokepoint, BEFORE the provider primitive runs.
     assert sandbox.created_specs == []
 
 
 async def test_get_session_raises_not_found_when_absent() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with pytest.raises(SandboxSessionNotFoundError):
         await sandbox.get_session("nope")
 
 
 async def test_list_sessions_reports_every_live_session() -> None:
-    sandbox = _bound()
-    first = await sandbox.create_session(_spec(workspace_key="a"))
-    second = await sandbox.create_session(_spec(workspace_key="b"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    first = await sandbox.create_session(session_spec(workspace_key="a"))
+    second = await sandbox.create_session(session_spec(workspace_key="b"))
 
     ids = {info.id for info in await sandbox.list_sessions()}
     assert ids == {first.id, second.id}
 
 
 async def test_reap_destroys_only_expired_and_returns_their_ids() -> None:
-    sandbox = _bound()
-    live = await sandbox.create_session(_spec(workspace_key="live", ttl_seconds=1000))
-    stale = await sandbox.create_session(_spec(workspace_key="stale", ttl_seconds=10))
+    sandbox = with_permissive_policy(FakeSandbox())
+    live = await sandbox.create_session(session_spec(workspace_key="live", ttl_seconds=1000))
+    stale = await sandbox.create_session(session_spec(workspace_key="stale", ttl_seconds=10))
     stale_runtime = _runtime_id(sandbox, stale.id)
 
     sandbox.clock += timedelta(seconds=100)
@@ -154,9 +136,9 @@ async def test_reap_destroys_only_expired_and_returns_their_ids() -> None:
 
 
 async def test_a_reap_whose_first_end_raises_ends_every_other_expired_session_then_raises() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     for key in ("a", "b", "c"):
-        await sandbox.create_session(_spec(workspace_key=key, ttl_seconds=10))
+        await sandbox.create_session(session_spec(workspace_key=key, ttl_seconds=10))
     failing, *others = await sandbox.session_ledger.list_rows()
     failure = SandboxError("destroy failed")
 
@@ -184,20 +166,20 @@ async def test_a_reap_whose_first_end_raises_ends_every_other_expired_session_th
 
 
 async def test_reap_preserves_a_persistent_workspace() -> None:
-    sandbox = _bound()
-    first = await sandbox.create_session(_spec(workspace_key="keep", durability="persistent", ttl_seconds=1))
+    sandbox = with_permissive_policy(FakeSandbox())
+    first = await sandbox.create_session(session_spec(workspace_key="keep", durability="persistent", ttl_seconds=1))
     await first.put_file("data.txt", b"kept")
 
     sandbox.clock += timedelta(seconds=10)
     await sandbox.reap()
 
-    second = await sandbox.create_session(_spec(workspace_key="keep", durability="persistent"))
+    second = await sandbox.create_session(session_spec(workspace_key="keep", durability="persistent"))
     assert await second.get_file("data.txt") == b"kept"
 
 
 async def test_destroy_session_removes_the_workspace_and_is_idempotent() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="gone", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="gone", durability="persistent"))
     await session.put_file("data.txt", b"bytes")
     runtime = _runtime_id(sandbox, session.id)
 
@@ -209,7 +191,7 @@ async def test_destroy_session_removes_the_workspace_and_is_idempotent() -> None
     await sandbox.destroy_session(session.id)
     assert sandbox.destroyed.count((runtime, True)) == 1
 
-    replacement = await sandbox.create_session(_spec(workspace_key="gone", durability="persistent"))
+    replacement = await sandbox.create_session(session_spec(workspace_key="gone", durability="persistent"))
     with pytest.raises(SandboxError):
         await replacement.get_file("data.txt")
 
@@ -240,17 +222,16 @@ async def test_the_default_clock_tracks_wall_time() -> None:
         def _now(self) -> datetime:
             return ManagedSandbox._now(self)
 
-    sandbox = _WallClockSandbox()
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(_WallClockSandbox())
     before = datetime.now(UTC)
-    session = await sandbox.create_session(_spec(ttl_seconds=300))
+    session = await sandbox.create_session(session_spec(ttl_seconds=300))
     info = await session.info()
     assert before <= info.created_at <= datetime.now(UTC)
     assert info.expires_at == info.created_at + timedelta(seconds=300)
 
 
 async def _with_unkillable_exec(sandbox: FakeSandbox, monkeypatch: pytest.MonkeyPatch, key: str) -> KitSandboxSession:
-    session = await sandbox.create_session(_spec(workspace_key=key, durability="persistent"))
+    session = await sandbox.create_session(session_spec(workspace_key=key, durability="persistent"))
     handle = await session.exec_start(["cat"], timeout_seconds=60)
     monkeypatch.setattr(handle, "kill", raising(SandboxError("kill refused"))(handle.kill))
     return session
@@ -269,7 +250,7 @@ async def _reap(sandbox: FakeSandbox, session: KitSandboxSession) -> None:
 async def test_an_end_whose_exec_kill_raises_is_aborted_and_leaves_the_session_live(
     act: Callable[[FakeSandbox, KitSandboxSession], Awaitable[None]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await _with_unkillable_exec(sandbox, monkeypatch, "unkillable")
 
     with pytest.raises(SandboxActsFailedError) as raised:
@@ -286,7 +267,7 @@ async def test_an_end_whose_exec_kill_raises_is_aborted_and_leaves_the_session_l
 async def test_a_sleep_whose_exec_kill_raises_after_its_compute_stopped_leaves_the_row_asleep_then_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await _with_unkillable_exec(sandbox, monkeypatch, "unkillable")
 
     with pytest.raises(SandboxActsFailedError, match="killing the execs"):
@@ -297,14 +278,14 @@ async def test_a_sleep_whose_exec_kill_raises_after_its_compute_stopped_leaves_t
     assert (row.state, row.state_cause, hold) == ("asleep", "sleep", None)
     assert sandbox.held_sessions._held.get(session.id) is None
     assert await sandbox.recover_orphans() == []
-    woken = await sandbox.create_session(_spec(workspace_key="unkillable", durability="persistent"))
+    woken = await sandbox.create_session(session_spec(workspace_key="unkillable", durability="persistent"))
     assert woken.id == row.id
 
 
 async def test_a_sleep_whose_exec_kill_raises_and_whose_release_is_lost_raises_the_loss_noting_the_kill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await _with_unkillable_exec(sandbox, monkeypatch, "unkillable-lost")
 
     async def _lost(*_args: object, **_kwargs: object) -> bool:
@@ -319,10 +300,10 @@ async def test_a_sleep_whose_exec_kill_raises_and_whose_release_is_lost_raises_t
 
 
 async def test_a_peer_s_destroy_ends_the_creating_worker_s_held_session() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="peer-destroyed"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="peer-destroyed"))
     running = await session.exec_start(["cat"], timeout_seconds=60)
-    await _peer(sandbox).destroy_session(session.id)
+    await with_permissive_policy(sandbox.peer()).destroy_session(session.id)
 
     with pytest.raises(SandboxSessionNotFoundError):
         await sandbox.get_session(session.id)
@@ -336,20 +317,14 @@ class _LackingRemoveDisksSandbox(FakeSandbox):
     _remove_workspace_disks = ManagedSandbox._remove_workspace_disks
 
 
-def _bound_lacking_remove_disks() -> _LackingRemoveDisksSandbox:
-    sandbox = _LackingRemoveDisksSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
-
-
 async def test_a_peer_s_destroy_that_needs_the_lacking_remove_disks_primitive_is_refused_before_it_ends_anything() -> (
     None
 ):
-    sandbox = _bound_lacking_remove_disks()
-    session = await sandbox.create_session(_spec(workspace_key="peer-lacking", durability="persistent"))
+    sandbox = with_permissive_policy(_LackingRemoveDisksSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="peer-lacking", durability="persistent"))
     await session.put_file("kept.txt", b"kept")
     objects_before = dict(sandbox.objects)
-    peer = _peer(sandbox)
+    peer = with_permissive_policy(sandbox.peer())
 
     with pytest.raises(SandboxVerbNotSupportedError) as refused:
         await peer.destroy_session(session.id)
@@ -371,19 +346,19 @@ async def test_a_peer_s_destroy_that_needs_the_lacking_remove_disks_primitive_is
 async def test_a_peer_s_destroy_of_an_ephemeral_session_on_a_provider_lacking_the_remove_disks_primitive_ends_it() -> (
     None
 ):
-    sandbox = _bound_lacking_remove_disks()
-    session = await sandbox.create_session(_spec(workspace_key="peer-lacking-eph"))
+    sandbox = with_permissive_policy(_LackingRemoveDisksSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="peer-lacking-eph"))
 
-    await _peer(sandbox).destroy_session(session.id)
+    await with_permissive_policy(sandbox.peer()).destroy_session(session.id)
 
     assert await sandbox.session_ledger.read_key("peer-lacking-eph") == (None, None)
     assert sandbox.objects_of("peer-lacking-eph") == []
 
 
 async def test_a_peer_s_sleep_leaves_the_creating_worker_a_reader_s_handle_on_the_asleep_row() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="peer-slept", durability="persistent"))
-    await _peer(sandbox).sleep_session(session.id)
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="peer-slept", durability="persistent"))
+    await with_permissive_policy(sandbox.peer()).sleep_session(session.id)
 
     handle = await sandbox.get_session(session.id)
 
@@ -394,31 +369,16 @@ async def test_a_peer_s_sleep_leaves_the_creating_worker_a_reader_s_handle_on_th
     assert sandbox.held_sessions._held.get(session.id) is None
 
 
-def _slowed_release(sandbox: FakeSandbox, patch: pytest.MonkeyPatch) -> asyncio.Event:
-    """Make every fenced release of ``sandbox``'s ledger take a moment; the event is set as one starts."""
-    ledger = sandbox.session_ledger
-    original = ledger.release
-    releasing = asyncio.Event()
-
-    async def _release(*args: object, **kwargs: object) -> bool:
-        releasing.set()
-        await asyncio.sleep(0.05)
-        return await original(*args, **kwargs)  # pyright: ignore[reportArgumentType]
-
-    patch.setattr(ledger, "release", _release)
-    return releasing
-
-
 async def _brought_up_again_by_a_peer(sandbox: FakeSandbox, session: KitSandboxSession) -> None:
-    peer = _peer(sandbox)
+    peer = with_permissive_policy(sandbox.peer())
     await peer.sleep_session(session.id)
-    woken = await peer.create_session(_spec(workspace_key=session.workspace_key, durability="persistent"))
+    woken = await peer.create_session(session_spec(workspace_key=session.workspace_key, durability="persistent"))
     assert woken.id == session.id
 
 
 async def test_a_peer_s_sleep_and_wake_at_one_clock_instant_ends_the_creating_worker_s_held_session() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="rewoken", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="rewoken", durability="persistent"))
     await _brought_up_again_by_a_peer(sandbox, session)
 
     handle = await sandbox.get_session(session.id)
@@ -431,8 +391,8 @@ async def test_a_peer_s_sleep_and_wake_at_one_clock_instant_ends_the_creating_wo
 
 async def _stale_after_a_peer_s_wake(workspace_key: str) -> tuple[FakeSandbox, KitSandboxSession, str]:
     """A worker's held session a peer slept and woke, and the descriptor of the woken object."""
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key=workspace_key, durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key=workspace_key, durability="persistent"))
     await session.put_file("kept.txt", b"kept")
     await _brought_up_again_by_a_peer(sandbox, session)
     [woken_object] = sandbox.objects_of(workspace_key)
@@ -482,8 +442,8 @@ async def test_a_reap_through_a_handle_a_peer_slept_and_woke_ends_the_woken_comp
 
 
 async def test_a_touch_on_a_held_session_a_peer_brought_up_again_is_refused_and_ends_it() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="stale-touch", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="stale-touch", durability="persistent"))
     await _brought_up_again_by_a_peer(sandbox, session)
     woken = await sandbox.session_ledger.read_row(session.id)
     assert woken is not None
@@ -499,10 +459,10 @@ async def test_a_touch_on_a_held_session_a_peer_brought_up_again_is_refused_and_
 
 
 async def test_a_destroy_cancelled_during_its_release_finishes_the_release() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="cut-release"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="cut-release"))
     with pytest.MonkeyPatch.context() as patch:
-        releasing = _slowed_release(sandbox, patch)
+        releasing = slowed_call(patch, sandbox.session_ledger, "release")
         destroy = asyncio.create_task(sandbox.destroy_session(session.id))
         await releasing.wait()
         destroy.cancel()
@@ -517,10 +477,12 @@ async def test_a_destroy_cancelled_during_its_release_finishes_the_release() -> 
 async def test_a_create_cancelled_during_its_running_write_ends_the_session_it_made_the_disks_kept(
     durability: str,
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with pytest.MonkeyPatch.context() as patch:
-        releasing = _slowed_release(sandbox, patch)
-        create = asyncio.create_task(sandbox.create_session(_spec(workspace_key="cut-create", durability=durability)))
+        releasing = slowed_call(patch, sandbox.session_ledger, "release")
+        create = asyncio.create_task(
+            sandbox.create_session(session_spec(workspace_key="cut-create", durability=durability))
+        )
         await releasing.wait()
         create.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -554,7 +516,7 @@ def _cancel_after_hops(task: asyncio.Task[Any], hops: int) -> None:
 async def test_a_create_cancelled_at_each_step_after_its_running_write_ends_the_session_or_returns_it(
     durability: str, hops: int
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     ledger = sandbox.session_ledger
     original = ledger.release
     create: asyncio.Task[KitSandboxSession] | None = None
@@ -568,7 +530,9 @@ async def test_a_create_cancelled_at_each_step_after_its_running_write_ends_the_
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ledger, "release", _release)
-        create = asyncio.create_task(sandbox.create_session(_spec(workspace_key="cut-after", durability=durability)))
+        create = asyncio.create_task(
+            sandbox.create_session(session_spec(workspace_key="cut-after", durability=durability))
+        )
         try:
             session = await create
         except asyncio.CancelledError:
@@ -592,11 +556,12 @@ class _UnlistingSandbox(FakeSandbox):
 
 @pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
 async def test_a_cancelled_create_ends_its_compute_through_the_runtime_it_made(durability: str) -> None:
-    sandbox = _UnlistingSandbox()
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(_UnlistingSandbox())
     with pytest.MonkeyPatch.context() as patch:
-        releasing = _slowed_release(sandbox, patch)
-        create = asyncio.create_task(sandbox.create_session(_spec(workspace_key="unlisted", durability=durability)))
+        releasing = slowed_call(patch, sandbox.session_ledger, "release")
+        create = asyncio.create_task(
+            sandbox.create_session(session_spec(workspace_key="unlisted", durability=durability))
+        )
         await releasing.wait()
         create.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -607,8 +572,8 @@ async def test_a_cancelled_create_ends_its_compute_through_the_runtime_it_made(d
 
 
 async def test_a_cancelled_create_s_end_leaves_a_peer_s_sleep_and_wake_in_its_gap_alone() -> None:
-    sandbox = _bound()
-    peer = _peer(sandbox)
+    sandbox = with_permissive_policy(FakeSandbox())
+    peer = with_permissive_policy(sandbox.peer())
     ledger = sandbox.session_ledger
     original_release = ledger.release
     original_read = ledger.read_row
@@ -628,13 +593,15 @@ async def test_a_cancelled_create_s_end_leaves_a_peer_s_sleep_and_wake_in_its_ga
     async def _read_row(row_id: str) -> object:
         if cancelled and not woken:
             await peer.sleep_session(row_id)
-            woken.append(await peer.create_session(_spec(workspace_key="peer-gap", durability="persistent")))
+            woken.append(await peer.create_session(session_spec(workspace_key="peer-gap", durability="persistent")))
         return await original_read(row_id)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ledger, "release", _release)
         patch.setattr(ledger, "read_row", _read_row)
-        create = asyncio.create_task(sandbox.create_session(_spec(workspace_key="peer-gap", durability="persistent")))
+        create = asyncio.create_task(
+            sandbox.create_session(session_spec(workspace_key="peer-gap", durability="persistent"))
+        )
         with pytest.raises(asyncio.CancelledError):
             await create
 
@@ -647,18 +614,18 @@ async def test_a_cancelled_create_s_end_leaves_a_peer_s_sleep_and_wake_in_its_ga
 
 
 async def test_a_peer_s_walk_while_a_cancelled_create_ends_its_session_makes_no_act() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     walked: list[list[str]] = []
     original_destroy = sandbox._destroy_session_resources
 
     async def _destroy(session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
         await original_destroy(session, remove_workspace=remove_workspace)
-        walked.append(await _peer(sandbox).recover_orphans())
+        walked.append(await with_permissive_policy(sandbox.peer()).recover_orphans())
 
     with pytest.MonkeyPatch.context() as patch:
-        releasing = _slowed_release(sandbox, patch)
+        releasing = slowed_call(patch, sandbox.session_ledger, "release")
         patch.setattr(sandbox, "_destroy_session_resources", _destroy)
-        create = asyncio.create_task(sandbox.create_session(_spec(workspace_key="walk-gap")))
+        create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key="walk-gap")))
         await releasing.wait()
         create.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -670,7 +637,7 @@ async def test_a_peer_s_walk_while_a_cancelled_create_ends_its_session_makes_no_
 
 @pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
 async def test_a_create_whose_running_write_lost_its_claim_destroys_what_it_made_and_raises(durability: str) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     ledger = sandbox.session_ledger
     original = ledger.release
 
@@ -683,7 +650,7 @@ async def test_a_create_whose_running_write_lost_its_claim_destroys_what_it_made
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ledger, "release", _release)
         with pytest.raises(ClaimLostError, match=r"the hold of the create of .* was lost before its release"):
-            await sandbox.create_session(_spec(workspace_key="lost-write", durability=durability))
+            await sandbox.create_session(session_spec(workspace_key="lost-write", durability=durability))
 
     assert not sandbox.objects_of("lost-write")
     assert ("lost-write" in sandbox._persistent) is (durability == "persistent")
@@ -691,20 +658,12 @@ async def test_a_create_whose_running_write_lost_its_claim_destroys_what_it_made
 
 
 async def test_a_cancelled_sleep_of_an_asleep_row_leaves_no_hold_and_the_next_act_does_not_wait() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="asleep-cut", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="asleep-cut", durability="persistent"))
     await sandbox.sleep_session(session.id)
     ledger = sandbox.session_ledger
-    original = ledger.abort
-    aborting = asyncio.Event()
-
-    async def _slow_abort(*args: object, **kwargs: object) -> bool:
-        aborting.set()
-        await asyncio.sleep(0.05)
-        return await original(*args, **kwargs)  # pyright: ignore[reportArgumentType]
-
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(ledger, "abort", _slow_abort)
+        aborting = slowed_call(patch, ledger, "abort")
         sleep = asyncio.create_task(sandbox.sleep_session(session.id))
         aborted = asyncio.create_task(aborting.wait())
         await asyncio.wait([sleep, aborted], return_when=asyncio.FIRST_COMPLETED)
@@ -714,7 +673,7 @@ async def test_a_cancelled_sleep_of_an_asleep_row_leaves_no_hold_and_the_next_ac
 
     assert await ledger.read_hold("asleep-cut") is None
     woken = await asyncio.wait_for(
-        sandbox.create_session(_spec(workspace_key="asleep-cut", durability="persistent")), 1
+        sandbox.create_session(session_spec(workspace_key="asleep-cut", durability="persistent")), 1
     )
     assert woken.id == session.id
 
@@ -733,8 +692,8 @@ def _never_answering_release(sandbox: FakeSandbox, patch: pytest.MonkeyPatch) ->
 
 
 async def test_a_destroy_whose_release_never_answers_ends_once_its_claim_s_timeout_passed() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="silent-ledger"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="silent-ledger"))
     loop = asyncio.get_running_loop()
     with overridden_settings(sandbox, create_timeout_seconds=0.2), pytest.MonkeyPatch.context() as patch:
         _never_answering_release(sandbox, patch)
@@ -747,8 +706,8 @@ async def test_a_destroy_whose_release_never_answers_ends_once_its_claim_s_timeo
 
 
 async def test_a_cancelled_destroy_whose_release_never_answers_raises_the_cancel_with_the_lost_hold_noted() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="silent-cut"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="silent-cut"))
     loop = asyncio.get_running_loop()
     with overridden_settings(sandbox, create_timeout_seconds=0.2), pytest.MonkeyPatch.context() as patch:
         releasing = _never_answering_release(sandbox, patch)
@@ -769,8 +728,8 @@ async def test_a_cancelled_destroy_whose_release_never_answers_raises_the_cancel
 async def test_a_destroy_cancelled_while_a_one_shot_is_slow_to_die_is_aborted_and_leaves_the_session_live(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="slow-kill", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="slow-kill", durability="persistent"))
     started = asyncio.Event()
 
     dying = asyncio.Event()
@@ -806,8 +765,8 @@ async def test_a_destroy_cancelled_while_a_one_shot_is_slow_to_die_is_aborted_an
 
 
 async def test_a_reap_whose_end_fails_raises_a_failure_of_the_verb() -> None:
-    sandbox = _bound()
-    await sandbox.create_session(_spec(workspace_key="failing-reap", ttl_seconds=10))
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(session_spec(workspace_key="failing-reap", ttl_seconds=10))
     failure = SandboxError("destroy failed")
     sandbox.clock += timedelta(seconds=60)
 
@@ -825,9 +784,9 @@ async def test_a_reap_whose_end_fails_raises_a_failure_of_the_verb() -> None:
 async def test_a_get_session_whose_end_of_its_stale_handle_fails_raises_a_failure_of_the_verb(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await _with_unkillable_exec(sandbox, monkeypatch, "stale-kill")
-    await _peer(sandbox).destroy_session(session.id)
+    await with_permissive_policy(sandbox.peer()).destroy_session(session.id)
 
     with pytest.raises(SandboxError) as raised:
         await sandbox.get_session(session.id)
@@ -855,14 +814,17 @@ def _running_write_unanswered(sandbox: FakeSandbox, patch: pytest.MonkeyPatch, *
 
 @pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
 async def test_a_create_whose_landed_running_write_never_answers_ends_the_session_it_made(durability: str) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     loop = asyncio.get_running_loop()
     with overridden_settings(sandbox, create_timeout_seconds=0.2), pytest.MonkeyPatch.context() as patch:
         _running_write_unanswered(sandbox, patch, lands=True)
         started = loop.time()
         with pytest.raises(ClaimExitUnansweredError, match="what it wrote is not known"):
             await asyncio.wait_for(
-                sandbox.create_session(_spec(workspace_key="late-reply", durability=durability, ttl_seconds=None)), 3
+                sandbox.create_session(
+                    session_spec(workspace_key="late-reply", durability=durability, ttl_seconds=None)
+                ),
+                3,
             )
     assert loop.time() - started < 1
     assert await sandbox.session_ledger.read_key("late-reply") == (None, None)
@@ -872,11 +834,11 @@ async def test_a_create_whose_landed_running_write_never_answers_ends_the_sessio
 
 
 async def test_a_create_whose_unlanded_running_write_never_answers_destroys_its_runtime_for_the_walk() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with overridden_settings(sandbox, create_timeout_seconds=0.2), pytest.MonkeyPatch.context() as patch:
         _running_write_unanswered(sandbox, patch, lands=False)
         with pytest.raises(ClaimExitUnansweredError, match="what it wrote is not known"):
-            await asyncio.wait_for(sandbox.create_session(_spec(workspace_key="no-reply")), 3)
+            await asyncio.wait_for(sandbox.create_session(session_spec(workspace_key="no-reply")), 3)
     row, _ = await sandbox.session_ledger.read_key("no-reply")
     assert row is not None
     assert row.state == "creating"
@@ -890,7 +852,7 @@ async def test_a_create_whose_unlanded_running_write_never_answers_destroys_its_
 
 @pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
 async def test_a_create_whose_running_write_raised_after_its_send_ends_the_session_it_made(durability: str) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     ledger = sandbox.session_ledger
     original = ledger.release
 
@@ -903,7 +865,7 @@ async def test_a_create_whose_running_write_raised_after_its_send_ends_the_sessi
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ledger, "release", _release)
         with pytest.raises(ConnectionError, match="the reply was lost"):
-            await sandbox.create_session(_spec(workspace_key="lost-reply", durability=durability))
+            await sandbox.create_session(session_spec(workspace_key="lost-reply", durability=durability))
 
     assert await ledger.read_key("lost-reply") == (None, None)
     assert not sandbox.objects_of("lost-reply")
@@ -912,7 +874,7 @@ async def test_a_create_whose_running_write_raised_after_its_send_ends_the_sessi
 
 
 async def test_a_create_cancelled_during_its_release_on_a_ledger_then_silent_ends_within_its_bound() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     ledger = sandbox.session_ledger
     original = ledger.release
     releasing = asyncio.Event()
@@ -933,7 +895,7 @@ async def test_a_create_cancelled_during_its_release_on_a_ledger_then_silent_end
             return written
 
         patch.setattr(ledger, "release", _release)
-        create = asyncio.create_task(sandbox.create_session(_spec(workspace_key="silent-end", ttl_seconds=None)))
+        create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key="silent-end", ttl_seconds=None)))
         await releasing.wait()
         create.cancel()
         started = loop.time()
@@ -949,12 +911,12 @@ async def test_a_create_cancelled_during_its_release_on_a_ledger_then_silent_end
 
 async def test_a_sleep_of_a_gone_session_is_refused() -> None:
     with pytest.raises(SandboxSessionNotFoundError, match="sbx-gone"):
-        await _bound().sleep_session("sbx-gone")
+        await with_permissive_policy(FakeSandbox()).sleep_session("sbx-gone")
 
 
 async def test_the_info_of_a_destroyed_session_is_refused() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec())
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec())
     await session.destroy()
 
     with pytest.raises(SandboxSessionNotFoundError, match=session.id):
@@ -969,8 +931,7 @@ class _ListedObjectKeepingSandbox(FakeSandbox):
 
 async def test_a_walk_over_an_object_with_no_row_on_a_provider_lacking_its_destroy_is_refused() -> None:
     orphan = LabelledObject(workspace_key="ws-orphan", durability="ephemeral", descriptor="orphan-1")
-    sandbox = _ListedObjectKeepingSandbox(orphans=[orphan])
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(_ListedObjectKeepingSandbox(orphans=[orphan]))
 
     with pytest.raises(SandboxActsFailedError) as failed:
         await sandbox.recover_orphans()
@@ -1033,12 +994,12 @@ async def _fail_create(
 async def test_a_failed_wake_ends_its_compute_and_leaves_the_row_asleep_as_it_found_it(
     release: Callable[[Callable[..., Awaitable[bool]]], Any],
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with overridden_settings(sandbox, create_timeout_seconds=0.3):
-        session = await sandbox.create_session(_spec(workspace_key="failed-wake", durability="persistent"))
+        session = await sandbox.create_session(session_spec(workspace_key="failed-wake", durability="persistent"))
         await sandbox.sleep_session(session.id)
 
-        await _fail_create(sandbox, _spec(workspace_key="failed-wake", durability="persistent"), release)
+        await _fail_create(sandbox, session_spec(workspace_key="failed-wake", durability="persistent"), release)
 
     row, hold = await sandbox.session_ledger.read_key("failed-wake")
     assert row is not None
@@ -1048,15 +1009,15 @@ async def test_a_failed_wake_ends_its_compute_and_leaves_the_row_asleep_as_it_fo
 
 
 async def test_a_failed_wake_whose_provider_create_raises_leaves_the_row_asleep_as_it_found_it() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="refused-wake", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="refused-wake", durability="persistent"))
     await sandbox.sleep_session(session.id)
 
     with (
         wrapped_primitive(sandbox, "_create_session_resources", raising(SandboxError("engine refused"))),
         pytest.raises(SandboxError, match="engine refused"),
     ):
-        await sandbox.create_session(_spec(workspace_key="refused-wake", durability="persistent"))
+        await sandbox.create_session(session_spec(workspace_key="refused-wake", durability="persistent"))
 
     row, hold = await sandbox.session_ledger.read_key("refused-wake")
     assert row is not None
@@ -1067,10 +1028,10 @@ async def test_a_failed_wake_whose_provider_create_raises_leaves_the_row_asleep_
 async def test_a_create_whose_running_write_raises_before_landing_frees_the_key_and_ends_its_compute(
     durability: str,
 ) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
 
     await _fail_create(
-        sandbox, _spec(workspace_key="unwritten", durability=durability), _running_write_raising_before_landing
+        sandbox, session_spec(workspace_key="unwritten", durability=durability), _running_write_raising_before_landing
     )
 
     assert await sandbox.session_ledger.read_key("unwritten") == (None, None)

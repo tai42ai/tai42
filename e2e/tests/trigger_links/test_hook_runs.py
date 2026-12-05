@@ -14,9 +14,10 @@ import pytest
 
 from tai42_e2e.hook_runs_index import failed_run, gone, listed
 from tai42_e2e.notifications_feed import noted
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.stack import TaiStack
 
-from ._trigger_support import mint_link, no_auth, record_values, register_record_hook, wait_records
+from ._trigger_support import mint_link, no_auth, register_record_hook, wait_records
 
 pytestmark = pytest.mark.needs("kind:identity", "setting:seeded-access-control", "probe-tools", "store:redis")
 

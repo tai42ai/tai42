@@ -42,6 +42,7 @@ from tai42_e2e.manifests import (
     build_resilience_mcp_stack,
     resilience_mcp_tool_name,
 )
+from tai42_e2e.nested_strings import string_leaves
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("process", "helper:managed-mcp-server", "topology:single-worker")
@@ -106,25 +107,11 @@ async def _health(stack: TaiStack) -> dict:
     return health[RESILIENCE_MCP_TITLE]
 
 
-def _collect_strings(obj: object) -> list[str]:
-    """Every string reachable in a nested result payload. The seam's error result
-    surfaces through the app's ``/mcp`` as a tool result whose content wraps the
-    framed connector envelope one level down, so the envelope string is found by
-    walking the whole structure rather than assuming a flat content block."""
-    if isinstance(obj, str):
-        return [obj]
-    if isinstance(obj, dict):
-        return [s for value in obj.values() for s in _collect_strings(value)]
-    if isinstance(obj, list):
-        return [s for value in obj for s in _collect_strings(value)]
-    return []
-
-
 def _framed_error_payload(result) -> dict | None:
     """The connector-error payload framed as ``<prefix><json>`` anywhere in the
     result, or ``None`` if the result carries no envelope (a success). The prefix is
     stripped and the remainder — a complete JSON object — is parsed."""
-    texts = _collect_strings(result.data) + [getattr(part, "text", "") for part in result.content]
+    texts = string_leaves(result.data) + [getattr(part, "text", "") for part in result.content]
     framed = next((t for t in texts if _CONNECTOR_ERROR_PREFIX in t), None)
     if framed is None:
         return None
@@ -154,7 +141,7 @@ async def test_mcp_connection_resilience_incident_chain(
     await server.wait_serving()
     healed = await _call_ping(stack)
     assert not healed.is_error, f"ping did not self-heal after a restart: {healed.content!r}"
-    healed_texts = _collect_strings(healed.data) + [getattr(part, "text", "") for part in healed.content]
+    healed_texts = string_leaves(healed.data) + [getattr(part, "text", "") for part in healed.content]
     assert "pong" in healed_texts, f"the healed ping did not carry the pong payload: {healed_texts!r}"
     assert not any(_CONNECTOR_ERROR_PREFIX in text for text in healed_texts), (
         f"a connector-error envelope surfaced in a supposedly healed ping: {healed_texts!r}"

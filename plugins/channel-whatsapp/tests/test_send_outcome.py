@@ -20,6 +20,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.settings import reset_all_settings
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
@@ -37,19 +38,15 @@ from .conftest import (
     FakeHttpx,
     FakeRedis,
     _accepted,
+    _flow_accepted,
+    _seed_flow_cache,
     _seed_pending,
     _seed_pending_form,
+    _set_stored_rejections,
     form_reply_payload,
     make_delivery,
     message_payload,
-    response,
     signed_request,
-)
-from .test_inbound_forms import (
-    _flow_accepted,
-    _seed_flow_cache,
-    _set_stored_rejections,
-    waba_env,  # noqa: F401  # the WABA id fixture the form re-send resolves its Flow under
 )
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
@@ -135,7 +132,7 @@ async def test_a_bridge_reply_notify_reports_its_sending_number(fake_redis: Fake
 
 
 async def test_a_send_whose_response_names_no_contact_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(200, json={"messages": [{"id": "wamid.X"}]}))
+    fake_httpx.responses.append(queued_response(200, json={"messages": [{"id": "wamid.X"}]}))
 
     with pytest.raises(ChannelDeliveryError, match=r"accepted the send \(wamid\.X\) but returned no contact wa_id"):
         await WhatsAppChannel().notify(ChannelNotification(message="ping", recipient=ALLOWED_A))
@@ -187,7 +184,7 @@ async def test_a_link_answered_deliver_reports_the_media_then_the_link(
 
 
 async def test_a_form_deliver_reports_the_flow_message(
-    waba_env,  # noqa: F811
+    waba_env,
     fake_redis: FakeRedis,
     fake_httpx: FakeHttpx,
 ):
@@ -219,7 +216,7 @@ async def test_a_reply_to_a_pending_ask_hands_the_ladder_its_wamid_as_the_medium
 
 
 async def test_a_form_re_send_goes_through_the_recorded_send(
-    waba_env,  # noqa: F811
+    waba_env,
     stub_app,
     handler,
     channels,
@@ -243,7 +240,7 @@ async def test_a_form_re_send_goes_through_the_recorded_send(
 
 
 async def test_the_closing_message_at_the_rejection_cap_goes_through_the_recorded_send(
-    waba_env,  # noqa: F811
+    waba_env,
     stub_app,
     handler,
     channels,
@@ -264,7 +261,7 @@ async def test_the_closing_message_at_the_rejection_cap_goes_through_the_recorde
 
 
 async def test_a_failed_form_re_send_raises_through_the_recorded_send(
-    waba_env,  # noqa: F811
+    waba_env,
     stub_app,
     handler,
     channels,

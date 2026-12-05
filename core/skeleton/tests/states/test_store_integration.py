@@ -9,7 +9,6 @@ with a clear reason (never a silent skip)."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -24,9 +23,9 @@ from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
 from tai42_skeleton.states.templates import compose_effective_schema, validate_template
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 _ORIGIN = CompletedOrigin(
     consumer="consumer-x",
@@ -46,11 +45,7 @@ async def _admit(subject_kinds, canonical):
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresStatesStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres states store test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs jsonb + row locking — no fake)"
-        )
+    require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     state = f"st_{uuid.uuid4().hex[:12]}"

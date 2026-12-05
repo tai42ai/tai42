@@ -7,16 +7,22 @@ it is closed. The ``noop_monitoring`` fixture binds an app whose monitoring writ
 is a fail-safe no-op with no live trace, so a test that invokes a classifier (which
 records every call as a model call) or a saver the kit hands out (which times its
 store waits inside a live trace) has the monitoring facet available without
-asserting on it.
+asserting on it; the ``writer`` fixture binds a real OTel writer over the ``exporter``
+fixture instead, for a test that reads what it recorded.
 """
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_contract.monitoring import MonitoringObservation
+
+from tai42_kit.monitoring.otel import OtelWriter
+from tai42_kit.monitoring.testing import span_to_observation
+
+from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 
 
 class _NoopSpan:
@@ -43,11 +49,86 @@ class _NoopMonitoringWriter:
 
 
 @pytest.fixture
+def exporter() -> InMemorySpanExporter:
+    """An in-memory span exporter the test reads its finished spans from."""
+    return InMemorySpanExporter()
+
+
+@pytest.fixture
+def writer(monkeypatch: pytest.MonkeyPatch, exporter: InMemorySpanExporter) -> Iterator[OtelWriter]:
+    """An OTel writer over ``exporter`` with its processor self-metrics on, the bound app's active monitoring writer."""
+    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
+    w = OtelWriter(exporter=exporter)
+    with bound_monitoring_writer(w):
+        yield w
+    w.shutdown()
+
+
+def finished_observations(writer: OtelWriter, exporter: InMemorySpanExporter) -> list[MonitoringObservation]:
+    """Each span ``writer`` finished into ``exporter``, read as a monitoring observation."""
+    writer.flush()
+    return [span_to_observation(s) for s in exporter.get_finished_spans()]
+
+
+@pytest.fixture
 def noop_monitoring() -> Iterator[None]:
     """Bind an app exposing a no-op monitoring writer for the test's duration."""
-    app = SimpleNamespace(monitoring=SimpleNamespace(active=SimpleNamespace(writer=_NoopMonitoringWriter())))
-    with tai42_app.bound(app):
+    with bound_monitoring_writer(_NoopMonitoringWriter()):
         yield
+
+
+@pytest.fixture
+def restored_checkpoint_providers() -> Iterator[None]:
+    """Restore the checkpoint provider registry, and the instances it built, after a test that registers its own."""
+    from tai42_kit.llm.checkpoint import providers
+
+    with providers.registrations_kept():
+        yield
+
+
+class NodeFailureError(Exception):
+    """A step's failure carrying the id of the step that raised it."""
+
+    def __init__(self, message: str, node_id: str) -> None:
+        super().__init__(message)
+        self.node_id = node_id
+
+
+def install_counting_encode(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Note one entry for each value the msgpack value encoding encodes; the encoding itself still runs."""
+    from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
+
+    encodes: list[int] = []
+    original_encode = MsgpackValueEncoding.encode
+
+    def counting_encode(self: Any, value: Any) -> Any:
+        encodes.append(1)
+        return original_encode(self, value)
+
+    monkeypatch.setattr(MsgpackValueEncoding, "encode", counting_encode)
+    return encodes
+
+
+#: The metadata a test checkpoint is put with, its ``step`` set per put.
+CHECKPOINT_METADATA: dict[str, Any] = {"source": "loop", "step": 0, "parents": {}}
+
+
+async def put_checkpoint(
+    saver: Any, config: Any, previous: Any, values: dict[str, Any], changed: dict[str, Any]
+) -> Any:
+    """Put through ``saver`` the checkpoint after ``previous`` (``None``: the first) holding ``values``, its
+    ``changed`` channels at their new versions; returns the saved config and ``(checkpoint, step)``, the next
+    put's ``previous``."""
+    from langgraph.checkpoint.base import create_checkpoint, empty_checkpoint
+
+    checkpoint = empty_checkpoint() if previous is None else create_checkpoint(previous[0], None, previous[1] + 1)
+    versions = dict(previous[0]["channel_versions"]) if previous is not None else {}
+    versions.update(changed)
+    checkpoint["channel_values"] = values
+    checkpoint["channel_versions"] = versions
+    step = 0 if previous is None else previous[1] + 1
+    saved = await saver.aput(config, checkpoint, {**CHECKPOINT_METADATA, "step": step}, changed)
+    return saved, (checkpoint, step)
 
 
 def client_target(client: Any) -> str:

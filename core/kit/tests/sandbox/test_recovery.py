@@ -9,25 +9,19 @@ from typing import Any
 import pytest
 from tai42_contract.sandbox import SandboxActsFailedError, SandboxError, SandboxSessionSpec
 
-from tai42_kit.sandbox import LABEL_SESSION, LabelledObject, permissive_policy
+from tai42_kit.sandbox import LABEL_SESSION, LabelledObject
 from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
-from tai42_kit.sandbox.conformance_harness import held_runtime, raising, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import held_runtime, raising, with_permissive_policy, wrapped_primitive
 
-from .fakes import FakeSandbox
+from .fakes import FakeSandbox, session_spec
 
 
 def _spec(key: str, durability: str = "persistent") -> SandboxSessionSpec:
-    return SandboxSessionSpec(image="img", workspace_key=key, durability=durability, ttl_seconds=60)  # pyright: ignore[reportArgumentType]
-
-
-def _bound() -> FakeSandbox:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
+    return session_spec(workspace_key=key, durability=durability)
 
 
 async def test_a_running_row_with_its_object_and_an_asleep_row_are_left_alone() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     live = await sandbox.create_session(_spec("live"))
     slept = await sandbox.create_session(_spec("slept"))
     await sandbox.sleep_session(slept.id)
@@ -38,7 +32,7 @@ async def test_a_running_row_with_its_object_and_an_asleep_row_are_left_alone() 
 
 
 async def test_a_persistent_running_row_with_no_object_is_slept_recovered_with_its_finding() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(_spec("lost"))
     sandbox.objects.clear()
 
@@ -52,7 +46,7 @@ async def test_a_persistent_running_row_with_no_object_is_slept_recovered_with_i
 
 
 async def test_an_ephemeral_running_row_with_no_object_is_removed() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     await sandbox.create_session(_spec("lost-e", "ephemeral"))
     sandbox.objects.clear()
 
@@ -62,7 +56,7 @@ async def test_an_ephemeral_running_row_with_no_object_is_removed() -> None:
 
 
 async def test_a_row_held_over_work_in_flight_is_left_to_the_next_interval() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(_spec("held"))
     sandbox.objects.clear()
     row = await sandbox.session_ledger.read_row(session.id)
@@ -110,7 +104,7 @@ async def test_an_act_whose_destroy_raises_is_aborted_and_raised_with_the_others
 
 
 async def test_a_failed_walk_act_leaves_the_key_as_its_take_found_it() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(_spec("abort"))
     sandbox.objects.clear()
     with pytest.MonkeyPatch.context() as patch:
@@ -125,9 +119,8 @@ async def test_a_failed_walk_act_leaves_the_key_as_its_take_found_it() -> None:
 
 @pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
 async def test_a_create_that_finishes_after_the_walk_listed_its_rows_is_left_alone(durability: str) -> None:
-    sandbox = _bound()
-    creator = sandbox.peer()
-    creator.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(FakeSandbox())
+    creator = with_permissive_policy(sandbox.peer())
     may_come_up = asyncio.Event()
 
     def held_create(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -163,9 +156,8 @@ async def test_a_create_that_finishes_after_the_walk_listed_its_rows_is_left_alo
 
 
 async def test_a_persistent_session_slept_and_woken_after_the_walk_listed_its_rows_is_left_alone() -> None:
-    sandbox = _bound()
-    peer = sandbox.peer()
-    peer.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(FakeSandbox())
+    peer = with_permissive_policy(sandbox.peer())
     session = await sandbox.create_session(_spec("woken"))
 
     def slept_and_woken_around_listing(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -207,7 +199,7 @@ async def _leftover_of_a_raising_create(sandbox: FakeSandbox, spec: SandboxSessi
 
 @pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
 async def test_a_failed_create_s_leftover_beside_its_retried_session_is_destroyed_alone(durability: str) -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     leftover = await _leftover_of_a_raising_create(sandbox, _spec("retried", durability))
     session = await sandbox.create_session(_spec("retried", durability))
     [own] = [obj for obj in sandbox.objects_of("retried") if obj != leftover]
@@ -228,7 +220,7 @@ async def test_a_failed_create_s_leftover_beside_its_retried_session_is_destroye
 
 
 async def test_a_failed_wake_s_leftover_beside_its_retried_wake_is_destroyed_alone() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(_spec("rewoken"))
     await sandbox.sleep_session(session.id)
     leftover = await _leftover_of_a_raising_create(sandbox, _spec("rewoken"))
@@ -252,7 +244,7 @@ async def test_a_failed_wake_s_leftover_beside_its_retried_wake_is_destroyed_alo
 
 
 async def test_a_persistent_running_row_whose_object_is_gone_is_slept_and_its_key_s_leftover_destroyed() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     leftover = await _leftover_of_a_raising_create(sandbox, _spec("lost-own"))
     session = await sandbox.create_session(_spec("lost-own"))
     [own] = [obj for obj in sandbox.objects_of("lost-own") if obj != leftover]
@@ -272,7 +264,7 @@ async def test_a_persistent_running_row_whose_object_is_gone_is_slept_and_its_ke
 
 
 async def test_an_ephemeral_running_row_whose_object_is_gone_is_removed_and_its_key_s_leftover_destroyed() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     leftover = await _leftover_of_a_raising_create(sandbox, _spec("lost-own-e", "ephemeral"))
     session = await sandbox.create_session(_spec("lost-own-e", "ephemeral"))
     [own] = [obj for obj in sandbox.objects_of("lost-own-e") if obj != leftover]
@@ -293,7 +285,7 @@ async def test_an_ephemeral_running_row_whose_object_is_gone_is_removed_and_its_
 
 
 async def test_an_object_under_an_asleep_row_is_destroyed_with_its_disks_kept_and_the_row_left_asleep() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(_spec("left"))
     await session.put_file("kept.txt", b"kept")
     await sandbox.sleep_session(session.id)
@@ -315,9 +307,8 @@ async def test_an_object_under_an_asleep_row_is_destroyed_with_its_disks_kept_an
 
 
 async def test_an_asleep_row_whose_key_a_wake_holds_after_the_walk_listed_its_rows_is_left_alone() -> None:
-    sandbox = _bound()
-    waker = sandbox.peer()
-    waker.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(FakeSandbox())
+    waker = with_permissive_policy(sandbox.peer())
     slept = await sandbox.create_session(_spec("waking"))
     await sandbox.sleep_session(slept.id)
     made = asyncio.Event()
@@ -387,7 +378,7 @@ async def test_two_walks_whose_listings_hold_one_object_with_no_row_report_its_d
 
 
 async def test_two_walks_whose_listings_hold_one_object_under_an_asleep_row_report_its_destroy_once() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(_spec("left-twice"))
     await sandbox.sleep_session(session.id)
     leftover = await _leftover_of_a_raising_create(sandbox, _spec("left-twice"))
@@ -402,7 +393,7 @@ async def test_two_walks_whose_listings_hold_one_object_under_an_asleep_row_repo
 
 
 async def test_two_walks_whose_listings_hold_one_leftover_beside_a_running_row_report_its_destroy_once() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     leftover = await _leftover_of_a_raising_create(sandbox, _spec("beside-twice"))
     session = await sandbox.create_session(_spec("beside-twice"))
 
@@ -416,7 +407,7 @@ async def test_two_walks_whose_listings_hold_one_leftover_beside_a_running_row_r
 
 
 async def test_a_walk_names_only_the_objects_its_destroy_removed() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(_spec("half-gone"))
     await sandbox.sleep_session(session.id)
     gone = await _leftover_of_a_raising_create(sandbox, _spec("half-gone"))

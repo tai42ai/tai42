@@ -8,130 +8,48 @@ tools' settings through real env parsing, so no test reaches a real Graph host.
 
 from __future__ import annotations
 
-import http.server
-import importlib
 import os
-import sys
-import threading
 from collections.abc import Callable, Iterator
-from typing import Any, cast
-from urllib.parse import parse_qs, urlparse
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
+from tai42_kit.net.testing import RoutedReplyServer, StubReply, StubResponder, routed_reply_server
+from tai42_kit.plugins.testing import RecordingTools, registrations_loader
 from tai42_kit.settings import reset_all_settings
 
-# What a stub responder returns: (status, response-headers, body text).
-Response = tuple[int, dict[str, str], str]
-Responder = Callable[[dict[str, Any]], Response]
 
-
-class _CaptureTools:
-    """Records every tool registered through ``tai42_app.tools.tool``."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, Callable[..., Any]] = {}
-
-    def tool(self, func: Callable[..., Any] | None = None, /, *args: Any, **kwargs: Any) -> Any:
-        def register(f: Callable[..., Any]) -> Callable[..., Any]:
-            self.registered[f.__name__] = f
-            return f
-
-        return register(func) if callable(func) else register
-
-
-class _CaptureApp:
-    def __init__(self) -> None:
-        self.tools = _CaptureTools()
+def _recording_app() -> SimpleNamespace:
+    return SimpleNamespace(tools=RecordingTools())
 
 
 @pytest.fixture
-def load_registrations() -> Iterator[Callable[[str], _CaptureApp]]:
+def load_registrations() -> Iterator[Callable[[str], Any]]:
     """Return a loader that (re)imports a module under a capturing app and hands back the app so the
     test can read ``app.tools.registered``. The previously bound app is restored afterwards."""
-    previous = cast("Any", tai42_app)._impl
-
-    def load(module_name: str) -> _CaptureApp:
-        app = _CaptureApp()
-        tai42_app.bind(app)
-        if module_name in sys.modules:
-            importlib.reload(sys.modules[module_name])
-        else:
-            importlib.import_module(module_name)
-        return app
-
-    yield load
-    tai42_app.bind(previous)
+    with registrations_loader(_recording_app) as load:
+        yield load
 
 
-class _StubHandler(http.server.BaseHTTPRequestHandler):
-    def _handle(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length).decode() if length else ""
-        parsed = urlparse(self.path)
-        request = {
-            "method": self.command,
-            "path": parsed.path,
-            "query": parse_qs(parsed.query),
-            "headers": {key.lower(): value for key, value in self.headers.items()},
-            "body": body,
-        }
-        server: Any = self.server
-        server.requests.append(request)
-        status, headers, resp_body = server.responder(request)
-        data = resp_body.encode()
-        self.send_response(status)
-        for key, value in headers.items():
-            self.send_header(key, value)
-        if not any(key.lower() == "content-length" for key in headers):
-            self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+def json_responder(body: str, *, code: int = 200) -> StubResponder:
+    """A responder answering every request with ``code`` and the JSON text ``body``."""
 
-    do_GET = _handle
-    do_POST = _handle
-    do_DELETE = _handle
+    def responder(_request: dict[str, Any]) -> StubReply:
+        return code, {"Content-Type": "application/json"}, body
 
-    def log_message(self, *args: Any) -> None:
-        pass
+    return responder
 
 
-class _Stub:
-    """A recording loopback server: every request lands in ``requests`` and each is answered by the
-    current ``responder`` (default an empty-object 200), so a test can route by path or count."""
-
-    def __init__(self, base_url: str, server: http.server.HTTPServer) -> None:
-        self.base_url = base_url
-        self._server = server
-
-    @property
-    def requests(self) -> list[dict[str, Any]]:
-        return self._server.requests  # type: ignore[attr-defined]
-
-    def set_responder(self, responder: Responder) -> None:
-        self._server.responder = responder  # type: ignore[attr-defined]
-
-
-def _default_responder(_request: dict[str, Any]) -> Response:
+def _default_responder(_request: dict[str, Any]) -> StubReply:
     return 200, {"Content-Type": "application/json"}, "{}"
 
 
 @pytest.fixture
-def stub_server() -> Iterator[_Stub]:
+def stub_server() -> Iterator[RoutedReplyServer]:
     """A real localhost server recording every request and answering via a settable responder, used
     as the Meta Graph API."""
-    server = http.server.HTTPServer(("127.0.0.1", 0), _StubHandler)
-    server.requests = []  # type: ignore[attr-defined]
-    server.responder = _default_responder  # type: ignore[attr-defined]
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield _Stub(f"http://127.0.0.1:{port}", server)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with routed_reply_server(_default_responder) as server:
+        yield server
 
 
 @pytest.fixture

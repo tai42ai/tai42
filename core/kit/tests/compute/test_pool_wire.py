@@ -8,7 +8,7 @@ import operator
 import os
 import socket
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 import pytest
@@ -23,14 +23,6 @@ _NO_RESULT = (
     r"^the process holding the compute pool gave no result for time\.sleep: "
     r"it ended, or it could not take or serve the job$"
 )
-
-
-@pytest.fixture
-def pool() -> Iterator[ComputePool]:
-    pool = ComputePool(1, max_tasks=10_000)
-    pool.start()
-    yield pool
-    pool.stop()
 
 
 @dataclass

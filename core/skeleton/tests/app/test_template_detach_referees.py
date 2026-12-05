@@ -13,8 +13,9 @@ import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import template_detach_referees
@@ -88,7 +89,7 @@ async def test_preset_referee_with_no_stored_preset_is_empty(monkeypatch) -> Non
 def versioned_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
     """The in-memory versioned store, recording every statement it executes."""
     fake = FakeVersioningPg()
-    monkeypatch.setattr(versioning_store, "client_ctx", fake_postgres_client_ctx(fake))
+    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     return fake
 

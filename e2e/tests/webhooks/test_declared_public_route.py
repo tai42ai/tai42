@@ -11,14 +11,13 @@ declaration, the row's absence would 403 it before the verifier ever ran.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import time
 from collections.abc import Callable
 
 import pytest
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stripe_signatures import stripe_signature
 
 pytestmark = [
     pytest.mark.backendless,
@@ -29,12 +28,6 @@ pytestmark = [
         "setting:E2E_STRIPE_WEBHOOK_SECRET=known-to-test",
     ),
 ]
-
-
-def _sign(secret: bytes, body: bytes, *, timestamp: int) -> str:
-    """A Stripe-Signature header value over ``"<timestamp>.<body>"``, as the verifier recomputes it."""
-    digest = hmac.new(secret, f"{timestamp}".encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
-    return f"t={timestamp},v1={digest}"
 
 
 async def test_webhook_route_is_public_by_declaration(
@@ -60,7 +53,7 @@ async def test_webhook_route_is_public_by_declaration(
     assert "webhook verification failed" in unsigned.text
 
     # (b) A correctly-signed POST passes the verifier and is accepted.
-    signed = _sign(secret, body, timestamp=int(time.time()))
+    signed = stripe_signature(secret, body, timestamp=int(time.time()))
     accepted = await api.request_raw("POST", path, headers={"Stripe-Signature": signed}, content=body)
     assert accepted.status_code == 200, accepted.text
 

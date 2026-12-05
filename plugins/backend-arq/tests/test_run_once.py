@@ -24,16 +24,15 @@ from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
-import arq.worker
 import pytest
-from arq.connections import ArqRedis, RedisSettings, create_pool
+from arq.connections import ArqRedis
 from arq.constants import in_progress_key_prefix, retry_key_prefix
 from arq.jobs import Job, JobStatus
 from tai42_kit.fork_gate import fork_gate
 
 from tai42_backend_arq import scheduler
 from tai42_backend_arq.scheduler import wait_job_result
-from tai42_backend_arq.settings import TaskFailedError, arq_settings, job_deserializer, job_serializer
+from tai42_backend_arq.settings import TaskFailedError, arq_settings
 from tai42_backend_arq.worker import ArqWorkerRuntime
 
 #: The failure a caller and the failed-task listing read for a job whose run was cut.
@@ -48,27 +47,6 @@ _STARTS_WITHIN = 5.0
 pytestmark = pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
 
 
-async def _no_redis_info(redis: Any, log_func: Any) -> None:
-    return None
-
-
-@pytest.fixture
-async def queue(redis_url: str, settings_queue: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ArqRedis]:
-    """An enqueue handle on the fake Redis server the workers consume, on the settings queue."""
-    # A worker's start logs the server's ``INFO``, a command the fake server does not serve.
-    monkeypatch.setattr(arq.worker, "log_redis_info", _no_redis_info)
-    redis = await create_pool(
-        RedisSettings.from_dsn(redis_url),
-        job_serializer=job_serializer,
-        job_deserializer=job_deserializer,
-        default_queue_name=settings_queue,
-    )
-    try:
-        yield redis
-    finally:
-        await redis.aclose()
-
-
 async def _dispatch(queue: ArqRedis, **arguments: Any) -> Job:
     job = await queue.enqueue_job(
         "tool_execution",
@@ -79,26 +57,27 @@ async def _dispatch(queue: ArqRedis, **arguments: Any) -> Job:
     return job
 
 
-async def _runtime(*options: str) -> ArqWorkerRuntime:
-    """A built worker runtime, standing for a worker process of its own.
+@asynccontextmanager
+async def _worker(*options: str) -> AsyncIterator[ArqWorkerRuntime]:
+    """A built worker runtime for the block, standing for a worker process of its own, closed on exit.
 
-    The fork guard a build installs is process-wide and takes one worker's tick, so the guard of
-    a worker built before it in this test is dropped first, as that worker's process would end.
+    The fork guard a build installs is process-wide and takes one worker's tick, so it is dropped
+    when the block ends, as that worker's process would end, and the next worker installs its own.
     """
-    fork_gate._fork_hooks.guard = None
-    runtime = ArqWorkerRuntime.from_args(list(options))
-    runtime.bind_progress(lambda *, next_within: None)
-    await runtime.build()
-    return runtime
+    with fork_gate.without_fork_guard():
+        runtime = ArqWorkerRuntime.from_args(list(options))
+        runtime.bind_progress(lambda *, next_within: None)
+        await runtime.build()
+        try:
+            yield runtime
+        finally:
+            await runtime.aclose()
 
 
 async def _drain_burst() -> None:
     """Run one burst worker until its queue is empty."""
-    runtime = await _runtime("--burst")
-    try:
+    async with _worker("--burst") as runtime:
         await asyncio.wait_for(runtime.run_on_loop(), _STARTS_WITHIN)
-    finally:
-        await runtime.aclose()
 
 
 async def _refusal(job: Job) -> TaskFailedError:
@@ -119,7 +98,7 @@ async def test_a_job_picked_up_again_after_a_hard_worker_death_never_runs_its_bo
 
     await _drain_burst()
 
-    stub_app.tools.run_tool_mock.assert_not_awaited()
+    stub_app.tools.reply.assert_not_awaited()
     refused = await _refusal(job)
     assert refused.error_type == _CUT_TYPE
     assert refused.error_repr == _CUT
@@ -138,38 +117,35 @@ async def test_a_job_cut_by_a_cold_stop_is_refused_at_its_next_pickup(stub_app, 
             await asyncio.Event().wait()
         return "ran again"
 
-    stub_app.tools.run_tool_mock.side_effect = body
+    stub_app.tools.reply.side_effect = body
     job = await _dispatch(queue, text="hi")
 
-    runtime = await _runtime()
-    run = asyncio.ensure_future(runtime.run_on_loop())
-    try:
+    async with _worker() as runtime:
+        run = asyncio.ensure_future(runtime.run_on_loop())
         await asyncio.wait_for(entered.wait(), _STARTS_WITHIN)
         runtime.request_terminate()
         with pytest.raises(asyncio.CancelledError):
             await run
         # arq records the cut job's outcome under a shield; let it land before closing.
         await asyncio.gather(*runtime.worker.tasks.values())
-    finally:
-        await runtime.aclose()
     # The cold stop left the cut job queued for the next worker.
     assert await job.status() == JobStatus.queued
 
     await _drain_burst()
 
-    assert stub_app.tools.run_tool_mock.await_count == 1
+    assert stub_app.tools.reply.await_count == 1
     refused = await _refusal(job)
     assert refused.error_type == _CUT_TYPE
     assert refused.error_repr == _CUT
 
 
 async def test_a_job_runs_its_body_once_on_its_first_pickup(stub_app, queue) -> None:
-    stub_app.tools.run_tool_mock.return_value = "done"
+    stub_app.tools.reply.return_value = "done"
     job = await _dispatch(queue, text="hi")
 
     await _drain_burst()
 
-    assert stub_app.tools.run_tool_mock.await_count == 1
+    assert stub_app.tools.reply.await_count == 1
     assert await wait_job_result(job, timeout=_STARTS_WITHIN) == "done"
 
 
@@ -214,17 +190,14 @@ async def test_a_schedule_driver_picked_up_again_moves_the_schedule_on_without_f
     await queue.incr(retry_key_prefix + driver.job_id)
 
     # Not a burst run: the driver defers its own replacement, which a burst worker would wait for.
-    runtime = await _runtime()
-    run = asyncio.ensure_future(runtime.run_on_loop())
-    try:
+    async with _worker() as runtime:
+        run = asyncio.ensure_future(runtime.run_on_loop())
         assert await wait_job_result(driver, timeout=_STARTS_WITHIN) is None
         runtime.request_drain()
         with pytest.raises(asyncio.CancelledError):
             await run
-    finally:
-        await runtime.aclose()
 
-    stub_app.tools.run_tool_mock.assert_not_awaited()
+    stub_app.tools.reply.assert_not_awaited()
     assert (
         f"Schedule '{name}': job {driver.job_id} was picked up again (try 2) after its run was cut; "
         "the fire is not repeated and the schedule moves on to its next run."

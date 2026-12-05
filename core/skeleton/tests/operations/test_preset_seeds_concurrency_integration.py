@@ -25,7 +25,6 @@ live Postgres. Without the opt-in it SKIPS VISIBLY with a clear reason.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import NamedTuple
@@ -48,9 +47,9 @@ from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -71,11 +70,7 @@ async def real_seed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PresetSeed
     Postgres; these tests need the real ones (only real row locks and a real advisory lock
     can exhibit the race), so restore the genuine seams.
     """
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres seed-concurrency test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs a real advisory lock — no fake)"
-        )
+    require_real_pg("a real advisory lock")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)
     monkeypatch.setattr(db_locks, "pinned_connection", pinned_connection)

@@ -30,9 +30,10 @@ from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.runs.store as store_module
+
+from .._fakes.client_ctx import serve_fake_postgres
 
 
 def _dt(value: Any) -> Any:
@@ -245,10 +246,6 @@ class FakeRunIndexPg:
 
 @pytest.fixture
 def pg(monkeypatch) -> FakeRunIndexPg:
-    # The store resolves its bound database through the registry; the default database
-    # must be on for ``component_store_settings`` to resolve.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     fake = FakeRunIndexPg()
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
+    serve_fake_postgres(monkeypatch, store_module, fake)
     return fake

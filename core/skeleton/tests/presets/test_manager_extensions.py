@@ -6,26 +6,22 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from collections.abc import Iterator
 
 import orjson
 import pytest
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from tai42_kit.monitoring.otel import OtelWriter
 from tests.app._fixtures.relocate_ext import PLATFORM_STAMPS, TOOL_NAME_ARG
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.tools.binding import UnknownToolError
 
-from .._fakes.recording_monitoring import RecordingMonitoring
+from .._fakes.otel_monitoring import OtelSpanCapture
 from ._manager_fixtures import _MANIFEST, FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 
-def test_wrapper_branch_of_preset_keeps_preset_description(pg: FakeVersioningPg):
+def test_wrapper_branch_of_preset_keeps_preset_description(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             # ``exta`` is a ``functools.wraps`` wrapper, so its branch inherits the
@@ -43,7 +39,7 @@ def test_wrapper_branch_of_preset_keeps_preset_description(pg: FakeVersioningPg)
     asyncio.run(run())
 
 
-def test_extensions_two_combos_survive_versioning(pg: FakeVersioningPg):
+def test_extensions_two_combos_survive_versioning(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             store = app.presets.store
@@ -79,7 +75,7 @@ def test_extensions_two_combos_survive_versioning(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_remove_tears_down_base_and_branches(pg: FakeVersioningPg):
+def test_remove_tears_down_base_and_branches(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -98,7 +94,7 @@ def test_remove_tears_down_base_and_branches(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_body_description_projects_to_tool_and_survives_reload(pg: FakeVersioningPg):
+def test_body_description_projects_to_tool_and_survives_reload(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -124,7 +120,7 @@ _PAYLOAD_SCHEMA = {
 }
 
 
-def test_a_branch_of_a_preset_leaves_injected_parameters_to_its_transform(pg: FakeVersioningPg):
+def test_a_branch_of_a_preset_leaves_injected_parameters_to_its_transform(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             await _create_versioned("formal", "ctx_echo", {"tone": "formal"}, [["exta"]])
@@ -136,7 +132,7 @@ def test_a_branch_of_a_preset_leaves_injected_parameters_to_its_transform(pg: Fa
     asyncio.run(run())
 
 
-def test_a_branch_of_an_input_schema_preset_presents_the_schema_and_runs_the_preset(pg: FakeVersioningPg):
+def test_a_branch_of_an_input_schema_preset_presents_the_schema_and_runs_the_preset(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             await app.preset_manager.register(
@@ -163,7 +159,9 @@ def _manifest_with(extensions_module: str) -> Manifest:
     )
 
 
-def test_a_relocating_branch_of_an_input_schema_preset_ships_only_the_supplied_arguments(pg: FakeVersioningPg):
+def test_a_relocating_branch_of_an_input_schema_preset_ships_only_the_supplied_arguments(
+    versioning_pg: FakeVersioningPg,
+):
     async def run() -> list[dict]:
         async with app.app_context(_manifest_with("tests.app._fixtures.relocate_ext")):
             await app.preset_manager.register(
@@ -179,22 +177,8 @@ def test_a_relocating_branch_of_an_input_schema_preset_ships_only_the_supplied_a
     assert job[TOOL_NAME_ARG] == "routed"
 
 
-@pytest.fixture
-def otel_monitoring(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[OtelWriter, InMemorySpanExporter]]:
-    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
-    exporter = InMemorySpanExporter()
-    writer = OtelWriter(exporter=exporter)
-    backend = RecordingMonitoring()
-    backend._recording_writer = writer  # type: ignore[assignment]
-    reset_monitoring()
-    init_monitoring(backend)
-    yield writer, exporter
-    reset_monitoring()
-    writer.shutdown()
-
-
 def test_a_monitor_branch_of_an_input_schema_preset_records_only_the_supplied_arguments(
-    pg: FakeVersioningPg, otel_monitoring: tuple[OtelWriter, InMemorySpanExporter]
+    versioning_pg: FakeVersioningPg, otel_monitoring: OtelSpanCapture
 ):
     writer, exporter = otel_monitoring
 
@@ -216,7 +200,7 @@ def test_a_monitor_branch_of_an_input_schema_preset_records_only_the_supplied_ar
     assert writer.export_health().records_failed == 0
 
 
-def test_a_branch_of_an_input_map_preset_runs_the_map(pg: FakeVersioningPg):
+def test_a_branch_of_an_input_map_preset_runs_the_map(versioning_pg: FakeVersioningPg):
     schema = {
         "type": "object",
         "properties": {"place": {"type": "string"}},
@@ -242,7 +226,7 @@ def test_a_branch_of_an_input_map_preset_runs_the_map(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_an_open_input_schema_preset_without_extensions_binds_and_runs(pg: FakeVersioningPg):
+def test_an_open_input_schema_preset_without_extensions_binds_and_runs(versioning_pg: FakeVersioningPg):
     open_schema = {"type": "object", "properties": {"where": {"type": "string"}}}
 
     async def run():

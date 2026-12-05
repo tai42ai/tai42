@@ -22,7 +22,6 @@ from typing import Any, LiteralString, cast
 
 import pytest
 from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
-from tai42_contract.app import tai42_app
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError, SandboxSessionSpec
@@ -35,8 +34,8 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
+from tests._process_app import bind_app_with_empty_manifest
 
-from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
@@ -45,7 +44,6 @@ from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
@@ -68,8 +66,9 @@ from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
+from .._real_pg_opt_in import require_real_pg
 from ..operations.sessions._kinds import kind_item
-from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession, ledger_on_fakeredis
+from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession
 from ._scripted_kind import ScriptedKind
 
 pytestmark = pytest.mark.integration
@@ -158,7 +157,6 @@ class PreparingSandbox(InMemorySandbox):
 #: The door every input of these tests enters through.
 SESSIONS_DOOR = StateContext(door=API_SESSIONS_DOOR.name, candidates=None, thread=None)
 
-_PG_OPT_IN = "TAI42_SKELETON_REAL_PG"
 _REDIS_OPT_IN = "TAI42_SKELETON_REAL_REDIS_URL"
 
 
@@ -312,6 +310,16 @@ class SessionWorld:
         self.kind.hold_turn.clear()
         await self.send(session_id, text)
         await self.until_event(session_id, "turn.started", count=turn)
+
+    async def input_held_in_its_start(self, text: str) -> tuple[str, asyncio.Task[dict[str, Any]]]:
+        """A released session whose input ``text`` waits in ``kind.start`` until ``kind.hold_start`` is set: its id and
+        the send's task, whose answer waits on the start."""
+        session_id = await self.opened()
+        await self.released(session_id)
+        self.kind.hold_start.clear()
+        sending = asyncio.create_task(self.send(session_id, text))
+        await self.until_kind_called("start held")
+        return session_id, sending
 
 
 def held_session(
@@ -820,12 +828,8 @@ def cancelled_while_ending(caplog: pytest.LogCaptureFixture, session_id: str) ->
 
 
 @pytest.fixture
-async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SessionWorld]:
-    if os.environ.get(_PG_OPT_IN) not in ("1", "true", "True") or not os.environ.get(_REDIS_OPT_IN):
-        pytest.skip(
-            f"the session actor's real-store tests are opt-in: set {_PG_OPT_IN}=1 and {_REDIS_OPT_IN}, and point "
-            "TAI_DATABASE_DEFAULT_PG_* at a live Postgres"
-        )
+async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> AsyncIterator[SessionWorld]:
+    require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
     monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
     monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "0.2")
@@ -834,10 +838,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SessionWorld]:
     from tai42_kit.db import apply_migrations
 
     await apply_migrations([skeleton_entry()])
-    app = build_app()
-    tai42_app.bind(app)
-    monkeypatch.setattr(app, "_manifest", Manifest.model_validate({}), raising=False)
-    ledger_on_fakeredis(monkeypatch)
+    app = bind_app_with_empty_manifest(monkeypatch)
     sandbox = PreparingSandbox()
     sandbox.bind_policy(resolve_sandbox_policy())
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", sandbox)

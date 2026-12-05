@@ -39,9 +39,10 @@ from tai42_kit.sandbox.conformance_deadline import (
     check_slow_read_of_large_output,
     check_unread_exec_killed_at_deadline,
 )
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession, with_permissive_policy
+from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession
 
 
 class _KilledTimesOutHandle(FakeExecHandle):

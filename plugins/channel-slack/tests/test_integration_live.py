@@ -46,13 +46,13 @@ async def live_clients(stub_app) -> AsyncIterator[redis_asyncio.Redis]:
     reset_all_settings()
     http = httpx.AsyncClient()
     redis = redis_asyncio.Redis.from_url(creds["CHANNEL_SLACK_REDIS_URL"], decode_responses=True)
-    stub_app.clients.clients[HttpxClient] = http
-    stub_app.clients.clients[RedisClient] = redis
+    stub_app.clients.by_class[HttpxClient] = http
+    stub_app.clients.by_class[RedisClient] = redis
     try:
         yield redis
     finally:
-        stub_app.clients.clients.pop(HttpxClient, None)
-        stub_app.clients.clients.pop(RedisClient, None)
+        stub_app.clients.by_class.pop(HttpxClient, None)
+        stub_app.clients.by_class.pop(RedisClient, None)
         await http.aclose()
         await redis.aclose()
         reset_all_settings()

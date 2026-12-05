@@ -16,6 +16,7 @@ import pytest
 
 from tai42_e2e.connections import (
     connect_oauth,
+    connector_directory,
     disconnect_all,
     reconnect_oauth,
     set_vendor_app,
@@ -46,7 +47,7 @@ async def test_the_directory_lists_both_ways_and_a_connect_names_one(
 ) -> None:
     api_a = connections_stack.api(port=connections_stack.port_a)
     api_b = connections_stack.api(port=connections_stack.port_b)
-    directory = {entry["id"]: entry for entry in (await api_a.get("/api/connections/connectors"))["connectors"]}
+    directory = await connector_directory(api_a)
     key, signin = directory[TWO_WAY_CONNECTOR]["ways"]
     assert (key["id"], key["label"], key["kind"]) == ("key", "API key", "form"), key
     assert [(field["key"], field["secret"]) for field in key["fields"]] == [("e2e_api_key", True)], key

@@ -97,6 +97,23 @@ def test_registry_clear_empties_it():
     assert reg.names() == frozenset()
 
 
+def test_registry_registrations_kept_gives_back_the_operations_of_entry():
+    reg = OperationRegistry()
+
+    @operation(name="kept", summary="s", tags=["x"], registry=reg)
+    async def kept() -> None:
+        return None
+
+    with reg.registrations_kept():
+        reg.clear()
+
+        @operation(name="dropped", summary="s", tags=["x"], registry=reg)
+        async def dropped() -> None:
+            return None
+
+    assert reg.names() == frozenset({"kept"})
+
+
 def test_operation_metadata_of_non_operation_raises():
     def plain() -> None:
         return None

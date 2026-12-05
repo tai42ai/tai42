@@ -16,20 +16,12 @@ from fastmcp.exceptions import ToolError
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import call_tool, scalar_text
 
 pytestmark = pytest.mark.needs("kind:backend", "probe-tools", "setting:extension:sync_task")
 
 # The backend worker and both API workers serve a created preset within this.
 _PRESET_SERVED_DEADLINE = 15.0
-
-
-def _tool_text(result: Any) -> str:
-    """A tool call's scalar payload as text, from ``data``, structured content or text content."""
-    if result.data is not None:
-        return str(result.data)
-    if result.structured_content is not None:
-        return str(result.structured_content)
-    return "".join(getattr(block, "text", "") for block in (result.content or []))
 
 
 def _not_yet_served(exc: ToolError, tool: str) -> bool:
@@ -38,9 +30,7 @@ def _not_yet_served(exc: ToolError, tool: str) -> bool:
 
 
 async def _call(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> str:
-    async with stack.mcp() as mcp:
-        result = await mcp.call_tool(tool, arguments)
-    return _tool_text(result)
+    return scalar_text(await call_tool(stack, tool, arguments))
 
 
 @pytest.mark.timeout(345)

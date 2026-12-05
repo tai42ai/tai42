@@ -8,9 +8,7 @@ binding's real ``UnknownToolError`` for any name it does not know.
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from starlette.requests import Request
@@ -21,30 +19,16 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers import schedules as router
 from tai42_skeleton.tools.binding import UnknownToolError
 
-from .._fakes.access_control_gate import set_access_control
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_error, response_json
+
+pytestmark = pytest.mark.usefixtures("access_control_off")
 
 _MARKERS = {"backend_list_schedules", "backend_delete_schedule"}
 
 
-def _req(**path_params) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
 def _body_req(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/schedules", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+    return http_request("POST", "/api/schedules", body=body, after_body="disconnect")
 
 
 class _FakeTools:
@@ -89,12 +73,6 @@ class _FakeScheduleInteractions:
             kind="result" if start is not None else "none",
             result=result,
         )
-
-
-@pytest.fixture(autouse=True)
-def _access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control OFF: a recurring create names no key."""
-    set_access_control(monkeypatch, enable=False)
 
 
 @pytest.fixture
@@ -144,17 +122,17 @@ _ROW = {
 
 async def test_list_calls_backend_tool(install):
     fake = install(_FakeTools(_MARKERS, run_result=[_ROW]))
-    resp = await router.list_schedules(_req())
+    resp = await router.list_schedules(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {"data": [_ROW]}
+    assert response_json(resp) == {"data": [_ROW]}
     assert fake.run_calls == [("backend_list_schedules", {})]
 
 
 async def test_list_501_when_backend_absent(install):
     install(_FakeTools(set()))
-    resp = await router.list_schedules(_req())
+    resp = await router.list_schedules(path_params_request())
     assert resp.status_code == 501
-    assert _json(resp) == {"error": "no installed backend exposes scheduling tools"}
+    assert response_json(resp) == {"error": "no installed backend exposes scheduling tools"}
 
 
 # -- DELETE /api/schedules/{name} --------------------------------------------
@@ -162,17 +140,17 @@ async def test_list_501_when_backend_absent(install):
 
 async def test_delete_calls_backend_tool(install):
     fake = install(_FakeTools(_MARKERS, run_result={"removed": True}))
-    resp = await router.delete_schedule(_req(schedule_name="nightly"))
+    resp = await router.delete_schedule(path_params_request(schedule_name="nightly"))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"removed": True}}
+    assert response_json(resp) == {"data": {"removed": True}}
     assert fake.run_calls == [("backend_delete_schedule", {"name": "nightly"})]
 
 
 async def test_delete_501_when_backend_absent(install):
     install(_FakeTools(set()))
-    resp = await router.delete_schedule(_req(schedule_name="nightly"))
+    resp = await router.delete_schedule(path_params_request(schedule_name="nightly"))
     assert resp.status_code == 501
-    assert _json(resp) == {"error": "no installed backend exposes scheduling tools"}
+    assert response_json(resp) == {"error": "no installed backend exposes scheduling tools"}
 
 
 # -- POST /api/schedules -----------------------------------------------------
@@ -188,7 +166,7 @@ async def test_create_dispatches_a_typed_crontab_to_the_vehicle(install):
     )
     resp = await router.create_schedule(_body_req(body))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"scheduled": True}}
+    assert response_json(resp) == {"data": {"scheduled": True}}
     assert fake.run_calls == [
         (
             "send_report_schedule_task",
@@ -220,7 +198,7 @@ async def test_create_schedule_name_without_a_cadence_400(install):
     fake = install(_FakeTools(_MARKERS | {"send_report"}, run_result=None))
     resp = await router.create_schedule(_body_req(b'{"tool_name": "send_report", "schedule_name": "nightly"}'))
     assert resp.status_code == 400
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "error": "invalid schedule create params: Value error, schedule_name needs a cadence; "
         "a run-once schedule has no name"
     }
@@ -232,7 +210,7 @@ async def test_create_vehicle_tool_name_400(install):
     body = b'{"tool_name": "send_report_schedule_task", "cadence": {"kind": "interval", "every": 30}}'
     resp = await router.create_schedule(_body_req(body))
     assert resp.status_code == 400
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "error": "invalid schedule create params: Value error, tool_name names a schedule vehicle; "
         "pass the base tool and a cadence"
     }
@@ -244,7 +222,7 @@ async def test_create_schedule_kwargs_is_refused_400(install):
     body = b'{"tool_name": "send_report", "schedule_kwargs": {"cron": "0 9 * * *"}}'
     resp = await router.create_schedule(_body_req(body))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": "invalid schedule create params: Extra inputs are not permitted"}
+    assert response_json(resp) == {"error": "invalid schedule create params: Extra inputs are not permitted"}
     assert fake.run_calls == []
 
 
@@ -313,7 +291,7 @@ async def test_create_501_when_backend_absent(install):
     install(_FakeTools({"send_report"}))
     resp = await router.create_schedule(_body_req(b'{"tool_name": "send_report"}'))
     assert resp.status_code == 501
-    assert _json(resp) == {"error": "no installed backend exposes scheduling tools"}
+    assert response_json(resp) == {"error": "no installed backend exposes scheduling tools"}
 
 
 async def test_create_400_when_client_tool_unknown(install):
@@ -322,7 +300,7 @@ async def test_create_400_when_client_tool_unknown(install):
     install(_FakeTools(_MARKERS))
     resp = await router.create_schedule(_body_req(b'{"tool_name": "typo_tool"}'))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": "scheduled tool 'typo_tool' is not a registered tool"}
+    assert response_json(resp) == {"error": "scheduled tool 'typo_tool' is not a registered tool"}
 
 
 async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_500(install, monkeypatch):
@@ -338,42 +316,44 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
     monkeypatch.setattr(fake, "run_tool", _run_tool)
     resp = await router.create_schedule(_body_req(b'{"tool_name": "send_report"}'))
     assert resp.status_code == 500
-    assert _json(resp) == {"error": "schedule creation failed (unknown tool some_inner_tool)"}
+    assert response_json(resp) == {"error": "schedule creation failed (unknown tool some_inner_tool)"}
 
 
 async def test_create_bad_json_400(install):
     install(_FakeTools(_MARKERS))
     resp = await router.create_schedule(_body_req(b"not json"))
     assert resp.status_code == 400
-    assert "invalid JSON" in _json(resp)["error"]
+    assert "invalid JSON" in response_error(resp)
 
 
 async def test_create_non_object_400(install):
     install(_FakeTools(_MARKERS))
     resp = await router.create_schedule(_body_req(b"[1, 2]"))
     assert resp.status_code == 400
-    assert "JSON object" in _json(resp)["error"]
+    assert "JSON object" in response_error(resp)
 
 
 async def test_create_missing_tool_name_400(install):
     install(_FakeTools(_MARKERS))
     resp = await router.create_schedule(_body_req(b'{"tool_kwargs": {}}'))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": "invalid schedule create params: tool_name: Field required"}
+    assert response_json(resp) == {"error": "invalid schedule create params: tool_name: Field required"}
 
 
 async def test_create_tool_kwargs_not_object_400(install):
     install(_FakeTools(_MARKERS))
     resp = await router.create_schedule(_body_req(b'{"tool_name": "t", "tool_kwargs": []}'))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": "invalid schedule create params: tool_kwargs: Input should be a valid dictionary"}
+    assert response_json(resp) == {
+        "error": "invalid schedule create params: tool_kwargs: Input should be a valid dictionary"
+    }
 
 
 async def test_create_unknown_cadence_kind_400(install):
     install(_FakeTools(_MARKERS))
     resp = await router.create_schedule(_body_req(b'{"tool_name": "t", "cadence": {"kind": "solar"}}'))
     assert resp.status_code == 400
-    assert _json(resp)["error"].startswith("invalid schedule create params: ")
+    assert response_error(resp).startswith("invalid schedule create params: ")
 
 
 async def test_extract_create_forwards_runs_as_and_contract():
@@ -420,9 +400,9 @@ async def test_server_datetime_happy(install):
     # No tool is dispatched at all: the door reads the platform's own clock and answers
     # the typed server-time structure.
     fake = install(_FakeTools(set()))
-    resp = await router.server_datetime(_req())
+    resp = await router.server_datetime(path_params_request())
     assert resp.status_code == 200
-    body = _json(resp)["data"]
+    body = response_data(resp)
     assert set(body) == {"utc", "local", "system"}
     assert body["utc"]["iso"].endswith("+00:00")
     assert fake.run_calls == []
@@ -431,7 +411,7 @@ async def test_server_datetime_happy(install):
 async def test_server_datetime_independent_of_backend(install):
     # No scheduling backend and no time tool installed -> still 200 from the platform clock.
     fake = install(_FakeTools(set()))
-    resp = await router.server_datetime(_req())
+    resp = await router.server_datetime(path_params_request())
     assert resp.status_code == 200
-    assert set(_json(resp)["data"]) == {"utc", "local", "system"}
+    assert set(response_data(resp)) == {"utc", "local", "system"}
     assert fake.run_calls == []

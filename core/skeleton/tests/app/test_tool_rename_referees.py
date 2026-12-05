@@ -15,7 +15,6 @@ rename gate must never swallow — asserted at the seam.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -23,12 +22,15 @@ import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 from tai42_contract.tools import ReferenceHolder, ToolRenameReferee
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance, tool_rename_referees
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.store.reads import _PENDING_LIST_DEFAULT_LIMIT
 from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
+
+from .._interactions_store import configure_interactions_store
 
 # -- registry ----------------------------------------------------------------
 
@@ -338,7 +340,7 @@ async def test_parked_referee_walks_full_index_beyond_list_pending_cap(fake_redi
     only the filler and miss the target. The referee walks the whole ``pending:expiry``
     index and finds it; ``list_pending`` (capped, and omitting ``continuation_tool``)
     demonstrably does not."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     reset_all_settings()
 
     store = InteractionStore("interactions:")
@@ -377,11 +379,7 @@ async def test_parked_referee_walks_full_index_beyond_list_pending_cap(fake_redi
     # The referee, reading through the store's client seam, blocks on the target park.
     import tai42_kit.clients as kit_clients
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(kit_clients, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(kit_clients, "client_ctx", client_ctx_yielding(fake_redis))
     holders = await _ask(tool_rename_referees._parked_interaction_referee, "echo")
     assert holders == [
         ReferenceHolder(
@@ -403,7 +401,7 @@ async def test_parked_referee_blocks_on_answered_continuation_awaiting_redeliver
     misses, so a rename landing between answer and redelivery would strand the continuation.
     Seed the outbox record alone (NO ``pending:expiry`` membership) and prove the referee,
     unioning both indices, blocks the rename."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     reset_all_settings()
 
     store = InteractionStore("interactions:")
@@ -428,11 +426,7 @@ async def test_parked_referee_blocks_on_answered_continuation_awaiting_redeliver
 
     import tai42_kit.clients as kit_clients
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(kit_clients, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(kit_clients, "client_ctx", client_ctx_yielding(fake_redis))
     holders = await _ask(tool_rename_referees._parked_interaction_referee, "echo")
     assert holders == [
         ReferenceHolder(
@@ -451,7 +445,7 @@ async def test_continuation_due_tools_raises_on_torn_record(fake_redis, monkeypa
     """A continuation-due member whose record hash TTL-expired is genuinely gone and is
     skipped; a PRESENT record missing its ``tool`` field is torn and raises loudly — never
     a silent drop that would let a stranding rename through."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     reset_all_settings()
 
     store = InteractionStore("interactions:")

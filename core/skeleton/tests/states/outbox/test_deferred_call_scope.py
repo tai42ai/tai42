@@ -20,9 +20,13 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import current_applying_save, outbox_apply_scope, run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:

@@ -14,6 +14,7 @@ from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
 from tai42_skeleton.app.route_registry import RouteOwner, RouteRegistry
 from tai42_skeleton.app.serving_core import record_streamable_http_surface
 
+from .._fakes.no_identity_provider import NoIdentityProvider
 from .._staged_generations import (
     _snapshot,
     preserved_staged_generations,
@@ -72,17 +73,17 @@ def test_an_empty_committed_generation_is_restored_after_the_block(monkeypatch: 
     assert after == before
 
 
-def test_a_committed_identity_provider_is_restored_after_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    providers: NamedFactoryRegistry[object] = NamedFactoryRegistry("Gizmo")
-    monkeypatch.setattr(identity_registry, "_PROVIDERS", providers)
-    providers.register("acme", object)
+def test_a_committed_identity_provider_is_restored_after_the_block() -> None:
+    identity_registry.register_identity_provider("acme", NoIdentityProvider)
+    held = identity_registry.iter_identity_provider_names_staged()
 
     with preserved_staged_generations():
         registry_staging.begin_staging_all()
         registry_staging.commit_staging_all()
-        assert providers.items() == []
+        assert identity_registry.iter_identity_provider_names_staged() == []
 
-    assert providers.items() == [("acme", object)]
+    assert identity_registry.iter_identity_provider_names_staged() == held
+    assert identity_registry.get_identity_provider_factory("acme") is NoIdentityProvider
 
 
 def test_a_referenced_global_without_attribute_state_fails_loudly(monkeypatch: pytest.MonkeyPatch) -> None:

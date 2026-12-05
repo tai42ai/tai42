@@ -13,7 +13,6 @@ import asyncio
 import contextvars
 import json
 import logging
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -23,6 +22,7 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, RunTerminalFailed, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext, StateSubject, SubjectCandidates
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions import visit as visit_module
@@ -35,10 +35,10 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.tool_runs import ToolRunStore
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
-from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
+from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted")
@@ -76,11 +76,7 @@ def _wire_interactions_store(monkeypatch):
     fake = InteractionsFakeRedis()
     settings = InteractionsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(visit_module, "client_ctx", ctx)
+    monkeypatch.setattr(visit_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
     return fake, InteractionStore(settings.key_prefix)
@@ -121,28 +117,6 @@ def _tool_runs_store_configured(monkeypatch):
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
 
 
-class _FakeTools:
-    def __init__(self, registered: set[str] | None = None) -> None:
-        self.result: object = None
-        self.calls: list[tuple] = []
-        self._registered = registered if registered is not None else {"alpha"}
-
-    async def get_tools(self):
-        return {name: SimpleNamespace(name=name, meta=None) for name in self._registered}
-
-    async def has_tool(self, key):
-        return key in self._registered
-
-    async def get_tool(self, key):
-        if key not in self._registered:
-            raise UnknownToolError(key)
-        return SimpleNamespace(name=key, meta=None)
-
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
-        self.calls.append((key, arguments, offload_sync))
-        return self.result
-
-
 @pytest.fixture
 def wired_with_no_caller(monkeypatch):
     """The wired tool-run surface under access control on, its request's caller not logged in."""
@@ -150,17 +124,13 @@ def wired_with_no_caller(monkeypatch):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     monkeypatch.setattr(ops, "_ACTIVE_RUNS", 0)
 
-    def install(registered: set[str] | None = None) -> _FakeTools:
-        tools = _FakeTools(registered)
+    def install(registered: set[str] | None = None) -> RunnableTools:
+        tools = RunnableTools(registered if registered is not None else {"alpha"})
         _bind_impl(monkeypatch, tools)
         return tools
 
@@ -906,13 +876,13 @@ async def test_list_tool_runs_off_when_store_unconfigured_returns_empty(monkeypa
 # -- submit binds the caller's own execution identity ------------------------
 
 
-class _IdentityReadingTools(_FakeTools):
+class _IdentityReadingTools(RunnableTools):
     """A tools double whose run_tool records the execution identity it runs under —
     the detached supervisor copies the submitting context, so what this sees is what
     an async-parking tool would rebind its continuation as."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__({"alpha"})
         self.seen_identities: list[object] = []
 
     async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):

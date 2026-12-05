@@ -6,7 +6,6 @@ inheritance, disconnect and the orphan revoke; the vendor app's issuer and the U
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
 
@@ -33,29 +32,14 @@ from tai42_skeleton.connectors.store import client_store
 
 from ..client_store_fake import FakeClientStore
 from ..conftest import ACME_ISSUER, CID, VENDOR_CLIENT, make_discovered_descriptor
-from ..oauth_fakes import FakeOAuthServer, Reply, serve
+from ..oauth_fakes import FakeOAuthServer, Reply
 from .conftest import ORIGIN, REDIRECT, install_in_place
 
 APP_ID = "remote-app-id"
 SECRET = "remote-app-secret"
 
 
-@pytest.fixture(autouse=True)
-def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    reset_all_settings()
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> Iterator[None]:
-    discovery.reset_discovery_cache()
-    yield
-    discovery.reset_discovery_cache()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache")
 
 
 def _publish(fake: FakeOAuthServer, servers: tuple[str, ...] = ("/a",), **metadata) -> str:

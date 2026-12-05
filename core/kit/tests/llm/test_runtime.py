@@ -160,11 +160,6 @@ class _Person(BaseModel):
     age: int
 
 
-def test_extract_present_returns_structured_response():
-    out = extract_structured_output({"structured_response": _VALID}, response_format=object())
-    assert out == _VALID
-
-
 def test_extract_missing_raises_loudly():
     with pytest.raises(RuntimeError, match="no structured_response"):
         extract_structured_output({"messages": []}, response_format=object())

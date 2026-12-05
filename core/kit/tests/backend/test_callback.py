@@ -17,10 +17,11 @@ from typing import Any
 import pytest
 from fastmcp import Context
 from tai42_contract.app import tai42_app
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.template import TemplatedText
 
 from tai42_kit.backend import CallbackSchema, callback_execution, carry_forwarded_fire, prepare_backend_kwargs
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.settings.cache_registry import reset_all_settings
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
 from tai42_kit.utils.data.jq_util import run_jq_first
@@ -46,24 +47,16 @@ _FORWARDED = {
 }
 
 
-class _FakeResourceManager:
-    """Returns inline content unchanged and resolves a stored id from a map.
-
-    An unknown id raises the seam's ``TemplateNotFoundError``.
-    """
+class _FakeResourceManager(StoredTemplates):
+    """Renders as the stored templates do, recording the identity bound at each render."""
 
     def __init__(self) -> None:
-        self.templates: dict[str, str] = {}
+        super().__init__()
         self.rendered_as: list[str | None] = []
 
     async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
         self.rendered_as.append(bound_identity())
-        if text.id is not None:
-            if text.id not in self.templates:
-                raise TemplateNotFoundError(f"references stored id {text.id!r}, which could not be fetched: not stored")
-            return self.templates[text.id]
-        assert text.content is not None
-        return text.content
+        return await super().render_templated_text(text, locale)
 
 
 class _FakeTools:

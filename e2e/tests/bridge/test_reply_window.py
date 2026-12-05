@@ -27,6 +27,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
@@ -38,8 +40,6 @@ from ._bridge_support import (
     request_mentions,
     script_reply,
     wait_probe_entries,
-    wait_probe_record,
-    wait_whatsapp_send,
 )
 
 _DAY = timedelta(hours=24)
@@ -114,7 +114,7 @@ async def test_whatsapp_message_opens_the_window_from_its_timestamp_and_an_event
     inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=wa_id, text="hello", timestamp=sent_at)
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
-    (first,) = await wait_probe_record(bridge, probe, deadline=20.0)
+    (first,) = await wait_decoded_records(bridge.stack, probe, deadline=20.0)
     assert _window(first) == _open_until(sent_at)
 
     # An event on the same thread runs as a turn on the same pair, so it reads the same window.
@@ -138,7 +138,7 @@ async def test_whatsapp_message_older_than_a_day_leaves_the_window_closed(
     inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=_fresh_wa_id(), text="late", timestamp=sent_at)
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
-    (entry,) = await wait_probe_record(bridge, probe, deadline=20.0)
+    (entry,) = await wait_decoded_records(bridge.stack, probe, deadline=20.0)
     assert _window(entry) == {"state": "closed", "closes_at": None}
 
 
@@ -152,7 +152,7 @@ async def test_twilio_whatsapp_pair_is_open_and_an_sms_pair_has_no_window(
     inbound = bridge.twilio_inbound(our_identity=whatsapp_identity, client=f"whatsapp:{_fresh_number()}", text="hi")
     resp = await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=bridge.stack.port_b)
     assert resp.status_code == 204, resp.text
-    (entry,) = await wait_probe_record(bridge, wa_probe, deadline=20.0)
+    (entry,) = await wait_decoded_records(bridge.stack, wa_probe, deadline=20.0)
     after = datetime.now(UTC)
     window = _window(entry)
     assert window["state"] == "open"
@@ -167,7 +167,7 @@ async def test_twilio_whatsapp_pair_is_open_and_an_sms_pair_has_no_window(
     inbound = bridge.twilio_inbound(our_identity=sms_identity, client=_fresh_number(), text="hi")
     resp = await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=bridge.stack.port_b)
     assert resp.status_code == 204, resp.text
-    (entry,) = await wait_probe_record(bridge, sms_probe, deadline=20.0)
+    (entry,) = await wait_decoded_records(bridge.stack, sms_probe, deadline=20.0)
     assert _window(entry) == {"state": "none", "closes_at": None}
 
 
@@ -181,7 +181,7 @@ async def test_web_channel_and_api_door_turns_have_no_window(bridge: BridgeHarne
     assert page.status_code == 200, page.text
     sent = await web.send("hello")
     assert sent.status_code == 200, sent.text
-    (entry,) = await wait_probe_record(bridge, web_probe, deadline=20.0)
+    (entry,) = await wait_decoded_records(bridge.stack, web_probe, deadline=20.0)
     assert _window(entry) == {"state": "none", "closes_at": None}
 
     exec_key = uniq("rwapi-exec")
@@ -204,7 +204,7 @@ async def test_web_channel_and_api_door_turns_have_no_window(bridge: BridgeHarne
         json={"external_user_id": uniq("rwapi-user"), "text": "hello"},
         expect=202,
     )
-    (entry,) = await wait_probe_record(bridge, api_probe, deadline=20.0)
+    (entry,) = await wait_decoded_records(bridge.stack, api_probe, deadline=20.0)
     assert _window(entry) == {"state": "none", "closes_at": None}
 
 
@@ -234,7 +234,7 @@ async def test_agent_route_start_expr_hands_the_window_to_the_agent_run(
     inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=wa_id, text="hello", timestamp=sent_at)
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
-    await wait_whatsapp_send(bridge.fake_whatsapp, answer)
+    await wait_one_send(bridge.fake_whatsapp, answer)
 
     # The agent's own LLM request carries the message the start_expr built from the window.
     expected = _open_until(sent_at)

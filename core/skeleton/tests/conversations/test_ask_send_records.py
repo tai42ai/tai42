@@ -26,7 +26,7 @@ from tai42_contract.conversations import ReplyTo, ReplyToStatus
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, ResumeItem
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.utils.state_context import state_context
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
@@ -42,10 +42,12 @@ from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as interaction_ops
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._ask_delivery import delivery_window
+from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity
-from .._helpers import delivery_window, set_public_base_url
+from .._fakes.mcp_surface import remove_every_surface_tool
+from .._interactions_store import configure_interactions_store
 from .conftest import LuaEnv, _channel_route, create_record, keys_naming
 
 _IDENTITY = "+15550001111"
@@ -112,7 +114,7 @@ class _AskChannel(AddressingChannel):
 @pytest.fixture
 def interactions(monkeypatch, fake_redis, fake_client_ctx):
     """The interaction store, every door that touches it pointed at the one interactions fake."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings(delivery_max_attempts=3, delivery_retry_backoff_seconds=0.01)
     for module in (helper_module, _router(), continuation_module, interaction_ops):
@@ -735,12 +737,7 @@ async def test_a_store_fault_resolving_the_quote_leaves_the_won_claim_answered(
 async def _resume_tool_app():
     from tai42_skeleton.app import instance
 
-    async def _clear() -> None:
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    await _clear()
+    await remove_every_surface_tool()
     try:
         manifest = Manifest.model_validate(
             {"tools": [{"title": "resume", "module": "tests.app._fixtures.resume_tool"}]}
@@ -749,7 +746,7 @@ async def _resume_tool_app():
             with state_context(_CALLER_CONTEXT):
                 yield
     finally:
-        await _clear()
+        await remove_every_surface_tool()
 
 
 async def test_a_caller_resume_writes_nothing_to_any_send_record(lua_env, interactions, monkeypatch, fake_client_ctx):

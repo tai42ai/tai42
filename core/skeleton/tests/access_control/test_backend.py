@@ -7,46 +7,23 @@ from __future__ import annotations
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.authentication import AuthCredentials, AuthenticationError, BaseUser
-from starlette.requests import Request
+from starlette.authentication import AuthenticationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.backend import (
-    AccessControlAuthBackend,
     AuthorizationError,
 )
 from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser, effective_scopes
 
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from ._auth_backend import TokenTableVerifier, auth_backend, authenticate_and_decide, http_connection
+from .conftest import FakeRedis
 
-
-@pytest.fixture(autouse=True)
-def store_pg(monkeypatch) -> FakeAccessControlPg:
-    """The enforcer reads the POLICY body from the PG store; default it to an empty
-    fake so no test opens a real Postgres. A test that needs a policy row seeds this
-    same instance (request it by name)."""
-    fake = FakeAccessControlPg()
-    install_access_control_pg(monkeypatch, fake)
-    return fake
-
-
-class _FakeVerifier:
-    """Verifies a fixed set of valid tokens; optionally raises for one token."""
-
-    def __init__(self, valid: dict[str, str], raise_for: set[str] | None = None) -> None:
-        self._valid = valid
-        self._raise_for = raise_for or set()
-
-    async def verify_token(self, token: str) -> AccessToken | None:
-        if token in self._raise_for:
-            raise RuntimeError("verifier blew up")
-        user_id = self._valid.get(token)
-        if not user_id:
-            return None
-        return AccessToken(token=token, client_id=user_id, scopes=[], claims={"sub": user_id})
+# The enforcer reads the policy body from the Postgres store; no test opens a real one.
+pytestmark = pytest.mark.usefixtures("pg")
 
 
 class _OwnedKeyVerifier:
@@ -76,66 +53,33 @@ class _SpyVerifier:
         return AccessToken(token=token, client_id="u", scopes=[], claims={})
 
 
-def _conn(headers: dict[str, str] | None = None, path="/x", method="GET", root_path="") -> Request:
-    raw = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
-    # ``path`` is the full ASGI target as the server receives it — under a mount prefix
-    # it still carries that prefix, with ``root_path`` naming the prefix (exactly what
-    # uvicorn and the test client set). ``raw_path`` mirrors ``path`` as the server sends it.
-    return Request(
-        {
-            "type": "http",
-            "method": method,
-            "path": path,
-            "raw_path": path.encode("ascii"),
-            "root_path": root_path,
-            "query_string": b"",
-            "headers": raw,
-        }
-    )
-
-
-def _backend(verifier, settings=None) -> AccessControlAuthBackend:
-    return AccessControlAuthBackend(verifier, settings or AccessControlSettings())
-
-
-async def _decide(backend: AccessControlAuthBackend, conn: Request) -> tuple[AuthCredentials, BaseUser]:
-    """The backend's two steps, the credential then the policy, as the decision middleware runs them.
-
-    The identity bind between them is the middleware's (its own tests); the renderer here is a fake.
-    """
-    caller = await backend.authenticate(conn)
-    assert caller is not None
-    await backend.decide_policy(conn, caller)
-    return caller.credentials, caller.user
-
-
 async def test_no_credentials_is_unauthenticated():
-    backend = _backend(_FakeVerifier({}))
-    assert await backend.authenticate(_conn()) is None
+    backend = auth_backend(TokenTableVerifier({}))
+    assert await backend.authenticate(http_connection()) is None
 
 
 async def test_invalid_credentials_raise():
-    backend = _backend(_FakeVerifier({}))
+    backend = auth_backend(TokenTableVerifier({}))
     with pytest.raises(AuthenticationError, match="Invalid API key"):
-        await _decide(backend, _conn({"Authorization": "Bearer nope"}))
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer nope"}))
 
 
-async def test_bearer_token_is_split_from_scheme(monkeypatch, bound_app, store_pg):
+async def test_bearer_token_is_split_from_scheme(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["res-a"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"good": "u1"}), settings)
-    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer good"}))
+    pg.add_policy("u1", scopes=["res-a"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), settings)
+    _creds, user = await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u1"
 
 
-async def test_authorization_without_space_is_used_whole(monkeypatch, bound_app, store_pg):
+async def test_authorization_without_space_is_used_whole(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u2", scopes=["res-a"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"rawtoken": "u2"}), settings)
-    _creds, user = await _decide(backend, _conn({"Authorization": "rawtoken"}))
+    pg.add_policy("u2", scopes=["res-a"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"rawtoken": "u2"}), settings)
+    _creds, user = await authenticate_and_decide(backend, http_connection({"Authorization": "rawtoken"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u2"
 
@@ -144,82 +88,86 @@ async def test_basic_scheme_is_never_a_bearer_candidate():
     # The verifier would accept "zzz" — but a Basic credential must never be
     # tried as a bearer token, so no candidate exists and the caller stays
     # unauthenticated.
-    backend = _backend(_FakeVerifier({"zzz": "u9"}))
-    assert await backend.authenticate(_conn({"Authorization": "Basic zzz"})) is None
+    backend = auth_backend(TokenTableVerifier({"zzz": "u9"}))
+    assert await backend.authenticate(http_connection({"Authorization": "Basic zzz"})) is None
 
 
-async def test_bearer_token_with_extra_space_is_stripped(monkeypatch, bound_app, store_pg):
+async def test_bearer_token_with_extra_space_is_stripped(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u5", scopes=["res-a"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"tok": "u5"}), settings)
+    pg.add_policy("u5", scopes=["res-a"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"tok": "u5"}), settings)
     # A double space after the scheme leaves a leading space on the token; the
     # stripped value is what gets verified.
-    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer  tok"}))
+    _creds, user = await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer  tok"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u5"
 
 
-async def test_x_api_key_header_is_used(monkeypatch, bound_app, store_pg):
+async def test_x_api_key_header_is_used(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u3", scopes=["res-a"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"key123": "u3"}), settings)
-    _creds, user = await _decide(backend, _conn({"X-Api-Key": "key123"}))
+    pg.add_policy("u3", scopes=["res-a"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"key123": "u3"}), settings)
+    _creds, user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "key123"}))
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u3"
 
 
-async def test_authorization_header_wins_over_x_api_key(monkeypatch, bound_app, store_pg):
+async def test_authorization_header_wins_over_x_api_key(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("auth-user", scopes=["res-a"])
-    store_pg.add_policy("api-user", scopes=["res-a"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    pg.add_policy("auth-user", scopes=["res-a"])
+    pg.add_policy("api-user", scopes=["res-a"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     # Both credentials are independently valid but map to different users.
-    backend = _backend(_FakeVerifier({"auth-tok": "auth-user", "api-tok": "api-user"}), settings)
-    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer auth-tok", "X-Api-Key": "api-tok"}))
+    backend = auth_backend(TokenTableVerifier({"auth-tok": "auth-user", "api-tok": "api-user"}), settings)
+    _creds, user = await authenticate_and_decide(
+        backend, http_connection({"Authorization": "Bearer auth-tok", "X-Api-Key": "api-tok"})
+    )
     assert isinstance(user, TaiUser)
     # Authorization is candidate #1, so its identity wins over the also-valid
     # X-Api-Key — the priority order, not just presence, is what's asserted.
     assert user.token.client_id == "auth-user"
 
 
-async def test_verifier_error_falls_through_to_next_candidate(monkeypatch, bound_app, store_pg):
+async def test_verifier_error_falls_through_to_next_candidate(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u4", scopes=["res-a"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    verifier = _FakeVerifier({"good-key": "u4"}, raise_for={"boom-bearer"})
-    backend = _backend(verifier, settings)
+    pg.add_policy("u4", scopes=["res-a"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    verifier = TokenTableVerifier({"good-key": "u4"}, raise_for={"boom-bearer"})
+    backend = auth_backend(verifier, settings)
     # Authorization raises in the verifier; X-Api-Key is the valid fallback.
-    _creds, user = await _decide(backend, _conn({"Authorization": "Bearer boom-bearer", "X-Api-Key": "good-key"}))
+    _creds, user = await authenticate_and_decide(
+        backend, http_connection({"Authorization": "Bearer boom-bearer", "X-Api-Key": "good-key"})
+    )
     assert isinstance(user, TaiUser)
     assert user.token.client_id == "u4"
 
 
-async def test_authenticate_attaches_policy_scopes_when_condition_passes(monkeypatch, bound_app, store_pg):
+async def test_authenticate_attaches_policy_scopes_when_condition_passes(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["res-a", "res-b"], condition={"content": '.sub == "u1"'})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"good": "u1"}), settings)
-    creds, user = await _decide(backend, _conn({"Authorization": "Bearer good"}))
+    pg.add_policy("u1", scopes=["res-a", "res-b"], condition={"content": '.sub == "u1"'})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), settings)
+    creds, user = await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["res-a", "res-b"]
     assert user.token.scopes == ["res-a", "res-b"]
     # The condition was rendered through the bound template manager.
-    assert bound_app.storage.resource_manager.calls
+    assert bound_app.storage.resource_manager.rendered
 
 
 async def test_credential_for_a_principal_with_no_policy_is_denied(monkeypatch, bound_app):
     # A revoke deletes the policy row before the identity record, so a fault in between
     # leaves a credential that still verifies against a principal with no policy.
     settings = AccessControlSettings()
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"ghost": "revoked-user"}), settings)
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"ghost": "revoked-user"}), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"Authorization": "Bearer ghost"}))
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer ghost"}))
 
 
-async def test_authenticate_fails_closed_when_live_context_unavailable(monkeypatch, caplog, store_pg):
+async def test_authenticate_fails_closed_when_live_context_unavailable(monkeypatch, caplog, pg):
     """A live-context outage must deny, not authenticate against empty data. The
     fetch error is wrapped into a clean ``AuthorizationError`` (a fail-closed deny
     the AuthenticationMiddleware renders as 403) rather than leaking out as a raw
@@ -229,12 +177,12 @@ async def test_authenticate_fails_closed_when_live_context_unavailable(monkeypat
     must never reach the caller — while the full detail is logged server-side.
     """
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["res-a"])
+    pg.add_policy("u1", scopes=["res-a"])
     fake = FakeRedis(raise_hgetall=RuntimeError("redis down"))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
-    backend = _backend(_FakeVerifier({"good": "u1"}), settings)
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(fake))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), settings)
     with caplog.at_level("ERROR"), pytest.raises(AuthorizationError) as excinfo:
-        await _decide(backend, _conn({"Authorization": "Bearer good"}))
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
     # Client-facing message is generic and discloses no internal detail.
     assert str(excinfo.value) == "Access Denied"
     assert "redis down" not in str(excinfo.value)
@@ -242,41 +190,41 @@ async def test_authenticate_fails_closed_when_live_context_unavailable(monkeypat
     assert "redis down" in caplog.text
 
 
-async def test_authenticate_allows_when_no_condition_configured(monkeypatch, bound_app, store_pg):
+async def test_authenticate_allows_when_no_condition_configured(monkeypatch, bound_app, pg):
     # A policy with scopes but NO condition is enforced as a no-op allow: the caller is
     # authenticated with its scopes.
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["res-a", "res-b"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"good": "u1"}), settings)
-    creds, user = await _decide(backend, _conn({"Authorization": "Bearer good"}))
+    pg.add_policy("u1", scopes=["res-a", "res-b"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), settings)
+    creds, user = await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["res-a", "res-b"]
 
 
-async def test_authenticate_denies_when_configured_condition_renders_empty(monkeypatch, bound_app, caplog, store_pg):
+async def test_authenticate_denies_when_configured_condition_renders_empty(monkeypatch, bound_app, caplog, pg):
     # A condition WAS configured (via a stored id) but renders to empty. This must
     # fail closed as a deny, never be treated as "no condition" (which would let
     # the caller through against a condition that never passed).
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["res-a"], condition={"id": "renders-to-nothing"})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"good": "u1"}), settings)
+    pg.add_policy("u1", scopes=["res-a"], condition={"id": "renders-to-nothing"})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), settings)
     with caplog.at_level("ERROR"), pytest.raises(AuthorizationError) as excinfo:
-        await _decide(backend, _conn({"Authorization": "Bearer good"}))
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
     # The caller only ever sees the generic message.
     assert str(excinfo.value) == "Access Denied"
     # The enforcement failure is logged server-side.
     assert "policy enforcement failed" in caplog.text
 
 
-async def test_authenticate_denies_when_condition_fails(monkeypatch, bound_app, caplog, store_pg):
+async def test_authenticate_denies_when_condition_fails(monkeypatch, bound_app, caplog, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["res-a"], condition={"content": '.sub == "someone-else"'})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"good": "u1"}), settings)
+    pg.add_policy("u1", scopes=["res-a"], condition={"content": '.sub == "someone-else"'})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), settings)
     with caplog.at_level("ERROR"), pytest.raises(AuthorizationError) as excinfo:
-        await _decide(backend, _conn({"Authorization": "Bearer good"}))
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
     # A policy denial surfaces only the generic message to the caller.
     assert str(excinfo.value) == "Access Denied"
     # The enforcement failure is logged server-side.
@@ -305,132 +253,134 @@ def test_effective_scopes_star_key_collapses_to_owner():
 # -- owned-key attenuation (full authenticate flow) --------------------------
 
 
-async def test_owned_key_scopes_intersect_owner(monkeypatch, bound_app, store_pg):
+async def test_owned_key_scopes_intersect_owner(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a", "b"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    store_pg.add_policy("owner1", scopes=["b", "c"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}))
+    pg.add_policy("key1", scopes=["a", "b"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    pg.add_policy("owner1", scopes=["b", "c"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    creds, user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["b"]  # ["a","b"] ∩ ["b","c"]
 
 
-async def test_owned_key_star_collapses_to_owner_scopes(monkeypatch, bound_app, store_pg):
+async def test_owned_key_star_collapses_to_owner_scopes(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    store_pg.add_policy("owner1", scopes=["read"])
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, _user = await _decide(backend, _conn({"X-Api-Key": "k"}))
+    pg.add_policy("key1", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    pg.add_policy("owner1", scopes=["read"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    creds, _user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}))
     assert creds.scopes == ["read"]
 
 
-async def test_owned_key_denied_when_owner_disabled(monkeypatch, bound_app, store_pg):
+async def test_owned_key_denied_when_owner_disabled(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    store_pg.add_policy("owner1", scopes=["a"], policy_data={"disabled": True})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    pg.add_policy("owner1", scopes=["a"], policy_data={"disabled": True})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"X-Api-Key": "k"}))
+        await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}))
 
 
-async def test_owned_key_denied_when_owner_policy_empty(monkeypatch, bound_app, store_pg):
+async def test_owned_key_denied_when_owner_policy_empty(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
     # No owner policy row → empty AccessPolicy() default → deny.
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"X-Api-Key": "k"}))
+        await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}))
 
 
-async def test_direct_disabled_principal_denied(monkeypatch, bound_app, store_pg):
+async def test_direct_disabled_principal_denied(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["a"], policy_data={"disabled": True})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"good": "u1"}), settings)
+    pg.add_policy("u1", scopes=["a"], policy_data={"disabled": True})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"good": "u1"}), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"Authorization": "Bearer good"}))
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}))
 
 
-async def test_owned_key_owner_condition_denies_while_key_passes(monkeypatch, bound_app, store_pg):
+async def test_owned_key_owner_condition_denies_while_key_passes(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
-    store_pg.add_policy("owner1", scopes=["a"], condition={"content": '.request.path == "/never"'})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
+    pg.add_policy("owner1", scopes=["a"], condition={"content": '.request.path == "/never"'})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"X-Api-Key": "k"}, path="/x"))
+        await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/x"))
 
 
-async def test_owned_key_both_conditions_pass_allows(monkeypatch, bound_app, store_pg):
+async def test_owned_key_both_conditions_pass_allows(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy(
+    pg.add_policy(
         "key1",
         scopes=["a"],
         policy_data={OWNER_USER_ID_CLAIM: "owner1"},
         condition={"content": '.request.path == "/x"'},
     )
-    store_pg.add_policy("owner1", scopes=["a"], condition={"content": '.request.path == "/x"'})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}, path="/x"))
+    pg.add_policy("owner1", scopes=["a"], condition={"content": '.request.path == "/x"'})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    creds, user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/x"))
     assert isinstance(user, TaiUser)
     assert creds.scopes == ["a"]
 
 
-async def test_owned_key_owner_editor_role_reaches_me(monkeypatch, bound_app, store_pg):
+async def test_owned_key_owner_editor_role_reaches_me(monkeypatch, bound_app, pg):
     # An owned key whose OWNER carries the seeded editor_jq() passes GET /api/auth/me: the
     # owner-condition second pass admits the capability-projection route via its carve-in,
     # so a scoped delegated key can still introspect its own capabilities.
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
-    store_pg.add_policy("owner1", scopes=["*"], condition={"content": editor_jq()})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    _creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}, path="/api/auth/me"))
+    pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
+    pg.add_policy("owner1", scopes=["*"], condition={"content": editor_jq()})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    _creds, user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/api/auth/me"))
     assert isinstance(user, TaiUser)
 
 
-async def test_owned_key_owner_editor_role_denied_on_admin_area(monkeypatch, bound_app, store_pg):
+async def test_owned_key_owner_editor_role_denied_on_admin_area(monkeypatch, bound_app, pg):
     # The mirror: the same owner editor_jq() still fences the access-control admin area, so
     # the owned key is denied a non-carved /api/auth route (the owner second pass denies).
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    store_pg.add_policy("owner1", scopes=["*"], condition={"content": editor_jq()})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    pg.add_policy("key1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    pg.add_policy("owner1", scopes=["*"], condition={"content": editor_jq()})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"X-Api-Key": "k"}, path="/api/auth/public-routes"))
+        await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}, path="/api/auth/public-routes"))
 
 
-async def test_editor_key_denied_on_public_routes_baseline(monkeypatch, bound_app, store_pg):
+async def test_editor_key_denied_on_public_routes_baseline(monkeypatch, bound_app, pg):
     # Baseline (no mount prefix): the editor ceiling fences the access-control admin area,
     # so an editor key is denied POST /api/auth/public-routes (it cannot pin routes public).
     settings = AccessControlSettings()
-    store_pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"tok": "ed"}), settings)
+    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"tok": "ed"}), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"Authorization": "Bearer tok"}, path="/api/auth/public-routes", method="POST"))
+        await authenticate_and_decide(
+            backend, http_connection({"Authorization": "Bearer tok"}, path="/api/auth/public-routes", method="POST")
+        )
 
 
-async def test_editor_key_denied_on_public_routes_under_root_path(monkeypatch, bound_app, store_pg):
+async def test_editor_key_denied_on_public_routes_under_root_path(monkeypatch, bound_app, pg):
     # Under a mount prefix (root_path="/mnt") the request still routes to
     # ``/api/auth/public-routes``, but the jq auth context's ``request.path`` must be the
     # ROOT-STRIPPED path — otherwise the ceiling's ``startswith("/api/auth")`` fence misses
     # ``/mnt/api/auth/public-routes``, admits the editor, and the pin route (which carries no
     # admin check of its own) lets an editor key pin routes public.
     settings = AccessControlSettings()
-    store_pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"tok": "ed"}), settings)
+    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"tok": "ed"}), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(
+        await authenticate_and_decide(
             backend,
-            _conn(
+            http_connection(
                 {"Authorization": "Bearer tok"},
                 path="/mnt/api/auth/public-routes",
                 method="POST",
@@ -439,7 +389,7 @@ async def test_editor_key_denied_on_public_routes_under_root_path(monkeypatch, b
         )
 
 
-async def test_role_read_fence_holds_under_root_path(monkeypatch, bound_app, store_pg):
+async def test_role_read_fence_holds_under_root_path(monkeypatch, bound_app, pg):
     # Same root cause on the READ fence: under a mount prefix a GET to an access-control
     # admin route the role does not carve in (here ``/api/auth/public-routes``) must stay
     # denied — the editor and viewer ceilings both gate reads of ``/api/auth`` via the
@@ -447,14 +397,14 @@ async def test_role_read_fence_holds_under_root_path(monkeypatch, bound_app, sto
     # guards the read side both roles share.)
     settings = AccessControlSettings()
     for role, jq in (("ed", editor_jq()), ("vw", viewer_jq())):
-        store_pg.add_policy(role, scopes=["*"], condition={"content": jq})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+        pg.add_policy(role, scopes=["*"], condition={"content": jq})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     for role in ("ed", "vw"):
-        backend = _backend(_FakeVerifier({"tok": role}), settings)
+        backend = auth_backend(TokenTableVerifier({"tok": role}), settings)
         with pytest.raises(AuthorizationError):
-            await _decide(
+            await authenticate_and_decide(
                 backend,
-                _conn(
+                http_connection(
                     {"Authorization": "Bearer tok"},
                     path="/mnt/api/auth/public-routes",
                     method="GET",
@@ -463,41 +413,44 @@ async def test_role_read_fence_holds_under_root_path(monkeypatch, bound_app, sto
             )
 
 
-async def test_owner_condition_sees_owner_scopes_not_attenuated(monkeypatch, bound_app, store_pg):
+async def test_owner_condition_sees_owner_scopes_not_attenuated(monkeypatch, bound_app, pg):
     # The owner condition references ``.scopes`` and gates on the OWNER's scope count (5).
     # The key's scopes attenuate to key∩owner (3), so the condition passes ONLY if the
     # owner-condition pass is judged against the OWNER's scopes, not the attenuated set.
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a", "b", "c"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
-    store_pg.add_policy("owner1", scopes=["a", "b", "c", "d", "e"], condition={"content": "(.scopes | length) == 5"})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
-    creds, user = await _decide(backend, _conn({"X-Api-Key": "k"}))
+    pg.add_policy("key1", scopes=["a", "b", "c"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})  # no key condition
+    pg.add_policy("owner1", scopes=["a", "b", "c", "d", "e"], condition={"content": "(.scopes | length) == 5"})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    creds, user = await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}))
     assert isinstance(user, TaiUser)
     # The finalized scopes stay the attenuated key∩owner set.
     assert creds.scopes == ["a", "b", "c"]
 
 
-async def test_owner_condition_denies_when_gated_on_attenuated_length(monkeypatch, bound_app, store_pg):
+async def test_owner_condition_denies_when_gated_on_attenuated_length(monkeypatch, bound_app, pg):
     # The mirror image: the owner condition gates on the ATTENUATED length (3). Because the
     # owner-condition pass now sees the OWNER's 5 scopes, it evaluates false and DENIES —
     # proving the pass is not judged against the attenuated set (which would have passed).
     settings = AccessControlSettings()
-    store_pg.add_policy("key1", scopes=["a", "b", "c"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
-    store_pg.add_policy("owner1", scopes=["a", "b", "c", "d", "e"], condition={"content": "(.scopes | length) == 3"})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_OwnedKeyVerifier("key1", "owner1"), settings)
+    pg.add_policy("key1", scopes=["a", "b", "c"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    pg.add_policy("owner1", scopes=["a", "b", "c", "d", "e"], condition={"content": "(.scopes | length) == 3"})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(_OwnedKeyVerifier("key1", "owner1"), settings)
     with pytest.raises(AuthorizationError):
-        await _decide(backend, _conn({"X-Api-Key": "k"}))
+        await authenticate_and_decide(backend, http_connection({"X-Api-Key": "k"}))
 
 
 async def test_pre_auth_route_short_circuits_without_verifying(monkeypatch):
     settings = AccessControlSettings()
     spy = _SpyVerifier()
-    backend = _backend(spy, settings)
+    backend = auth_backend(spy, settings)
     # A garbage credential on a route declaring ``pre_auth=True`` (the login methods door)
     # yields the unauthenticated result with the verifier NEVER called.
-    assert await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path="/api/login/methods")) is None
+    assert (
+        await backend.authenticate(http_connection({"Authorization": "Bearer garbage"}, path="/api/login/methods"))
+        is None
+    )
     assert spy.called == 0
 
 
@@ -505,8 +458,8 @@ async def test_operator_prefix_short_circuits_without_verifying(monkeypatch):
     # An operator's own always-public prefix feeds the same skip as a route's declaration.
     settings = AccessControlSettings(always_public_path_prefixes=("/portal",))
     spy = _SpyVerifier()
-    backend = _backend(spy, settings)
-    assert await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path="/portal/form")) is None
+    backend = auth_backend(spy, settings)
+    assert await backend.authenticate(http_connection({"Authorization": "Bearer garbage"}, path="/portal/form")) is None
     assert spy.called == 0
 
 
@@ -514,7 +467,7 @@ async def test_a_served_method_decides_the_pre_auth_skip():
     # The declaration is per served method: ``POST /api/login/methods`` is no declared route,
     # so a presented credential there is verified.
     spy = _SpyVerifier()
-    backend = _backend(spy, AccessControlSettings())
+    backend = auth_backend(spy, AccessControlSettings())
     assert backend._is_pre_auth_surface("/api/login/methods", "GET") is True
     assert backend._is_pre_auth_surface("/api/login/methods", "POST") is False
     assert backend._is_pre_auth_surface("/api/login/methods", None) is False
@@ -526,9 +479,9 @@ async def test_step0_decides_the_pre_auth_surface_on_the_canonical_form(path):
     non-canonical login path cannot be public to the guard yet credential-verified here."""
     settings = AccessControlSettings()
     spy = _SpyVerifier()
-    backend = _backend(spy, settings)
+    backend = auth_backend(spy, settings)
 
-    assert await backend.authenticate(_conn({"Authorization": "Bearer garbage"}, path=path)) is None
+    assert await backend.authenticate(http_connection({"Authorization": "Bearer garbage"}, path=path)) is None
     assert spy.called == 0
 
 
@@ -554,7 +507,7 @@ async def test_step0_never_admits_a_path_that_only_looks_like_the_pre_auth_surfa
     from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
 
     settings = AccessControlSettings(always_public_path_prefixes=("/portal",))
-    backend = _backend(_SpyVerifier(), settings)
+    backend = auth_backend(_SpyVerifier(), settings)
     try:
         canonical = request_canonical_path({"raw_path": path.encode("ascii"), "path": path})
     except MalformedPathError:
@@ -562,9 +515,9 @@ async def test_step0_never_admits_a_path_that_only_looks_like_the_pre_auth_surfa
     assert backend._is_pre_auth_surface(canonical, "GET") is False
 
 
-async def test_same_credential_on_protected_path_still_verifies(monkeypatch, bound_app, store_pg):
+async def test_same_credential_on_protected_path_still_verifies(monkeypatch, bound_app, pg):
     settings = AccessControlSettings()
-    store_pg.add_policy("u1", scopes=["a"])
+    pg.add_policy("u1", scopes=["a"])
     spy = _SpyVerifier()
 
     async def _verify(token):
@@ -572,16 +525,16 @@ async def test_same_credential_on_protected_path_still_verifies(monkeypatch, bou
         return AccessToken(token=token, client_id="u1", scopes=[], claims={})
 
     spy.verify_token = _verify  # type: ignore[method-assign]
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(spy, settings)
-    await _decide(backend, _conn({"Authorization": "Bearer good"}, path="/x"))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(spy, settings)
+    await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer good"}, path="/x"))
     assert spy.called == 1
 
 
 # -- step 5b: the per-tag level pass denies through the full authenticate flow -
 
 
-async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, bound_app, store_pg):
+async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, bound_app, pg):
     # Drive authenticate() end-to-end for a non-admin: a grantable route the governing role
     # holds no level for is a LEVEL_MISS 403, and an admin-only fenced route is a HARD_FENCE
     # 403 — confirming step 5b actually invokes role_level_decision and sets the internal
@@ -591,14 +544,14 @@ async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, bou
     from tai42_skeleton.access_control.role_gate import DenialCause, reset_route_index
     from tai42_skeleton.access_control.roles import seed_default_roles
 
-    from .test_policy_store import _MemStore
+    from .._fakes.memory_versioned_store import MemoryVersionedStore
 
     # The offline route harness rebinds a minimal app when the bound app exposes no
     # ``http`` seam; give the fake app one so importing routes (via resolve_route_meta)
     # keeps the storage-bearing fake bound for the enforce step.
     bound_app.http = object()
 
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     role_grants_module.reset_role_grants_cache()
@@ -621,18 +574,20 @@ async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, bou
     )
 
     settings = AccessControlSettings()
-    store_pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={"role": "narrow"})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    backend = _backend(_FakeVerifier({"tok": "ed"}), settings)
+    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={"role": "narrow"})
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    backend = auth_backend(TokenTableVerifier({"tok": "ed"}), settings)
 
     # A grantable read route the narrow role holds no tag for → LEVEL_MISS.
     with pytest.raises(AuthorizationError) as level:
-        await _decide(backend, _conn({"Authorization": "Bearer tok"}, path="/api/tools"))
+        await authenticate_and_decide(backend, http_connection({"Authorization": "Bearer tok"}, path="/api/tools"))
     assert str(level.value) == "Access Denied"
     assert level.value.cause is DenialCause.LEVEL_MISS
 
     # An admin-only fenced route → HARD_FENCE regardless of any level. The editor base jq
     # admits this non-/api/auth path, so enforcement reaches step 5b and the fence denies.
     with pytest.raises(AuthorizationError) as fence:
-        await _decide(backend, _conn({"Authorization": "Bearer tok"}, path="/api/run-tool", method="POST"))
+        await authenticate_and_decide(
+            backend, http_connection({"Authorization": "Bearer tok"}, path="/api/run-tool", method="POST")
+        )
     assert fence.value.cause is DenialCause.HARD_FENCE

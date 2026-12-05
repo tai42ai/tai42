@@ -13,6 +13,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -55,13 +56,9 @@ async def test_a_dead_collector_is_counted_and_alerted(
         export_failures_counted, deadline=60.0, message="the failed export was never counted on /metrics"
     )
 
-    async def alert_recorded() -> list[str] | None:
-        records = stack.records(probe_key)
-        return records or None
-
-    records = await wait_for_async(
-        alert_recorded, deadline=60.0, message="no monitoring_export_failed event reached the hook"
+    records = await wait_decoded_records(
+        stack, probe_key, deadline=60.0, message="no monitoring_export_failed event reached the hook"
     )
     assert len(records) == 1, records
-    payload = json.loads(json.loads(records[0])["value"])
+    payload = json.loads(records[0]["value"])
     assert payload["export_failures"] >= 1, payload

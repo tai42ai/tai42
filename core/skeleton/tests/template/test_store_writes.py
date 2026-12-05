@@ -25,7 +25,7 @@ from tai42_skeleton.template.settings import TemplateCacheSettings
 
 from .._fakes.owner_share import record_held_checks
 from .._fakes.stored_use import EveryStoredIdUsable
-from ._manager_fixtures import _manager, _no_holders
+from ._manager_fixtures import _manager, _no_holders, compiled_cache_size
 
 
 async def _warm_cache(monkeypatch: pytest.MonkeyPatch) -> tuple[ResourceManager, Any]:
@@ -33,12 +33,6 @@ async def _warm_cache(monkeypatch: pytest.MonkeyPatch) -> tuple[ResourceManager,
     manager, store = _manager({"dir/a.j2": "{{ x }}"})
     await manager.render_by_id("dir/a.j2", {"x": 1})
     return manager, store
-
-
-def _cached(manager: ResourceManager) -> int:
-    info = manager.get_cache_info()
-    assert info is not None
-    return info.currsize
 
 
 # --- upload invalidates the compiled-template cache -------------------------
@@ -64,11 +58,11 @@ async def test_delete_template_delegates_and_evicts_key(monkeypatch: pytest.Monk
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"d.j2": "{{ x }}"})
     await manager.render_by_id("d.j2", {"x": 1})  # populate cache
-    assert _cached(manager) == 1
+    assert compiled_cache_size(manager) == 1
 
     await manager.delete_template("d.j2", standing=nullcontext())
     assert store.deleted == ["d.j2"]
-    assert _cached(manager) == 0
+    assert compiled_cache_size(manager) == 0
 
 
 async def test_delete_template_evicts_only_deleted_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,10 +72,10 @@ async def test_delete_template_evicts_only_deleted_key(monkeypatch: pytest.Monke
     manager, _ = _manager({"a.j2": "{{ x }}", "b.j2": "{{ y }}"})
     await manager.render_by_id("a.j2", {"x": 1})
     await manager.render_by_id("b.j2", {"y": 2})
-    assert _cached(manager) == 2
+    assert compiled_cache_size(manager) == 2
 
     await manager.delete_template("a.j2", standing=nullcontext())
-    assert _cached(manager) == 1
+    assert compiled_cache_size(manager) == 1
     # The surviving entry is served from cache (no re-fetch needed).
     assert await manager.render_by_id("b.j2", {"y": 9}) == "9"
 
@@ -90,7 +84,7 @@ async def test_delete_template_dir_evicts_prefix_even_on_error(monkeypatch: pyte
     """Dir delete is non-atomic: entries under the prefix must be evicted in the
     ``finally`` even when the provider's set delete raises."""
     manager, store = await _warm_cache(monkeypatch)
-    assert _cached(manager) == 1
+    assert compiled_cache_size(manager) == 1
 
     async def boom(paths: object) -> None:
         raise RuntimeError("partial delete")
@@ -100,7 +94,7 @@ async def test_delete_template_dir_evicts_prefix_even_on_error(monkeypatch: pyte
         await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
     assert caught.value.path == "dir"
     assert isinstance(caught.value.__cause__, RuntimeError)
-    assert _cached(manager) == 0
+    assert compiled_cache_size(manager) == 0
 
 
 async def test_delete_template_dir_deletes_an_object_already_absent_and_still_evicts(
@@ -112,7 +106,7 @@ async def test_delete_template_dir_deletes_an_object_already_absent_and_still_ev
     await manager.delete_template_dir("dir", ["dir/gone.j2", "dir/a.j2"], standing=nullcontext())
 
     assert store.items == {}
-    assert _cached(manager) == 0
+    assert compiled_cache_size(manager) == 0
 
 
 async def test_delete_template_dir_evicts_only_under_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,10 +116,10 @@ async def test_delete_template_dir_evicts_only_under_prefix(monkeypatch: pytest.
     manager, _ = _manager({"dir/a.j2": "{{ x }}", "other.j2": "{{ y }}"})
     await manager.render_by_id("dir/a.j2", {"x": 1})
     await manager.render_by_id("other.j2", {"y": 2})
-    assert _cached(manager) == 2
+    assert compiled_cache_size(manager) == 2
 
     await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
-    assert _cached(manager) == 1
+    assert compiled_cache_size(manager) == 1
     assert await manager.render_by_id("other.j2", {"y": 7}) == "7"
 
 
@@ -333,7 +327,7 @@ async def test_a_delete_whose_standing_s_exit_raises_evicts_and_propagates_the_f
     with pytest.raises(ConnectionError, match="the standing's exit failed"):
         await delete(manager, _exit_fails())
 
-    assert _cached(manager) == 0
+    assert compiled_cache_size(manager) == 0
     assert store.items == {}
 
 
@@ -346,5 +340,5 @@ async def test_a_standing_refused_at_entry_deletes_and_evicts_nothing(
     with pytest.raises(ConnectionError, match="the standing was refused"):
         await delete(manager, _EntryRefused())
 
-    assert _cached(manager) == 1
+    assert compiled_cache_size(manager) == 1
     assert store.items == {"dir/a.j2": "{{ x }}"}

@@ -13,12 +13,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import pytest
 from starlette.requests import Request
 from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 from tests._fakes.rebuild import no_rebuild
 
@@ -26,6 +26,8 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, stream
+
+from .._interactions_store import configure_interactions_store
 
 
 class _TailRedis:
@@ -60,16 +62,12 @@ class _OpenRequest:
 async def test_an_open_inbox_stream_holds_no_retired_settings(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     interactions_settings.cache_clear()
     gate: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     redis = _TailRedis(gate)
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield redis
-
-    monkeypatch.setattr(router, "client_ctx", _ctx)
+    monkeypatch.setattr(router, "client_ctx", client_ctx_yielding(redis))
     response = await stream(cast(Request, _OpenRequest()))
     body = response.body_iterator  # type: ignore[attr-defined]
     assert await anext(body) == _CONNECT_FRAME
@@ -132,7 +130,7 @@ async def test_an_inbox_stream_open_across_a_reload_leaves_nothing_reported_whil
 
     from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
 
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     env = {"INTERACTIONS_REDIS_URL": "redis://localhost:6379/0"}
 
     async def _build(_epoch: Epoch) -> _GenerationSurface:
@@ -146,11 +144,7 @@ async def test_an_inbox_stream_open_across_a_reload_leaves_nothing_reported_whil
     gate: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     redis = _TailRedis(gate)
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield redis
-
-    monkeypatch.setattr(router, "client_ctx", _ctx)
+    monkeypatch.setattr(router, "client_ctx", client_ctx_yielding(redis))
     with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
         await _reload()
         response = await stream(cast(Request, _OpenRequestOn(current_epoch().serving_app)))

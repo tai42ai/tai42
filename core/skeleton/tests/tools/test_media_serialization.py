@@ -22,9 +22,13 @@ import pytest
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
+
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 _MEDIA_MODULE = "tests.app._fixtures.media_tools"
 _PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
@@ -44,21 +48,6 @@ def _manifest() -> dict:
     }
 
 
-async def _clear_server() -> None:
-    provider = instance.app._fast_mcp.local_provider
-    for tool in list(await provider.list_tools()):
-        remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """Clear the singleton FastMCP server's tools around each test — it outlives
-    one ``app_context``, so a tool bound in a prior test would otherwise linger."""
-    asyncio.run(_clear_server())
-    yield
-    asyncio.run(_clear_server())
-
-
 @asynccontextmanager
 async def _running():
     async with instance.app.app_context(Manifest.model_validate(_manifest())):
@@ -70,7 +59,7 @@ def _run(name: str) -> Any:
         # Clear first: the shared singleton server outlives one ``app_context``,
         # and a test calling ``_run`` more than once re-enters ``app_context`` and
         # re-binds the same media tools — a collision under ``on_duplicate="error"``.
-        await _clear_server()
+        await remove_every_surface_tool()
         async with _running():
             return await instance.app.tools.run_tool(name, {})
 
@@ -109,7 +98,7 @@ def test_preset_over_media_tool_preserves_media():
     # and no text content — its result-value reduction must serialize the media
     # content block to its wire dict, not silently drop it to None.
     async def go() -> Any:
-        await _clear_server()
+        await remove_every_surface_tool()
         async with _running():
             await instance.app.preset_manager.register("img_preset", "make_image", {}, [], "d")
             return await instance.app.tools.run_tool("img_preset", {})

@@ -18,6 +18,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import KitSandboxSession
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_holds import (
     check_an_act_whose_primitive_raises,
     check_create_over_a_held_key,
@@ -30,7 +31,6 @@ from .fakes import (
     FakeSandbox,
     NothingReapingSandbox,
     fake_config,
-    with_permissive_policy,
 )
 
 

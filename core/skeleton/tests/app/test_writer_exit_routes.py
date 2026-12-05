@@ -7,44 +7,24 @@ answers before the hold is taken; a held route served outside a writer-exit scop
 
 from __future__ import annotations
 
-import json
-from collections.abc import Awaitable, Callable
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata
-from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import http as app_http
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
-from tai42_skeleton.app.route_registry import RouteRegistry
 from tai42_skeleton.app.writer_exit import writer_exit_scope
 
 from .._fakes.bus import FakeBus
+from .._http_responses import response_json
+from ._synthetic_route import Handler, ServedRoutes, register_synthetic_route, reload_gate_reading
 
 _SUMMARY = "Synthetic change"
 _LEAVING = "a fleet recycle op"
-
-
-class _RecordingFastMCP:
-    """Captures what the surface hands the serving route table."""
-
-    def __init__(self) -> None:
-        self.served: list = []
-
-    def custom_route(self, path, methods, name, include_in_schema):
-        def register(fn):
-            self.served.append(fn)
-            return fn
-
-        return register
-
-
-Handler = Callable[[Request], Awaitable[Response]]
 
 
 def _door(bus: FakeBus, held_while_running: list[str | None]) -> Handler:
@@ -68,28 +48,18 @@ def bus(monkeypatch: pytest.MonkeyPatch) -> FakeBus:
 
 def _register(
     monkeypatch: pytest.MonkeyPatch, handler: Handler, *, holds_writer_exit: bool, reload_gated: bool = False
-) -> tuple[_RecordingFastMCP, Any]:
-    monkeypatch.setattr(app_http, "route_registry", RouteRegistry())
-    fast = _RecordingFastMCP()
-    surface = app_http.HttpSurface(SimpleNamespace(_fast_mcp=fast))  # type: ignore[arg-type]
-    returned = surface.custom_route(
-        "/api/synthetic/change",
-        methods=["POST"],
-        summary=_SUMMARY,
-        tags=["synthetic"],
-        response_model=None,
-        no_body_reason="synthetic",
-        action="write",
-        declared=DeclaredRouteMetadata(
-            reload_gated=reload_gated,
-            reads_body=False,
-            holds_writer_exit=holds_writer_exit,
-            error_statuses=(),
-            success_status=200,
-        ),
-        door=TEST_ROUTES_DOOR.name,
-    )(handler)
-    return fast, returned
+) -> tuple[ServedRoutes, Any]:
+    declared = DeclaredRouteMetadata(
+        reload_gated=reload_gated,
+        reads_body=False,
+        holds_writer_exit=holds_writer_exit,
+        error_statuses=(),
+        success_status=200,
+    )
+    _registry, served, returned = register_synthetic_route(
+        monkeypatch, handler, path="/api/synthetic/change", summary=_SUMMARY, declared=declared
+    )
+    return served, returned
 
 
 def _request(received: list[str]) -> Request:
@@ -98,15 +68,6 @@ def _request(received: list[str]) -> Request:
         return {"type": "http.request", "body": b"{}", "more_body": False}
 
     return Request({"type": "http", "method": "POST", "path": "/api/synthetic/change", "headers": []}, receive)
-
-
-def _gate(*, reloading: bool) -> SimpleNamespace:
-    def reject() -> Response:
-        from tai42_skeleton.app.reload_gate import reload_gate
-
-        return reload_gate.reject_response()
-
-    return SimpleNamespace(reloading=reloading, reject_response=reject)
 
 
 async def test_a_route_holding_the_writer_exit_on_a_leaving_worker_answers_the_leaving_503_before_its_handler(
@@ -126,7 +87,7 @@ async def test_a_route_holding_the_writer_exit_on_a_leaving_worker_answers_the_l
             response = await route(_request(received))
             assert not exits.holds_exit
         assert response.status_code == 503
-        assert json.loads(bytes(response.body)) == {
+        assert response_json(response) == {
             "error": f"leaving — this worker is leaving ({_LEAVING}) and begins no change; retry shortly",
             "leaving": _LEAVING,
         }
@@ -175,14 +136,14 @@ async def test_the_reload_gate_answers_before_the_hold(monkeypatch: pytest.Monke
     held_while_running: list[str | None] = []
     handler = _door(bus, held_while_running)
     _fast, returned = _register(monkeypatch, handler, holds_writer_exit=True, reload_gated=True)
-    monkeypatch.setattr(app_http, "reload_gate", _gate(reloading=True))
+    monkeypatch.setattr(app_http, "reload_gate", reload_gate_reading(reloading=True))
 
     with writer_exit_scope() as exits:
         response = await returned(_request([]))
         assert not exits.holds_exit
 
     assert response.status_code == 503
-    assert json.loads(bytes(response.body)) == {"error": REJECT_MESSAGE, "reloading": True}
+    assert response_json(response) == {"error": REJECT_MESSAGE, "reloading": True}
     assert held_while_running == []
     assert bus.exit_deferred is None
 

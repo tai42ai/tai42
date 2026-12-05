@@ -12,15 +12,15 @@ GIL_HOLDING_PATTERN = r"(a+)+$"
 GIL_HOLDING_SUBJECT = "a" * 25 + "b"
 
 
-async def tick_ratio[T](job: Awaitable[T]) -> tuple[T, float]:
-    """Await ``job`` while a heartbeat ticks every ``TICK`` seconds; return its result and the tick ratio."""
+async def tick_ratio[T](job: Awaitable[T], tick: float = TICK) -> tuple[T, float]:
+    """Await ``job`` while a heartbeat ticks every ``tick`` seconds; return its result and the tick ratio."""
     ticks = 0
     stop = asyncio.Event()
 
     async def heartbeat() -> None:
         nonlocal ticks
         while not stop.is_set():
-            await asyncio.sleep(TICK)
+            await asyncio.sleep(tick)
             ticks += 1
 
     beat = asyncio.create_task(heartbeat())
@@ -31,4 +31,4 @@ async def tick_ratio[T](job: Awaitable[T]) -> tuple[T, float]:
         elapsed = time.monotonic() - started
         stop.set()
         await beat
-    return result, ticks / (elapsed / TICK)
+    return result, ticks / (elapsed / tick)

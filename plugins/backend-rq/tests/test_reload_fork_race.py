@@ -29,10 +29,11 @@ import threading
 import time
 import types
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from tai42_kit.backend.fork_safety_testing import reimport_module, started_daemon_thread
 from tai42_kit.fork_gate import ForkGate
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="the race needs a real os.fork()")
@@ -114,79 +115,68 @@ def _exit_status_within(pid: int, budget: float) -> int | None:
     return None
 
 
-def _spawn(fn: Callable[[], None]) -> threading.Thread:
-    thread = threading.Thread(target=fn, daemon=True)
-    thread.start()
-    return thread
-
-
 @pytest.mark.parametrize("mode", ["no_gate", "gate", "guard"])
 def test_a_child_forked_during_a_module_reimport_wedges_unless_gated(
     parked_package: tuple[str, threading.Event, threading.Event], mode: str
 ) -> None:
     name, importing, release = parked_package
     gate = ForkGate()
-    guarded = mode != "no_gate"
-    if mode == "guard":
-        gate.guard_forks(timeout=_ARRIVES)
-    forked = threading.Event()
-    pid_slot: dict[str, int] = {}
+    with gate.without_fork_guard():
+        guarded = mode != "no_gate"
+        if mode == "guard":
+            gate.guard_forks(timeout=_ARRIVES)
+        forked = threading.Event()
+        pid_slot: dict[str, int] = {}
 
-    def reimport() -> None:
-        sys.modules.pop(name, None)
-        importlib.import_module(name)
+        def reload_side() -> None:
+            """The reload body, as ``reload_gate.run`` drives it."""
+            if guarded:
+                with gate.exclusive(timeout=_ARRIVES):
+                    reimport_module(name)
+            else:
+                reimport_module(name)
 
-    def reload_side() -> None:
-        """The reload body, as ``reload_gate.run`` drives it."""
-        if guarded:
-            with gate.exclusive(timeout=_ARRIVES):
-                reimport()
-        else:
-            reimport()
-
-    def work_side() -> None:
-        """The rq work loop's fork: inside an explicit job span, or bare under the guard or no gate."""
-        if mode == "gate":
-            with gate.job_span(timeout=_ARRIVES):
+        def work_side() -> None:
+            """The rq work loop's fork: inside an explicit job span, or bare under the guard or no gate."""
+            if mode == "gate":
+                with gate.job_span(timeout=_ARRIVES):
+                    pid_slot["pid"] = _fork_child_importing(name)
+                    forked.set()
+            else:
                 pid_slot["pid"] = _fork_child_importing(name)
                 forked.set()
-        else:
-            pid_slot["pid"] = _fork_child_importing(name)
-            forked.set()
 
-    reloader = _spawn(reload_side)
-    # ``importing`` is set from inside the module body, so the reload is provably
-    # holding that module's import lock (and, when guarded, the gate) before the work
-    # loop starts.
-    assert importing.wait(_ARRIVES), "the re-import never reached the module body"
-    worker = _spawn(work_side)
+        reloader = started_daemon_thread(reload_side)
+        # ``importing`` is set from inside the module body, so the reload is provably
+        # holding that module's import lock (and, when guarded, the gate) before the work
+        # loop starts.
+        assert importing.wait(_ARRIVES), "the re-import never reached the module body"
+        worker = started_daemon_thread(work_side)
 
-    try:
-        if guarded:
-            assert not forked.wait(_SETTLED), "the gate did not defer the fork past the re-import"
+        try:
+            if guarded:
+                assert not forked.wait(_SETTLED), "the gate did not defer the fork past the re-import"
+                release.set()
+                reloader.join(timeout=_ARRIVES)
+                assert forked.wait(_ARRIVES), "the deferred fork never happened once the re-import finished"
+                worker.join(timeout=_ARRIVES)
+                assert _exit_status_within(pid_slot["pid"], _ARRIVES) == 0, (
+                    "the gated child did not exit cleanly — it should import a settled module"
+                )
+            else:
+                assert forked.wait(_ARRIVES), "the unguarded work loop never forked"
+                assert _exit_status_within(pid_slot["pid"], _SETTLED) is None, (
+                    "the unguarded child exited — the race no longer reproduces, so the gated leg "
+                    "proves nothing; re-derive the reproduction before trusting this suite"
+                )
+                release.set()
+                reloader.join(timeout=_ARRIVES)
+                worker.join(timeout=_ARRIVES)
+        finally:
             release.set()
-            reloader.join(timeout=_ARRIVES)
-            assert forked.wait(_ARRIVES), "the deferred fork never happened once the re-import finished"
-            worker.join(timeout=_ARRIVES)
-            assert _exit_status_within(pid_slot["pid"], _ARRIVES) == 0, (
-                "the gated child did not exit cleanly — it should import a settled module"
-            )
-        else:
-            assert forked.wait(_ARRIVES), "the unguarded work loop never forked"
-            assert _exit_status_within(pid_slot["pid"], _SETTLED) is None, (
-                "the unguarded child exited — the race no longer reproduces, so the gated leg "
-                "proves nothing; re-derive the reproduction before trusting this suite"
-            )
-            release.set()
-            reloader.join(timeout=_ARRIVES)
-            worker.join(timeout=_ARRIVES)
-    finally:
-        release.set()
-        # The guard's fork hooks stay registered for the process; with no guard installed they do nothing.
-        gate._fork_hooks.guard = None
-        pid = pid_slot.get("pid")
-        if pid is not None:
-            with contextlib.suppress(ProcessLookupError, ChildProcessError):
-                os.kill(pid, signal.SIGKILL)
-            with contextlib.suppress(ChildProcessError):
-                os.waitpid(pid, 0)
+            pid = pid_slot.get("pid")
+            if pid is not None:
+                with contextlib.suppress(ProcessLookupError, ChildProcessError):
+                    os.kill(pid, signal.SIGKILL)
+                with contextlib.suppress(ChildProcessError):
+                    os.waitpid(pid, 0)

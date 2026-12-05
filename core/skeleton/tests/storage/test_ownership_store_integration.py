@@ -6,7 +6,6 @@ Postgres; the baseline migration is applied first.
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -21,17 +20,14 @@ import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def token(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres ownership records are opt-in: set {_OPT_IN_ENV}=1 and the TAI_DATABASE_DEFAULT_PG_*"
-        )
+    require_real_pg("the ownership records' table")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_migrations([skeleton_entry()])

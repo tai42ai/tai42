@@ -28,8 +28,6 @@ from tai42_channel_web.routes.upload_routes import _UPLOAD_DECLARED, _UPLOAD_MUL
 
 from .conftest import (
     _FOREIGN_ORIGIN,
-    CLIENT_HOST,
-    HOST,
     IDENTITY,
     OTHER_IDENTITY,
     SECURE_COOKIE,
@@ -38,6 +36,7 @@ from .conftest import (
     FakeRedis,
     _body,
     _handler,
+    build_request,
     make_ingested_media,
 )
 
@@ -150,37 +149,17 @@ def _upload_request(
 
     ``body``/``content_type`` override the whole multipart body/header (a malformed part);
     otherwise a well-formed body is built from ``multipart_kwargs`` under ``_BOUNDARY``."""
-    from starlette.requests import Request
-
     payload = body if body is not None else _multipart(**multipart_kwargs)
     ctype = content_type if content_type is not None else f"multipart/form-data; boundary={_BOUNDARY}"
-    headers = [(b"content-type", ctype.encode()), (b"host", HOST.encode("ascii"))]
-    if token is not None:
-        headers.append((b"cookie", f"{cookie_name}={token}".encode("ascii")))
-    headers += extra_headers or []
-    scope: dict[str, Any] = {
-        "type": "http",
-        "http_version": "1.1",
-        "method": "POST",
-        "path": _UPLOADS_URL,
-        "raw_path": _UPLOADS_URL.encode("ascii"),
-        "query_string": b"",
-        "scheme": "https",
-        "server": ("app-internal", 8000),
-        "client": (CLIENT_HOST, 4711),
-        "headers": headers,
-        "path_params": {},
-    }
-    sent = False
-
-    async def receive() -> dict[str, Any]:
-        nonlocal sent
-        if not sent:
-            sent = True
-            return {"type": "http.request", "body": payload, "more_body": False}
-        return {"type": "http.disconnect"}
-
-    return Request(scope, receive)
+    return build_request(
+        method="POST",
+        path=_UPLOADS_URL,
+        raw_body=payload,
+        content_type=ctype,
+        token=token,
+        cookie_name=cookie_name,
+        extra_headers=extra_headers,
+    )
 
 
 # -- success ---------------------------------------------------------------------

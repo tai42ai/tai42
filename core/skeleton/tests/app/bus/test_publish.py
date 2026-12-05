@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import fakeredis
@@ -14,7 +15,7 @@ import pytest
 from fakeredis import aioredis
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
-from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
+from tai42_kit.clients.impl.redis import RedisClient
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import (
@@ -31,8 +32,9 @@ from tai42_skeleton.app.bus.ops import DeploymentKeysChanged, ReloadConfig
 from tai42_skeleton.app.bus.replies import _ReplyLink
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 
+from ..._deployment_env import recapture_deployment_env
 from ..._fakes.kit_redis import KitFakeRedis
-from ..._helpers import another_skeleton_major, recapture_deployment_env
+from ..._worker_bus import another_skeleton_major
 from .conftest import (
     _drop_presence,
     _end_life,
@@ -45,6 +47,7 @@ from .conftest import (
     _stop,
     _until,
     make_bus,
+    record_pubsubs,
 )
 
 _RELOAD = ReloadConfig(op="reload_config")
@@ -365,15 +368,7 @@ async def test_a_reply_lost_to_a_reconnect_the_retry_hides_names_the_reconnect(
     # terminal reply is published while it is down. The next read reconnects and
     # re-subscribes inside the call, so no error reaches the collector; the verdict
     # names that reconnect as the cause of the lost reply.
-    pubsubs: list[Any] = []
-    kit_pubsub = KitAsyncRedis.pubsub
-
-    def recording_pubsub(self: KitAsyncRedis, **kwargs: Any) -> Any:
-        pubsub = kit_pubsub(self, **kwargs)
-        pubsubs.append(pubsub)
-        return pubsub
-
-    monkeypatch.setattr(KitFakeRedis, "pubsub", recording_pubsub)
+    pubsubs = record_pubsubs(monkeypatch)
     publisher = make_bus(apply_timeout=0.5)
 
     async def apply(op: dict, *, deadline: float) -> None:
@@ -507,6 +502,18 @@ async def _take_the_slot(server: fakeredis.FakeServer, settings: Any, name: str)
     await client.aclose()
 
 
+def _census_then(monkeypatch: pytest.MonkeyPatch, publisher: WorkerBus, step: Callable[[], Awaitable[None]]) -> None:
+    """The publisher's census runs ``step`` right after it classifies the workers."""
+    classify = publisher._classify_workers
+
+    async def census_then_step(*args: Any, **kwargs: Any) -> Any:
+        censused = await classify(*args, **kwargs)
+        await step()
+        return censused
+
+    monkeypatch.setattr(publisher, "_classify_workers", census_then_step)
+
+
 async def _publish_timed(publisher: WorkerBus, targets: list[str] | None) -> tuple[FleetResult, float]:
     loop = asyncio.get_running_loop()
     start = loop.time()
@@ -587,14 +594,7 @@ async def test_a_life_whose_slot_a_newer_life_holds_is_departed_at_once(
     publisher = make_bus(heartbeat_ttl=0.3, apply_timeout=_LONG_APPLY)
     settings = publisher._settings
     await _register_bare_presence(server, settings, "backend-1", WorkerKind.backend, ttl_ms=5000)
-    classify = publisher._classify_workers
-
-    async def census_then_a_newer_life_takes_the_slot(*args: Any, **kwargs: Any) -> Any:
-        censused = await classify(*args, **kwargs)
-        await _take_the_slot(server, settings, "backend-1")
-        return censused
-
-    monkeypatch.setattr(publisher, "_classify_workers", census_then_a_newer_life_takes_the_slot)
+    _census_then(monkeypatch, publisher, lambda: _take_the_slot(server, settings, "backend-1"))
     result, elapsed = await _publish_timed(publisher, ["backend-1"])
     row = {r.name: r for r in result.results}["backend-1"]
     assert row.outcome == OpOutcome.departed, row
@@ -612,14 +612,7 @@ async def test_a_life_whose_row_lapsed_while_its_slot_claim_holds_is_awaited(
     settings = publisher._settings
     # The row's life holds its slot claim at generation 1 (see the helper).
     await _register_bare_presence(server, settings, "backend-1", WorkerKind.backend, ttl_ms=5000)
-    classify = publisher._classify_workers
-
-    async def census_then_the_row_lapses(*args: Any, **kwargs: Any) -> Any:
-        censused = await classify(*args, **kwargs)
-        await _drop_presence(server, settings, "backend-1")
-        return censused
-
-    monkeypatch.setattr(publisher, "_classify_workers", census_then_the_row_lapses)
+    _census_then(monkeypatch, publisher, lambda: _drop_presence(server, settings, "backend-1"))
     result = await publisher.publish(_RELOAD, targets=["backend-1"], local=None)
     row = {r.name: r for r in result.results}["backend-1"]
     assert row.outcome == OpOutcome.missing, row
@@ -931,14 +924,7 @@ async def test_targeted_worker_replaced_mid_apply_is_departed(
     publisher = make_bus(heartbeat_ttl=5.0, apply_timeout=0.2)
     settings = publisher._settings
     await _register_bare_presence(server, settings, "backend-1", WorkerKind.backend, ttl_ms=5000)
-    classify = publisher._classify_workers
-
-    async def census_then_a_replacement_takes_the_slot(*args: Any, **kwargs: Any) -> Any:
-        censused = await classify(*args, **kwargs)
-        await _take_the_slot(server, settings, "backend-1")
-        return censused
-
-    monkeypatch.setattr(publisher, "_classify_workers", census_then_a_replacement_takes_the_slot)
+    _census_then(monkeypatch, publisher, lambda: _take_the_slot(server, settings, "backend-1"))
     result = await publisher.publish(_RELOAD, targets=["backend-1"], local=None)
     by_name = {r.name: r for r in result.results}
     assert by_name["backend-1"].outcome == OpOutcome.departed

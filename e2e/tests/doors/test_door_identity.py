@@ -29,18 +29,13 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 
 from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.seeding import SeededKey, remint_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
+from tai42_e2e.tool_runs import submit
 
-from ._doors_support import (
-    SCHEDULE_INTERVAL_SECONDS,
-    create_tool_route,
-    record_key_expr,
-    send_stub_inbound,
-    slug,
-    wait_probe_records,
-)
+from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
 
 pytestmark = pytest.mark.needs(
     "kind:identity",
@@ -68,7 +63,7 @@ def _as(stack: TaiStack, key: SeededKey) -> ApiClient:
 
 async def _observed(stack: TaiStack, key: str) -> dict[str, Any]:
     """The first context ``e2e_door_context`` recorded under ``key``."""
-    return (await wait_probe_records(stack, f"door_context:{key}"))[0]
+    return (await wait_decoded_records(stack, f"door_context:{key}"))[0]
 
 
 def _assert_acted_as(observed: dict[str, Any], door: str, key: SeededKey) -> None:
@@ -283,7 +278,7 @@ async def _park(stack: TaiStack, acting: SeededKey, uniq: Callable[[str], str]) 
     await _register_hook(_as(stack, acting), topic, _PARK_PROBE, record_key, acting.key_id)
     fired = await ApiClient(stack.origin()).request_raw("POST", f"/universal_webhook/{topic}", json={})
     assert fired.status_code == 200, fired.text
-    (park,) = await wait_probe_records(stack, f"door_context_park:{record_key}")
+    (park,) = await wait_decoded_records(stack, f"door_context_park:{record_key}")
     _assert_acted_as(park, "hook", acting)
     return park
 
@@ -302,7 +297,7 @@ async def test_a_resume_deposits_continuation_bound_as_the_park(
     )
     assert answered["status"] == "answered", answered
 
-    (resumed,) = await wait_probe_records(stack, f"door_context_resume:{park['interaction_id']}")
+    (resumed,) = await wait_decoded_records(stack, f"door_context_resume:{park['interaction_id']}")
     _assert_acted_as(resumed, "continuation", acting)
 
 
@@ -311,20 +306,12 @@ def _subject(key: str) -> dict[str, str]:
     return {"target_kind": "tool", "target_name": _PARK_PROBE, "kind": "person", "key": key}
 
 
-async def _run_on_subject(api: ApiClient, tool: str, arguments: dict[str, Any], subject: dict[str, str]) -> str:
-    """Submit ``tool`` as a detached run under ``subject``; answer its run id."""
-    submitted = await api.post(
-        "/api/tool-runs", json={"tool_name": tool, "arguments": arguments, "subject": subject}, expect=202
-    )
-    return submitted["run_id"]
-
-
 async def _failed_outcome(stack: TaiStack, subject: dict[str, str]) -> dict[str, Any]:
     """The one failed waiting outcome a later run on ``subject`` lists, once it landed."""
     api = stack.api()
 
     async def landed() -> dict[str, Any] | None:
-        run_id = await _run_on_subject(api, "list_parked", {}, subject)
+        run_id = await submit(api, "list_parked", {}, subject)
 
         async def listed() -> list[dict[str, Any]] | None:
             view = await api.get(f"/api/tool-runs/{run_id}")
@@ -353,8 +340,8 @@ async def test_a_resume_whose_key_was_minted_again_ends_the_park_failed(
     acting = _seed_acting_key(stack, uniq)
     subject = _subject(uniq("door-park-subject"))
     record_key = uniq("park-reminted")
-    await _run_on_subject(_as(stack, acting), _PARK_PROBE, {"record_key": record_key}, subject)
-    (park,) = await wait_probe_records(stack, f"door_context_park:{record_key}")
+    await submit(_as(stack, acting), _PARK_PROBE, {"record_key": record_key}, subject)
+    (park,) = await wait_decoded_records(stack, f"door_context_park:{record_key}")
     _assert_acted_as(park, "api:tools", acting)
     interaction_id = park["interaction_id"]
     remint_key(stack.infra, stack.resources, acting)

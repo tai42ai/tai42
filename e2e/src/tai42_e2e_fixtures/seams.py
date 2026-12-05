@@ -184,13 +184,18 @@ tai42_app.states.register_template_seed(
 # -- the runs-index row a dispatch runs in -----------------------------------
 
 
-@tai42_app.tools.tool(tags={"e2e"})
-async def e2e_run_probe() -> dict:
-    """Report the runs-index row this dispatch runs in, as the door's context names it."""
+def _running_run() -> dict:
+    """The runs-index row this dispatch runs in, as the door's context names it."""
     from tai42_kit.utils.state_context import current_state_context
 
     context = current_state_context()
     return {"run": context.run if context is not None else None}
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_run_probe() -> dict:
+    """Report the runs-index row this dispatch runs in, as the door's context names it."""
+    return _running_run()
 
 
 @tai42_app.tools.tool(tags={"e2e"})
@@ -204,17 +209,11 @@ async def e2e_client_tool_call(target: str, arguments: dict[str, Any] | None = N
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_RUN_KIND: "model-call"})
 async def e2e_model_call_probe() -> dict:
     """Declare the ``model-call`` run kind and report the runs-index row this dispatch runs in."""
-    from tai42_kit.utils.state_context import current_state_context
-
-    context = current_state_context()
-    return {"run": context.run if context is not None else None}
+    return _running_run()
 
 
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_usage_probe(input_tokens: int, output_tokens: int, cost_usd: float | None = None) -> dict:
     """Report one model call's usage to the dispatch, and the runs-index row this dispatch runs in."""
-    from tai42_kit.utils.state_context import current_state_context
-
     report_dispatch_usage(TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost_usd))
-    context = current_state_context()
-    return {"run": context.run if context is not None else None}
+    return _running_run()

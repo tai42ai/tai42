@@ -85,18 +85,6 @@ def test_redactor_always_returns_true_and_keeps_the_record():
 
 
 @pytest.fixture
-def root_logger_restored():
-    """Snapshot the root logger; setup_logging (force=True) replaces its handlers."""
-    root = logging.getLogger()
-    level, handlers = root.level, root.handlers[:]
-    try:
-        yield root
-    finally:
-        root.handlers[:] = handlers
-        root.setLevel(level)
-
-
-@pytest.fixture
 def httpx_logger_restored():
     """Snapshot the httpx logger's filters; setup_logging attaches the redactor to it."""
     httpx_logger = logging.getLogger("httpx")

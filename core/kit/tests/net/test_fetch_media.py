@@ -16,7 +16,8 @@ import logging
 import subprocess
 import sys
 import threading
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 
 import httpx
@@ -24,25 +25,18 @@ import pytest
 
 from tai42_kit.logging.logger import _HttpxRequestLineRedactor, setup_logging
 from tai42_kit.logging.settings import LoggingSettings
-from tai42_kit.net import MediaFetchError, MediaStream, fetch_media, open_media_stream, url_guard
+from tai42_kit.net import MediaFetchError, MediaStream, fetch_media, open_media_stream
 from tai42_kit.net.fetch_media import _content_length, _media_type
 from tai42_kit.net.fetch_url import PinningTransport
 from tai42_kit.net.request_body import RequestBodyTooLargeError
-from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
+from tai42_kit.net.testing import LoopbackServer, loopback_http_server
+from tai42_kit.net.url_guard import UrlGuardError
+
+from .conftest import enable_url_guard
 
 # The package re-exports the ``fetch_media`` function under the module's own name.
 fetch_media_module = importlib.import_module("tai42_kit.net.fetch_media")
 fetch_url_module = importlib.import_module("tai42_kit.net.fetch_url")
-
-
-def _enable(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> UrlGuardSettings:
-    settings = UrlGuardSettings(enabled=True, **kwargs)
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
-    return settings
-
-
-def _disable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: UrlGuardSettings(enabled=False))
 
 
 class _MediaHandler(http.server.BaseHTTPRequestHandler):
@@ -83,14 +77,10 @@ class _MediaHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class _MediaServer:
-    def __init__(self, base_url: str, server: http.server.HTTPServer) -> None:
-        self.base_url = base_url
-        self._server = server
-
+class _MediaServer(LoopbackServer):
     @property
     def records(self) -> list[dict[str, Any]]:
-        return self._server.records  # type: ignore[attr-defined]
+        return self._server.records
 
     def configure(
         self,
@@ -102,7 +92,7 @@ class _MediaServer:
         content_length_override: str | None = None,
         set_cookie: str | None = None,
     ) -> None:
-        self._server.config = {  # type: ignore[attr-defined]
+        self._server.config = {
             "body": body,
             "status": status,
             "content_type": content_type,
@@ -112,41 +102,38 @@ class _MediaServer:
         }
 
     def redirect(self, from_path: str, to_location: str, *, status: int = 307, set_cookie: str | None = None) -> None:
-        self._server.redirects[from_path] = (status, to_location, set_cookie)  # type: ignore[attr-defined]
+        self._server.redirects[from_path] = (status, to_location, set_cookie)
 
 
+@contextmanager
 def _serve() -> Iterator[_MediaServer]:
-    server = http.server.HTTPServer(("127.0.0.1", 0), _MediaHandler)
-    port = server.server_address[1]
-    server.config = {  # type: ignore[attr-defined]
-        "body": b"",
-        "status": 200,
-        "content_type": "application/octet-stream",
-        "include_content_length": True,
-        "content_length_override": None,
-        "set_cookie": None,
-    }
-    server.redirects = {}  # type: ignore[attr-defined]
-    server.records = []  # type: ignore[attr-defined]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield _MediaServer(f"http://127.0.0.1:{port}", server)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with loopback_http_server(
+        _MediaHandler,
+        config={
+            "body": b"",
+            "status": 200,
+            "content_type": "application/octet-stream",
+            "include_content_length": True,
+            "content_length_override": None,
+            "set_cookie": None,
+        },
+        redirects={},
+        records=[],
+    ) as server:
+        yield _MediaServer(server)
 
 
 @pytest.fixture
 def media_server() -> Iterator[_MediaServer]:
-    yield from _serve()
+    with _serve() as server:
+        yield server
 
 
 @pytest.fixture
 def media_server_2() -> Iterator[_MediaServer]:
     """A second loopback server, so a redirect crosses to a different origin (port)."""
-    yield from _serve()
+    with _serve() as server:
+        yield server
 
 
 class _CaptureHandler(logging.Handler):
@@ -180,7 +167,7 @@ def installed_logging() -> Iterator[None]:
 
 async def test_fetch_media_streams_within_cap(monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer) -> None:
     """A body under the cap returns ``(bytes, Content-Type)`` through the pinning transport."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"hello media", content_type="image/png")
     data, mime = await fetch_media(f"{media_server.base_url}/obj", max_bytes=1024)
     assert data == b"hello media"
@@ -189,7 +176,7 @@ async def test_fetch_media_streams_within_cap(monkeypatch: pytest.MonkeyPatch, m
 
 
 async def test_fetch_media_without_guard_skips_the_pinning_transport(
-    monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
+    disable_url_guard: Callable[[], None], media_server: _MediaServer
 ) -> None:
     """With the guard disabled a loopback URL is fetched though loopback is not opted in — no pin runs.
 
@@ -197,7 +184,7 @@ async def test_fetch_media_without_guard_skips_the_pinning_transport(
     pinning transport (see ``test_fetch_media_ssrf_blocks_private_target``); a success here proves the
     pin is skipped, honouring the one operator switch ``fetch_url`` honours.
     """
-    _disable(monkeypatch)
+    disable_url_guard()
     media_server.configure(body=b"unpinned", content_type="image/png")
     data, mime = await fetch_media(f"{media_server.base_url}/obj", max_bytes=1024)
     assert data == b"unpinned"
@@ -206,7 +193,7 @@ async def test_fetch_media_without_guard_skips_the_pinning_transport(
 
 
 async def test_the_fetches_of_one_guard_configuration_on_one_loop_share_one_client(
-    monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], media_server: _MediaServer
 ) -> None:
     """Every pinned fetch on a loop rides the one pinned client; an unpinned fetch gets its own, unpinned."""
     built: list[PinningTransport] = []
@@ -217,7 +204,7 @@ async def test_the_fetches_of_one_guard_configuration_on_one_loop_share_one_clie
             built.append(self)
 
     monkeypatch.setattr(fetch_url_module, "PinningTransport", _CountedPinningTransport)
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"shared", content_type="image/png")
     url = f"{media_server.base_url}/obj"
     for _ in range(3):
@@ -227,7 +214,7 @@ async def test_the_fetches_of_one_guard_configuration_on_one_loop_share_one_clie
     assert len(built) == 1
 
     # 127.0.0.1 is not opted in: only a client without the pin reaches it.
-    _disable(monkeypatch)
+    disable_url_guard()
     assert await fetch_media(url, max_bytes=1024) == (b"shared", "image/png")
     assert len(built) == 1
 
@@ -236,7 +223,7 @@ async def test_a_cookie_one_fetch_receives_never_reaches_another_fetch(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """The shared client keeps no cookie: a later fetch to the same origin sends none."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"x", set_cookie="session=first-caller; Path=/")
     await fetch_media(f"{media_server.base_url}/a", max_bytes=1024)
     await fetch_media(f"{media_server.base_url}/b", max_bytes=1024)
@@ -247,7 +234,7 @@ async def test_a_cookie_a_redirect_hop_sets_reaches_the_next_hop_of_the_same_fet
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """Within one fetch the hops share a cookie jar, as one client's hops do."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.redirect("/start", "/final", set_cookie="hop=1; Path=/")
     media_server.configure(body=b"final")
     data, _ = await fetch_media(f"{media_server.base_url}/start", follow_redirects=True, max_bytes=1024)
@@ -259,7 +246,7 @@ async def test_fetch_media_over_cap_raises_not_truncates(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """A body over ``max_bytes`` raises mid-stream and is never returned truncated."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"x" * 64, content_type="image/png")
     with pytest.raises(RequestBodyTooLargeError, match="exceeds the 8-byte cap"):
         await fetch_media(f"{media_server.base_url}/big", max_bytes=8)
@@ -267,7 +254,7 @@ async def test_fetch_media_over_cap_raises_not_truncates(
 
 async def test_fetch_media_passes_auth_and_headers(monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer) -> None:
     """A caller ``auth`` tuple is applied as the request's ``Authorization`` header."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"ok", content_type="application/pdf")
     data, _ = await fetch_media(f"{media_server.base_url}/obj", auth=("user", "pass"), max_bytes=1024)
     assert data == b"ok"
@@ -279,7 +266,7 @@ async def test_fetch_media_passes_explicit_authorization_header(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """A caller ``Authorization`` header rides the request on a same-origin fetch."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"ok", content_type="application/pdf")
     await fetch_media(f"{media_server.base_url}/obj", headers={"Authorization": "Bearer TOK"}, max_bytes=1024)
     assert media_server.records[0]["authorization"] == "Bearer TOK"
@@ -289,7 +276,7 @@ async def test_fetch_media_follow_redirects(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, media_server_2: _MediaServer
 ) -> None:
     """A 307 to a second host is followed under the pinning transport when enabled."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.redirect("/start", f"{media_server_2.base_url}/final")
     media_server_2.configure(body=b"final bytes", content_type="video/mp4")
     data, mime = await fetch_media(f"{media_server.base_url}/start", follow_redirects=True, max_bytes=1024)
@@ -303,7 +290,7 @@ async def test_fetch_media_unfollowed_redirect_is_a_fault(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, media_server_2: _MediaServer, status: int
 ) -> None:
     """With ``follow_redirects`` off, a redirect is a permanent fault, not a silent empty body."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.redirect("/start", f"{media_server_2.base_url}/final", status=status)
     with pytest.raises(MediaFetchError) as ei:
         await fetch_media(f"{media_server.base_url}/start", max_bytes=1024)
@@ -339,7 +326,7 @@ async def test_an_unparsable_url_is_a_permanent_url_free_fault(
     monkeypatch: pytest.MonkeyPatch, door: str, url: str
 ) -> None:
     """A URL httpx cannot parse is a permanent fault naming no host and carrying no URL in its chain."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     with pytest.raises(MediaFetchError) as ei:
         await _fetch_through(door, url)
     exc = ei.value
@@ -364,7 +351,7 @@ async def test_an_unparsable_redirect_location_is_a_permanent_url_free_fault(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, door: str, location: str, cause_class: str
 ) -> None:
     """A redirect ``Location`` httpx cannot parse is a permanent fault naming the host that sent it, URL-free."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.redirect("/start", location)
     with pytest.raises(MediaFetchError) as ei:
         await _fetch_through(door, f"{media_server.base_url}/start")
@@ -390,7 +377,7 @@ async def test_an_answer_dropped_mid_header_is_a_transient_url_free_fault(
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
     """A ``RemoteProtocolError`` from a dropped answer, not from a bad ``Location``, stays transient."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     server = http.server.HTTPServer(("127.0.0.1", 0), _DroppedAnswerHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -439,7 +426,7 @@ async def test_fetch_media_drops_credential_on_cross_origin_redirect(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, media_server_2: _MediaServer
 ) -> None:
     """A cross-origin (different-port) hop is sent with no Authorization; a same-origin hop keeps it."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     # Cross-origin: the redirect target is a different server (different port).
     media_server.redirect("/start", f"{media_server_2.base_url}/final")
     media_server_2.configure(body=b"cross", content_type="image/png")
@@ -469,7 +456,7 @@ async def test_fetch_media_drops_auth_on_cross_origin_redirect(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, media_server_2: _MediaServer
 ) -> None:
     """An ``auth=`` credential rides the same-origin hop's Authorization header but is dropped cross-origin."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     # Cross-origin: the redirect target is a different server (different port).
     media_server.redirect("/start", f"{media_server_2.base_url}/final")
     media_server_2.configure(body=b"cross", content_type="image/png")
@@ -500,7 +487,7 @@ async def test_fetch_media_drops_all_caller_headers_on_cross_origin_redirect(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, media_server_2: _MediaServer
 ) -> None:
     """A non-``Authorization`` caller header rides a same-origin hop but not a cross-origin one."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     # Cross-origin: the redirect target is a different server (different port).
     media_server.redirect("/start", f"{media_server_2.base_url}/final")
     media_server_2.configure(body=b"cross", content_type="image/png")
@@ -530,7 +517,7 @@ async def test_fetch_media_over_redirect_raises_without_url(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """A redirect loop past ``max_redirects`` raises the guard's error, carrying no URL."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_redirects=2)
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_redirects=2)
     media_server.redirect("/loop", f"{media_server.base_url}/loop")
     with pytest.raises(UrlGuardError, match="exceeded max_redirects=2") as ei:
         await fetch_media(f"{media_server.base_url}/loop", follow_redirects=True, max_bytes=1024)
@@ -541,7 +528,7 @@ async def test_fetch_media_error_text_never_contains_url_or_token(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, installed_logging: None
 ) -> None:
     """A fault on a token-bearing URL leaks the token neither into the error chain nor the logs."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     token = "1234567:AAtoken-SECRET"
     media_server.configure(body=b"missing", status=404, content_type="text/plain")
 
@@ -584,7 +571,7 @@ async def test_fetch_media_status_error_transience(
 ) -> None:
     """A 5xx, a 408 (Request Timeout) or a 429 (Too Many Requests, a vendor throttle) is transient
     (redeliver); every other 4xx is permanent (notify)."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"boom", status=status, content_type="text/plain")
     with pytest.raises(MediaFetchError) as ei:
         await fetch_media(f"{media_server.base_url}/x", max_bytes=1024)
@@ -594,7 +581,7 @@ async def test_fetch_media_status_error_transience(
 
 async def test_fetch_media_transport_fault_is_redacted_and_transient(monkeypatch: pytest.MonkeyPatch) -> None:
     """A transport fault re-wraps as a transient ``MediaFetchError`` carrying no URL/token."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     # A closed loopback port: the pin validates 127.0.0.1, then the connect is refused.
     closed = http.server.HTTPServer(("127.0.0.1", 0), _MediaHandler)
     port = closed.server_address[1]
@@ -612,7 +599,7 @@ async def test_fetch_media_transport_fault_is_redacted_and_transient(monkeypatch
 
 async def test_fetch_media_ssrf_blocks_private_target(monkeypatch: pytest.MonkeyPatch) -> None:
     """A URL resolving to a private/loopback address is blocked by the pinning transport."""
-    _enable(monkeypatch)  # loopback NOT opted in
+    enable_url_guard(monkeypatch)  # loopback NOT opted in
     with pytest.raises(UrlGuardError):
         await fetch_media("http://10.0.0.1/obj", max_bytes=1024)
 
@@ -621,7 +608,7 @@ async def test_fetch_media_ssrf_blocks_a_cross_origin_redirect_to_private(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """The pin re-runs per hop: a redirect into private space is blocked at connect."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.redirect("/start", "http://10.0.0.1/internal")
     with pytest.raises(UrlGuardError):
         await fetch_media(f"{media_server.base_url}/start", follow_redirects=True, max_bytes=1024)
@@ -634,7 +621,7 @@ async def test_fetch_media_recovers_a_displaced_guard_error_without_url(monkeypa
     the request URL; ``fetch_media`` recovers the rejection from the chain and re-raises it,
     never the URL-bearing wrapper.
     """
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     guard = UrlGuardError("SSRF guard blocked host 'host': resolves to non-public address.")
 
     def _raise_wrapped(*args: Any, **kwargs: Any) -> Any:
@@ -660,7 +647,7 @@ async def test_httpx_request_line_is_redacted_on_success(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, installed_logging: None
 ) -> None:
     """The SUCCESS-path httpx request-line log carries the origin + status, never the token path."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"ok", content_type="image/png")
     token = "1234567:AAtoken-SECRET"
 
@@ -725,7 +712,7 @@ async def test_open_media_stream_streams_chunks_in_order(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """The body is delivered incrementally over ``chunks`` and reassembles, in order, to the sent bytes."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     body = bytes(i % 256 for i in range(512 * 1024))
     media_server.configure(body=body, content_type="video/mp4")
     async with open_media_stream(f"{media_server.base_url}/obj") as stream:
@@ -742,7 +729,7 @@ async def test_open_media_stream_parses_content_type_and_length(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """The final response's Content-Type (params stripped, lower-cased) and Content-Length reach the stream."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"data", content_type="IMAGE/PNG; charset=utf-8")
     async with open_media_stream(f"{media_server.base_url}/obj") as stream:
         assert stream.content_type == "image/png"
@@ -753,7 +740,7 @@ async def test_open_media_stream_content_type_and_length_absent_are_none(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """A response without Content-Type/Content-Length yields ``None`` for both, body read to close."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"body-bytes", content_type=None, include_content_length=False)
     async with open_media_stream(f"{media_server.base_url}/obj") as stream:
         assert stream.content_type is None
@@ -765,7 +752,7 @@ async def test_open_media_stream_status_error_transience(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """A 5xx at open is a transient fault; a 4xx at open is permanent — both raised before any chunk."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=b"boom", status=503, content_type="text/plain")
     with pytest.raises(MediaFetchError) as ei_5xx:
         async with open_media_stream(f"{media_server.base_url}/x"):
@@ -783,7 +770,7 @@ async def test_open_media_stream_status_error_transience(
 
 async def test_open_media_stream_transport_fault_is_redacted_and_transient(monkeypatch: pytest.MonkeyPatch) -> None:
     """A connection fault at open re-wraps as a transient ``MediaFetchError`` carrying no URL/token."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     closed = http.server.HTTPServer(("127.0.0.1", 0), _MediaHandler)
     port = closed.server_address[1]
     closed.server_close()
@@ -809,7 +796,7 @@ async def test_open_media_stream_unsupported_scheme_is_permanent_and_url_free(
     cannot dispatch; a redelivery would carry the same scheme, so the fault must be permanent —
     else the vendor redelivers a malformed URL forever.
     """
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     with pytest.raises(MediaFetchError) as ei:
         async with open_media_stream(url):
             pass
@@ -825,7 +812,7 @@ async def test_open_media_stream_mid_body_disconnect_raises_from_iterator(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """A body that ends before its declared length faults from ``chunks``, transient and URL-free."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     token = "1234567:AAtoken-SECRET"
     # Declares far more bytes than it writes, then the loopback (HTTP/1.0) closes the socket.
     media_server.configure(body=b"partial", content_type="image/png", content_length_override="100000")
@@ -855,7 +842,7 @@ async def test_open_media_stream_drops_credentials_on_cross_origin_redirect(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer, media_server_2: _MediaServer
 ) -> None:
     """On the stream path a cross-origin hop is sent with no header and no ``auth``; a same-origin hop keeps them."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.redirect("/start", f"{media_server_2.base_url}/final")
     media_server_2.configure(body=b"cross", content_type="image/png")
     async with open_media_stream(
@@ -888,7 +875,7 @@ async def test_open_media_stream_closes_the_response_on_early_exit(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """Leaving the context after reading one chunk (body not drained) still closes the response."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     body = bytes(i % 256 for i in range(512 * 1024))
     media_server.configure(body=body, content_type="video/mp4")
 
@@ -910,7 +897,7 @@ async def test_open_media_stream_closes_its_body_reader_on_early_exit(
     monkeypatch: pytest.MonkeyPatch, media_server: _MediaServer
 ) -> None:
     """Leaving the context with the body undrained closes the ``chunks`` reader before the context returns."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     media_server.configure(body=bytes(512 * 1024), content_type="video/mp4")
     async with open_media_stream(f"{media_server.base_url}/obj") as stream:
         async for _chunk in stream.chunks:
@@ -920,7 +907,7 @@ async def test_open_media_stream_closes_its_body_reader_on_early_exit(
 
 async def test_open_media_stream_ssrf_blocks_private_target(monkeypatch: pytest.MonkeyPatch) -> None:
     """A URL resolving to a private/loopback address is blocked by the pinning transport at open."""
-    _enable(monkeypatch)  # loopback NOT opted in
+    enable_url_guard(monkeypatch)  # loopback NOT opted in
     with pytest.raises(UrlGuardError):
         async with open_media_stream("http://10.0.0.1/obj"):
             pass

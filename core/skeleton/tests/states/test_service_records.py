@@ -4,7 +4,6 @@ listing / search / prune reads — driven against the in-memory ``FakeStatesStor
 from __future__ import annotations
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     InvalidPathError,
     StateNotFoundError,
@@ -18,18 +17,9 @@ from tai42_skeleton.states import RecordValidator
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _FakeApp, _subject, _template_doc
+from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc, counted_begins
 
 pytestmark = pytest.mark.usefixtures("door_context")
-
-
-@pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    # The attach-check evaluation and the by-id save compile render through the bound
-    # resource manager, so bind a fake for the service's lifetime.
-    with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 
 
 async def test_replace_writes_and_reads_back(svc: StatesService) -> None:
@@ -348,39 +338,23 @@ def _set_op(field: str, value: object) -> dict[str, object]:
 
 async def test_apply_batch_empty_returns_empty_without_opening_a_transaction(svc: StatesService) -> None:
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
-    begins = 0
-    original = store.begin
-
-    def _counting_begin():
-        nonlocal begins
-        begins += 1
-        return original()
-
-    store.begin = _counting_begin  # type: ignore[method-assign]
-    results = await svc.apply_batch([])
+    with counted_begins(store) as begins:
+        results = await svc.apply_batch([])
     assert results == []
-    assert begins == 0
+    assert len(begins) == 0
 
 
 async def test_apply_batch_applies_every_item_in_one_transaction(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
-    begins = 0
-    original = store.begin
-
-    def _counting_begin():
-        nonlocal begins
-        begins += 1
-        return original()
-
-    store.begin = _counting_begin  # type: ignore[method-assign]
     writes = [
         StateBatchWrite(state="alerts", subject=_subject(key="t1"), ops=[_set_op("n", 1)], origin=_ORIGIN),
         StateBatchWrite(state="alerts", subject=_subject(key="t2"), ops=[_set_op("n", 2)], origin=_ORIGIN),
         StateBatchWrite(state="alerts", subject=_subject(key="t3"), ops=[_set_op("n", 3)], origin=_ORIGIN),
     ]
-    results = await svc.apply_batch(writes)
-    assert begins == 1  # one store.begin — one transaction for the whole set
+    with counted_begins(store) as begins:
+        results = await svc.apply_batch(writes)
+    assert len(begins) == 1  # one store.begin — one transaction for the whole set
     assert len(results) == 3
     assert [r.applied for r in results] == [True, True, True]
     assert store.records[("alerts", "agent", "a", "thread", "t1")] == {"n": 1}

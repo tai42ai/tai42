@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.marketplace import client as client_module
 from tai42_skeleton.marketplace.client import RegistryClient
@@ -55,11 +55,7 @@ def wire(monkeypatch: pytest.MonkeyPatch):
     def _install(handler: Handler) -> _FakeHttp:
         fake = _FakeHttp(handler)
 
-        @asynccontextmanager
-        async def fake_ctx(client_cls, *args, **kwargs):
-            yield fake
-
-        monkeypatch.setattr(client_module, "client_ctx", fake_ctx)
+        monkeypatch.setattr(client_module, "client_ctx", client_ctx_yielding(fake))
         return fake
 
     return _install

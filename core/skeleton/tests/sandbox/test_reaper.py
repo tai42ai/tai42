@@ -9,17 +9,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_kit.sandbox.conformance_harness import moved_clock, overridden_settings, raising, wrapped_primitive
+from tests._process_app import bind_app_with_empty_manifest
 
 import tai42_skeleton.sandbox.reaper as reaper_mod
-from tai42_skeleton.app.instance import build_app
-from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.sandbox.reaper import run_sandbox_reap_loop
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .in_memory_provider import InMemorySandbox, ledger_on_fakeredis
+from .in_memory_provider import InMemorySandbox
 
 
 class _ReapStub:
@@ -54,9 +52,7 @@ class _ReapStub:
 
 @pytest.fixture
 def bound_app(monkeypatch: pytest.MonkeyPatch):
-    app = build_app()
-    tai42_app.bind(app)
-    monkeypatch.setattr(app, "_manifest", Manifest.model_validate({}), raising=False)
+    app = bind_app_with_empty_manifest(monkeypatch)
     return app
 
 
@@ -118,8 +114,8 @@ async def test_reaper_ticks_at_the_bound_providers_reap_interval(bound_app, monk
     assert stub.calls == 1
 
 
+@pytest.mark.usefixtures("ledger_redis")
 async def test_a_reap_loop_cancelled_while_an_act_s_abort_raises_ends(bound_app, monkeypatch) -> None:
-    ledger_on_fakeredis(monkeypatch)
     sandbox = InMemorySandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
     await sandbox.create_session(
@@ -149,7 +145,6 @@ async def test_a_reap_loop_cancelled_while_an_act_s_abort_raises_ends(bound_app,
 async def _expired_session_reaped_by_the_loop(
     bound_app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[InMemorySandbox, datetime]:
-    ledger_on_fakeredis(monkeypatch)
     sandbox = InMemorySandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
     await sandbox.create_session(
@@ -160,6 +155,7 @@ async def _expired_session_reaped_by_the_loop(
     return sandbox, datetime.now(UTC) + timedelta(seconds=120)
 
 
+@pytest.mark.usefixtures("ledger_redis")
 @pytest.mark.parametrize("hops", range(8))
 async def test_a_reap_loop_cancelled_as_an_act_s_work_ends_ends(bound_app, monkeypatch, hops: int) -> None:
     sandbox, later = await _expired_session_reaped_by_the_loop(bound_app, monkeypatch)
@@ -189,6 +185,7 @@ async def test_a_reap_loop_cancelled_as_an_act_s_work_ends_ends(bound_app, monke
     await asyncio.wait_for(stopper, timeout=2.0)
 
 
+@pytest.mark.usefixtures("ledger_redis")
 async def test_a_reap_loop_cancelled_while_a_lost_claim_s_work_dies_ends(bound_app, monkeypatch) -> None:
     sandbox, later = await _expired_session_reaped_by_the_loop(bound_app, monkeypatch)
     dying = asyncio.Event()

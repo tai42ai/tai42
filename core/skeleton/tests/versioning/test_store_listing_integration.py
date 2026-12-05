@@ -7,7 +7,6 @@ with a clear reason (never a silent skip).
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -21,18 +20,14 @@ import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres store listing test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (the JOIN reads run as SQL — no fake)"
-        )
+    require_real_pg("the JOIN reads run as SQL")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory fake;
     # these reads need the real database, so the genuine seam is restored.
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)

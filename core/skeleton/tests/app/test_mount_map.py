@@ -23,21 +23,14 @@ from tai42_skeleton.app.mount_map import (
     note_registered,
 )
 
+from .._fakes.async_returning import async_returning
+
 _RESERVED = ("/api/auth",)
 
 
 async def _no_overrides() -> dict[str, dict[str, str]]:
     """An override loader with no persisted route mounts."""
     return {}
-
-
-def _overrides(mounts: dict[str, dict[str, str]]):
-    """An override loader yielding ``mounts``."""
-
-    async def load() -> dict[str, dict[str, str]]:
-        return mounts
-
-    return load
 
 
 def _router_spec(
@@ -117,7 +110,9 @@ async def test_packaged_binding_uses_declaration_base_by_default(monkeypatch: py
 async def test_route_mounts_override_the_base(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _router_spec()
     _packaged({"acme_one.router": spec}, monkeypatch)
-    mapping = await build_mount_map(["acme_one.router"], _RESERVED, _overrides({"acme/one": {"web": "relays/web"}}))
+    mapping = await build_mount_map(
+        ["acme_one.router"], _RESERVED, async_returning({"acme/one": {"web": "relays/web"}})
+    )
     binding = mapping["acme_one.router"]
     assert binding.base == "relays/web"
     assert binding.resolved_path("/ping") == "/api/relays/web/ping"

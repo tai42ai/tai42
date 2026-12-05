@@ -35,6 +35,7 @@ from tai42_kit.sandbox.conformance_harness import (
     held_runtime,
     make_symbolic_link,
     overridden_settings,
+    tar_of,
 )
 
 _BOUND = 16
@@ -292,35 +293,16 @@ async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: Sa
 # file written through an earlier entry's link to the marker, as a file written through a hard link to it,
 # as a symbolic link named with a trailing slash, the extraction stripping it, by itself and through the
 # workspace's link to the root.
-_FORGED_TARS: dict[str, tuple[tuple[str, str, str], ...]] = {
-    "by name": (("file", SESSION_MARKER_NAME, "forged"),),
-    "by an absolute name": (("file", f"/{SESSION_MARKER_NAME}", "forged"),),
-    "through the workspace's link": (("file", f"rootlink/{SESSION_MARKER_NAME}", "forged"),),
-    "through the tar's link": (("sym", "x", "."), ("file", f"x/{SESSION_MARKER_NAME}", "forged")),
-    "through the tar's link to it": (("sym", "m", SESSION_MARKER_NAME), ("file", "m", "forged")),
-    "through the tar's hard link to it": (("hard", "h", SESSION_MARKER_NAME), ("file", "h", "forged")),
+_FORGED_TARS: dict[str, tuple[tuple[str, str, bytes | str], ...]] = {
+    "by name": (("file", SESSION_MARKER_NAME, b"forged"),),
+    "by an absolute name": (("file", f"/{SESSION_MARKER_NAME}", b"forged"),),
+    "through the workspace's link": (("file", f"rootlink/{SESSION_MARKER_NAME}", b"forged"),),
+    "through the tar's link": (("sym", "x", "."), ("file", f"x/{SESSION_MARKER_NAME}", b"forged")),
+    "through the tar's link to it": (("sym", "m", SESSION_MARKER_NAME), ("file", "m", b"forged")),
+    "through the tar's hard link to it": (("hard", "h", SESSION_MARKER_NAME), ("file", "h", b"forged")),
     "by a name with a trailing slash": (("sym", f"{SESSION_MARKER_NAME}/", "seen.txt"),),
     "through the workspace's link, with a trailing slash": (("sym", f"rootlink/{SESSION_MARKER_NAME}/", "seen.txt"),),
 }
-
-
-def _tar_of(entries: tuple[tuple[str, str, str], ...]) -> bytes:
-    """A tar of ``(kind, name, value)`` entries.
-
-    A ``file`` entry holds ``value`` as its text; a ``sym`` or a ``hard`` entry links to ``value``.
-    """
-    stream = io.BytesIO()
-    with tarfile.open(fileobj=stream, mode="w") as archive:
-        for kind, name, value in entries:
-            entry = tarfile.TarInfo(name)
-            if kind == "file":
-                entry.size = len(value)
-                archive.addfile(entry, io.BytesIO(value.encode()))
-                continue
-            entry.type = tarfile.SYMTYPE if kind == "sym" else tarfile.LNKTYPE
-            entry.linkname = value
-            archive.addfile(entry)
-    return stream.getvalue()
 
 
 async def _expect_no_marker_in_the_directory_transfer(session: SandboxSession, root: str) -> None:
@@ -340,22 +322,22 @@ async def _expect_no_marker_in_the_directory_transfer(session: SandboxSession, r
     kept = await held_runtime(session).get_file(marker)
     for shape, entries in _FORGED_TARS.items():
         try:
-            await _expect_platform_s(session.put_file(root, _tar_of(entries), directory=True), root)
+            await _expect_platform_s(session.put_file(root, tar_of(*entries), directory=True), root)
         except AssertionError as failed:
             raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape}: {failed}") from failed
         if await held_runtime(session).get_file(marker) != kept:
             raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape} wrote the marker")
-    await session.put_file(root, _tar_of((("file", "rootlink/other.txt", root),)), directory=True)
+    await session.put_file(root, tar_of(("file", "rootlink/other.txt", root.encode())), directory=True)
     if await session.get_file("other.txt") != root.encode():
         raise AssertionError(f"a tar put at the root as {root!r} landing beside the marker did not land")
     await session.put_file(root, got, directory=True)
     if await held_runtime(session).get_file(marker) != kept or await session.get_file("seen.txt") != b"seen":
         raise AssertionError(f"a directory get of the root as {root!r} put back wrote the marker or lost a file")
     await _expect_platform_s(session.get_file("mark"), "mark")
-    await session.put_file(root, _tar_of((("sym", "mark", "seen.txt"),)), directory=True)
+    await session.put_file(root, tar_of(("sym", "mark", "seen.txt")), directory=True)
     if await session.get_file("mark") != b"seen" or await held_runtime(session).get_file(marker) != kept:
         raise AssertionError(f"a link replacing the link to the marker, put at the root as {root!r}, did not land")
-    await session.put_file(root, _tar_of((("sym", "mark", SESSION_MARKER_NAME),)), directory=True)
+    await session.put_file(root, tar_of(("sym", "mark", SESSION_MARKER_NAME)), directory=True)
     await _expect_platform_s(session.get_file("mark"), "mark")
 
 

@@ -24,18 +24,20 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from urllib.parse import urlencode
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
     BridgeHarness,
-    cancel_and_join,
+    open_visitor,
     request_mentions,
+    route_thread_id,
     script_reply,
+    transcript_path,
     wait_record_status,
 )
 
@@ -64,11 +66,6 @@ def _outbound_message(text: str) -> Callable[[str, dict], bool]:
     return lambda event, data: event == "chat.message" and data["direction"] == "out" and text in data["text"]
 
 
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    """The admin transcript door URL: the thread id is a QUERY value, encoded once."""
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}"
-
-
 async def _web_route(
     bridge: BridgeHarness, uniq: Callable[[str], str], tag: str, *, initial_mode: str | None = None
 ) -> tuple[str, str]:
@@ -90,14 +87,6 @@ async def _web_route(
     return route_name, identity
 
 
-async def _open_visitor(bridge: BridgeHarness, identity: str) -> WebChatClient:
-    """Open the chat page as a first-time visitor, adopting the session the page mints."""
-    base_url = bridge.stack.origin(bridge.stack.port_b)
-    web, page = await WebChatClient.open_page(base_url, identity, store_url=bridge.stack.resources.redis_url)
-    assert page.status_code == 200, page.text
-    return web
-
-
 async def _send_awaiting_out(web: WebChatClient, text: str, answer: str) -> str:
     """Send a client message and wait for ``answer`` to arrive on the visitor's stream,
     catching it whichever side of the concurrent open it lands on; returns the message id."""
@@ -109,15 +98,7 @@ async def _send_awaiting_out(web: WebChatClient, text: str, answer: str) -> str:
         await asyncio.wait_for(tail, timeout=45.0)
         return message_id
     finally:
-        await cancel_and_join(tail)
-
-
-async def _thread_id(bridge: BridgeHarness, route_name: str, expect_address: str) -> str:
-    """The route's single thread id, checked to be the visitor's own route-keyed thread."""
-    listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
-    (thread,) = listing["items"]
-    assert thread["client_address"] == expect_address, thread
-    return thread["thread_id"]
+        await cancel_and_wait(tail)
 
 
 async def _replay_directions(web: WebChatClient) -> list[tuple[str, str]]:
@@ -131,7 +112,7 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     route_name, identity = await _web_route(bridge, uniq, "l24")
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     baseline_text = uniq("l24-base-in")
     manual_text = uniq("l24-manual-in")
@@ -146,7 +127,7 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     # 1. Baseline — the route default is ``agent``, sourced from the route (no override yet),
     #    and a client message buys a turn whose answer reaches the visitor's stream.
     await _send_awaiting_out(web, baseline_text, baseline_answer)
-    thread_id = await _thread_id(bridge, route_name, web.visitor_id)
+    thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
     default = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
     assert default == {"mode": "agent", "source": "route"}
 
@@ -184,14 +165,14 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
         operator_id = result["message_id"]
         await asyncio.wait_for(tail, timeout=45.0)
     finally:
-        await cancel_and_join(tail)
+        await cancel_and_wait(tail)
 
     operator_record = await wait_record_status(bridge, route_name, operator_id, {"provisional", "delivered"})
     assert operator_record["origin"] == "operator"
     assert operator_record["answer"] == operator_text
     assert operator_record["inbound_text"] == ""
     assert operator_record["caller_principal"]
-    transcript = await bridge.api().get(_transcript_path(route_name, thread_id))
+    transcript = await bridge.api().get(transcript_path(route_name, thread_id))
     (operator_item,) = [item for item in transcript["items"] if item["message_id"] == operator_id]
     assert operator_item["origin"] == "operator"
     assert operator_item["answer"] == operator_text
@@ -226,7 +207,7 @@ async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     route_name, identity = await _web_route(bridge, uniq, "l24m", initial_mode="manual")
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
     # No agent turn ever runs on this route, so the LLM script stays empty; an accidental turn
     # would fault the stub loudly rather than be served a default reply.
 
@@ -243,7 +224,7 @@ async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(
     assert directions == [("in", first_text)]
 
     # The mode door reads ``manual`` sourced from the ROUTE default, no per-thread override.
-    thread_id = await _thread_id(bridge, route_name, web.visitor_id)
+    thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
     mode = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
     assert mode == {"mode": "manual", "source": "route"}
 
@@ -252,13 +233,13 @@ async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(
 async def test_operator_send_guards(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     route_name, identity = await _web_route(bridge, uniq, "l24g")
     other_route, _other_identity = await _web_route(bridge, uniq, "l24g2")
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     # A real thread to send into, left behind by one baseline agent turn.
     answer = uniq("l24g-ans")
     script_reply(bridge.llm_stub, answer)
     await _send_awaiting_out(web, uniq("l24g-in"), answer)
-    thread_id = await _thread_id(bridge, route_name, web.visitor_id)
+    thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
 
     # Blank text is a loud 400 — an operator send carries a message, never an empty one.
     await bridge.api().post(

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
-import signal
 from collections.abc import AsyncIterator
 from pathlib import Path
+
+from tai42_kit.process_testing import kill_process_group
 
 WRAPPED_EXEC_TIMEOUT = 10
 
@@ -43,6 +43,5 @@ async def wrapped_exec(
         with contextlib.suppress(FileNotFoundError):
             groups.append(int((directory / f"tai-exec.{exec_id}").read_text()))
         for group in groups:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(group, signal.SIGKILL)
+            kill_process_group(group)
         await asyncio.wait_for(proc.communicate(), WRAPPED_EXEC_TIMEOUT)

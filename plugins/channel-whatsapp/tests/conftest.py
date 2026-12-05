@@ -24,94 +24,18 @@ from redis.exceptions import LockNotOwnedError
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, InboundAnswerOutcome, InboundAnswerResult
+from tai42_contract.channels import ChannelDelivery
 from tai42_contract.interactions import FormReactionEvent, FormShapeError, QuestionFormat
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import ClientsByClass, queued_response
+from tai42_kit.conversations.testing import CorrelationStoreRedis, StubChannels, StubConversations
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.settings.testing import settings_env_cleared
 
 from tai42_channel_whatsapp.correlation import reserve_pending
+from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_components import payload_labels
-
-
-class _ClientCtx:
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    async def __aenter__(self) -> Any:
-        return self._client
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _StubClients:
-    def __init__(self) -> None:
-        self.by_class: dict[type, Any] = {}
-        self.ctx_kwargs: list[dict[str, Any]] = []
-
-    def client_ctx(self, client_cls: type, settings: Any = None, **kwargs: Any) -> _ClientCtx:
-        self.ctx_kwargs.append({"client_cls": client_cls, "settings": settings, **kwargs})
-        if client_cls not in self.by_class:
-            raise RuntimeError(f"test must set a stub client for {client_cls.__name__}")
-        return _ClientCtx(self.by_class[client_cls])
-
-
-class _StubChannels:
-    """Records channel registrations and door declarations and stands in for the shared inbound-answer ladder the
-    real skeleton exposes on ``app.channels`` — the plugin's test venv cannot import
-    the skeleton, so the ladder is faked at this contract seam. A test sets the outcome
-    (or an error) and reads back the recorded call (including ``bridge.owns_retry_notice``)."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-        self.declared_doors: list[tuple[str, str]] = []
-        self.inbound_calls: list[SimpleNamespace] = []
-        self.inbound_outcome: InboundAnswerOutcome = InboundAnswerOutcome.NO_CORRELATION
-        self.inbound_retry_reason: str | None = None
-        self.inbound_retry_field: str | None = None
-        self.inbound_error: BaseException | None = None
-        # The tier-2 send-receipt seam: records calls and replays a hit/miss.
-        self.send_receipt_calls: list[dict[str, Any]] = []
-        self.send_receipt_result: bool = False
-
-    def register(self, name: str, channel: Any) -> None:
-        if name in self.registered:
-            raise ValueError(f"channel {name!r} already registered")
-        self.registered[name] = channel
-
-    def declare_door(self, name: str, module: str) -> None:
-        self.declared_doors.append((name, module))
-
-    async def record_send_receipt(
-        self, channel: str, provider_message_id: str, status: Any, *, errors: Any = None
-    ) -> bool:
-        self.send_receipt_calls.append(
-            {"channel": channel, "provider_message_id": provider_message_id, "status": status, "errors": errors}
-        )
-        return self.send_receipt_result
-
-    async def handle_inbound_answer(
-        self, *, channel_id: str, correlation_key: str, answer: Any, store: Any, bridge: Any
-    ) -> InboundAnswerResult:
-        self.inbound_calls.append(
-            SimpleNamespace(
-                channel_id=channel_id, correlation_key=correlation_key, answer=answer, store=store, bridge=bridge
-            )
-        )
-        if self.inbound_error is not None:
-            raise self.inbound_error
-        # Mirror the real ladder's ONE store side-effect so store-state assertions
-        # (pending consumed vs kept) hold in the plugin suite: a terminal outcome
-        # releases the reservation via the port, a kept/miss one leaves it untouched.
-        # The forward/notice/bridge policy itself is the core ladder's own test.
-        if self.inbound_outcome in (InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED):
-            await store.release_correlation(correlation_key)
-        return InboundAnswerResult(
-            outcome=self.inbound_outcome,
-            retry_reason=self.inbound_retry_reason,
-            retry_field=self.inbound_retry_field,
-        )
 
 
 class _StubHttp:
@@ -160,32 +84,20 @@ class _StubHttp:
         return decorator
 
 
-class _StubConversations:
-    """Records ``accept`` / ``record_delivery_status`` / ``send_recorded`` calls and replays a
-    queued result or raises a queued exception, so bridge-branch tests assert the exact
-    facet args and drive the route/overflow/unknown-id outcomes. ``send_recorded`` runs the
-    plugin's send and records the call beside the outcome it returned (or the error it raised)."""
+class _StubConversations(StubConversations):
+    """The kit's ``conversations`` stand-in with the WhatsApp door's accept options, its delivery hold
+    and its recorded sends.
+
+    Every ``await_delivery`` call is kept on ``await_delivery_calls`` as ``(channel,
+    provider_message_id)`` and lands as ``("await_delivery", provider_message_id)`` on ``events``;
+    the ``fake_httpx`` fixture shares its own log here so a test asserts the hold sits between two
+    sends. ``await_delivery_error`` raises in place of a FAILED receipt. ``send_recorded`` runs the
+    plugin's send and records the call beside the outcome it returned (or the error it raised).
+    """
 
     def __init__(self) -> None:
-        self.accept_calls: list[dict[str, Any]] = []
+        super().__init__(accept_options=("params", "form", "attachments", "location", "form_tag"))
         self.send_recorded_calls: list[dict[str, Any]] = []
-        self.status_calls: list[dict[str, Any]] = []
-        self.rejected_calls: list[dict[str, Any]] = []
-        self.accept_result: str = "msg-stub-id"
-        self.accept_error: Exception | None = None
-        self.status_error: Exception | None = None
-        # Records a receipt-race test seeds, keyed by the outbound ``wamid``. Each is a
-        # ``SimpleNamespace(delivery_status, pending_receipt)`` and ``record_delivery_status``
-        # applies the skeleton receipt seam's contract against it: a receipt on a
-        # ``pending_delivery`` record is PARKED (staged on ``pending_receipt``, acked, never
-        # raised), one on a ``provisional`` record applies the terminal, one on an
-        # already-terminal record is a benign acked no-op — so a door test asserts the parked
-        # receipt through the record the door never touches directly.
-        self.records: dict[str, SimpleNamespace] = {}
-        # Every ``await_delivery`` call is kept on ``await_delivery_calls`` as ``(channel,
-        # provider_message_id)`` and lands as ``("await_delivery", provider_message_id)`` on ``events``;
-        # the ``fake_httpx`` fixture shares its own log here so a test asserts the hold sits between two
-        # sends. ``await_delivery_error`` raises in place of a FAILED receipt.
         self.await_delivery_calls: list[tuple[str, str]] = []
         self.events: list[tuple[str, str]] = []
         self.await_delivery_error: Exception | None = None
@@ -195,43 +107,6 @@ class _StubConversations:
         self.events.append(("await_delivery", provider_message_id))
         if self.await_delivery_error is not None:
             raise self.await_delivery_error
-
-    async def accept(
-        self,
-        channel: str,
-        our_identity: str,
-        client_address: str,
-        cap_key: str,
-        text: str,
-        provider_message_id: str,
-        medium_message_id: str | None,
-        reply_to_medium_message_id: str | None,
-        params: dict[str, str] | None = None,
-        form: dict[str, Any] | None = None,
-        attachments: list[Any] | None = None,
-        location: Any = None,
-        form_tag: str | None = None,
-    ) -> str:
-        self.accept_calls.append(
-            {
-                "channel": channel,
-                "our_identity": our_identity,
-                "client_address": client_address,
-                "cap_key": cap_key,
-                "text": text,
-                "provider_message_id": provider_message_id,
-                "medium_message_id": medium_message_id,
-                "reply_to_medium_message_id": reply_to_medium_message_id,
-                "params": params,
-                "form": form,
-                "attachments": attachments,
-                "location": location,
-                "form_tag": form_tag,
-            }
-        )
-        if self.accept_error is not None:
-            raise self.accept_error
-        return self.accept_result
 
     async def send_recorded(
         self,
@@ -255,37 +130,6 @@ class _StubConversations:
             call["error"] = exc
             raise
         return call["outcome"]
-
-    async def notify_inbound_rejected(
-        self, *, channel_id: str, recipient: str, sender_identity: str | None, kind: str, reason: Any
-    ) -> None:
-        self.rejected_calls.append(
-            {
-                "channel_id": channel_id,
-                "recipient": recipient,
-                "sender_identity": sender_identity,
-                "kind": kind,
-                "reason": reason,
-            }
-        )
-
-    async def record_delivery_status(
-        self, channel: str, provider_message_id: str, status: Any, *, errors: Any = None
-    ) -> None:
-        self.status_calls.append(
-            {"channel": channel, "provider_message_id": provider_message_id, "status": status, "errors": errors}
-        )
-        if self.status_error is not None:
-            raise self.status_error
-        record = self.records.get(provider_message_id)
-        if record is None:
-            return
-        target = status.value
-        if record.delivery_status == "pending_delivery":
-            record.pending_receipt = target
-        elif record.delivery_status == "provisional":
-            record.delivery_status = target
-            record.pending_receipt = None
 
 
 class _StubMedia:
@@ -381,8 +225,8 @@ class _StubInteractions:
 
 class _StubApp:
     def __init__(self) -> None:
-        self.channels = _StubChannels()
-        self.clients = _StubClients()
+        self.channels = StubChannels()
+        self.clients = ClientsByClass()
         self.http = _StubHttp()
         self.conversations = _StubConversations()
         self.media = _StubMedia()
@@ -500,15 +344,14 @@ class FakeRedisLock:
             raise self._owner.lock_release_error
 
 
-class FakeRedis:
-    """In-memory stand-in for the async redis commands the correlation store uses."""
+class FakeRedis(CorrelationStoreRedis):
+    """The correlation store's Redis, running the store's pending-release script too, with its locks."""
 
     def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
-        self.store: dict[str, str] = {}
-        self.ttls: dict[str, int] = {}
-        # Absolute expiry in epoch milliseconds, for a key written with ``PXAT``.
-        self.pxat: dict[str, int] = {}
-        self.events = events if events is not None else []
+        from tai42_channel_whatsapp.correlation import _RELEASE_PENDING_FOR_LUA
+
+        super().__init__(events)
+        self.scripts[_RELEASE_PENDING_FOR_LUA] = self.release_if_interaction
         self.lock_mutexes: dict[str, asyncio.Lock] = {}
         self.locks: list[FakeRedisLock] = []
         # Set by a test to make every lock release answer as an expired lock does.
@@ -530,113 +373,22 @@ class FakeRedis:
         self.locks.append(lock)
         return lock
 
-    async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None) -> bool | None:
-        self.events.append(("redis_set", key))
-        if nx and key in self.store:
-            return None
-        self.store[key] = value
-        if ex is not None:
-            self.ttls[key] = ex
-        return True
-
-    async def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    async def getdel(self, key: str) -> str | None:
-        self.ttls.pop(key, None)
-        self.pxat.pop(key, None)
-        return self.store.pop(key, None)
-
-    async def delete(self, key: str) -> int:
-        self.ttls.pop(key, None)
-        self.pxat.pop(key, None)
-        return 0 if self.store.pop(key, None) is None else 1
-
-    async def exists(self, key: str) -> int:
-        return 1 if key in self.store else 0
-
-    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
-        """Run the Lua scripts the correlation store sends, in Python; refuse any other script."""
-        from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
-        from tai42_kit.conversations.reply_window import _ADVANCE_REPLY_WINDOW_LUA
-
-        from tai42_channel_whatsapp.correlation import _RELEASE_PENDING_FOR_LUA
-
-        if script in (_CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA):
-            return await self._inbound_delivery(script, numkeys, *keys_and_args)
-        if script == _ADVANCE_REPLY_WINDOW_LUA:
-            return self._advance_reply_window(numkeys, *keys_and_args)
-        if script != _RELEASE_PENDING_FOR_LUA:
-            raise AssertionError(f"FakeRedis.eval was handed an unknown script: {script!r}")
-        self.events.append(("redis_eval", keys_and_args[0]))
-        (key,), (interaction_id,) = keys_and_args[:numkeys], keys_and_args[numkeys:]
-        raw = self.store.get(key)
-        if raw is None or json.loads(raw).get("interaction_id") != interaction_id:
-            return 0
-        return await self.delete(key)
-
-    async def _inbound_delivery(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
-        """The kit's inbound-delivery scripts: claim (lease or done), complete, release (compare-and-delete)."""
-        from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA
-
-        self.events.append(("redis_eval", keys_and_args[0]))
-        (key,), args = keys_and_args[:numkeys], keys_and_args[numkeys:]
-        held = self.store.get(key)
-        if script == _CLAIM_LUA:
-            token, lease_seconds, done = args
-            if held is None:
-                self.store[key], self.ttls[key] = token, int(lease_seconds)
-                return 1
-            return 0 if held == done else -1
-        if script == _COMPLETE_LUA:
-            token, window_seconds, done = args
-            if held != token:
-                return 0
-            self.store[key], self.ttls[key] = done, int(window_seconds)
-            return 1
-        return await self.delete(key) if held == args[0] else 0
-
-    def _advance_reply_window(self, numkeys: int, *keys_and_args: Any) -> int:
-        """The kit's reply-window advance: write ``opened_at + window`` as value and ``PXAT``, never lower."""
-        self.events.append(("redis_eval", keys_and_args[0]))
-        (key,), (opened_at_ms, window_ms, now_ms) = keys_and_args[:numkeys], keys_and_args[numkeys:]
-        closes_at = int(opened_at_ms) + int(window_ms)
-        if closes_at <= int(now_ms):
-            return 0
-        stored = self.store.get(key)
-        if stored is not None and int(stored) >= closes_at:
-            return 0
-        self.store[key] = str(closes_at)
-        self.ttls.pop(key, None)
-        self.pxat[key] = closes_at
-        return 1
-
 
 @pytest.fixture
 def stub_app() -> Iterator[_StubApp]:
     channels = _stub_app.channels
-    _reset_channels(channels)
+    channels.reset()
     yield _stub_app
     _stub_app.clients.by_class.clear()
-    _stub_app.clients.ctx_kwargs.clear()
+    _stub_app.clients.openings.clear()
     _stub_app.conversations = _StubConversations()
     _stub_app.media = _StubMedia()
     _stub_app.interactions = _StubInteractions()
-    _reset_channels(channels)
-
-
-def _reset_channels(channels: _StubChannels) -> None:
-    channels.inbound_calls.clear()
-    channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
-    channels.inbound_retry_reason = None
-    channels.inbound_retry_field = None
-    channels.inbound_error = None
-    channels.send_receipt_calls.clear()
-    channels.send_receipt_result = False
+    channels.reset()
 
 
 @pytest.fixture
-def channels(stub_app: _StubApp) -> _StubChannels:
+def channels(stub_app: _StubApp) -> StubChannels:
     return stub_app.channels
 
 
@@ -676,16 +428,11 @@ def whatsapp_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-def no_whatsapp_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def no_whatsapp_env() -> Iterator[None]:
     """No ``CHANNEL_WHATSAPP_*`` env at all, settings caches reset before and
     after — the unconfigured/fail-closed branches."""
-    for var in _ENV_VARS:
-        monkeypatch.delenv(var, raising=False)
-    reset_all_settings()
-    try:
+    with settings_env_cleared(_ENV_VARS):
         yield
-    finally:
-        reset_all_settings()
 
 
 @pytest.fixture
@@ -919,20 +666,6 @@ def verify_request(
     return build_request(method="GET", headers={"host": "public.example"}, query=query)
 
 
-def response(
-    status_code: int, *, json: Any = None, text: str | None = None, headers: dict[str, str] | None = None
-) -> httpx.Response:
-    """A real ``httpx.Response`` (with a request attached) for the fake client queues."""
-    kwargs: dict[str, Any] = {"request": httpx.Request("POST", "https://queued.example/")}
-    if json is not None:
-        kwargs["json"] = json
-    if text is not None:
-        kwargs["text"] = text
-    if headers is not None:
-        kwargs["headers"] = headers
-    return httpx.Response(status_code, **kwargs)
-
-
 # --- Inbound webhook fixtures + payload helpers (shared across the split suites) ----
 
 _PATH = "/inbound"
@@ -953,15 +686,25 @@ _FORM_SCHEMA = {
     },
     "required": ["note"],
 }
+_TWO_FIELD_FORM_SCHEMA = {
+    "type": "object",
+    "properties": {"note": {"type": "string"}, "qty": {"type": "integer"}},
+    "required": ["note"],
+}
 
 _FORM_QUESTION = "Deploy to prod?"
 
 
+def route_at(stub_app: _StubApp, path: str) -> Any:
+    """The one route registered at ``path``; none or several fail."""
+    routes = [route for route in stub_app.http.routes if route.path == path]
+    assert len(routes) == 1
+    return routes[0]
+
+
 @pytest.fixture
 def handler(stub_app: _StubApp) -> Callable[..., Awaitable[Response]]:
-    routes = [route for route in stub_app.http.routes if route.path == _PATH]
-    assert len(routes) == 1
-    route = routes[0]
+    route = route_at(stub_app, _PATH)
     assert route.methods == ["GET", "POST"]
     assert route.authed is None
     return route.handler
@@ -1107,7 +850,7 @@ _UNLISTED = "15559999999"
 
 def _accepted(wamid: str = "wamid.OUT", wa_id: str = ALLOWED_A) -> httpx.Response:
     """A Cloud-API accept carrying one message id and the recipient's ``wa_id``."""
-    return response(200, json={"contacts": [{"input": wa_id, "wa_id": wa_id}], "messages": [{"id": wamid}]})
+    return queued_response(200, json={"contacts": [{"input": wa_id, "wa_id": wa_id}], "messages": [{"id": wamid}]})
 
 
 # --- WhatsApp Flow lifecycle helpers (shared across the form suites) ----------------
@@ -1145,7 +888,54 @@ def flow_list_page(*flows: dict[str, Any], after: str | None = None, more: bool 
     paging: dict[str, Any] = {"cursors": cursors}
     if more:
         paging["next"] = "https://graph.facebook.com/v23.0/next-page-of-flows"
-    return response(200, json={"data": list(flows), "paging": paging})
+    return queued_response(200, json={"data": list(flows), "paging": paging})
+
+
+def _flow_created(flow_id: str) -> httpx.Response:
+    """A Cloud-API create answer for a Flow."""
+    return queued_response(200, json={"id": flow_id})
+
+
+def _published() -> httpx.Response:
+    """A Cloud-API publish ack."""
+    return queued_response(200, json={"success": True})
+
+
+def _flow_cache_key(schema_hash: str, endpoint_uri: str | None = None) -> str:
+    """The flow-id cache key of the published Flow."""
+    return f"channel:whatsapp:flow:{WABA_ID}:{expected_flow_identity(schema_hash, endpoint_uri)}"
+
+
+def _flow_schema_cache_key(schema_hash: str) -> str:
+    """The schema sidecar key stored beside the published Flow's id."""
+    return f"channel:whatsapp:flow-schema:{WABA_ID}:{schema_hash}"
+
+
+def _flow_lock_key(schema_hash: str) -> str:
+    """The lock key a send holds while it resolves the Flow to publish."""
+    return f"channel:whatsapp:flow-lock:{WABA_ID}:{expected_flow_identity(schema_hash)}"
+
+
+def _seed_flow_cache(
+    fake_redis: FakeRedis, schema: dict[str, Any] = _FORM_SCHEMA, *, flow_id: str = "flow-cached", **flow: Any
+) -> str:
+    """The published-flow cache entry a form send over ``schema`` left behind; ``flow`` carries the
+    rest of the Flow's inputs (``build_form_flow``'s keywords). Returns the Flow's schema hash."""
+    _, schema_hash = build_form_flow(schema, **flow)
+    fake_redis.store[_flow_cache_key(schema_hash)] = flow_id
+    return schema_hash
+
+
+def _set_stored_rejections(fake_redis: FakeRedis, rejections: int) -> None:
+    """Rewrite the pending form record's rejection counter in place (drive the cap)."""
+    data = json.loads(fake_redis.store[_PENDING_KEY])
+    data["rejections"] = rejections
+    fake_redis.store[_PENDING_KEY] = json.dumps(data)
+
+
+def _flow_accepted(wamid: str = "wamid.RESEND") -> httpx.Response:
+    """A Cloud-API accept for a re-sent Flow message."""
+    return _accepted(wamid, WA_ID)
 
 
 # --- The phone side of a rendered Flow screen -------------------------------------
@@ -1217,3 +1007,28 @@ def phone_footer_payload(
     """The footer payload of ``screen`` as the phone sends it (:func:`phone_payload`)."""
     payload = screen["layout"]["children"][-1]["on-click-action"]["payload"]
     return phone_payload(screen, payload, entered, data, undrawn=undrawn)
+
+
+#: The WhatsApp Business Account id :func:`waba_env` configures.
+WABA_ID = "WABA-100"
+
+
+@pytest.fixture
+def waba_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The channel configured with the WhatsApp Business Account :data:`WABA_ID`."""
+    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", WABA_ID)
+    reset_all_settings()
+
+
+def form_delivery(schema: dict[str, Any], **overrides: Any) -> Any:
+    """A form-answer delivery over ``schema``, with ``overrides`` applied."""
+    fields = {"answer_format": "form", "schema": schema, "question": "Please fill this in."}
+    fields.update(overrides)
+    return make_delivery(**fields)
+
+
+async def cache_form(token: str, form: Any) -> None:
+    """Cache ``form`` under ``token`` for five minutes."""
+    from tai42_channel_whatsapp.correlation import cache_endpoint_form
+
+    await cache_endpoint_form(token, form, datetime.now(UTC) + timedelta(minutes=5))

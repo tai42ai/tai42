@@ -17,11 +17,10 @@ import logging
 import pytest
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
-from tai42_kit.access_control import registry
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.access_control import claim_links
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.claim_links import (
     ClaimLinkError,
     create_claim_link,
@@ -29,7 +28,8 @@ from tai42_skeleton.access_control.claim_links import (
 )
 from tai42_skeleton.access_control.settings import access_control_settings
 
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .._identity_provider import install_sole_identity_provider
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 # Every resolvable identity's stored owner, as the mint dual-homes it (``None`` = ownerless).
 _STORED_OWNERS: dict[str, str | None] = {
@@ -50,8 +50,7 @@ def policies(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     for user_id, owner in _STORED_OWNERS.items():
         pg.add_policy(user_id, scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: owner} if owner else {})
     pg.add_policy("pete", scopes=["*"])
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     return pg
 
 
@@ -95,7 +94,7 @@ def _identity(user_id: str, owner: str | None = None) -> AuthIdentity:
 @pytest.fixture
 def redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
     fake = FakeRedis(strings={})
-    monkeypatch.setattr(claim_links, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(claim_links, "client_ctx", client_ctx_yielding(fake))
     return fake
 
 
@@ -114,7 +113,7 @@ def provider() -> _FakeProvider:
             "sk-orphan": AuthIdentity(user_id="orphan", claims={}),
         }
     )
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: prov
+    install_sole_identity_provider(prov)
     return prov
 
 
@@ -279,7 +278,7 @@ async def test_non_admin_may_not_claim_link_a_non_mint_identity(redis: FakeRedis
         async def validate_token(self, token: str) -> AuthIdentity | None:
             return AuthIdentity(user_id="ext-user", claims={}) if token == "sk-ext" else None
 
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: _External()
+    install_sole_identity_provider(_External())
 
     with pytest.raises(ClaimLinkError) as exc:
         await create_claim_link(

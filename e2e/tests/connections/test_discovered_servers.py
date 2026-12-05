@@ -37,6 +37,7 @@ from tai42_e2e.connections import (
     complete,
     connect_oauth,
     connections_of,
+    connector_directory,
     reconnect_oauth,
     start_connect,
     vendor_app_path,
@@ -45,6 +46,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import DOCUMENT_ORIGIN, PAIR_CONNECTOR
 from tai42_e2e.seeding import seed_editor_key
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.started_servers import started
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
@@ -72,23 +74,8 @@ _PONG = {"ok": "pong"}
 
 
 @pytest.fixture
-def server() -> Iterator[OAuthMcpServer]:
-    fixture = OAuthMcpServer()
-    fixture.start()
-    try:
-        yield fixture
-    finally:
-        fixture.stop()
-
-
-@pytest.fixture
 def second_server() -> Iterator[OAuthMcpServer]:
-    fixture = OAuthMcpServer()
-    fixture.start()
-    try:
-        yield fixture
-    finally:
-        fixture.stop()
+    yield from started(OAuthMcpServer())
 
 
 @pytest.fixture(scope="module")
@@ -167,11 +154,6 @@ async def _served(
                 return tool in await mcp.tool_names()
 
         await wait_for_async(present, deadline=deadline, message=f"{tool} never served on port {port}")
-
-
-async def _directory(api: ApiClient) -> dict[str, dict[str, Any]]:
-    listed = await api.get("/api/connections/connectors")
-    return {entry["id"]: entry for entry in listed["connectors"]}
 
 
 def _manifest_document(stack: TaiStack) -> dict[str, Any]:
@@ -390,7 +372,7 @@ async def test_the_uninstall_waits_for_a_disconnect_then_frees_the_name(
     for api in (admin_a, admin_b):
 
         async def gone(api: ApiClient = api) -> bool:
-            return name not in await _directory(api)
+            return name not in await connector_directory(api)
 
         await wait_for_async(gone, deadline=_BIND_DEADLINE, message=f"{name} still listed")
 

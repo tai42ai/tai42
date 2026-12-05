@@ -14,8 +14,10 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.routers import interactions as router
 
+from ..._deployment_settings import set_public_base_url
 from ..._fakes.caller_identity import deployment_caller
-from ..._helpers import record_settles, set_public_base_url
+from ..._fakes.settling_channel import record_settles
+from ..._interactions_store import configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +25,7 @@ def _interactions_store_configured(monkeypatch):
     # the interactions surface is OFF with no Redis. These tests exercise the ON
     # feature, so configure its store — the fake connection still stands in; only the
     # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

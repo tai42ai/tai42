@@ -23,15 +23,8 @@ from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.caller_identity import bound_caller_identity
-from ._continuation_support import (
-    async_req,
-    await_continuation_tasks,
-    configure_interactions_store,
-    drain,
-    make_wired,
-    record_frame_binds,
-    seed_due,
-)
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import async_req, await_continuation_tasks, drain, make_wired, record_frame_binds, seed_due
 
 # A park that captured a subject and an actor, and the context its resumed run drives under.
 _CAPTURED = StateContext(

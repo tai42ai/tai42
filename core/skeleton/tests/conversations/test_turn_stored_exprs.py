@@ -54,7 +54,7 @@ async def _binding(runs_as: str, *, bound_fingerprint: str, door: str, owner: st
 
 
 @pytest.fixture
-def files(env, monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
+def files(conversations_env, monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
     with tai42_app.bound(instance.build_app()):
         records = stage_gated_stored_files(monkeypatch)
         monkeypatch.setattr(route_identity_module, "bind_execution_identity", _binding)

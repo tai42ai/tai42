@@ -10,7 +10,6 @@ person never wrote under answers the one uniform not-found."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import pytest
@@ -21,19 +20,19 @@ from tai42_contract.conversations import (
     Person,
     PersonAddress,
 )
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
-from .conftest import create_record
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import ResolvedCaller, _store, create_record, resolve_caller_as
+from .fake_record_redis import FakeRecordRedis
 
 _PERSON_ID = "P1"
 _THREAD = f"{PERSON_THREAD_PREFIX}{_PERSON_ID}"
@@ -90,12 +89,6 @@ class _DictManager(BaseConversationsManager):
         return dict(self._routes), 0
 
 
-@dataclass
-class _Caller:
-    caller_id: str | None
-    is_admin: bool
-
-
 def _addr(*, door, address, routes, our_identity=None) -> PersonAddress:
     return PersonAddress(
         door=door,
@@ -142,7 +135,7 @@ def _person_record(
 def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fk = FakeRecordRedis()
-    ctx = make_record_client_ctx(fk)
+    ctx = client_ctx_yielding(fk)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     return fk
@@ -152,19 +145,8 @@ def _seed_person(fake: FakeRecordRedis, person: Person) -> None:
     fake._strings[ConversationsSettings().keyspace.person_key(person.person_id)] = person.model_dump_json()
 
 
-def _as_caller(monkeypatch, caller: _Caller) -> None:
-    async def _resolve():
-        return caller
-
-    monkeypatch.setattr(ops, "resolve_caller", _resolve)
-
-
 def _wire_manager(monkeypatch, *routes: ConversationRoute) -> None:
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: _DictManager({r.route_name: r for r in routes}))
-
-
-def _store() -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
 
 
 # -- records.list_person_thread_records: the k-way merge ---------------------
@@ -327,7 +309,7 @@ async def test_api_caller_reads_both_its_api_leg_and_the_channel_leg(fake, monke
     )
     await create_record(store, _person_record("chan-1", "line-b", door="channel:twilio", created_at=20.0))
     _wire_manager(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
-    _as_caller(monkeypatch, _Caller("alice", is_admin=False))
+    resolve_caller_as(monkeypatch, ResolvedCaller("alice", is_admin=False))
 
     read = await ops.get_conversation_thread("chat-api", _THREAD, order="asc")
     # BOTH legs, one merged history — the api leg AND the channel-leg record.
@@ -350,7 +332,7 @@ async def test_another_grant_holder_reads_the_person_thread(fake, monkeypatch):
         ),
     )
     _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("bob", is_admin=False))
+    resolve_caller_as(monkeypatch, ResolvedCaller("bob", is_admin=False))
     read = await ops.get_conversation_thread("chat-api", _THREAD)
     assert [item["message_id"] for item in read["items"]] == ["api-1"]
     assert "error" not in read["items"][0]
@@ -367,7 +349,7 @@ async def test_admin_reads_any_person_thread_on_a_valid_route(fake, monkeypatch)
         ),
     )
     _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
     read = await ops.get_conversation_thread("chat-api", _THREAD)
     assert [item["message_id"] for item in read["items"]] == ["api-1"]
 
@@ -375,7 +357,7 @@ async def test_admin_reads_any_person_thread_on_a_valid_route(fake, monkeypatch)
 async def test_admin_unknown_route_keeps_its_own_404(fake, monkeypatch):
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
     _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
     with pytest.raises(NotFoundError, match="route not found"):
         await ops.get_conversation_thread("nope", _THREAD)
 
@@ -386,7 +368,7 @@ async def test_a_route_the_person_never_wrote_under_is_404(fake, monkeypatch):
     fake.seed_route("chat-api")
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
     _wire_manager(monkeypatch, _api_route("chat-api"), _api_route("other"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("other", _THREAD)
 
@@ -420,7 +402,7 @@ async def test_person_transcript_q_search_filters_the_merged_history(fake, monke
     )
     await create_record(store, _person_record("m-widget-b", "line-b", door="channel:twilio", created_at=30.0))
     _wire_manager(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
     read = await ops.get_conversation_thread("chat-api", _THREAD, q="widget")
 
@@ -449,7 +431,7 @@ async def test_person_transcript_q_search_reports_truncated_on_budget(fake, monk
             ),
         )
     _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
     read = await ops.get_conversation_thread("chat-api", _THREAD, q="widget")
 
@@ -470,7 +452,7 @@ async def test_a_target_mismatch_is_404(fake, monkeypatch):
     )
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
     _wire_manager(monkeypatch, other_target)
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("chat-api", _THREAD)
 
@@ -479,6 +461,6 @@ async def test_a_target_mismatch_is_404(fake, monkeypatch):
 async def test_a_person_thread_naming_no_person_is_the_uniform_404(fake, monkeypatch, q):
     fake.seed_route("chat-api")
     _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("chat-api", PERSON_THREAD_PREFIX, q=q)

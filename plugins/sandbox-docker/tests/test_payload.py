@@ -12,18 +12,11 @@ from tai42_sandbox_docker.provider import (
     volume_name,
 )
 
+from .conftest import session_spec
+
 
 def _spec(**overrides) -> SandboxSessionSpec:
-    base = {
-        "image": "registry.example/app@sha256:" + "0" * 64,
-        "workspace_key": "ws1",
-        "durability": "ephemeral",
-        "network": "egress",
-        "isolation": "container",
-        "ttl_seconds": 300,
-    }
-    base.update(overrides)
-    return SandboxSessionSpec(**base)
+    return session_spec(**{"image": "registry.example/app@sha256:" + "0" * 64, "isolation": "container", **overrides})
 
 
 @pytest.mark.parametrize(

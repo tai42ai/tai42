@@ -28,8 +28,8 @@ from tai42_skeleton.marketplace.errors import ConnectorInUseError, InstallStateE
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.manifest_patch import apply_provides
 
+from ._installer_env_fakes import FakeFleetLock, Harness
 from ._specs import connector_item, make_resolved, make_spec
-from .test_installer_mcp_env import Harness, _FakeFleetLock
 
 
 class _NeverPip:
@@ -97,7 +97,7 @@ def _installer(h: Harness) -> Installer:
         pip_runner=h.pip,  # type: ignore[arg-type]
         store=h.store,  # type: ignore[arg-type]
         config_service=h.svc,  # type: ignore[arg-type]
-        fleet_lock=_FakeFleetLock(),
+        fleet_lock=FakeFleetLock(),
         config_manager=h.cm,  # type: ignore[arg-type]
     )
 

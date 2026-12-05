@@ -11,7 +11,6 @@ real driver's code takes part.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -51,8 +50,9 @@ from tai42_skeleton.runs.chokepoint import get_resume_origin
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.state_binding import current_deferred_binding
 
-from ..states.conftest import FakeStatesPg, pg  # noqa: F401  (the in-memory Postgres fixture)
-from ._continuation_support import configure_interactions_store, make_wired
+from .._interactions_store import configure_interactions_store
+from ..states.conftest import FakeStatesPg
+from ._continuation_support import make_wired
 from ._states_chokepoint import completed_origins, door_binding, serve_states_chokepoint
 
 ABANDONED = {"tai42:resume_abandoned": True}
@@ -65,6 +65,9 @@ _CAPTURED = StateContext(
     actor="alice",
 )
 _GIVEN_UP = _CAPTURED.model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+
+
+pytestmark = pytest.mark.usefixtures("park_giveup_handlers_isolated")
 
 
 def _abandoned(interaction_id: str) -> ParkGiveUpFailure:
@@ -81,14 +84,6 @@ def _abandoned(interaction_id: str) -> ParkGiveUpFailure:
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     configure_interactions_store(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _restore_giveup_handlers() -> Iterator[None]:
-    saved = list(park_giveup._park_giveup_handlers)
-    park_giveup._park_giveup_handlers.clear()
-    yield
-    park_giveup._park_giveup_handlers[:] = saved
 
 
 @pytest.fixture
@@ -307,9 +302,9 @@ async def test_a_handled_answers_deferred_binding_writes_through_the_states_chok
     wired,
     monkeypatch,
     binds,
-    pg: FakeStatesPg,  # noqa: F811
+    states_pg: FakeStatesPg,
 ) -> None:
-    await serve_states_chokepoint(monkeypatch, pg)
+    await serve_states_chokepoint(monkeypatch, states_pg)
     _driver, wiring = _probe({"ok": 7})
     _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
     request = _request(
@@ -318,7 +313,7 @@ async def test_a_handled_answers_deferred_binding_writes_through_the_states_chok
 
     await giveup_delivery.deliver_park_giveup(wired.store, request, fingerprint=None)
 
-    assert [(origin["door"], origin["actor"]) for origin in completed_origins(pg)] == [
+    assert [(origin["door"], origin["actor"]) for origin in completed_origins(states_pg)] == [
         (continuation_module.CONTINUATION_DOOR.name, "alice")
     ]
 

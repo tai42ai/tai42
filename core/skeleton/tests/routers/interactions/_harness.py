@@ -16,28 +16,20 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_skeleton.routers.interactions.stream import _stream_events
 
 from ..._fakes.caller_identity import bound_caller_identity
+from ..._http_requests import http_request
 
 
 def make_request(method, *, path_params=None, query="", body=b"", headers=None, client=("1.2.3.4", 1111)):
-    hdrs = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": "/api/interactions/callback/x",
-        "query_string": query.encode(),
-        "headers": hdrs,
-        "client": client,
-        "path_params": path_params or {},
-    }
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request(
+        method,
+        "/api/interactions/callback/x",
+        body=body,
+        query=query,
+        headers=headers,
+        path_params=path_params,
+        client=client,
+        after_body="disconnect",
+    )
 
 
 def _external_request(store, iid="i1", gid="g1", schema=None, budget=60, verifier=None) -> InteractionRequest:
@@ -108,10 +100,6 @@ async def _seed_reacting_form(
     )
     await w.store.add(w.fake, request, idle_ttl=86400, ticket=ticket, ticket_ttl=budget)
     return iid
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
 
 
 async def _seed_form_payload(w, *, format_payload, ticket="TKT", iid="i1", gid="g1", budget=60) -> str:
@@ -389,32 +377,6 @@ async def _seed_addressed(wired, iid, gid, audience, key=None) -> None:
         _plain_request(wired.store, AnswerFormat.TEXT, iid=iid, gid=gid, audience=audience, key=key),
         idle_ttl=86400,
     )
-
-
-class _FakeVerifier:
-    """Records each verify call; optionally raises. Order-tracks against a shared
-    list so a test can pin verify-before-record."""
-
-    post_only = True
-
-    def __init__(self, *, raise_exc=None, order=None):
-        self._raise = raise_exc
-        self._order = order
-        self.calls: list = []
-
-    async def verify(self, body, headers, config):
-        if self._order is not None:
-            self._order.append("verify")
-        self.calls.append((body, dict(headers), config))
-        if self._raise is not None:
-            raise self._raise
-
-    def replay_defense(self, body, headers, config):
-        # The callback door is replay-safe by its single-use ticket + atomic answer
-        # claim, so it never consults this; present only to satisfy the verifier contract.
-        from tai42_contract.webhooks import FreshnessWindow
-
-        return FreshnessWindow()
 
 
 _BINDING = {"verifier": "prov", "config": {"secret_env": "WH"}}

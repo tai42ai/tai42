@@ -23,27 +23,8 @@ from tai42_skeleton.marketplace import installer_base as installer_base_module
 from tai42_skeleton.marketplace.errors import PluginMigrationError
 from tai42_skeleton.operations._marketplace_errors import to_operation_error
 
-from ._specs import make_resolved, make_spec, mcp_server_item, tool_item
-from .test_installer import Harness, layer_inputs
-
-
-def _spec_with_migrations(*, name: str = "acct", package: str = "tai42-acct", version: str = "1.0.0") -> PluginSpec:
-    return PluginSpec.model_validate(
-        {
-            "spec_version": 1,
-            "namespace": "tai42",
-            "name": name,
-            "package": package,
-            "version": version,
-            "description": "A table-owning test plugin",
-            "license": "Apache-2.0",
-            "contract": ">=0.1,<1.0",
-            "categories": ["dev"],
-            "provides": [tool_item(module="tai42_acct.tools.x", name="acct-x")],
-            "migrations": "migrations",
-        }
-    )
-
+from ._installer_fakes import Harness, layer_inputs
+from ._specs import make_resolved, make_spec, mcp_server_item, spec_with_migrations
 
 # A server package name no environment of the test process holds.
 _SERVER_PACKAGE = "tai42-srvchain"
@@ -77,7 +58,7 @@ def _patch_version(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_install_runs_migrations_before_manifest_patch(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_version(monkeypatch)
     h = Harness()
-    spec = _spec_with_migrations()
+    spec = spec_with_migrations()
     h.registry.resolved = make_resolved(spec, version="1.0.0")
 
     entries_seen: list[Any] = []
@@ -120,7 +101,7 @@ async def test_plugin_without_migrations_is_skipped(monkeypatch: pytest.MonkeyPa
 async def test_migration_failure_aborts_without_manifest_patch(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_version(monkeypatch)
     h = Harness()
-    spec = _spec_with_migrations()
+    spec = spec_with_migrations()
     h.registry.resolved = make_resolved(spec, version="1.0.0")
 
     async def _boom(entries: Any) -> list:
@@ -158,7 +139,7 @@ async def test_a_migration_refusal_reaches_the_operator_with_its_text_and_the_re
     h.registry.resolved = make_resolved(make_spec(), version="1.0.0")
     await h.installer().install("tai42/toolbox")
     before = layer_inputs(h)
-    h.registry.resolved = make_resolved(_spec_with_migrations(), version="1.0.0")
+    h.registry.resolved = make_resolved(spec_with_migrations(), version="1.0.0")
 
     async def _tampered(entries: Any) -> list:
         raise ChecksumMismatchError(_TAMPERED)
@@ -182,7 +163,7 @@ async def test_update_runs_new_version_migrations_before_manifest_patch(monkeypa
     h = Harness()
     old_spec = make_spec(name="acct", package="tai42-acct", version="1.0.0")
     h.store.preload(old_spec, version="1.0.0")
-    new_spec = _spec_with_migrations(version="2.0.0")
+    new_spec = spec_with_migrations(version="2.0.0")
     h.registry.resolved = make_resolved(new_spec, version="2.0.0")
 
     async def _fake_apply(entries: Any) -> list:

@@ -20,7 +20,6 @@ from tai42_contract.secrets import SecretValue
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityBindError, KeyAuthorityError
@@ -32,7 +31,6 @@ from tai42_skeleton.authz.execution_identity import (
 )
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
-from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.operations import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
@@ -40,7 +38,7 @@ from tai42_skeleton.tools import deferred as deferred_mod
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.recording_monitoring import RecordingMonitoring
 
 _TRACE = "a" * 32
@@ -95,24 +93,17 @@ class _Interactions:
 
 
 @pytest.fixture
-def backend() -> Iterator[RecordingMonitoring]:
-    reset_monitoring()
-    backend = RecordingMonitoring()
-    init_monitoring(backend)
-    yield backend
-    reset_monitoring()
-
-
-@pytest.fixture
-def tools(backend: RecordingMonitoring) -> Iterator[_Tools]:
+def tools(recording_monitoring: RecordingMonitoring) -> Iterator[_Tools]:
     registry = _Tools({"echo": SimpleNamespace(meta={}), "durable": SimpleNamespace(meta={"tai42/crash_resume": True})})
-    monitoring = SimpleNamespace(active=backend)
+    monitoring = SimpleNamespace(active=recording_monitoring)
     with tai42_app.bound(SimpleNamespace(tools=registry, interactions=_Interactions("result"), monitoring=monitoring)):
         yield registry
 
 
-async def _capture_under_the_callers_span(backend: RecordingMonitoring, kind: deferred_mod.ToolCallKind) -> dict:
-    writer = backend.writer
+async def _capture_under_the_callers_span(
+    recording_monitoring: RecordingMonitoring, kind: deferred_mod.ToolCallKind
+) -> dict:
+    writer = recording_monitoring.writer
     writer.active_trace_id = _TRACE
     writer.next_span_id = _CALLER_SPAN
     with writer.start_span(name="caller", kind=SpanKind.TOOL):
@@ -120,13 +111,6 @@ async def _capture_under_the_callers_span(backend: RecordingMonitoring, kind: de
     writer.active_trace_id = None
     writer.next_span_id = _DEFERRED_SPAN
     return payload
-
-
-@pytest.fixture
-def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control off: every capture holds the deployment, every apply binds it."""
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
 
 
 @pytest.fixture
@@ -151,13 +135,13 @@ def test_the_tool_kind_is_registered_at_import() -> None:
 
 
 async def test_capture_records_the_callers_identity_attribution_context_and_trace(
-    tools: _Tools, bound_binds: list, backend: RecordingMonitoring
+    tools: _Tools, bound_binds: list, recording_monitoring: RecordingMonitoring
 ) -> None:
     kind = deferred_mod.ToolCallKind()
     token = set_execution_identity(CallerIdentity(user_id="key-1", key_fingerprint="fp-1"))
     try:
         with run_attribution(RunAttribution(user_id="u", tags=["t"])), state_context(_CTX):
-            payload = await _capture_under_the_callers_span(backend, kind)
+            payload = await _capture_under_the_callers_span(recording_monitoring, kind)
     finally:
         reset_execution_identity(token)
     assert payload == {
@@ -173,13 +157,13 @@ async def test_capture_records_the_callers_identity_attribution_context_and_trac
 
 
 async def test_apply_runs_the_tool_under_the_captured_identity_and_context(
-    tools: _Tools, bound_binds: list, backend: RecordingMonitoring
+    tools: _Tools, bound_binds: list, recording_monitoring: RecordingMonitoring
 ) -> None:
     kind = deferred_mod.ToolCallKind()
     token = set_execution_identity(CallerIdentity(user_id="key-1", key_fingerprint="fp-1"))
     try:
         with run_attribution(RunAttribution(user_id="u")), state_context(_CTX):
-            payload = await _capture_under_the_callers_span(backend, kind)
+            payload = await _capture_under_the_callers_span(recording_monitoring, kind)
     finally:
         reset_execution_identity(token)
     await kind.apply(payload, idempotency_key="7:0")
@@ -200,8 +184,7 @@ async def test_apply_runs_the_tool_under_the_captured_identity_and_context(
 async def test_a_call_captured_with_no_identity_fails_with_the_continuation_doors_text(
     tools: _Tools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    set_ownership_gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     kind = deferred_mod.ToolCallKind()
     payload = await kind.capture("echo", {})
     assert payload["identity"] is None
@@ -212,14 +195,14 @@ async def test_a_call_captured_with_no_identity_fails_with_the_continuation_door
 
 
 async def test_applied_the_call_runs_inside_one_deferred_call_span_under_the_captured_span(
-    tools: _Tools, backend: RecordingMonitoring, access_control_off: None
+    tools: _Tools, recording_monitoring: RecordingMonitoring, execution_gate_off: None
 ) -> None:
     kind = deferred_mod.ToolCallKind()
     tools.result = {"y": 2}
-    payload = await _capture_under_the_callers_span(backend, kind)
+    payload = await _capture_under_the_callers_span(recording_monitoring, kind)
     await kind.apply(payload, idempotency_key="1:0")
-    assert [s["name"] for s in backend.writer.spans] == ["caller", "deferred-call:echo"]
-    deferred = backend.writer.spans[1]
+    assert [s["name"] for s in recording_monitoring.writer.spans] == ["caller", "deferred-call:echo"]
+    deferred = recording_monitoring.writer.spans[1]
     assert deferred["name"] == "deferred-call:echo"
     assert deferred["kind"] is SpanKind.CHAIN
     assert deferred["trace_context"] == TraceContext(trace_id=_TRACE, parent_span_id=_CALLER_SPAN)
@@ -231,14 +214,14 @@ async def test_applied_the_call_runs_inside_one_deferred_call_span_under_the_cap
 
 
 async def test_a_raising_target_leaves_the_deferred_call_span_at_error(
-    tools: _Tools, backend: RecordingMonitoring, access_control_off: None
+    tools: _Tools, recording_monitoring: RecordingMonitoring, execution_gate_off: None
 ) -> None:
     kind = deferred_mod.ToolCallKind()
-    payload = await _capture_under_the_callers_span(backend, kind)
+    payload = await _capture_under_the_callers_span(recording_monitoring, kind)
     tools.error = RuntimeError("target boom")
     with pytest.raises(RuntimeError, match="target boom"):
         await kind.apply(payload, idempotency_key="1:0")
-    deferred = backend.writer.spans[-1]
+    deferred = recording_monitoring.writer.spans[-1]
     assert deferred["input"] == {"x": 1}
     assert [(u["output"], u["level"], u["status_message"]) for u in deferred["span"].updates] == [
         (None, MonitoringLevel.ERROR, "target boom")
@@ -247,13 +230,13 @@ async def test_a_raising_target_leaves_the_deferred_call_span_at_error(
 
 
 async def test_a_payload_with_no_trace_opens_no_span(
-    tools: _Tools, backend: RecordingMonitoring, access_control_off: None
+    tools: _Tools, recording_monitoring: RecordingMonitoring, execution_gate_off: None
 ) -> None:
     kind = deferred_mod.ToolCallKind()
     payload = await kind.capture("echo", {})
     assert (payload["trace_id"], payload["parent_span_id"]) == (None, None)
     await kind.apply(payload, idempotency_key="1:0")
-    assert backend.writer.spans == []
+    assert recording_monitoring.writer.spans == []
     assert tools.runs[0]["trace"] is None
 
 
@@ -276,9 +259,7 @@ async def test_a_key_the_builder_refuses_fails_the_call_with_the_continuation_do
     async def _disabled(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
         raise KeyAuthorityError("access denied", principal=runs_as, defect="is disabled")
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-
-    set_ownership_gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(execution_module, "build_execution_identity", _disabled)
     kind = deferred_mod.ToolCallKind()
     with pytest.raises(IdentityBindError) as refused:
@@ -290,8 +271,7 @@ async def test_a_key_the_builder_refuses_fails_the_call_with_the_continuation_do
 async def test_a_call_captured_with_access_control_off_rebinds_as_the_deployment(
     tools: _Tools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     kind = deferred_mod.ToolCallKind()
     async with execution_module.bind_execution_identity(None, bound_fingerprint=None, door="api", owner=None):
         payload = await kind.capture("echo", {})
@@ -305,7 +285,7 @@ async def test_a_call_captured_with_access_control_off_rebinds_as_the_deployment
 
 
 async def test_a_call_that_parks_is_refused(
-    tools: _Tools, monkeypatch: pytest.MonkeyPatch, access_control_off: None
+    tools: _Tools, monkeypatch: pytest.MonkeyPatch, execution_gate_off: None
 ) -> None:
     kind = deferred_mod.ToolCallKind()
     with (
@@ -317,21 +297,23 @@ async def test_a_call_that_parks_is_refused(
 
 @pytest.mark.parametrize("outcome", ["asks", "parked"])
 async def test_a_refused_parked_call_leaves_the_deferred_call_span_at_error_with_no_output(
-    tools: _Tools, backend: RecordingMonitoring, outcome: str, access_control_off: None
+    tools: _Tools, recording_monitoring: RecordingMonitoring, outcome: str, execution_gate_off: None
 ) -> None:
     kind = deferred_mod.ToolCallKind()
-    payload = await _capture_under_the_callers_span(backend, kind)
+    payload = await _capture_under_the_callers_span(recording_monitoring, kind)
     message = "deferred call 'echo' parked; a call after the reply cannot wait for an answer"
     with (
         tai42_app.bound(
             SimpleNamespace(
-                tools=tools, interactions=_Interactions(outcome), monitoring=SimpleNamespace(active=backend)
+                tools=tools,
+                interactions=_Interactions(outcome),
+                monitoring=SimpleNamespace(active=recording_monitoring),
             )
         ),
         pytest.raises(DeferredCallRefusedError, match=message),
     ):
         await kind.apply(payload, idempotency_key="1:0")
-    deferred = backend.writer.spans[-1]
+    deferred = recording_monitoring.writer.spans[-1]
     assert deferred["name"] == "deferred-call:echo"
     assert deferred["input"] == {"x": 1}
     assert [(u["output"], u["level"], u["status_message"]) for u in deferred["span"].updates] == [

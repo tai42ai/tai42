@@ -6,17 +6,18 @@ from __future__ import annotations
 
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.hooks.managers import redis_hooks_manager as redis_module
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.runs.models import ReplayClaim
 from tai42_skeleton.hooks.settings import HooksSettings
 
-from .conftest import make_client_ctx
+from .conftest import replay_claim_status
 
 
 def _manager(monkeypatch, fake) -> RedisHooksManager:
-    monkeypatch.setattr(redis_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(redis_module, "client_ctx", client_ctx_yielding(fake))
     return RedisHooksManager(HooksSettings())
 
 
@@ -207,20 +208,15 @@ async def test_register_funnels_through_single_eval_leaving_one_topic_entry(monk
     assert fake_redis._hashes["hooks:name_trigger_map"]["mv"] == topics_holding_mv[0]
 
 
-async def _accept(manager: RedisHooksManager, topic: str, key: str, ttl: int) -> str:
-    result = await manager.on_event(topic, {}, replay_claim=ReplayClaim(key, ttl))
-    return result.status
-
-
 async def test_replay_claim_accepts_first_and_answers_a_replay_already_seen(lua_redis):
     # First accept of a (topic, key) wins; a replay of the same pair keeps nothing.
     manager = RedisHooksManager(HooksSettings())
-    assert await _accept(manager, "events", "github:d-1", 300) == "accepted"
-    assert await _accept(manager, "events", "github:d-1", 300) == "already_seen"
+    assert await replay_claim_status(manager, "events", "github:d-1", 300) == "accepted"
+    assert await replay_claim_status(manager, "events", "github:d-1", 300) == "already_seen"
     # A different id (same topic) is a distinct delivery — never dropped.
-    assert await _accept(manager, "events", "github:d-2", 300) == "accepted"
+    assert await replay_claim_status(manager, "events", "github:d-2", 300) == "accepted"
     # Same id, different topic — distinct door, distinct delivery.
-    assert await _accept(manager, "other", "github:d-1", 300) == "accepted"
+    assert await replay_claim_status(manager, "other", "github:d-1", 300) == "accepted"
 
 
 async def test_an_already_seen_delivery_keeps_no_runs(lua_redis):
@@ -241,7 +237,7 @@ async def test_an_already_seen_delivery_keeps_no_runs(lua_redis):
 async def test_replay_claim_sets_its_ttl_in_the_accept_step(lua_redis):
     # The accept writes the seen key WITH its expiry: never a permanent key.
     manager = RedisHooksManager(HooksSettings())
-    assert await _accept(manager, "events", "github:d-1", 300) == "accepted"
+    assert await replay_claim_status(manager, "events", "github:d-1", 300) == "accepted"
     key = manager.settings.webhook_seen_key("events", "github:d-1")
     ttl = await lua_redis.ttl(key)
     assert 0 < ttl <= 300

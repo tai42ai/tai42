@@ -8,24 +8,19 @@ The launcher wiring runs up to (but not through) the blocking server start —
 
 from __future__ import annotations
 
-import logging
 import os
 
 import click
 import pytest
 from click.testing import CliRunner
 from starlette.applications import Starlette
-from tai42_kit.logging import redaction as kit_redaction
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 
-from .conftest import (  # noqa: F401
-    _HTTP_SCOPE,
+from .conftest import (
     _FakeApp,
-    _FakeConfigManager,
     _FakeInnerApp,
-    _FakeLifecycle,
     _FakeUvicorn,
     _stale_uds_socket,
 )
@@ -33,18 +28,20 @@ from .conftest import (  # noqa: F401
 _LOGGING_RELOAD_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
 
-@pytest.fixture(autouse=True)
-def _restore_log_record_factory():
-    """Save/restore the process-global record factory and its monotonic redaction
-    scope around every test: the CLI seams install the connector-secret redactor at
-    process scope, so this keeps one test's install from leaking onward."""
-    saved_factory = logging.getLogRecordFactory()
-    saved_scope = kit_redaction._SCOPE
-    try:
-        yield
-    finally:
-        logging.setLogRecordFactory(saved_factory)
-        kit_redaction._SCOPE = saved_scope
+pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
+
+
+def _record_asyncio_run(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Stand in for the CLI's ``asyncio.run``: each coroutine handed to it is closed unrun and recorded."""
+    calls: list = []
+
+    def fake_asyncio_run(coro):
+        coro.close()
+        calls.append(coro)
+        return 0
+
+    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -196,14 +193,7 @@ def test_run_mcp_app_uds_cleans_stale_before_bind(monkeypatch: pytest.MonkeyPatc
 def test_run_mcp_app_stdio_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
-    calls: list = []
-
-    def fake_asyncio_run(coro):
-        coro.close()
-        calls.append(coro)
-        return 0
-
-    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    calls = _record_asyncio_run(monkeypatch)
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "stdio", host, port, workers=1, uvicorn_kwargs=None)
@@ -312,14 +302,7 @@ def test_run_mcp_app_uds_path_binds_socket(monkeypatch: pytest.MonkeyPatch) -> N
 def test_run_mcp_app_debug_environment_runs_debug(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.setenv("TAI_RUN_MODE", "debug")
-    calls: list = []
-
-    def fake_asyncio_run(coro):
-        coro.close()
-        calls.append(coro)
-        return 0
-
-    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    calls = _record_asyncio_run(monkeypatch)
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1)
@@ -332,14 +315,7 @@ def test_run_mcp_app_debug_run_mode_case_insensitive(monkeypatch: pytest.MonkeyP
     # ``debug`` matches regardless of case.
     monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.setenv("TAI_RUN_MODE", "DEBUG")
-    calls: list = []
-
-    def fake_asyncio_run(coro):
-        coro.close()
-        calls.append(coro)
-        return 0
-
-    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    calls = _record_asyncio_run(monkeypatch)
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1)

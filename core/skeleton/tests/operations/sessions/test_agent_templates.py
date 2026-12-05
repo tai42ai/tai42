@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -42,6 +41,8 @@ from ..._fakes.advisory_locks import FakeAdvisoryLocks
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
+from ..._http_requests import json_request
+from ..._http_responses import response_error
 from ...versioning.conftest import FakeVersioningPg
 from ._kinds import NeutralKind, kind_item
 
@@ -117,7 +118,7 @@ async def _create(principal: str, name: str, **over: Any) -> dict[str, Any]:
     return await _as(principal, lambda: template_writes.create_agent(name, **_fields(**over)))
 
 
-pytestmark = pytest.mark.usefixtures("pg", "gate_on", "limits")
+pytestmark = pytest.mark.usefixtures("versioning_pg", "gate_on", "limits")
 
 
 def test_a_create_is_version_one_owned_by_the_acting_principal_private() -> None:
@@ -137,10 +138,10 @@ def test_a_create_is_version_one_owned_by_the_acting_principal_private() -> None
     _in_app(body)
 
 
-def test_a_template_saved_with_no_network_stores_none(pg: FakeVersioningPg) -> None:
+def test_a_template_saved_with_no_network_stores_none(versioning_pg: FakeVersioningPg) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
-        (stored,) = [version["body"] for version in _agent_versions(pg, "assistant")]
+        (stored,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
         assert "network" not in stored
         assert "tools" not in stored
         assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["network"] is None
@@ -228,27 +229,10 @@ def test_delete_removes_the_template_from_every_read(open_sessions: dict[str, in
     _in_app(body)
 
 
-def _json_request(method: str, path: str, body: dict[str, Any], **path_params: str) -> Request:
-    payload = json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, receive)
-
-
 async def _http_refusal(request: Request, handler: Callable[[Request], Awaitable[Response]]) -> str:
     response = await _as("alice", lambda: handler(request))
     assert response.status_code == 400
-    return json.loads(bytes(response.body))["error"]
+    return response_error(response)
 
 
 @pytest.mark.parametrize("bad_name", ["a/b", ""])
@@ -258,12 +242,14 @@ def test_both_doors_refuse_a_name_outside_the_template_name_rule_with_one_answer
     refusal = f"invalid agent name {bad_name!r}: must match {PRESET_NAME_PATTERN}"
 
     async def body() -> None:
-        create_request = _json_request("POST", "/api/agents", {"name": bad_name, **_fields()})
+        create_request = json_request("POST", "/api/agents", body={"name": bad_name, **_fields()})
         assert await _http_refusal(create_request, agents_router.create_agent) == refusal
         with pytest.raises(ToolError, match=f"^{re.escape(refusal)}$"):
             await _as("alice", lambda: create(name=bad_name, **_fields()))
         await _create("alice", "assistant")
-        rename_request = _json_request("POST", "/api/agents/assistant/rename", {"new_name": bad_name}, name="assistant")
+        rename_request = json_request(
+            "POST", "/api/agents/assistant/rename", body={"new_name": bad_name}, name="assistant"
+        )
         assert await _http_refusal(rename_request, agents_router.rename_agent) == refusal
         with pytest.raises(ToolError, match=f"^{re.escape(refusal)}$"):
             await _as("alice", lambda: rename(name="assistant", new_name=bad_name))
@@ -496,17 +482,17 @@ def test_a_store_less_deployment_lists_none_and_refuses_writes(monkeypatch: pyte
     _in_app(body)
 
 
-def test_a_stored_body_that_does_not_parse_is_loud(pg: FakeVersioningPg) -> None:
+def test_a_stored_body_that_does_not_parse_is_loud(versioning_pg: FakeVersioningPg) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
-        _agent_versions(pg, "assistant")[0]["body"]["persona"] = "x"
+        _agent_versions(versioning_pg, "assistant")[0]["body"]["persona"] = "x"
         with pytest.raises(ValueError, match="Extra inputs"):
             await agent_template_store().active("assistant")
 
     _in_app(body)
 
 
-def test_an_unknown_name_is_out_of_reach(pg: FakeVersioningPg) -> None:
+def test_an_unknown_name_is_out_of_reach(versioning_pg: FakeVersioningPg) -> None:
     async def body() -> None:
         with pytest.raises(RecordOutOfReachError, match=r"^agent nobody is not yours or does not exist$"):
             await _as("alice", lambda: template_reads.get_agent("nobody"))
@@ -514,10 +500,10 @@ def test_an_unknown_name_is_out_of_reach(pg: FakeVersioningPg) -> None:
     _in_app(body)
 
 
-def test_the_one_list_raises_where_a_stored_ownership_does_not_parse(pg: FakeVersioningPg) -> None:
+def test_the_one_list_raises_where_a_stored_ownership_does_not_parse(versioning_pg: FakeVersioningPg) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
-        _agent_document(pg, "assistant")["ownership"] = {"owner": ""}
+        _agent_document(versioning_pg, "assistant")["ownership"] = {"owner": ""}
         with pytest.raises(ValueError, match="owner"):
             await _as("alice", template_reads.list_agents)
 

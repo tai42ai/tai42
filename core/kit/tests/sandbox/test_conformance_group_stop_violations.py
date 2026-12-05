@@ -21,6 +21,7 @@ from tai42_kit.sandbox.conformance_group_stop import (
     check_kill_kills_what_the_command_left_in_its_group,
     check_one_shot_deadline_kills_what_the_command_left_in_its_group,
 )
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 
 from .fakes import (
@@ -29,7 +30,6 @@ from .fakes import (
     FakeSandbox,
     FakeSandboxSession,
     permissive_sandbox_of,
-    with_permissive_policy,
 )
 
 

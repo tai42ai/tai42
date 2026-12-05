@@ -30,7 +30,9 @@ from starlette.types import Receive, Scope, Send
 from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
 from tai42_skeleton.app.transport_stream import bind_sse_session_ender, transport_session_ender
 
-pytestmark = pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning")
+from ._served_app import IGNORE_UNCLOSED_SSE_READER
+
+pytestmark = IGNORE_UNCLOSED_SSE_READER
 
 BOUND_S = 10.0
 

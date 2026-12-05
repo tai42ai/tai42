@@ -62,7 +62,7 @@ def gated(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
 
 
 @pytest.fixture
-def gated_sql(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+def gated_sql(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
     """The gated state over the real store's SQL, run against the in-memory Postgres."""
     with _gated_service(monkeypatch, PostgresStatesStore()) as svc:
         yield svc
@@ -245,16 +245,16 @@ async def test_with_records_present_a_restored_effective_schema_that_removes_a_f
 
 
 async def test_with_records_present_an_unchanged_configuration_re_imports_over_the_real_store_s_guarded_read(
-    gated_sql: StatesService, pg: FakeStatesPg
+    gated_sql: StatesService, states_pg: FakeStatesPg
 ) -> None:
     payload = await _source(gated_sql)
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
-    version_before = pg.declarations["alerts"]["version"]
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    version_before = states_pg.declarations["alerts"]["version"]
     with bound_caller_identity("root", is_admin=True):
         report = await import_states(payload)
     assert report.errors == []
-    assert pg.declarations["alerts"]["version"] > version_before
-    assert pg.declarations["alerts"]["effective_schema"] == payload["declarations"][0]["effective_schema"]
+    assert states_pg.declarations["alerts"]["version"] > version_before
+    assert states_pg.declarations["alerts"]["effective_schema"] == payload["declarations"][0]["effective_schema"]
 
 
 async def test_a_state_held_by_a_failed_save_is_refused_naming_the_save(

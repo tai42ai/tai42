@@ -19,7 +19,7 @@ from .conftest import _create, _manifest
 # -- save_version: schema branch + store errors ------------------------------
 
 
-def test_save_version_schema_error_400(pg) -> None:
+def test_save_version_schema_error_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
@@ -36,7 +36,7 @@ def test_save_version_schema_error_400(pg) -> None:
     asyncio.run(run())
 
 
-def test_save_version_store_value_error_400(pg, monkeypatch) -> None:
+def test_save_version_store_value_error_400(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
@@ -58,7 +58,7 @@ def test_save_version_store_value_error_400(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_save_version_store_not_found_404(pg, monkeypatch) -> None:
+def test_save_version_store_not_found_404(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
@@ -83,7 +83,7 @@ def test_save_version_store_not_found_404(pg, monkeypatch) -> None:
 # -- rollback: target-body schema branch -------------------------------------
 
 
-def test_rollback_target_schema_error_400(pg, monkeypatch) -> None:
+def test_rollback_target_schema_error_400(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("r", fixed_kwargs={"units": "v"})
@@ -113,7 +113,7 @@ def test_rollback_target_schema_error_400(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_rollback_target_bind_error_400(pg, monkeypatch) -> None:
+def test_rollback_target_bind_error_400(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("rb", fixed_kwargs={"units": "v"})
@@ -137,7 +137,7 @@ def test_rollback_target_bind_error_400(pg, monkeypatch) -> None:
 # -- version tags: bad version + store-less 501 ------------------------------
 
 
-def test_set_version_tags_non_int_version_400(pg) -> None:
+def test_set_version_tags_non_int_version_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(preset_ops.BadRequestError, match="version must be an integer"):
@@ -163,7 +163,7 @@ def test_set_version_tags_store_less_501(monkeypatch) -> None:
 # -- per-base-tool write validator (save / rollback legs) --------------------
 
 
-def test_save_version_rejected_by_write_validator_400(pg) -> None:
+def test_save_version_rejected_by_write_validator_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             issues: list[str] = []
@@ -188,7 +188,7 @@ def test_save_version_rejected_by_write_validator_400(pg) -> None:
     asyncio.run(run())
 
 
-def test_save_version_write_validator_sees_the_state_binding(pg) -> None:
+def test_save_version_write_validator_sees_the_state_binding(versioning_pg) -> None:
     # The save-version write validator must judge the SAME body create's does — the active
     # binding carried forward included. Otherwise a base tool whose validator inspects the
     # binding blesses a version-save that create would 400 (or the reverse).
@@ -230,7 +230,7 @@ def test_save_version_write_validator_sees_the_state_binding(pg) -> None:
     asyncio.run(run())
 
 
-def test_rollback_rejected_by_write_validator_400(pg) -> None:
+def test_rollback_rejected_by_write_validator_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             issues: list[str] = []

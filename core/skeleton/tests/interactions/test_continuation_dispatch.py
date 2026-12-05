@@ -12,7 +12,6 @@ import asyncio
 import contextvars
 import json
 import logging
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
@@ -21,6 +20,7 @@ import pytest
 from redis.asyncio import Redis
 from tai42_contract.access_control import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, SuspendedInteraction
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -31,15 +31,15 @@ from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, EXP
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
 
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import bound_caller_identity, gate_on_with_built_keys
-from .._fakes.ownership_check import set_ownership_gate
-from .._helpers import record_settles
+from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
+from .._fakes.settling_channel import record_settles
+from .._interactions_store import configure_interactions_store
 from ._continuation_support import (
     EvalBarrierRedis,
-    RecordingHooks,
     async_req,
     await_continuation_tasks,
-    configure_interactions_store,
     drain,
     make_captured,
     make_wired,
@@ -147,7 +147,7 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
     # the continuation the reaper still fires.
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     past = datetime.now(UTC) - timedelta(seconds=1)
     req = InteractionRequest(
@@ -190,7 +190,7 @@ async def test_reaper_emits_null_channel_recipient_when_unset(wired, captured, m
     # as ``None`` rather than being dropped.
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     past = datetime.now(UTC) - timedelta(seconds=1)
     await wired.store.add(
@@ -210,11 +210,7 @@ async def test_reaper_hooks_failure_does_not_break_continuation_fire(wired, capt
     # the park and fires its continuation, and the pass reports the fire.
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    class BoomHooks:
-        async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-            raise RuntimeError("hooks down")
-
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: BoomHooks())
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", FailingHooksManager)
     past = datetime.now(UTC) - timedelta(seconds=1)
     await wired.store.add(
         wired.fake, async_req(wired.store, iid="h1", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp-1"
@@ -272,12 +268,8 @@ async def test_an_expired_resume_park_hands_the_continuation_the_ask_answer_of_t
     # The REAL ``_run_continuation`` behind the REAL reaper: a park with ``on_expiry="resume"``
     # that lapses unanswered runs its continuation with the ``AskAnswer`` JSON whose answer is
     # the expiry marker and whose quote and params are null.
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     seen: list[dict] = []
 
@@ -401,13 +393,9 @@ async def test_run_continuation_deposits_resume_origin_for_lifecycle_correlation
     # interaction's id (the ambient ``resume_origin``) around its ``run_tool``
     # re-entry, so the resume dispatch's runs-index row can name the lifecycle it
     # continues — and the deposit is scoped to the fire, reset afterwards.
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.runs.chokepoint import get_resume_origin
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     seen: list[str | None] = []
 
@@ -483,9 +471,7 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
     r = cast(Redis, barrier)  # the store methods type their client as ``Redis``
     settings = InteractionsSettings()
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield barrier
+    _ctx = client_ctx_yielding(barrier)
 
     monkeypatch.setattr(reaper_module, "client_ctx", _ctx)
     monkeypatch.setattr(reaper_module, "interactions_settings", lambda: settings)

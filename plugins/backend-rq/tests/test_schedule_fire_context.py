@@ -6,11 +6,9 @@ carries; a task's job carrying no context runs the tool directly, with no deposi
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleRowError, StoredSchedule
-from tai42_kit.backend import worker_fire
+from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
 from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
@@ -35,42 +33,34 @@ _CONTEXT = {
 
 
 async def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeypatch: pytest.MonkeyPatch) -> None:
-    fire_errors: list[tuple[str, Any]] = []
-
-    class _Schedules:
-        async def read(self, name: str) -> StoredSchedule:
-            # The row holds an earlier fire's refusal.
-            return StoredSchedule(
-                name=name,
-                cadence=IntervalCadence(every=60),
-                paused=False,
-                ownership=SCHEDULE_OWNERSHIP,
-                error=ScheduleRowError(message="an earlier refusal"),
-            )
-
-        async def set_fire_error(self, name: str, error: Any) -> bool:
-            fire_errors.append((name, error))
-            return True
-
-    monkeypatch.setattr(worker_fire._FIRE_STORE, "store", _Schedules())
+    store = RecordingFireStore(
+        StoredSchedule(
+            name="nightly",
+            cadence=IntervalCadence(every=60),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+            error=ScheduleRowError(message="an earlier refusal"),
+        )
+    )
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
-    await tasks.tool_execution(
-        **{
-            arg: "greet",
-            SCHEDULE_DOOR_ARG: "nightly",
-            SCHEDULE_SUBJECT_ARG: _SUBJECT,
-            SCHEDULE_RUNS_AS_ARG: "svc",
-            SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
-            SCHEDULE_CONTRACT_ARG: {"start_expr": {"content": "{greeting: .m}"}},
-            "m": "hi",
-        }
-    )
+    with fire_store_on(store):
+        await tasks.tool_execution(
+            **{
+                arg: "greet",
+                SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_SUBJECT_ARG: _SUBJECT,
+                SCHEDULE_RUNS_AS_ARG: "svc",
+                SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
+                SCHEDULE_CONTRACT_ARG: {"start_expr": {"content": "{greeting: .m}"}},
+                "m": "hi",
+            }
+        )
     # The stamped identity is bound and the door is driven receiver-less; the contract's ``start_expr``
     # replaces the base arguments, and the tool runs under the ``schedule`` subject context.
     assert app.interactions.binds == [("schedule", "svc", "fp-1")]
     # The bind held, so the fire clears the error the row held.
-    assert fire_errors == [("nightly", None)]
+    assert store.fire_errors == [("nightly", None)]
     assert app.interactions.visit_calls[0].receives_outcome is False
     assert app.interactions.visit_calls[0].context.door == "schedule"
     assert app.interactions.visit_calls[0].context.candidates.by_kind == {"person": "p-1"}

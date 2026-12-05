@@ -14,7 +14,6 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Iterator
 
 import pytest
 
@@ -25,12 +24,7 @@ from tai42_kit.compute.wire_sockets import wire_sockets
 _FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
 
 
-@pytest.fixture(autouse=True)
-def _one_worker(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("COMPUTE_WORKERS", "1")
-    stop_compute_pool()  # each test starts with no pool running in the process
-    yield
-    stop_compute_pool()
+pytestmark = pytest.mark.usefixtures("pool_of_one_worker")
 
 
 def _own_pool() -> ComputePool:

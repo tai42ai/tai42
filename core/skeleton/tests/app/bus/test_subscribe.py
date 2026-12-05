@@ -10,17 +10,13 @@ import logging
 import os
 import threading
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import fakeredis
 import pytest
 from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
-from tai42_kit.clients.impl.redis import KitAsyncRedis
 
-import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import (
     LocalApplyResult,
     OpOutcome,
@@ -34,8 +30,8 @@ from tai42_skeleton.app.bus.models import _OP_PAYLOAD_KEY
 from tai42_skeleton.app.bus.ops import ReloadConfig, ReloadMcp
 
 from ..._fakes.kit_redis import KitFakeRedis
-from ..._helpers import another_skeleton_major
-from .conftest import _noop_op, _spawn_subscriber, _start, _stop, _until, make_bus
+from ..._worker_bus import another_skeleton_major
+from .conftest import _noop_op, _spawn_subscriber, _start, _stop, _until, make_bus, record_client_opens, record_pubsubs
 
 _RELOAD = ReloadConfig(op="reload_config")
 _RELOAD_WIRE = {"op": "reload_config"}
@@ -300,15 +296,7 @@ async def test_a_reconnect_the_retry_hides_is_followed_by_the_resync(
     # The subscriber's own connection drops and its next read reconnects and
     # re-subscribes inside the call, so no error reaches the loop. An op published
     # while it was disconnected is never delivered, so the resync runs again.
-    pubsubs: list[Any] = []
-    kit_pubsub = KitAsyncRedis.pubsub
-
-    def recording_pubsub(self: KitAsyncRedis, **kwargs: Any) -> Any:
-        pubsub = kit_pubsub(self, **kwargs)
-        pubsubs.append(pubsub)
-        return pubsub
-
-    monkeypatch.setattr(KitFakeRedis, "pubsub", recording_pubsub)
+    pubsubs = record_pubsubs(monkeypatch)
     publisher = make_bus(apply_timeout=_REPLY_WINDOW)
     worker = make_bus(heartbeat_ttl=5.0)
     readies: list[str] = []
@@ -731,16 +719,7 @@ async def test_subscription_uses_a_fresh_epoch_immune_connection(
     the exact ``fresh=`` argument at both call sites."""
     fresh_flags: list[bool] = []
 
-    @asynccontextmanager
-    async def spy(client_cls, settings=None, *, fresh: bool = False, **kw) -> AsyncIterator[KitFakeRedis]:
-        fresh_flags.append(fresh)
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", spy)
+    record_client_opens(monkeypatch, server, fresh_flags.append)
 
     bus = make_bus()
     ready = asyncio.Event()

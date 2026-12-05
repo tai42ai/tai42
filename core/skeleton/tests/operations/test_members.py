@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity
-from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts import (
     AccountsProvider,
     InviteEntry,
@@ -32,7 +31,11 @@ from tai42_contract.accounts.models import SessionRevocation
 
 from tai42_skeleton.operations import ForbiddenError
 from tai42_skeleton.operations import members as members_ops
-from tai42_skeleton.operations._authority import Caller
+
+from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
+from .._process_app import record_active_auth_provider
+
+pytestmark = pytest.mark.usefixtures("active_auth_providers")
 
 
 class _NeutralAccounts(AccountsProvider):
@@ -88,21 +91,6 @@ def _invite(id_: str) -> InviteEntry:
     return InviteEntry(id=id_, email=f"{id_}@x.test", role="viewer", created_at=now, expires_at=now)
 
 
-@pytest.fixture(autouse=True)
-def _clean_active_providers():
-    """Isolate the test on the serving core's recorded accounts providers."""
-    from tai42_skeleton.app.instance import app
-
-    core = app._serving_core
-    saved = dict(core.active_auth_providers)
-    core.active_auth_providers.clear()
-    try:
-        yield
-    finally:
-        core.active_auth_providers.clear()
-        core.active_auth_providers.update(saved)
-
-
 @pytest.fixture
 def principal_roles() -> dict[str, str | None]:
     """A ``{user_id: role}`` stand-in for the role each stored principal holds (``None`` when unset)."""
@@ -136,24 +124,12 @@ def principal_store(
 
 @pytest.fixture
 def admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _admin() -> Caller:
-        return Caller(caller_id="admin1", policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
-
-    monkeypatch.setattr(members_ops, "resolve_caller", _admin)
+    resolve_caller_as_admin(monkeypatch, members_ops)
 
 
 @pytest.fixture
 def non_admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _editor() -> Caller:
-        return Caller(caller_id="editor1", policy=AccessPolicy(scopes=["read"]), is_admin=False, owner_claim=None)
-
-    monkeypatch.setattr(members_ops, "resolve_caller", _editor)
-
-
-def _register(name: str, provider: AccountsProvider) -> None:
-    from tai42_skeleton.app.instance import app
-
-    app._serving_core.active_auth_providers[name] = provider
+    resolve_caller_as_editor(monkeypatch, members_ops)
 
 
 async def test_empty_registry_lists_nothing(admin_caller: None, principal_store: dict[str, bool]) -> None:
@@ -166,7 +142,7 @@ async def test_neutral_provider_members_and_invites_appear_as_is(
     admin_caller: None, principal_store: dict[str, bool]
 ) -> None:
     principal_store["usr-1"] = False
-    _register(
+    record_active_auth_provider(
         "neutral",
         _NeutralAccounts(MemberListing(members=[_member("usr-1")], invites=[_invite("usr-2")])),
     )
@@ -177,8 +153,12 @@ async def test_neutral_provider_members_and_invites_appear_as_is(
 
 async def test_two_providers_concatenate_in_name_order(admin_caller: None, principal_store: dict[str, bool]) -> None:
     principal_store.update({"a-mem": False, "b-mem": False})
-    _register("bravo", _NeutralAccounts(MemberListing(members=[_member("b-mem")], invites=[_invite("b-inv")])))
-    _register("alpha", _NeutralAccounts(MemberListing(members=[_member("a-mem")], invites=[_invite("a-inv")])))
+    record_active_auth_provider(
+        "bravo", _NeutralAccounts(MemberListing(members=[_member("b-mem")], invites=[_invite("b-inv")]))
+    )
+    record_active_auth_provider(
+        "alpha", _NeutralAccounts(MemberListing(members=[_member("a-mem")], invites=[_invite("a-inv")]))
+    )
     directory = await members_ops.list_members()
     # Name-sorted provider order: alpha before bravo, members and invites kept separate.
     assert [m.id for m in directory.members] == ["a-mem", "b-mem"]
@@ -189,11 +169,11 @@ async def test_every_row_carries_its_own_providers_declared_name(
     admin_caller: None, principal_store: dict[str, bool]
 ) -> None:
     principal_store.update({"a-mem": False, "b-mem": False})
-    _register(
+    record_active_auth_provider(
         "first",
         _NeutralAccounts(MemberListing(members=[_member("a-mem")], invites=[_invite("a-inv")]), display_name="Alpha"),
     )
-    _register(
+    record_active_auth_provider(
         "second",
         _NeutralAccounts(MemberListing(members=[_member("b-mem")], invites=[_invite("b-inv")]), display_name="Beta"),
     )
@@ -204,13 +184,13 @@ async def test_every_row_carries_its_own_providers_declared_name(
 
 
 async def test_provider_error_propagates(admin_caller: None, principal_store: dict[str, bool]) -> None:
-    _register("neutral", _NeutralAccounts(MemberListing(members=[], invites=[]), list_raises=True))
+    record_active_auth_provider("neutral", _NeutralAccounts(MemberListing(members=[], invites=[]), list_raises=True))
     with pytest.raises(RuntimeError, match="provider store down"):
         await members_ops.list_members()
 
 
 async def test_non_admin_is_refused(non_admin_caller: None, principal_store: dict[str, bool]) -> None:
-    _register("neutral", _NeutralAccounts(MemberListing(members=[_member("usr-1")], invites=[])))
+    record_active_auth_provider("neutral", _NeutralAccounts(MemberListing(members=[_member("usr-1")], invites=[])))
     with pytest.raises(ForbiddenError):
         await members_ops.list_members()
 
@@ -220,7 +200,7 @@ async def test_a_row_carries_each_principals_role_and_no_row_role_when_they_diff
 ) -> None:
     principal_store.update({"p-view": False, "p-admin": False})
     principal_roles.update({"p-view": "viewer", "p-admin": "admin"})
-    _register(
+    record_active_auth_provider(
         "neutral",
         _NeutralAccounts(MemberListing(members=[_member("split", principal_ids=["p-view", "p-admin"])], invites=[])),
     )
@@ -236,7 +216,7 @@ async def test_a_row_role_is_the_one_role_every_principal_holds(
 ) -> None:
     principal_store.update({"p-a": False, "p-b": True})
     principal_roles.update({"p-a": "editor", "p-b": "editor"})
-    _register(
+    record_active_auth_provider(
         "neutral", _NeutralAccounts(MemberListing(members=[_member("one", principal_ids=["p-a", "p-b"])], invites=[]))
     )
 
@@ -251,7 +231,7 @@ async def test_a_row_role_is_none_when_no_principal_holds_a_role_from_a_template
 ) -> None:
     principal_store.update({"p-a": False, "p-b": False})
     principal_roles.update({"p-a": None, "p-b": None})
-    _register(
+    record_active_auth_provider(
         "neutral", _NeutralAccounts(MemberListing(members=[_member("raw", principal_ids=["p-a", "p-b"])], invites=[]))
     )
 
@@ -265,8 +245,10 @@ async def test_the_roles_of_every_member_principal_are_read_in_one_call(
     admin_caller: None, principal_store: dict[str, bool], role_reads: list[tuple[str, ...]]
 ) -> None:
     principal_store.update({"a-1": False, "a-2": False, "b-1": False})
-    _register("bravo", _NeutralAccounts(MemberListing(members=[_member("b", principal_ids=["b-1"])], invites=[])))
-    _register(
+    record_active_auth_provider(
+        "bravo", _NeutralAccounts(MemberListing(members=[_member("b", principal_ids=["b-1"])], invites=[]))
+    )
+    record_active_auth_provider(
         "alpha", _NeutralAccounts(MemberListing(members=[_member("a", principal_ids=["a-1", "a-2"])], invites=[]))
     )
 
@@ -286,7 +268,9 @@ async def test_a_principal_the_role_read_does_not_hold_is_refused(
         return {}
 
     monkeypatch.setattr(members_ops.roles, "principal_roles", _no_roles)
-    _register("neutral", _NeutralAccounts(MemberListing(members=[_member("m", principal_ids=["p-gone"])], invites=[])))
+    record_active_auth_provider(
+        "neutral", _NeutralAccounts(MemberListing(members=[_member("m", principal_ids=["p-gone"])], invites=[]))
+    )
 
     with pytest.raises(OperationFailedError, match="'p-gone'"):
         await members_ops.list_members()

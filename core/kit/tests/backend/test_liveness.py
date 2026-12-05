@@ -68,10 +68,18 @@ class _UnboundHttpServer(FakeSchedulerRuntime):
         self.report_progress(next_within=_NEXT_WITHIN)
 
 
-class _WedgingOnLoopWorker(FakeOnLoopWorker):
-    """A consuming on-loop worker that reports for ``passes`` passes, then stops passing but stays running."""
+class _Wedging(RecordingRuntime):
+    """A runtime that reports for ``passes`` passes, then sets ``wedged`` and stops passing but stays running."""
 
     passes: ClassVar[int] = 3
+
+    def __init__(self, args: Sequence[str]) -> None:
+        super().__init__(args)
+        self.wedged = threading.Event()
+
+
+class _WedgingOnLoopWorker(_Wedging, FakeOnLoopWorker):
+    """The consuming on-loop shape of :class:`_Wedging`."""
 
     async def run_on_loop(self) -> None:
         self._enter_body()
@@ -82,19 +90,9 @@ class _WedgingOnLoopWorker(FakeOnLoopWorker):
         await self._stopped.wait()
         self._leave_body()
 
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self.wedged = threading.Event()
 
-
-class _WedgingThreadWorker(FakeThreadWorker):
-    """The worker-thread shape of :class:`_WedgingOnLoopWorker`."""
-
-    passes: ClassVar[int] = 3
-
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self.wedged = threading.Event()
+class _WedgingThreadWorker(_Wedging, FakeThreadWorker):
+    """The worker-thread shape of :class:`_Wedging`."""
 
     def run_blocking(self) -> None:
         self._enter_body()

@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from tai42_kit.process_testing import kill_process, kill_process_group
 from tai42_kit.sandbox.exec_group_scripts import KILL_NOTHING_RUNNING, KILL_SIGNALLED, KILL_SIGNALLED_OUTPUT_HELD
 from tai42_kit.sandbox.exec_status_scripts import STATUS_WAIT_SECONDS
 
@@ -78,8 +79,7 @@ async def _wrapped(pidfile_dir: Path, exec_id: str, *argv: str) -> AsyncIterator
     try:
         yield proc
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        kill_process_group(proc.pid)
         await proc.wait()
 
 
@@ -193,8 +193,7 @@ async def test_a_kill_after_the_command_exited_reports_its_own_status_while_an_e
             await asyncio.wait_for(_until_gone(int((tmp_path / "tai-exec.escaped").read_text())), _SCRIPT_TIMEOUT)
             assert await _run_kill(tmp_path, "escaped") == _found(KILL_SIGNALLED_OUTPUT_HELD, "3")
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(holder.read_text()), signal.SIGKILL)
+            kill_process(int(holder.read_text()))
         assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 3
 
 
@@ -247,8 +246,7 @@ async def test_a_killed_command_leaves_nothing_on_its_stderr(tmp_path, shell: tu
         assert await _run_kill(tmp_path, "quiet") == _found(KILL_SIGNALLED, str(128 + signal.SIGKILL))
         stdout, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        kill_process_group(proc.pid)
         await proc.wait()
     assert (proc.returncode, stdout, stderr) == (128 + signal.SIGKILL, b"", b"")
 
@@ -325,6 +323,5 @@ async def test_a_kill_after_the_command_exited_kills_the_process_it_left_in_its_
             await asyncio.wait_for(_until_gone(int(holder.read_text())), _SCRIPT_TIMEOUT)
             assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 3
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(holder.read_text()), signal.SIGKILL)
+            kill_process(int(holder.read_text()))
     _assert_left_once_killed(tmp_path, "held", 3, "holder")

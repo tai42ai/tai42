@@ -19,10 +19,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import fnmatch
-import os
 import re
-from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -31,13 +30,16 @@ import pytest
 from psycopg.errors import UniqueViolation
 from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
-from tai42_kit.clients.impl.postgres import Json
-from tests._fakes.postgres_client import fake_postgres_client_ctx
+from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
 
+from .._deployment_settings import turn_default_database_on
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
-from .._fakes.stored_file_ownership import install_held_stored_files
-from .._helpers import inline_templated_text
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._identity_provider import install_sole_identity_provider
 
 
 @pytest.fixture(autouse=True)
@@ -48,16 +50,7 @@ def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _default_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The policy store resolves its Postgres through the registry; these offline
-    tests fake the transport, so they model a configured deployment with the default
-    database on. A test wanting it absent deletes the var itself.
-
-    Under the real-Postgres integration opt-in (``TAI42_SKELETON_REAL_PG``) this stands
-    down: the store integration layer connects to the operator-provided
-    TAI_DATABASE_DEFAULT_PG_* and a fake password would break the real connection."""
-    if os.environ.get("TAI42_SKELETON_REAL_PG") in ("1", "true", "True"):
-        return
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    turn_default_database_on(monkeypatch)
 
 
 class FakeRedis:
@@ -384,58 +377,12 @@ class _FakePipeline:
         raise AssertionError(f"unhandled queued op {op!r}")
 
 
-def make_client_ctx(fake: FakeRedis):
-    """A drop-in for ``tai42_kit.clients.client_ctx`` yielding ``fake`` for any
-    client class, ignoring the settings/pool/fresh arguments."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
-
-
-@pytest.fixture
-def make_ctx():
-    return make_client_ctx
-
-
-@pytest.fixture(autouse=True)
-def _isolate_identity_registry():
-    """Snapshot + restore the module-level identity-provider registry around each
-    test, so a test that registers (or clears) a provider never leaks into the
-    next. The skeleton's interim ``redis`` registration (registered at the provider
-    module's import) is captured by the baseline snapshot and restored, so tests
-    that build the real ``AuthAdapter`` still resolve ``auth_providers=["redis"]``."""
-    from tai42_kit.access_control import registry
-
-    saved = dict(registry._PROVIDERS._generation.committed())
-    try:
-        yield
-    finally:
-        registry._PROVIDERS._generation.committed().clear()
-        registry._PROVIDERS._generation.committed().update(saved)
-
-
-class _FakeResourceManager:
-    """Renders a templated-text condition by returning its inline ``content`` unchanged
-    (the auth gate's policy condition is inline jq), recording each call. It resolves no
-    stored resource."""
-
-    def __init__(self) -> None:
-        self.calls: list = []
-
-    async def render_templated_text(self, text, locale=None):
-        self.calls.append(text)
-        return inline_templated_text(text)
-
-
 class _FakeStorage:
     """The ``tai42_app.storage`` facet: exposes the template manager, matching the
     real ``AppStorage`` shape the auth backend reaches through."""
 
     def __init__(self) -> None:
-        self.resource_manager = _FakeResourceManager()
+        self.resource_manager = FakeTemplateRenderer()
 
 
 class _FakeAccounts:
@@ -472,9 +419,9 @@ class _FakeApp:
         return None
 
 
-@pytest.fixture
-def bound_app():
-    """Bind a fake app onto ``tai42_app`` for the test, restoring whatever was bound before."""
+@contextmanager
+def fake_app_bound() -> Iterator[_FakeApp]:
+    """A fake app bound onto ``tai42_app`` inside the block, whatever was bound before restored after it."""
     from tai42_contract.app import tai42_app
 
     app = _FakeApp()
@@ -885,9 +832,70 @@ def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessC
         assert role == store_module.PRINCIPAL_GUARD_ROLE
         return fake
 
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
+
+
+def install_access_control_redis(monkeypatch: pytest.MonkeyPatch, fake: FakeRedis) -> FakeRedis:
+    """Make ``fake`` every access-control plain Redis: the policy enforcer's, the API-key lifecycle's, the
+    policy-version counter's and the default identity provider's."""
+    from tai42_identity_redis import redis_api_key_provider
+
+    from tai42_skeleton.access_control import api_key_lifecycle, policy, policy_version
+
+    ctx = client_ctx_yielding(fake)
+    for module in (policy, api_key_lifecycle, policy_version, redis_api_key_provider):
+        monkeypatch.setattr(module, "client_ctx", ctx)
+    return fake
+
+
+def install_access_control_stores(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, redis: FakeRedis) -> None:
+    """Serve the access-control store from ``pg`` and every access-control Redis from ``redis``. The store resolves
+    its bound database through the registry, so the default database is turned on."""
+    turn_default_database_on(monkeypatch)
+    install_access_control_pg(monkeypatch, pg)
+    install_access_control_redis(monkeypatch, redis)
+
+
+@pytest.fixture
+def isolate_reserved_paths_memo():
+    """Drop the module-level SPA-shell reserved-set memo around the test: it outlives any
+    single verifier instance, so a warmed or faked surface would leak into the next test."""
+    from tai42_skeleton.access_control import verifier as verifier_module
+
+    verifier_module.reset_registered_reserved_paths()
+    try:
+        yield
+    finally:
+        verifier_module.reset_registered_reserved_paths()
+
+
+@pytest.fixture
+def held_files(monkeypatch: pytest.MonkeyPatch) -> HeldStoredFiles:
+    """The stored files' records over an empty content store, access control on.
+
+    ``jq/acl`` is no stored file until a test records it.
+    """
+    files = install_held_stored_files(monkeypatch, MappedStorage({}))
+    set_ownership_gate(monkeypatch, enable=True)
+    return files
+
+
+# The operator-set setup token ``operator_token`` pins.
+SETUP_TOKEN = "setup-token-xyz"
+
+
+@pytest.fixture
+def operator_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin an operator-set setup token, gate on, so the token resolves without a Redis auto-token."""
+    from pydantic import SecretStr
+
+    from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
+
+    monkeypatch.setattr(setup_settings(), "token", SecretStr(SETUP_TOKEN))
+    monkeypatch.setattr(setup_settings(), "open", False)
+    monkeypatch.setattr(access_control_settings(), "enable", True)
 
 
 @pytest.fixture
@@ -945,24 +953,16 @@ class SpyApiKeyProvider(ApiKeyIdentityProvider):
 
 @pytest.fixture
 def provider() -> SpyApiKeyProvider:
-    """Register a spy provider as ``"redis"`` (the default ``auth_providers`` entry); the
-    autouse registry-isolation fixture restores the real registration afterwards."""
-    from tai42_kit.access_control import registry
-
+    """Register a spy provider as ``"redis"`` (the default ``auth_providers`` entry), the test's one provider."""
     spy = SpyApiKeyProvider()
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: spy
+    install_sole_identity_provider(spy)
     return spy
 
 
 @pytest.fixture
 def redis(monkeypatch) -> FakeRedis:
     """The AC Redis backing the live-context delete + the version counter."""
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-
-    fake = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(fake))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(fake))
-    return fake
+    return install_access_control_redis(monkeypatch, FakeRedis(strings={}))
 
 
 @pytest.fixture

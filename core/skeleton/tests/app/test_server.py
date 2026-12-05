@@ -45,11 +45,13 @@ from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.monitoring import registry as monitoring_registry
 from tai42_skeleton.storage.stored_files import StoredFileUses
 from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.mcp_surface import clean_server
+from .._http_requests import http_request
+from .._http_responses import response_json
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = [pytest.mark.usefixtures("door_context"), pytest.mark.usefixtures(clean_server.__name__)]
 
 if TYPE_CHECKING:
     from tai42_skeleton.template import ResourceManager
@@ -70,22 +72,6 @@ def _fresh() -> TaiMCP:
     # Constructing a TaiMCP does not bind the global handle, so it is a safe
     # throwaway for surface tests that don't need a started app.
     return TaiMCP(name="srv-under-test", version="9.9")
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """Clear the singleton FastMCP server's tools around each test — it outlives
-    one ``app_context``, so a tool a prior test bound would collide with a
-    started-app test's bind under ``on_duplicate="error"``."""
-
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 # -- properties / not-started guards ------------------------------------------
@@ -374,15 +360,10 @@ def test_http_app_registers_error_handlers():
 def test_internal_error_handler_mints_id_and_hides_detail():
     # S1: the handler mints a correlation id, hides internal exception text, and
     # stamps the id on the exception for the embedding factory's dispatch net.
-    import json as _json
-
-    from starlette.requests import Request
-
-    scope = {"type": "http", "method": "GET", "path": "/api/secret-path", "query_string": b"", "headers": []}
     exc = RuntimeError("host db://user:pw@internal boom")
-    resp = asyncio.run(error_envelope.internal_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.internal_error_handler(http_request("GET", "/api/secret-path"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "Internal Server Error"
     assert body["error_id"]  # a non-empty correlation id
     assert "boom" not in bytes(resp.body).decode()  # internal text never reaches the client
@@ -393,25 +374,16 @@ def test_core_plugin_boot_error_handler_surfaces_the_reason():
     # A reload door drives an epoch rebuild; a manifest plugin that cannot load aborts THAT
     # rebuild, and the operator-facing message (module, kind, reason) reaches the caller as a
     # non-2xx envelope — never the generic masked 500 — so the CLI prints it and exits non-zero.
-    import json as _json
-
-    from starlette.requests import Request
-
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
     exc = CorePluginBootError("tools plugin 'acme_tools' failed to import: No module named 'acme_tools'")
-    resp = asyncio.run(error_envelope.core_plugin_boot_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.core_plugin_boot_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "tools plugin 'acme_tools' failed to import: No module named 'acme_tools'"
 
 
 def test_fleet_broadcast_error_surfaces_a_plugin_boot_cause():
     # A reload that broadcasts to the fleet wraps a failed local rebuild as FleetBroadcastError;
     # when the cause is a plugin boot-abort, the reason plus the fleet report reach the caller.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -420,10 +392,9 @@ def test_fleet_broadcast_error_surfaces_a_plugin_boot_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause  # the production raise sets this via ``from local_failure``
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "tools plugin 'acme_tools' failed to import: boom"
     assert body["report"]["op"] == "reload_config"
 
@@ -432,10 +403,6 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
     # A direct reload door whose rebuild hit a cross-owner route collision wraps it as
     # FleetBroadcastError; the collision message (naming the remap remedy) plus the report
     # reach the caller, not the generic masked 500.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -448,10 +415,9 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert "remap the mount base to resolve" in body["error"]
     assert body["report"]["op"] == "reload_config"
 
@@ -472,24 +438,17 @@ _SPEC_REFUSAL = "invalid plugin spec packaged in distribution 'tai42-probe' at /
 def test_schema_gate_error_handler_surfaces_the_refusal(error_type: str, message: str):
     # A rebuild the schema gate refuses — a pending chain, or a chain it cannot resolve —
     # answers the refusal itself, never the generic masked 500.
-    import json as _json
-
     import tai42_kit.db
-    from starlette.requests import Request
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
     exc = getattr(tai42_kit.db, error_type)(message)
-    resp = asyncio.run(error_envelope.schema_gate_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.schema_gate_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    assert _json.loads(bytes(resp.body)) == {"error": message}
+    assert response_json(resp) == {"error": message}
 
 
 def test_fleet_broadcast_error_surfaces_a_schema_refusal_cause():
     # A reload door's rebuild refused by the schema check is wrapped as FleetBroadcastError;
     # the refusal plus the fleet report reach the caller.
-    import json as _json
-
-    from starlette.requests import Request
     from tai42_kit.db import SchemaOutOfDateError
 
     from tai42_skeleton.app.bus.models import FleetResult
@@ -500,10 +459,9 @@ def test_fleet_broadcast_error_surfaces_a_schema_refusal_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause
 
-    scope = {"type": "http", "method": "POST", "path": "/api/manifest/replace", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/manifest/replace"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == _SCHEMA_REFUSAL
     assert body["report"]["op"] == "reload_config"
 
@@ -511,10 +469,6 @@ def test_fleet_broadcast_error_surfaces_a_schema_refusal_cause():
 def test_fleet_broadcast_error_masks_a_transport_cause():
     # A fleet-broadcast failure whose cause is NOT a plugin boot-abort — a bus transport error
     # naming internal hosts — keeps the generic masked 500 so internal detail never leaks.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -523,10 +477,9 @@ def test_fleet_broadcast_error_masks_a_transport_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "Internal Server Error"
     assert "internal-host" not in bytes(resp.body).decode()
 
@@ -566,10 +519,6 @@ def _writer_restarting_roll() -> Any:
 def test_fleet_broadcast_error_carries_the_roll_it_ran(cause: Exception):
     # A reload whose own local reload failed still restarted the drifted siblings: the error reply
     # carries that roll and the verdict.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -577,11 +526,10 @@ def test_fleet_broadcast_error_carries_the_roll_it_ran(cause: Exception):
     exc.__cause__ = cause
     exc.roll = _writer_restarting_roll()
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
 
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert [(line["name"], line["status"]) for line in body["recycle"]["recycle"]] == [
         ("serve-b", "recycled"),
         ("serve-a", "self-deferred"),
@@ -595,36 +543,25 @@ _RESTORED = "the previous plugin environment was restored"
 
 
 def test_core_plugin_boot_error_handler_renders_the_notes_after_the_reason():
-    import json as _json
-
-    from starlette.requests import Request
-
-    scope = {"type": "http", "method": "POST", "path": "/api/marketplace/install", "query_string": b"", "headers": []}
     exc = CorePluginBootError("tools plugin 'acme_tools' failed to import: boom")
     exc.add_note(_RESTORED)
-    resp = asyncio.run(error_envelope.core_plugin_boot_error_handler(Request(scope), exc))
-    assert _json.loads(bytes(resp.body)) == {"error": f"tools plugin 'acme_tools' failed to import: boom\n{_RESTORED}"}
+    resp = asyncio.run(
+        error_envelope.core_plugin_boot_error_handler(http_request("POST", "/api/marketplace/install"), exc)
+    )
+    assert response_json(resp) == {"error": f"tools plugin 'acme_tools' failed to import: boom\n{_RESTORED}"}
 
 
 def test_schema_gate_error_handler_renders_the_notes_after_the_refusal():
-    import json as _json
-
-    from starlette.requests import Request
     from tai42_kit.db import SchemaOutOfDateError
 
-    scope = {"type": "http", "method": "POST", "path": "/api/marketplace/install", "query_string": b"", "headers": []}
     exc = SchemaOutOfDateError(_SCHEMA_REFUSAL)
     exc.add_note(_RESTORED)
-    resp = asyncio.run(error_envelope.schema_gate_error_handler(Request(scope), exc))
-    assert _json.loads(bytes(resp.body)) == {"error": f"{_SCHEMA_REFUSAL}\n{_RESTORED}"}
+    resp = asyncio.run(error_envelope.schema_gate_error_handler(http_request("POST", "/api/marketplace/install"), exc))
+    assert response_json(resp) == {"error": f"{_SCHEMA_REFUSAL}\n{_RESTORED}"}
 
 
 def test_fleet_broadcast_error_renders_the_notes_of_the_cause_and_of_the_broadcast_error():
     # The unwind notes the raised FleetBroadcastError; its cause may carry notes of its own.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -635,9 +572,10 @@ def test_fleet_broadcast_error_renders_the_notes_of_the_cause_and_of_the_broadca
     exc.__cause__ = cause
     exc.add_note(_RESTORED)
 
-    scope = {"type": "http", "method": "POST", "path": "/api/marketplace/install", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
-    body = _json.loads(bytes(resp.body))
+    resp = asyncio.run(
+        error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/marketplace/install"), exc)
+    )
+    body = response_json(resp)
     assert body["error"] == f"tools plugin 'acme_tools' failed to import: boom\ncause context\n{_RESTORED}"
     assert body["report"]["op"] == "reload_config"
 
@@ -647,20 +585,15 @@ def test_internal_error_handler_survives_unstampable_exception():
     # ``error_id`` property, whose assignment raises AttributeError — must not make
     # the stamp raise INSIDE the last-resort handler and defeat the uniform-500 net.
     # The id already rides the body and the log line, so a failed stamp is harmless.
-    import json as _json
-
-    from starlette.requests import Request
-
     class _UnstampableError(Exception):
         @property
         def error_id(self) -> str:  # read-only: ``exc.error_id = ...`` raises AttributeError
             return "sealed"
 
-    scope = {"type": "http", "method": "GET", "path": "/api/x", "query_string": b"", "headers": []}
     exc = _UnstampableError("boom")
-    resp = asyncio.run(error_envelope.internal_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.internal_error_handler(http_request("GET", "/api/x"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body == {"error": "Internal Server Error", "error_id": body["error_id"]}
     assert body["error_id"]  # a non-empty correlation id still reaches the client
     assert exc.error_id == "sealed"  # the failed stamp was suppressed, not raised

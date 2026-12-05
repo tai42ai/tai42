@@ -6,7 +6,7 @@ and a member of one, so the person join is proven on the contract seam alone.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +31,8 @@ from tai42_skeleton.operations.limits.defaults import person_settings_defaults
 from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.limits.person import PersonNotFoundError
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
+
+pytestmark = pytest.mark.usefixtures("active_auth_providers")
 
 
 class _NeutralMembers(AccountsProvider):
@@ -89,25 +91,10 @@ class _PrincipalRows:
         return None if kind is None else {"user_id": user_id, "kind": kind}
 
 
-@pytest.fixture(autouse=True)
-def providers() -> Iterator[dict[str, IdentityProvider]]:
-    """The serving core's recorded accounts providers, empty for the test and put back after it."""
-    from tai42_skeleton.app.instance import app
-
-    recorded = app._serving_core.active_auth_providers
-    saved = dict(recorded)
-    recorded.clear()
-    try:
-        yield recorded
-    finally:
-        recorded.clear()
-        recorded.update(saved)
-
-
 @pytest.fixture
-def neutral(providers: dict[str, IdentityProvider]) -> _NeutralMembers:
+def neutral(active_auth_providers: dict[str, IdentityProvider]) -> _NeutralMembers:
     provider = _NeutralMembers(TWO, ONE)
-    providers["neutral"] = provider
+    active_auth_providers["neutral"] = provider
     return provider
 
 
@@ -116,13 +103,6 @@ def principals(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     rows = {"p-a": "human", "p-b": "human", "p-c": "human", "hand": "human", "svc": "service"}
     monkeypatch.setattr(person_module, "access_control_store", lambda: _PrincipalRows(rows))
     return rows
-
-
-@pytest.fixture(autouse=True)
-def _fresh_defaults() -> Iterator[None]:
-    reset_all_settings()
-    yield
-    reset_all_settings()
 
 
 @pytest.fixture
@@ -200,19 +180,19 @@ def test_defaults_with_idle_shutdown_above_the_lifetime_are_refused_at_load(monk
 
 
 async def test_every_active_provider_is_asked_once_per_read(
-    providers: dict[str, IdentityProvider], neutral: _NeutralMembers
+    active_auth_providers: dict[str, IdentityProvider], neutral: _NeutralMembers
 ) -> None:
     other = _NeutralMembers()
-    providers["other"] = other
+    active_auth_providers["other"] = other
     await effective_limits("p-a")
     assert neutral.asked == ["p-a"]
     assert other.asked == ["p-a"]
 
 
 async def test_twoproviders_claiming_one_principal_are_refused(
-    providers: dict[str, IdentityProvider], neutral: _NeutralMembers
+    active_auth_providers: dict[str, IdentityProvider], neutral: _NeutralMembers
 ) -> None:
-    providers["rival"] = _NeutralMembers(_member("m-rival", "p-a"))
+    active_auth_providers["rival"] = _NeutralMembers(_member("m-rival", "p-a"))
     with pytest.raises(UnavailableError) as caught:
         await effective_limits("p-a")
     assert str(caught.value) == "principal p-a is claimed by two accounts providers: neutral, rival"
@@ -301,9 +281,9 @@ async def test_an_id_that_names_no_person_is_404(named: str, admin: None, neutra
 
 
 async def test_a_member_id_twoproviders_list_is_refused(
-    admin: None, providers: dict[str, IdentityProvider], neutral: _NeutralMembers
+    admin: None, active_auth_providers: dict[str, IdentityProvider], neutral: _NeutralMembers
 ) -> None:
-    providers["rival"] = _NeutralMembers(_member("m-two", "p-z"))
+    active_auth_providers["rival"] = _NeutralMembers(_member("m-two", "p-z"))
     with pytest.raises(UnavailableError) as caught:
         await doors_module.get_person_limits(person="m-two")
     assert str(caught.value) == "member m-two is listed by two accounts providers: neutral, rival"

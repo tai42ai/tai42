@@ -1,5 +1,5 @@
 """The keyset-paged subject/record listing, containment search, and write-ledger paging SQL —
-driven against the in-memory fake Postgres (the ``pg``/``store`` fixtures in ``conftest``).
+driven against the in-memory fake Postgres (the ``states_pg``/``store`` fixtures in ``conftest``).
 """
 
 from __future__ import annotations
@@ -36,10 +36,10 @@ async def _admit(subject_kinds: list[str], canonical: StateSubject) -> None:
     """A permissive in-txn subject check — these SQL tests isolate the store, not admission."""
 
 
-async def test_list_subjects_keyset_paging(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "same", {"n": 1})
-    pg.seed_record("alerts", "agent", "b", "thread", "same", {"n": 2})
+async def test_list_subjects_keyset_paging(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "same", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "b", "thread", "same", {"n": 2})
     listed: list[tuple[str, str]] = []
     cursor: str | None = None
     while True:
@@ -52,20 +52,20 @@ async def test_list_subjects_keyset_paging(pg: FakeStatesPg, store: PostgresStat
     assert listed == [("a", "same"), ("b", "same")]
 
 
-async def test_list_subjects_filtered_by_kind(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts", subject_kinds=["thread", "person"])
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
-    pg.seed_record("alerts", "agent", "a", "person", "p1", {"n": 2})
+async def test_list_subjects_filtered_by_kind(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts", subject_kinds=["thread", "person"])
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "a", "person", "p1", {"n": 2})
     rows = await store.list_subjects("alerts", kind="person", limit=10, cursor=None)
     assert [r["subject_key"] for r in rows] == ["p1"]
 
 
 async def test_list_records_carries_the_data_and_pages_like_list_subjects(
-    pg: FakeStatesPg, store: PostgresStatesStore
+    states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
-    pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2})
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2})
     listed: list[tuple[str, dict]] = []
     cursor: str | None = None
     while True:
@@ -78,26 +78,26 @@ async def test_list_records_carries_the_data_and_pages_like_list_subjects(
     assert listed == [("t1", {"n": 1}), ("t2", {"n": 2})]
 
 
-async def test_list_records_filtered_by_kind(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts", subject_kinds=["thread", "person"])
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
-    pg.seed_record("alerts", "agent", "a", "person", "p1", {"n": 2})
+async def test_list_records_filtered_by_kind(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts", subject_kinds=["thread", "person"])
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "a", "person", "p1", {"n": 2})
     rows = await store.list_records("alerts", kind="person", limit=10, cursor=None)
     assert [(r["subject_key"], r["data"]) for r in rows] == [("p1", {"n": 2})]
 
 
-async def test_search_records_containment(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1, "tag": "x"})
-    pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2, "tag": "y"})
+async def test_search_records_containment(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1, "tag": "x"})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2, "tag": "y"})
     rows = await store.search_records("alerts", {"tag": "x"}, limit=10, cursor=None)
     assert [r["subject_key"] for r in rows] == ["t1"]
 
 
 async def test_writes_paging_newest_first_and_alias_aware(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     for i in range(3):
         await store.replace(
             "alerts", _subj(), {"n": i}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
@@ -110,8 +110,10 @@ async def test_writes_paging_newest_first_and_alias_aware(
     assert nxt[0]["id"] < first[-1]["id"]
 
 
-async def test_writes_follows_a_fold(pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot) -> None:
-    pg.seed_declaration("alerts")
+async def test_writes_follows_a_fold(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    states_pg.seed_declaration("alerts")
     s1, s2 = _subj(key="old"), _subj(key="new")
     await store.replace("alerts", s2, {"n": 2}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
     await store.fold_subject(

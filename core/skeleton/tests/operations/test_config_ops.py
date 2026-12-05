@@ -29,6 +29,7 @@ from tai42_skeleton.operations.projection import project_operations
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_listing import no_mcp_listing
+from .._fakes.projected_tools import ProjectedToolsRecorder, projected_operation_tools
 from .._fakes.write_span import ExclusiveWriteStore
 from .._writer_exit_edge import admit_change
 from ..config.fake_pipeline import ComboChecks
@@ -233,15 +234,7 @@ def test_reload_config_projects_with_destructive_hint() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(config_ops.reload_config))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force, name, tags, annotations, meta):
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    app = SimpleNamespace(tools=_Rec())
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
     assert "reload_config" in names  # default-in (not authority-changing), destructive
     assert app.tools.registered["reload_config"]["annotations"].destructiveHint is True
@@ -493,26 +486,11 @@ def test_the_env_door_reply_carries_the_operation_verdict_not_the_local_fact(mon
 def _project(op: Any) -> Any:
     """Project one operation through the real projection seam and return its tool function."""
     from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
-    from tai42_skeleton.operations.projection import project_operations
 
     reg = OperationRegistry()
     reg.register(operation_metadata_of(op))
-    registered: dict[str, Any] = {}
-
-    class _Tools:
-        def tool(self, *, force, name, tags, annotations, meta):  # type: ignore[no-untyped-def]
-            def decorator(func):  # type: ignore[no-untyped-def]
-                registered[name] = func
-                return func
-
-            return decorator
-
-    project_operations(
-        SimpleNamespace(tools=_Tools()),
-        ApiToolsConfig(include=[operation_metadata_of(op).name], expose_destructive=True),
-        registry=reg,
-    )
-    return registered[operation_metadata_of(op).name]
+    name = operation_metadata_of(op).name
+    return projected_operation_tools(reg, ApiToolsConfig(include=[name], expose_destructive=True))[name]
 
 
 async def test_a_projected_env_write_runs_the_writer_self_exit_after_its_reply(monkeypatch: pytest.MonkeyPatch) -> None:

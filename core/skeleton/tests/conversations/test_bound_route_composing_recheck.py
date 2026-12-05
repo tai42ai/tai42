@@ -23,6 +23,8 @@ from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.presets import bound_route_gate
 from tai42_skeleton.presets.store import PresetStoreView
 
+from .conftest import _OpsFakeTools
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -61,18 +63,7 @@ class _FakePresetManager:
         return False
 
 
-class _FakeTools:
-    def __init__(self, tools: dict[str, Tool]) -> None:
-        self._tools = tools
-
-    async def get_tool(self, key: str) -> Tool:
-        from tai42_skeleton.tools.binding import UnknownToolError
-
-        tool = self._tools.get(key)
-        if tool is None:
-            raise UnknownToolError(key)
-        return tool
-
+class _FakeTools(_OpsFakeTools):
     def tool_refs_extractor(self, base_tool: str) -> Callable[[dict[str, Any]], list[ComposedToolRef]] | None:
         # The ``composer`` base declares the tools its ``tool_names`` config composes.
         if base_tool != "composer":

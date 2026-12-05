@@ -14,7 +14,6 @@ silent skip)."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -34,9 +33,10 @@ from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.runs.models import RunIndexFilter, RunScope
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
+from .._real_pg_opt_in import require_real_pg
+
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 _BASE = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
 
@@ -46,12 +46,7 @@ def _iso(offset_seconds: int) -> str:
 
 @pytest.fixture
 async def store() -> AsyncIterator[tuple[PostgresRunIndexStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres runs-index store test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the CHECK constraint + "
-            "COALESCE + timestamptz semantics — no fake)"
-        )
+    require_real_pg("the CHECK constraint + COALESCE + timestamptz semantics")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     token = f"it-{uuid.uuid4().hex[:12]}"

@@ -11,7 +11,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
-from collections.abc import Iterator
 from importlib import metadata
 from pathlib import Path
 
@@ -26,12 +25,9 @@ from tai42_skeleton.marketplace.installed_packages import (
 )
 
 from ..db import _chain_plugin, _hook_editable
+from ..db.conftest import activated_modules_forgotten
 
-
-@pytest.fixture(autouse=True)
-def _forget_activated_modules() -> Iterator[None]:
-    yield
-    _hook_editable.forget_modules()
+pytestmark = pytest.mark.usefixtures(activated_modules_forgotten.__name__)
 
 
 def _write_dist_info(site: Path, dist: str, files: dict[str, str]) -> metadata.Distribution:

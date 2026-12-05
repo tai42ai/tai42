@@ -14,7 +14,7 @@ from .conftest import IDENTITY, VISITOR_ID, FakeRedis
 pytestmark = pytest.mark.usefixtures("web_env")
 
 _WORKING_KEY = f"channel:web:working:{IDENTITY}:{VISITOR_ID}"
-_TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
+TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 
 
 def test_web_declares_its_frame_lifetime():
@@ -49,7 +49,7 @@ async def test_a_frame_never_enters_the_transcript(fake_redis: FakeRedis):
         recipient=VISITOR_ID, sender_identity=IDENTITY, provider_message_id="msg-1", active=True
     )
 
-    assert _TRANSCRIPT_KEY not in fake_redis.streams
+    assert TRANSCRIPT_KEY not in fake_redis.streams
 
 
 async def test_a_recipient_that_names_no_conversation_is_refused(fake_redis: FakeRedis):

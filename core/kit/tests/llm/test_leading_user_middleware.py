@@ -9,23 +9,11 @@ import pytest
 
 pytest.importorskip("langgraph")
 
-from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 
 from tai42_kit.llm.middleware.leading_user import _CONVERSATION_START_MARKER, LeadingUserMiddleware, lead_with_user
 
-
-def _request(messages: list[AnyMessage]) -> ModelRequest:
-    # The model is never invoked by the middleware; a sentinel satisfies the field.
-    return ModelRequest(model=object(), messages=messages)  # type: ignore[arg-type]
-
-
-def _capturing_handler(seen: list[list[AnyMessage]]):
-    def handler(request: ModelRequest) -> ModelResponse:
-        seen.append(request.messages)
-        return ModelResponse(result=[AIMessage(content="ok")])
-
-    return handler
+from .model_requests import async_capturing_handler, capturing_handler, model_request
 
 
 def test_leading_assistant_gains_a_marker_turn():
@@ -65,7 +53,7 @@ def test_wrap_model_call_leads_the_request_and_leaves_its_messages_alone():
     ai = AIMessage("operator opener", id="a")
     original: list[AnyMessage] = [ai]
     seen: list[list[AnyMessage]] = []
-    LeadingUserMiddleware().wrap_model_call(_request(original), _capturing_handler(seen))
+    LeadingUserMiddleware().wrap_model_call(model_request(original), capturing_handler(seen))
 
     assert [m.content for m in seen[0]] == [_CONVERSATION_START_MARKER, "operator opener"]
     assert original == [ai]
@@ -73,9 +61,9 @@ def test_wrap_model_call_leads_the_request_and_leaves_its_messages_alone():
 
 def test_wrap_model_call_passes_a_user_first_request_through():
     original: list[AnyMessage] = [HumanMessage("hi", id="h")]
-    request = _request(original)
+    request = model_request(original)
     seen: list[list[AnyMessage]] = []
-    LeadingUserMiddleware().wrap_model_call(request, _capturing_handler(seen))
+    LeadingUserMiddleware().wrap_model_call(request, capturing_handler(seen))
     assert seen[0] is original
 
 
@@ -83,9 +71,7 @@ async def test_awrap_model_call_leads_the_request():
     ai = AIMessage("operator opener", id="a")
     seen: list[list[AnyMessage]] = []
 
-    async def handler(request: ModelRequest) -> ModelResponse:
-        seen.append(request.messages)
-        return ModelResponse(result=[AIMessage(content="ok")])
+    handler = async_capturing_handler(seen)
 
-    await LeadingUserMiddleware().awrap_model_call(_request([ai]), handler)
+    await LeadingUserMiddleware().awrap_model_call(model_request([ai]), handler)
     assert [m.content for m in seen[0]] == [_CONVERSATION_START_MARKER, "operator opener"]

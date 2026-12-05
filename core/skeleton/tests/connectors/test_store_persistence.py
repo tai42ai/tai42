@@ -27,6 +27,7 @@ from tai42_skeleton.connectors.store.persistence import (
     session_expires_at_for,
 )
 
+from .._log_assertions import assert_one_error_logged
 from .conftest import CID, CID2, OWNER, make_oauth_record
 
 
@@ -104,17 +105,6 @@ def _encrypted_shape_drift() -> bytes:
     stored = json.loads(make_oauth_record().to_storage_json())
     del stored["kind"]
     return crypto.encrypt(json.dumps(stored).encode("utf-8"), aad=CID)
-
-
-def _assert_logged_server_side(caplog: pytest.LogCaptureFixture, detail: str) -> None:
-    """Exactly one ERROR record from the persistence logger, carrying the caught
-    exception, with ``detail`` present in the formatted log. Formatting the record renders
-    its own message and appends the attached traceback, so ``detail`` is pinned to THAT
-    record rather than to anything else the capture happens to hold."""
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.name == persistence.logger.name]
-    assert len(errors) == 1
-    assert errors[0].exc_info is not None
-    assert detail in logging.Formatter().format(errors[0])
 
 
 def _assert_warned_server_side(caplog: pytest.LogCaptureFixture, *details: str) -> None:
@@ -201,7 +191,7 @@ async def test_load_record_decrypt_failure_reraises(install_store, caplog):
     with caplog.at_level(logging.ERROR, logger=persistence.logger.name), pytest.raises(InvalidTag):
         await load_record(CID)
     # The log call uses %r, so the record carries the id's repr.
-    _assert_logged_server_side(caplog, repr(CID))
+    assert_one_error_logged(caplog, persistence.logger.name, repr(CID))
 
 
 async def test_load_record_shape_drift_raises(install_store):

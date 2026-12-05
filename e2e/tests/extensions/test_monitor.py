@@ -13,12 +13,29 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
     pytest.mark.backendless,
     pytest.mark.needs("probe-tools", "store:redis", "setting:extension:monitor", "setting:monitor-backend"),
 ]
+
+
+def _spans_carrying(stack: TaiStack, needle: str) -> list[dict]:
+    """The recorded monitor spans whose input carries ``needle``."""
+    spans = decoded_records(stack, "monitor_spans")
+    return [s for s in spans if needle in s.get("input", "")]
+
+
+async def _emitted_spans(stack: TaiStack, needle: str, *, message: str) -> list[dict]:
+    """The recorded monitor spans whose input carries ``needle``, once at least one is."""
+
+    async def emitted() -> bool:
+        return len(_spans_carrying(stack, needle)) >= 1
+
+    await wait_for_async(emitted, deadline=5.0, message=message)
+    return _spans_carrying(stack, needle)
 
 
 async def test_monitor_emits_a_tool_span_for_a_standalone_call(
@@ -30,15 +47,9 @@ async def test_monitor_emits_a_tool_span_for_a_standalone_call(
         result = await mcp.call_tool("e2e_echo_monitor", {"payload": payload})
     assert payload in str(result.data)
 
-    def _matching() -> list[dict]:
-        spans = [json.loads(rec) for rec in extensions_stack.records("monitor_spans")]
-        return [s for s in spans if payload in s.get("input", "")]
-
-    async def emitted() -> bool:
-        return len(_matching()) >= 1
-
-    await wait_for_async(emitted, deadline=5.0, message="monitor extension never emitted a span for the call")
-    matching = _matching()
+    matching = await _emitted_spans(
+        extensions_stack, payload, message="monitor extension never emitted a span for the call"
+    )
     assert len(matching) == 1, f"monitor emitted the wrong number of spans: {matching}"
     span = matching[0]
     assert span["name"] == "e2e_echo", f"monitor span did not name the wrapped tool: {span}"
@@ -74,15 +85,9 @@ async def test_monitor_span_input_holds_only_the_arguments_the_caller_supplied(
         result = await mcp.call_tool(f"{name}_monitor", {"text": marker})
     assert result.data == f"{marker}:none"
 
-    def _matching() -> list[dict]:
-        spans = [json.loads(rec) for rec in extensions_stack.records("monitor_spans")]
-        return [s for s in spans if marker in s.get("input", "")]
-
-    async def emitted() -> bool:
-        return len(_matching()) >= 1
-
-    await wait_for_async(emitted, deadline=5.0, message="monitor extension never emitted a span for the preset call")
-    matching = _matching()
+    matching = await _emitted_spans(
+        extensions_stack, marker, message="monitor extension never emitted a span for the preset call"
+    )
     assert len(matching) == 1, f"monitor emitted the wrong number of spans: {matching}"
     span = matching[0]
     assert span["name"] == name, f"monitor span did not name the preset: {span}"

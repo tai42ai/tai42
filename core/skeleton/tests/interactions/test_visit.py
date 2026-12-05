@@ -37,6 +37,8 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 
+from .._interactions_store import configure_interactions_store
+
 
 def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
     return SubjectCandidates(target_kind="agent", target_name=target_name, by_kind=dict(by_kind or {"person": "pA"}))
@@ -86,7 +88,7 @@ def _park(
 @pytest.fixture(autouse=True)
 def _wired(monkeypatch, fake_redis, fake_client_ctx):
     """Point the visit + continuation store seams at the shared fake and mark the store configured."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
     monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)

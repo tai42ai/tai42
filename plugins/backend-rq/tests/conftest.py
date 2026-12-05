@@ -14,8 +14,7 @@ import fnmatch
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,19 +25,19 @@ from redis import Redis
 from rq.exceptions import NoSuchJobError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import ScheduleOwnership
-from tai42_contract.interactions import VisitOutcome
-from tai42_contract.ownership import (
-    OwnedKind,
-    OwnedKindRegistration,
-    OwnedRecord,
-    OwnershipAct,
-    RecordDisabledError,
+from tai42_kit.backend.fork_safety_testing import unshared_compute_pool
+from tai42_kit.backend.testing import (
+    CountingMonitoring,
+    RecordingFireInteractions,
+    RecordingWorkerTools,
+    StoredTemplates,
+    WorkerLifecycle,
 )
-from tai42_contract.states import StateContext
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
-from tai42_kit.utils.detached_util import in_detached_run
-from tai42_kit.utils.run_bound import run_bound
-from tai42_kit.utils.state_context import current_state_context, state_context
+from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
+from tai42_kit.fork_gate import fork_gate
+from tai42_kit.liveness.testing import liveness_file_at
+from tai42_kit.ownership.testing import AccessOffOwnership
+from tai42_kit.plugins.testing import RecordingBackends, RecordingExtensions
 
 #: The ownership fields every schedule a test stores carries: the one principal's, access control off.
 SCHEDULE_OWNERSHIP = ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None)
@@ -48,268 +47,21 @@ SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
 SCHEDULE_OWNERSHIP_ROW = {**SCHEDULE_OWNERSHIP.model_dump(mode="json"), "transferred_by": None, "transferred_at": None}
 
 
-class RecordingTools:
-    """Records ``@tai42_app.tools.tool`` registrations and ``run_tool`` calls."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-        self.tags: dict[str, set[str]] = {}
-        self.run_calls: list[tuple[str, dict[str, Any]]] = []
-        self.run_result: Any = None
-        self.run_error: Exception | None = None
-        # The detached flag observed inside each call — a worker execution has no
-        # live caller, so the tool must run detached and the turn budget be skipped.
-        self.detached_seen: list[bool] = []
-        # The bounded flag observed inside each call — a worker execution runs under its job budget.
-        self.bounded_seen: list[bool] = []
-        # The ``offload_sync`` value each call received — a worker execution runs a
-        # blocking sync tool off the shared event loop.
-        self.offloads: list[bool] = []
-
-    def tool(self, *args: Any, **kwargs: Any) -> Any:
-        tags = kwargs.get("tags", set())
-        if len(args) == 1 and callable(args[0]) and not kwargs:
-            self.registered[args[0].__name__] = args[0]
-            self.tags[args[0].__name__] = tags
-            return args[0]
-
-        def decorator(func: Any) -> Any:
-            self.registered[func.__name__] = func
-            self.tags[func.__name__] = tags
-            return func
-
-        return decorator
-
-    async def run_tool(
-        self, key: str, arguments: dict[str, Any], *, offload_sync: bool = False, extras: dict[str, Any] | None = None
-    ) -> Any:
-        self.run_calls.append((key, arguments))
-        self.detached_seen.append(in_detached_run())
-        self.bounded_seen.append(run_bound() is not None)
-        self.offloads.append(offload_sync)
-        if self.run_error is not None:
-            raise self.run_error
-        return self.run_result
-
-
-class RecordingExtensions:
-    """Records ``@tai42_app.extensions.extension`` registrations and keeps each factory by name."""
-
-    def __init__(self) -> None:
-        self.registered: list[tuple[str | None, Any]] = []
-        self.factories: dict[str, Any] = {}
-
-    def extension(self, f: Any = None, *, kind: Any, name: str | None = None) -> Any:
-        def decorator(func: Any) -> Any:
-            self.registered.append((name or func.__name__, kind))
-            self.factories[name or func.__name__] = func
-            return func
-
-        return decorator(f) if f is not None else decorator
-
-
-class RecordingBackends:
-    """Records ``@tai42_app.backends.register_backend`` registrations."""
-
-    def __init__(self) -> None:
-        self.registered: list[type] = []
-
-    def register_backend(self, cls: type | None = None) -> Any:
-        def decorator(inner: type) -> type:
-            self.registered.append(inner)
-            return inner
-
-        return decorator(cls) if cls is not None else decorator
-
-
-class StubResourceManager:
-    """Mirrors ``ResourceManager.render_templated_text``: inline ``content`` renders to
-    itself, a stored ``id`` resolves through this double's own template map, and a
-    missing id — or the by-construction-impossible no-source text — raises loudly
-    instead of silently rendering empty."""
-
-    def __init__(self) -> None:
-        self.templates: dict[str, str] = {}
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.content is not None:
-            return text.content
-        if text.id is None:
-            raise ValueError("a templated text sets exactly one of 'content' or 'id'; neither was supplied")
-        if text.id not in self.templates:
-            raise TemplateNotFoundError(f"references stored id {text.id!r}, which could not be fetched: not stored")
-        return self.templates[text.id]
-
-
 class StubStorage:
     def __init__(self) -> None:
-        self.resource_manager = StubResourceManager()
-
-
-class StubWriter:
-    def __init__(self) -> None:
-        self.shutdown_calls = 0
-        self.flush_calls = 0
-
-    def shutdown(self) -> None:
-        self.shutdown_calls += 1
-
-    def flush(self) -> None:
-        self.flush_calls += 1
-
-
-class StubMonitoringBackend:
-    def __init__(self) -> None:
-        self.writer = StubWriter()
-
-
-class StubMonitoring:
-    def __init__(self) -> None:
-        self.active = StubMonitoringBackend()
-
-
-class StubLifecycle:
-    """The app double is always ready, so ``wait_until_ready`` resolves at once —
-    the readiness gate the shared launch base awaits before a consuming runtime
-    starts. ``waiting_on_fleet`` is set inside a ``waiting_on_fleet_work`` span and
-    ``fleet_waits`` counts the spans. ``admitted_job`` admits nothing: no serving
-    generation counts the stub's jobs."""
-
-    def __init__(self) -> None:
-        self.fleet_waits = 0
-        self.waiting_on_fleet = False
-
-    async def wait_until_ready(self) -> None:
-        return None
-
-    @asynccontextmanager
-    async def waiting_on_fleet_work(self) -> AsyncIterator[None]:
-        self.fleet_waits += 1
-        self.waiting_on_fleet = True
-        try:
-            yield
-        finally:
-            self.waiting_on_fleet = False
-
-    @contextmanager
-    def admitted_job(self) -> Iterator[None]:
-        yield
-
-
-class RecordingInteractions:
-    """Records each job's bind ``backend_fire`` enters, its door's, and the ``visit`` it drives.
-
-    The continuation frame deposits the job's carried context under the ``continuation`` door.
-    ``visit`` runs the start callable (so the tool runs under the deposited context) and reports a
-    result; with ``park_sentinel`` set it reports a caller-ask park instead, so a follow-up
-    whose tool asks hands back the re-park sentinel rather than a value.
-    """
-
-    def __init__(self) -> None:
-        self.visit_calls: list[SimpleNamespace] = []
-        self.binds: list[tuple[str, str | None, str | None]] = []
-        self.fire_owners: list[str] = []
-        self.parked_contexts: list[Any] = []
-        self.fire_identity: tuple[str, str] | None = None
-        self.park_sentinel: Any = None
-
-    def current_fire_identity(self) -> tuple[str, str] | None:
-        return self.fire_identity
-
-    async def list_parked_for(self, context: Any) -> list[Any]:
-        self.parked_contexts.append(context)
-        return []
-
-    async def visit(
-        self,
-        *,
-        target_name: str,
-        cancel: list[str],
-        resume: list[Any],
-        start: Any,
-        extras: dict[str, Any],
-        state_binding: Any,
-        receives_outcome: bool,
-    ) -> VisitOutcome:
-        result = await start(extras) if start is not None else None
-        self.visit_calls.append(
-            SimpleNamespace(
-                target_name=target_name,
-                cancel=list(cancel),
-                resume=list(resume),
-                started=start is not None,
-                extras=dict(extras),
-                state_binding=state_binding,
-                receives_outcome=receives_outcome,
-                context=current_state_context(),
-            )
-        )
-        if self.park_sentinel is not None:
-            return VisitOutcome(action="started", kind="asks", suspended=self.park_sentinel)
-        return VisitOutcome(
-            action="started" if start is not None else "none",
-            kind="result" if start is not None else "none",
-            result=result,
-        )
-
-    def bound_execution_identity_for_fire(self, runs_as: str | None, fingerprint: str | None, *, owner: str) -> Any:
-        self.binds.append(("schedule", runs_as, fingerprint))
-        self.fire_owners.append(owner)
-
-        @asynccontextmanager
-        async def _cm() -> AsyncIterator[None]:
-            yield
-
-        return _cm()
-
-    @asynccontextmanager
-    async def continuation_job_frame(
-        self, runs_as: str | None, fingerprint: str | None, context: StateContext | None
-    ) -> AsyncIterator[None]:
-        self.binds.append(("continuation", runs_as, fingerprint))
-        if context is None:
-            yield
-            return
-        with state_context(context.model_copy(update={"door": "continuation"})):
-            yield
-
-
-class StubOwnership:
-    """The ownership facet as access control off has it: the one principal owns every record.
-
-    A use of a disabled record is refused; every check asked is recorded in :attr:`checks`.
-    """
-
-    def __init__(self) -> None:
-        self.registered: list[OwnedKindRegistration] = []
-        self.checks: list[tuple[OwnershipAct, str]] = []
-
-    def register(self, registration: OwnedKindRegistration) -> None:
-        self.registered.append(registration)
-
-    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
-        self.checks.append((act, name))
-        if act is OwnershipAct.USE and not record.enabled:
-            raise RecordDisabledError(record.ownership_kind, name)
-
-    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
-        return list(keyed)
-
-    @asynccontextmanager
-    async def owned_write(self, kind: OwnedKind, owner: str | None) -> AsyncIterator[str | None]:
-        yield owner
+        self.resource_manager = StoredTemplates()
 
 
 class StubApp:
     def __init__(self) -> None:
-        self.ownership = StubOwnership()
-        self.tools = RecordingTools()
+        self.ownership = AccessOffOwnership()
+        self.tools = RecordingWorkerTools()
         self.extensions = RecordingExtensions()
         self.backends = RecordingBackends()
         self.storage = StubStorage()
-        self.monitoring = StubMonitoring()
-        self.lifecycle = StubLifecycle()
-        self.interactions = RecordingInteractions()
+        self.monitoring = CountingMonitoring()
+        self.lifecycle = WorkerLifecycle()
+        self.interactions = RecordingFireInteractions()
 
 
 stub_app = StubApp()
@@ -356,40 +108,33 @@ def _no_host_loop_handed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _unguarded_fork_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+def _unguarded_fork_gate() -> Iterator[None]:
     """Start each test with no fork guard installed, and drop the one a built worker installs when it ends.
 
     The guard is process-wide and each test stands for its own process, so a test's forks are
     guarded only by the guard that test installs.
     """
-    from tai42_kit.fork_gate import fork_gate
-
-    monkeypatch.setattr(fork_gate._fork_hooks, "guard", None)
+    with fork_gate.without_fork_guard():
+        yield
 
 
 @pytest.fixture(autouse=True)
-def _unshared_compute_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+def _unshared_compute_pool() -> Iterator[None]:
     """Keep the fork guard a test installs from sharing the test session's compute pool.
 
     Sharing starts a serving thread for the life of the process and points every later fork at this
     process's pool; each test stands for its own process, so one that shares does so in a process
     it forks.
     """
-    from tai42_kit.backend import fork_safety
-
-    monkeypatch.setattr(fork_safety, "share_compute_pool", lambda: None)
+    with unshared_compute_pool():
+        yield
 
 
 @pytest.fixture(autouse=True)
-def liveness_path(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+def liveness_path(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Point the liveness file at a per-test path, so no test reads or writes the default one."""
-    from tai42_kit.liveness import backend_liveness_settings
-
-    path = tmp_path_factory.mktemp("liveness") / "liveness"
-    monkeypatch.setenv("TAI_BACKEND_LIVENESS_PATH", str(path))
-    backend_liveness_settings.cache_clear()
-    yield path
-    backend_liveness_settings.cache_clear()
+    with liveness_file_at(tmp_path_factory.mktemp("liveness") / "liveness") as path:
+        yield path
 
 
 @pytest.fixture
@@ -443,16 +188,6 @@ class FakeRqWorker:
 
     def raise_for_liveness_failure(self) -> None:
         """rq's work loop recorded no failed progress report."""
-
-
-def make_client_ctx(client: Any) -> Callable[..., Any]:
-    """A ``client_ctx``-shaped factory that always yields ``client``."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
-        yield client
-
-    return _ctx
 
 
 class FakeAsyncRedis:
@@ -530,9 +265,9 @@ def _patch_redis(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:
     """Make ``client_ctx(...)`` inside the schedule store, the inspection and the job-end wait yield the fake."""
     from tai42_backend_rq import inspection, job_status, schedule_store
 
-    monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(inspection, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(job_status, "client_ctx", make_client_ctx(redis))
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(redis))
+    monkeypatch.setattr(inspection, "client_ctx", client_ctx_yielding(redis))
+    monkeypatch.setattr(job_status, "client_ctx", client_ctx_yielding(redis))
 
 
 def backend_tools() -> SimpleNamespace:
@@ -585,24 +320,30 @@ class FakeSyncRedis:
         return int(self.zsets.get(key, {}).pop(member, None) is not None)
 
 
-class FakeJob:
-    def __init__(self, meta: dict[str, Any] | None = None, args: list | None = None, kwargs: dict | None = None):
-        self.meta = {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON} if meta is None else meta
-        self.args = args or []
-        self.kwargs = kwargs or {}
-        self.enqueued_at = None
+class FakeScheduledJob:
+    """A job of the rq scheduler: the id, call arguments and meta the schedule store reads."""
 
-
-class _StatefulScheduledJob:
-    """A stored scheduled job carrying the fields the export tool reads."""
-
-    def __init__(self, job_id, func_name, args, kwargs, meta):
+    def __init__(
+        self,
+        job_id: str = "sched-1",
+        *,
+        args: list[Any] | None = None,
+        kwargs: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
         self.id = job_id
-        self.func_name = func_name
-        self.args = args
-        self.kwargs = kwargs
-        self.meta = meta
-        self.enqueued_at = None
+        self.args = [] if args is None else args
+        self.kwargs = {} if kwargs is None else kwargs
+        self.meta = {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON} if meta is None else meta
+
+
+def echo_schedule_job(
+    job_id: str = "sched-1", *, kwargs: dict[str, Any] | None = None, meta: dict[str, Any] | None = None
+) -> FakeScheduledJob:
+    """A stored schedule firing the ``echo`` tool, ``kwargs`` beside the tool key."""
+    from tai42_backend_rq.settings import rq_settings
+
+    return FakeScheduledJob(job_id, kwargs={rq_settings().tool_name_arg: "echo", **(kwargs or {})}, meta=meta)
 
 
 # Fixed stand-in for "the next time the cron fires" (the fake cannot evaluate
@@ -610,16 +351,22 @@ class _StatefulScheduledJob:
 _FAKE_CRON_NEXT_TS = datetime(2032, 1, 1, tzinfo=UTC).timestamp()
 
 
-def _make_stateful_scheduler(store: dict[str, _StatefulScheduledJob], zset: dict[str, float] | None = None):
+def _make_stateful_scheduler(
+    store: dict[str, FakeScheduledJob],
+    zset: dict[str, float] | None = None,
+    enqueued: list[FakeScheduledJob] | None = None,
+):
     """Build a fake Scheduler class backed by ``store`` (name -> job).
 
     ``schedule`` and ``cron`` mirror the real scheduler's create signatures,
     storing the interval seconds or cron string in the job ``meta`` exactly as
     the create path does, so an export reads back what an import wrote. When
     ``zset`` is given, the create/cancel/change-time calls maintain it like the
-    real scheduler maintains its scheduled-jobs zset.
+    real scheduler maintains its scheduled-jobs zset. When ``enqueued`` is given,
+    ``enqueue_job`` appends each job it is handed to it.
     """
     times = zset if zset is not None else {}
+    run_now = enqueued if enqueued is not None else []
 
     class FakeJobClass:
         @staticmethod
@@ -648,25 +395,13 @@ def _make_stateful_scheduler(store: dict[str, _StatefulScheduledJob], zset: dict
 
         # ``id`` mirrors the rq-scheduler Scheduler.schedule(..., id=...) signature this fake stands in for.
         def schedule(self, *, scheduled_time, func, args, kwargs, interval, id, meta, **rest):  # noqa: A002
-            store[id] = _StatefulScheduledJob(
-                id,
-                getattr(func, "__name__", "tool_execution"),
-                list(args),
-                dict(kwargs),
-                dict(meta),
-            )
+            store[id] = FakeScheduledJob(id, args=list(args), kwargs=dict(kwargs), meta=dict(meta))
             times[id] = scheduled_time.timestamp()
             return store[id]
 
         # ``id`` mirrors the rq-scheduler Scheduler.cron(..., id=...) signature this fake stands in for.
         def cron(self, cron_string, *, func, args, kwargs, id, meta, **rest):  # noqa: A002
-            store[id] = _StatefulScheduledJob(
-                id,
-                getattr(func, "__name__", "tool_execution"),
-                list(args),
-                dict(kwargs),
-                dict(meta),
-            )
+            store[id] = FakeScheduledJob(id, args=list(args), kwargs=dict(kwargs), meta=dict(meta))
             times[id] = _FAKE_CRON_NEXT_TS
             return store[id]
 
@@ -674,6 +409,9 @@ def _make_stateful_scheduler(store: dict[str, _StatefulScheduledJob], zset: dict
             if job.id not in times:
                 raise ValueError("Job not in scheduled jobs queue")
             times[job.id] = date_time.timestamp()
+
+        def enqueue_job(self, job):
+            run_now.append(job)
 
     return FakeScheduler
 
@@ -685,6 +423,17 @@ def scheduler_factory(scheduler_cls: Callable[..., Any]) -> Callable[[Any], Any]
         return scheduler_cls(queue_name="default", connection=connection)
 
     return _factory
+
+
+def bind_stored_schedules(monkeypatch: pytest.MonkeyPatch, store: dict[str, FakeScheduledJob]) -> dict[str, float]:
+    """Serve ``store`` through a stateful scheduler and a sync Redis sharing one scheduled-jobs zset; returns it."""
+    from tai42_backend_rq import schedule_store
+    from tai42_backend_rq.settings import rq_settings
+
+    zset: dict[str, float] = dict.fromkeys(store, 1.0)
+    monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(store, zset)))
+    _patch_redis(monkeypatch, FakeSyncRedis(zsets={rq_settings().rq_scheduler_zset: zset}))
+    return zset
 
 
 @pytest.fixture
@@ -701,12 +450,8 @@ def rq_server(monkeypatch: pytest.MonkeyPatch) -> Any:
         SyncRedisClient: fakeredis.FakeRedis(server=server),
     }
 
-    @asynccontextmanager
-    async def _ctx(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
-        yield clients[client_cls]
-
-    monkeypatch.setattr(inspection, "client_ctx", _ctx)
-    monkeypatch.setattr(job_status, "client_ctx", _ctx)
+    monkeypatch.setattr(inspection, "client_ctx", client_ctx_by_class(clients))
+    monkeypatch.setattr(job_status, "client_ctx", client_ctx_by_class(clients))
     return clients[SyncRedisClient]
 
 

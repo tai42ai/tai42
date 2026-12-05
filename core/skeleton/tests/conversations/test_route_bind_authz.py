@@ -10,69 +10,32 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from pydantic import BaseModel
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tests.agent._memoryless import MemorylessTestAgent
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.authz.execution import RunsAsWriteError
-from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
-from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.live_principals import every_owner_live
-from .._helpers import inline_templated_text
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
-
-
-class _DictManager(BaseConversationsManager):
-    """A non-in-memory routing-row store that records every write, so a refused bind can
-    be shown to have stored nothing."""
-
-    @property
-    def durable(self) -> bool:
-        return True
-
-    def __init__(self) -> None:
-        super().__init__(ConversationsSettings())
-        self.rows: dict[str, object] = {}
-
-    async def rewrite_route(self, route) -> bool:
-        if route.route_name not in self.rows:
-            return False
-        self.rows[route.route_name] = route
-        return True
-
-    async def put_route(self, route) -> bool:
-        created = route.route_name not in self.rows
-        self.rows[route.route_name] = route
-        return created
-
-    async def get_route(self, route_name):
-        return self.rows.get(route_name)
-
-    async def delete_route(self, route_name):
-        return self.rows.pop(route_name, None) is not None
-
-    async def list_routes(self):
-        return dict(self.rows), 0
-
-
-class _RelayInput(BaseModel):
-    user_message: str = ""
+from .._fakes.template_renderer import FakeTemplateRenderer
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
+from .conftest import RoutingRowsManager, _EchoInput
 
 
 class _RelayAgent(MemorylessTestAgent):
     """A plain, non-asking agent — the bind gate reads its ``tool_names`` (none), so it binds freely."""
 
     tool_name = "relay"
-    ToolInput = _RelayInput
+    ToolInput = _EchoInput
 
     async def run(self, *, user_message=None, **kwargs):
         return ""
@@ -94,16 +57,8 @@ class _FakeApp:
         return self._target_validator_registry.get(target_kind, target_name)
 
 
-class _FakeResourceManager:
-    """Renders the auth gate's policy condition: inline jq returned unchanged, as the real
-    renderer does for inline content. It resolves no stored resource."""
-
-    async def render_templated_text(self, text, locale=None):
-        return inline_templated_text(text)
-
-
 class _FakeStorage:
-    resource_manager = _FakeResourceManager()
+    resource_manager = FakeTemplateRenderer()
 
 
 class _FakeCondApp:
@@ -146,15 +101,10 @@ def env(monkeypatch):
         policy_data={OWNER_USER_ID_CLAIM: "alice", KEY_FINGERPRINT_CLAIM: "fp-k-cond"},
         condition={"content": '.identity.department == "eng"'},
     )
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     role_grants_module.reset_role_grants_cache()
 
-    manager = _DictManager()
+    manager = RoutingRowsManager()
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
     from tai42_skeleton.app import instance
 

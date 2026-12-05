@@ -19,13 +19,11 @@ from starlette.testclient import TestClient
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ConversationEvent
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
 import tai42_skeleton.conversations as conversations_package
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-from tai42_skeleton.access_control import policy as policy_module
+from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.role_gate import reset_route_index
@@ -41,14 +39,12 @@ from tai42_skeleton.tools.builtin import doors
 from ..._fakes.access_control_gate import set_access_control
 from ...access_control.conftest import (
     FakeAccessControlPg,
-    install_access_control_pg,
+    install_access_control_redis,
+    install_access_control_stores,
 )
 from ...access_control.conftest import FakeRedis as ACFakeRedis
 from ...access_control.conftest import (
     _FakeApp as ACFakeApp,
-)
-from ...access_control.conftest import (
-    make_client_ctx as ac_make_client_ctx,
 )
 from ...conversations.conftest import (
     EchoAgent,
@@ -63,7 +59,6 @@ from ...conversations.conftest import (
     _wire,
     _wire_tool,
     delivery_module,
-    env,  # noqa: F401  (re-exported fixture)
 )
 
 
@@ -93,13 +88,8 @@ def ac(monkeypatch) -> FakeAccessControlPg:
     key's scopes and its per-mint fingerprint. Access control is on.
     """
     set_access_control(monkeypatch, enable=True)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     pg = FakeAccessControlPg()
-    redis = ACFakeRedis()
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", ac_make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", ac_make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", ac_make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, ACFakeRedis())
     role_grants_module.reset_role_grants_cache()
     reset_tool_edge_verifier()
     return pg
@@ -123,14 +113,14 @@ def _seed_key(pg: FakeAccessControlPg, user_id: str, scopes: list[str], **policy
 
 
 async def test_message_tool_posts_to_an_authorized_route_as_the_run_identity(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
     _wire(monkeypatch, FakeManager(_api_route()))
-    env.seed_route("chat")
+    conversations_env.seed_route("chat")
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     ac.add_route("/api/conversations/chat/messages", "conv-x")
@@ -149,14 +139,14 @@ async def test_message_tool_posts_to_an_authorized_route_as_the_run_identity(
 
 
 async def test_message_tool_is_refused_on_a_route_the_run_lacks_scope_for(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
     _wire(monkeypatch, FakeManager(_api_route("other")))
-    env.seed_route("other")
+    conversations_env.seed_route("other")
     ac.add_route("/api/conversations/other/messages", "conv-y")
     _seed_key(ac, "runner", ["conv-x"])
 
@@ -169,14 +159,14 @@ async def test_message_tool_is_refused_on_a_route_the_run_lacks_scope_for(
 
 
 async def test_a_star_identity_posts_anywhere(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
     _wire(monkeypatch, FakeManager(_api_route()))
-    env.seed_route("chat")
+    conversations_env.seed_route("chat")
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     # No route row scopes the door, yet a ``*`` identity still passes the scope test.
@@ -190,7 +180,7 @@ async def test_a_star_identity_posts_anywhere(
 
 
 async def test_an_owned_key_whose_owners_scopes_were_narrowed_is_refused(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
@@ -204,7 +194,7 @@ async def test_an_owned_key_whose_owners_scopes_were_narrowed_is_refused(
     async with bind_execution_identity("owned", bound_fingerprint="fp-owned", door="schedule", owner=None):
         # Before the narrowing: the effective (owner-attenuated) scope still covers the door.
         _wire(monkeypatch, FakeManager(_api_route()))
-        env.seed_route("chat")
+        conversations_env.seed_route("chat")
         monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
         monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
         result = await doors.send_conversation_message("chat", "u-7", "hi")
@@ -241,14 +231,14 @@ async def test_no_bound_identity_is_refused_by_name(door_routes_registered):
 
 
 async def test_event_tool_addresses_an_existing_thread_by_id_as_the_run_identity(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
-    env.seed_route("tool-api")
+    conversations_env.seed_route("tool-api")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
     seed = await turn_module.submit_api_message(
@@ -346,8 +336,7 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
             }
         }
     )
-    monkeypatch.setattr(policy_module, "client_ctx", ac_make_client_ctx(redis))
-    monkeypatch.setattr(provider_module, "client_ctx", ac_make_client_ctx(redis))
+    install_access_control_redis(monkeypatch, redis)
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     ac.add_route("/api/conversations/locked/messages", "conv-y")
     _seed_key(ac, "runner", ["conv-x"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
@@ -393,7 +382,7 @@ def _message_door_handler():
 
 
 async def test_a_door_tool_run_while_reloading_fails_unavailable(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
@@ -408,7 +397,7 @@ async def test_a_door_tool_run_while_reloading_fails_unavailable(
     from tai42_skeleton.conversations.turn import admission
 
     _wire(monkeypatch, FakeManager(_api_route()))
-    env.seed_route("chat")
+    conversations_env.seed_route("chat")
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
     monkeypatch.setattr(admission, "reload_gate", SimpleNamespace(reloading=True))

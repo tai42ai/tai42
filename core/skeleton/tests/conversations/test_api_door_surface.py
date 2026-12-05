@@ -30,20 +30,10 @@ from tai42_skeleton.conversations.turn import (
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.errors import NotSupportedError
 
-from .conftest import DOOR_RULE_REFUSALS
+from .._http_requests import http_request
+from .conftest import DOOR_RULE_REFUSALS, conversations_router
 
 _PATH = "/api/conversations/chat/messages"
-
-
-def _router():
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import app as skeleton_app
-
-    with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import conversations as router
-
-    return router
 
 
 class _Engine:
@@ -92,7 +82,7 @@ class _Engine:
 
 
 def _client(monkeypatch, engine: _Engine) -> TestClient:
-    router = _router()
+    router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_api_message", engine)
     monkeypatch.setattr(router, "get_current_user_id", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/messages", router.send_conversation_message, methods=["POST"])]
@@ -108,7 +98,7 @@ def _post(client: TestClient, path: str = _PATH, body=None):
 
 def test_a_door_rejects_during_a_reload_before_the_turn(monkeypatch):
     engine = _Engine()
-    router = _router()
+    router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_api_message", engine)
 
     class _Reloading:
@@ -384,7 +374,7 @@ class _EventEngine:
 
 
 def _event_client(monkeypatch, engine: _EventEngine) -> TestClient:
-    router = _router()
+    router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_event", engine)
     monkeypatch.setattr(router, "get_current_user_id", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/events", router.send_conversation_event, methods=["POST"])]
@@ -458,21 +448,11 @@ def test_event_blank_id_is_a_400_that_never_reaches_the_engine(monkeypatch):
 
 
 def _create_request(body: bytes, route_name: str = "chat") -> Request:
-    async def _receive():
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "headers": [],
-        "path_params": {"route_name": route_name},
-        "query_string": b"",
-    }
-    return Request(scope, _receive)
+    return http_request("POST", "/", body=body, path_params={"route_name": route_name})
 
 
 async def test_extract_route_create_injects_the_path_route_name():
-    router = _router()
+    router = conversations_router()
     fields = await router._extract_route_create(
         _create_request(
             b'{"door": "api:conversations-messages", "target_kind": "agent", "target_name": "relay", '
@@ -484,19 +464,19 @@ async def test_extract_route_create_injects_the_path_route_name():
 
 
 async def test_extract_route_create_rejects_invalid_json():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="invalid JSON body"):
         await router._extract_route_create(_create_request(b"not json"))
 
 
 async def test_extract_route_create_rejects_a_non_object_body():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="JSON object"):
         await router._extract_route_create(_create_request(b"[1, 2, 3]"))
 
 
 async def test_extract_route_create_rejects_a_body_route_name_disagreeing_with_the_path():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="must match"):
         await router._extract_route_create(
             _create_request(
@@ -507,7 +487,7 @@ async def test_extract_route_create_rejects_a_body_route_name_disagreeing_with_t
 
 
 async def test_extract_route_create_rejects_an_invalid_route_body():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="invalid conversation route"):
         await router._extract_route_create(_create_request(b'{"door": "channel:twilio"}'))
 
@@ -569,7 +549,7 @@ def test_the_door_rule_texts_cover_every_door_rule_refusal():
 
 @pytest.mark.parametrize(("overrides", "rule"), _DOOR_RULE_TEXTS)
 async def test_extract_route_create_refuses_each_door_rule(overrides: dict, rule: str):
-    router = _router()
+    router = conversations_router()
     body = {"target_kind": "agent", "target_name": "relay", "runs_as": "svc", **overrides}
     with pytest.raises(BadRequestError, match=r"^invalid conversation route: ") as caught:
         await router._extract_route_create(_create_request(json.dumps(body).encode()))

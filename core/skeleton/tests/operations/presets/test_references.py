@@ -4,10 +4,8 @@ an agent's ``tool_names`` and a base tool's declared ``tool_refs`` extractor."""
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 
 import pytest
-from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationFailedError
@@ -15,26 +13,18 @@ from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.reference_graph import STORED_PRESET_UNREADABLE
 from tai42_skeleton.tools import holder_kinds
 
-from ..._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
+from ..._fakes.preset_ownership import store_preset_body
 from .conftest import _create, _manifest
 
 # -- uses / used_by cross-references -----------------------------------------
 
 
-async def _seed_body(name: str, base_tool: str, fixed_kwargs: dict[str, Any]) -> None:
-    # Seed an active body through the GENERIC store (like the referees oracle) so a
-    # composing body can name another preset without that preset being a live tool at
-    # author time.
-    body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
-
-
-def test_uses_used_by_reference_chain(pg) -> None:
+def test_uses_used_by_reference_chain(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
-            await _seed_body("lonely", "weather", {"units": "x"})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("lonely", "weather", {"units": "x"})
 
             rows = {r["name"]: r for r in await preset_ops.list_presets()}
             assert rows["composer"]["uses"] == ["leaf"]
@@ -47,11 +37,11 @@ def test_uses_used_by_reference_chain(pg) -> None:
     asyncio.run(run())
 
 
-def test_presets_facet_used_by_seam(pg) -> None:
+def test_presets_facet_used_by_seam(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
 
             assert await instance.app.presets.used_by("leaf") == ["composer"]
             assert await instance.app.presets.used_by("composer") == []
@@ -64,7 +54,7 @@ def test_presets_facet_used_by_seam(pg) -> None:
     asyncio.run(run())
 
 
-def test_tools_facet_declared_extras_direct_and_inherited(pg) -> None:
+def test_tools_facet_declared_extras_direct_and_inherited(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A base tool's declared ``extras_keys`` are read directly by name.
@@ -81,13 +71,13 @@ def test_tools_facet_declared_extras_direct_and_inherited(pg) -> None:
     asyncio.run(run())
 
 
-def test_uses_excludes_self_and_non_preset_base_tools(pg) -> None:
+def test_uses_excludes_self_and_non_preset_base_tools(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # ``selfref`` names itself and the base tool ``weather`` (a registered
             # non-preset tool). Self is never listed and a non-preset tool is not in
             # the population, so ``uses`` is empty.
-            await _seed_body("selfref", "authorable_agent", {"tool_names": ["selfref", "weather"]})
+            await store_preset_body("selfref", "authorable_agent", {"tool_names": ["selfref", "weather"]})
 
             rows = {r["name"]: r for r in await preset_ops.list_presets()}
             assert rows["selfref"]["uses"] == []
@@ -96,11 +86,11 @@ def test_uses_excludes_self_and_non_preset_base_tools(pg) -> None:
     asyncio.run(run())
 
 
-def test_get_row_carries_same_references_as_list_row(pg) -> None:
+def test_get_row_carries_same_references_as_list_row(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
 
             list_row = next(r for r in await preset_ops.list_presets() if r["name"] == "composer")
             get_row = await preset_ops.get_preset(name="composer")
@@ -111,11 +101,11 @@ def test_get_row_carries_same_references_as_list_row(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_used_by_matches_referees_op(pg) -> None:
+def test_used_by_matches_referees_op(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
 
             leaf_row = next(r for r in await preset_ops.list_presets() if r["name"] == "leaf")
             holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
@@ -132,11 +122,11 @@ def test_used_by_matches_referees_op(pg) -> None:
 # ``plan.refs``.
 
 
-def test_declared_refs_feed_uses_and_used_by(pg) -> None:
+def test_declared_refs_feed_uses_and_used_by(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("comp", "plan_tool", {"plan": {"refs": ["leaf"]}})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("comp", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
             rows = {r["name"]: r for r in await preset_ops.list_presets()}
             assert rows["comp"]["uses"] == ["leaf"]
@@ -148,7 +138,7 @@ def test_declared_refs_feed_uses_and_used_by(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_declared_referee_blocks_rename_and_lists_in_referees(pg) -> None:
+def test_declared_referee_blocks_rename_and_lists_in_referees(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
@@ -170,7 +160,7 @@ def test_declared_referee_blocks_rename_and_lists_in_referees(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_response_carries_declared_refs(pg) -> None:
+def test_create_response_carries_declared_refs(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
@@ -188,12 +178,12 @@ def test_create_response_carries_declared_refs(pg) -> None:
     asyncio.run(run())
 
 
-def test_no_declaration_ignores_nested_config(pg) -> None:
+def test_no_declaration_ignores_nested_config(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # ``weather`` is a plain tool that declares no extractor, so its config is not read.
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("plainish", "weather", {"plan": {"refs": ["leaf"]}, "units": "z"})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("plainish", "weather", {"plan": {"refs": ["leaf"]}, "units": "z"})
 
             rows = {r["name"]: r for r in await preset_ops.list_presets()}
             assert rows["plainish"]["uses"] == []
@@ -202,10 +192,10 @@ def test_no_declaration_ignores_nested_config(pg) -> None:
     asyncio.run(run())
 
 
-def test_declared_refs_extractor_raising_is_a_stored_preset_500(pg) -> None:
+def test_declared_refs_extractor_raising_is_a_stored_preset_500(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("boom", "boom_tool", {})
+            await store_preset_body("boom", "boom_tool", {})
             # The extractor raises; the listing refuses loudly, naming the stored preset.
             with pytest.raises(OperationFailedError) as caught:
                 await preset_ops.list_presets()
@@ -217,10 +207,10 @@ def test_declared_refs_extractor_raising_is_a_stored_preset_500(pg) -> None:
     asyncio.run(run())
 
 
-def test_declared_refs_non_string_entry_is_a_stored_preset_500(pg) -> None:
+def test_declared_refs_non_string_entry_is_a_stored_preset_500(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await _seed_body("comp", "plan_tool", {"plan": {"refs": [123]}})
+            await store_preset_body("comp", "plan_tool", {"plan": {"refs": [123]}})
             # A body the extractor refuses is unreadable, raised loudly naming the stored preset.
             with pytest.raises(OperationFailedError) as caught:
                 await preset_ops.list_presets()

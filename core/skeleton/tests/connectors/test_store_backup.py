@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import uuid
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +19,7 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.backup import BackupSectionReport
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.backup as store_backup
@@ -236,15 +236,7 @@ class _FakePg:
 def pg(monkeypatch):
     fake = _FakePg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is PostgresClient:
-            yield fake
-        elif client_cls is RedisClient:
-            yield fake.redis
-        else:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-
+    fake_client_ctx = client_ctx_by_class({PostgresClient: fake, RedisClient: fake.redis})
     monkeypatch.setattr(store_backup, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
     return fake

@@ -22,7 +22,9 @@ from typing import Any, cast
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_absent_async
 
@@ -32,8 +34,6 @@ from ._bridge_support import (
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     post_inbound,
-    wait_probe_record,
-    wait_whatsapp_send,
 )
 from ._rejection_support import REJECTION_NOTICES, assert_rejected, notices_to
 
@@ -103,7 +103,7 @@ async def test_whatsapp_blank_text_while_a_question_is_pending_is_rejected_unrea
             {"question": question, "expiry_seconds": _PARK_SECONDS, "channel": "whatsapp", "recipient": wa_id},
         )
     interaction_id = cast("dict[str, Any]", parked.data)["interaction_id"]
-    await wait_whatsapp_send(media_bridge.fake_whatsapp, question)
+    await wait_one_send(media_bridge.fake_whatsapp, question)
 
     await assert_rejected(
         media_bridge,
@@ -120,7 +120,7 @@ async def test_whatsapp_blank_text_while_a_question_is_pending_is_rejected_unrea
     reply = media_bridge.whatsapp_inbound(phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=wa_id, text=answer)
     resp = await post_inbound(media_bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=media_bridge.stack.port_b)
     assert resp.status_code in (200, 204), resp.text
-    (resumed,) = await wait_probe_record(media_bridge, f"async_resume:{interaction_id}", deadline=20.0)
+    (resumed,) = await wait_decoded_records(media_bridge.stack, f"async_resume:{interaction_id}", deadline=20.0)
     assert resumed["branch"] == "answer", resumed
     assert json.loads(resumed["value"]) == answer
 

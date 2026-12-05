@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import pkgutil
+from types import SimpleNamespace
 
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
@@ -39,6 +40,8 @@ from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
 from tai42_skeleton.operations.registry import operation_registry
+
+from .._fakes.projected_tools import ProjectedToolsRecorder
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
@@ -80,18 +83,16 @@ def _restore_global_app_surface():
     app._manifest = None
     surface_before = {(m.path, m.methods) for m in load_all_routes()}  # offline full import
     routes_before = dict(route_registry._routes)
-    ops_before = dict(operation_registry._generation.committed())
-    routing_before = {n: (m.route_template, m.http_method, m.path_params) for n, m in ops_before.items()}
+    routing_before = {m.name: (m.route_template, m.http_method, m.path_params) for m in operation_registry.all()}
     try:
-        yield
+        with operation_registry.registrations_kept():
+            yield
     finally:
         app._manifest = manifest_before
         route_registry._routes.clear()
         route_registry._routes.update(routes_before)
-        operation_registry._generation.committed().clear()
-        operation_registry._generation.committed().update(ops_before)
         for name, (template, method, path_params) in routing_before.items():
-            metadata = operation_registry._generation.committed()[name]
+            metadata = operation_registry.get(name)
             metadata.route_template, metadata.http_method, metadata.path_params = template, method, path_params
         # The restored table must read back the complete offline surface — a partial
         # restore would leave the started/curated boot state leaking to the next reader.
@@ -107,26 +108,6 @@ def _manifest(**api_tools: object) -> Manifest:
     return Manifest.model_validate(
         {"api_tools": body, "routers_modules": _all_router_modules(), "default_routers": "none"}
     )
-
-
-class _RecordingTools:
-    """Captures ``app.tools.tool(...)`` calls the projection makes, so a test can
-    measure the projected set without binding onto the shared FastMCP server."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, object] = {}
-
-    def tool(self, *, force, name, tags, annotations, meta):
-        def decorator(func):
-            self.registered[name] = annotations
-            return func
-
-        return decorator
-
-
-class _RecordingApp:
-    def __init__(self) -> None:
-        self.tools = _RecordingTools()
 
 
 # -- the projected surface is exactly the 228 default ops ---------
@@ -235,7 +216,7 @@ def test_projected_surface_is_the_expected_op_count():
             # The default-projected surface = 228 (every op that is neither tier-1 nor
             # tier-2, destructive tier-0 ops included under the default ``expose_destructive``),
             # measured two ways.
-            recorder = _RecordingApp()
+            recorder = SimpleNamespace(tools=ProjectedToolsRecorder())
             projected = project_operations(recorder, ApiToolsConfig(), registry=reg)
             assert len(projected) == 228, len(projected)
             assert total - len(tier2) - len(tier1) == 228
@@ -461,7 +442,9 @@ def test_get_me_is_caller_context_tier1_never_projectable(caplog):
             # Absent from the default live surface AND from the raw projected set.
             live = await app.tools.get_tools()
             assert "get_me" not in live
-            projected = project_operations(_RecordingApp(), ApiToolsConfig(), registry=reg)
+            projected = project_operations(
+                SimpleNamespace(tools=ProjectedToolsRecorder()), ApiToolsConfig(), registry=reg
+            )
             assert "get_me" not in projected
 
         # Even when explicitly included it stays off the surface, with a loud log naming
@@ -523,7 +506,7 @@ def test_list_channels_tool_returns_entries_with_identity_hints():
     ``GET /api/channels``: each registered channel's name and its declared hint."""
     from tai42_contract.channels import ChannelDelivery, SendOutcome
 
-    from .._helpers import DeliverOnlyChannel
+    from .._fakes.addressing_channels import DeliverOnlyChannel
 
     class _Plain(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:

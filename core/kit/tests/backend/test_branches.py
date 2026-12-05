@@ -78,7 +78,7 @@ def branch(app: BranchApp, door: FakeTaskDoor, writer: FakeStore) -> Callable[..
     register_task_branches(door, writer, BranchSettings, "acme")
 
     def mint(extension: str, tool: Callable[..., Any] = sample_tool) -> Callable[..., Any]:
-        _kind, factory = app.extensions.factories[extension]
+        _kind, factory = app.extensions.registered[extension]
         return factory(tool, tool.__name__, "the doc")
 
     return mint
@@ -86,7 +86,7 @@ def branch(app: BranchApp, door: FakeTaskDoor, writer: FakeStore) -> Callable[..
 
 def test_the_three_branches_register_as_backend_extensions(app: BranchApp, door: FakeTaskDoor) -> None:
     register_task_branches(door, FakeStore(), BranchSettings, "acme")
-    assert {name: kind for name, (kind, _f) in app.extensions.factories.items()} == {
+    assert {name: kind for name, (kind, _f) in app.extensions.registered.items()} == {
         SYNC_TASK_EXTENSION: ExtensionKind.BACKEND,
         ASYNC_TASK_EXTENSION: ExtensionKind.BACKEND,
         SCHEDULE_EXTENSION: ExtensionKind.BACKEND,
@@ -141,7 +141,7 @@ async def test_the_sync_branch_waits_for_the_result_as_fleet_work(
 ) -> None:
     assert await branch(SYNC_TASK_EXTENSION)(3) == {"ran": True}
     assert door.waits == [(0, BranchSettings().task_timeout, True)]
-    assert app.lifecycle.spans == 1
+    assert app.lifecycle.fleet_waits == 1
     assert not app.lifecycle.waiting_on_fleet
 
 

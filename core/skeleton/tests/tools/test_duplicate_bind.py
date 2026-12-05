@@ -16,19 +16,10 @@ from tai42_contract.tools import ToolAlreadyRegisteredError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.mcp_surface import clean_server
 
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 def test_duplicate_tool_name_bind_raises():

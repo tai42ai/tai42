@@ -7,6 +7,7 @@ import socket
 import ssl
 import threading
 import time
+from typing import Self
 
 import pytest
 import trustme
@@ -85,13 +86,13 @@ def _enable_guard(monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> None:
     monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
 
 
-class _FakeConnectProxy:
-    """A loopback HTTP ``CONNECT`` proxy: accepts one connection, records the
-    request, and replies with a fixed status line."""
+class _LoopbackProxy:
+    """A one-connection proxy on a loopback port: ``_serve`` handles the connection on a daemon thread
+    while the ``with`` block runs, and the block's end waits ``_join_timeout`` seconds for it."""
 
-    def __init__(self, response: bytes = b"HTTP/1.1 200 Connection established\r\n\r\n") -> None:
-        self.response = response
-        self.received = b""
+    _join_timeout: float = 5
+
+    def __init__(self) -> None:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(("127.0.0.1", 0))
@@ -99,6 +100,27 @@ class _FakeConnectProxy:
         self._sock.settimeout(5)
         self.port: int = self._sock.getsockname()[1]
         self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self) -> None:
+        raise NotImplementedError
+
+    def __enter__(self) -> Self:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._thread.join(timeout=self._join_timeout)
+        self._sock.close()
+
+
+class _FakeConnectProxy(_LoopbackProxy):
+    """A loopback HTTP ``CONNECT`` proxy: accepts one connection, records the
+    request, and replies with a fixed status line."""
+
+    def __init__(self, response: bytes = b"HTTP/1.1 200 Connection established\r\n\r\n") -> None:
+        self.response = response
+        self.received = b""
+        super().__init__()
 
     def _serve(self) -> None:
         conn, _ = self._sock.accept()
@@ -113,26 +135,9 @@ class _FakeConnectProxy:
             self.received = data
             conn.sendall(self.response)
 
-    def __enter__(self) -> "_FakeConnectProxy":
-        self._thread.start()
-        return self
 
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=5)
-        self._sock.close()
-
-
-class _ClosingProxy:
+class _ClosingProxy(_LoopbackProxy):
     """Accepts a connection, drains the request, then closes without replying."""
-
-    def __init__(self) -> None:
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.listen(1)
-        self._sock.settimeout(5)
-        self.port: int = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, daemon=True)
 
     def _serve(self) -> None:
         conn, _ = self._sock.accept()
@@ -145,27 +150,10 @@ class _ClosingProxy:
                     break
                 data += chunk
 
-    def __enter__(self) -> "_ClosingProxy":
-        self._thread.start()
-        return self
 
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=5)
-        self._sock.close()
-
-
-class _HangingProxy:
+class _HangingProxy(_LoopbackProxy):
     """Accepts a connection and holds it open without ever answering, so a client
     that set no connect timeout would block forever."""
-
-    def __init__(self) -> None:
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.listen(1)
-        self._sock.settimeout(5)
-        self.port: int = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, daemon=True)
 
     def _serve(self) -> None:
         try:
@@ -175,29 +163,15 @@ class _HangingProxy:
         with conn:
             time.sleep(3)
 
-    def __enter__(self) -> "_HangingProxy":
-        self._thread.start()
-        return self
 
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=5)
-        self._sock.close()
-
-
-class _TlsConnectProxy:
+class _TlsConnectProxy(_LoopbackProxy):
     """A loopback HTTPS ``CONNECT`` proxy: TLS-wraps the accepted connection with a
     caller-supplied certificate, reads the CONNECT request over TLS, and replies 200."""
 
     def __init__(self, server_cert: trustme.LeafCert) -> None:
         self._server_cert = server_cert
         self.received = b""
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.listen(1)
-        self._sock.settimeout(5)
-        self.port: int = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, daemon=True)
+        super().__init__()
 
     def _serve(self) -> None:
         conn, _ = self._sock.accept()
@@ -221,29 +195,15 @@ class _TlsConnectProxy:
             self.received = data
             tls_conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
 
-    def __enter__(self) -> "_TlsConnectProxy":
-        self._thread.start()
-        return self
 
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=5)
-        self._sock.close()
-
-
-class _TrickleConnectProxy:
+class _TrickleConnectProxy(_LoopbackProxy):
     """Sends its 200 CONNECT reply in small timed chunks, so the client's recv loop
     must iterate several times; every chunk lands within the connect deadline."""
 
     def __init__(self, chunk_size: int = 4, interval: float = 0.02) -> None:
         self._chunk_size = chunk_size
         self._interval = interval
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.listen(1)
-        self._sock.settimeout(5)
-        self.port: int = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, daemon=True)
+        super().__init__()
 
     def _serve(self) -> None:
         conn, _ = self._sock.accept()
@@ -263,16 +223,8 @@ class _TrickleConnectProxy:
                     return
                 time.sleep(self._interval)
 
-    def __enter__(self) -> "_TrickleConnectProxy":
-        self._thread.start()
-        return self
 
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=5)
-        self._sock.close()
-
-
-class _SlowHeaderProxy:
+class _SlowHeaderProxy(_LoopbackProxy):
     """Dribbles partial header bytes slowly, never sending the terminator, then holds the
     connection open — each byte faster than one connect timeout, so only the whole-negotiation
     deadline bounds the wait."""
@@ -280,13 +232,7 @@ class _SlowHeaderProxy:
     def __init__(self, interval: float, count: int) -> None:
         self._interval = interval
         self._count = count
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.listen(1)
-        self._sock.settimeout(5)
-        self.port: int = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, daemon=True)
+        super().__init__()
 
     def _serve(self) -> None:
         conn, _ = self._sock.accept()
@@ -306,27 +252,15 @@ class _SlowHeaderProxy:
                 time.sleep(self._interval)
             time.sleep(3)
 
-    def __enter__(self) -> "_SlowHeaderProxy":
-        self._thread.start()
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=8)
-        self._sock.close()
+    _join_timeout = 8
 
 
-class _OversizedHeaderProxy:
+class _OversizedHeaderProxy(_LoopbackProxy):
     """Replies with header bytes that never terminate and overflow the header cap."""
 
     def __init__(self, size: int) -> None:
         self._size = size
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.listen(1)
-        self._sock.settimeout(5)
-        self.port: int = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, daemon=True)
+        super().__init__()
 
     def _serve(self) -> None:
         conn, _ = self._sock.accept()
@@ -344,27 +278,10 @@ class _OversizedHeaderProxy:
                 return
             time.sleep(1)
 
-    def __enter__(self) -> "_OversizedHeaderProxy":
-        self._thread.start()
-        return self
 
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=5)
-        self._sock.close()
-
-
-class _HangingTlsHandshakeProxy:
+class _HangingTlsHandshakeProxy(_LoopbackProxy):
     """Accepts the TCP connection for an HTTPS proxy but never runs the TLS handshake, then holds
     the socket open, so only the connect deadline can bound the client's ``wrap_socket`` wait."""
-
-    def __init__(self) -> None:
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.listen(1)
-        self._sock.settimeout(5)
-        self.port: int = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._serve, daemon=True)
 
     def _serve(self) -> None:
         try:
@@ -374,10 +291,4 @@ class _HangingTlsHandshakeProxy:
         with conn:
             time.sleep(4)
 
-    def __enter__(self) -> "_HangingTlsHandshakeProxy":
-        self._thread.start()
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self._thread.join(timeout=6)
-        self._sock.close()
+    _join_timeout = 6

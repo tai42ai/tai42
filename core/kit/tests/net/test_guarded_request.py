@@ -8,13 +8,11 @@ from __future__ import annotations
 
 import http.server
 import json
-import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
-import httpx
 import pytest
 
 from tai42_kit.net import (
@@ -22,9 +20,11 @@ from tai42_kit.net import (
     GuardedRequestTimeoutError,
     GuardedResponse,
     guarded_request,
-    url_guard,
 )
-from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
+from tai42_kit.net.url_guard import UrlGuardError
+
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from .conftest import enable_url_guard, record_async_clients
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -121,17 +121,8 @@ def server() -> Iterator[_Server]:
         thread.join(timeout=5)
 
 
-def _enable(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> None:
-    settings = UrlGuardSettings(enabled=True, **kwargs)
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
-
-
-def _disable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: UrlGuardSettings(enabled=False))
-
-
 def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
 
 
 def _chain_text(exc: BaseException) -> str:
@@ -147,7 +138,7 @@ def _chain_text(exc: BaseException) -> str:
 
 @pytest.mark.parametrize("url", ["https://10.0.0.1/x", "https://192.168.1.10/x", "https://169.254.169.254/latest"])
 async def test_private_and_link_local_targets_are_refused(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    _enable(monkeypatch)
+    enable_url_guard(monkeypatch)
     with pytest.raises(UrlGuardError):
         await guarded_request("GET", url, timeout=2, max_bytes=1024)
 
@@ -155,7 +146,7 @@ async def test_private_and_link_local_targets_are_refused(monkeypatch: pytest.Mo
 async def test_loopback_is_refused_unless_an_allowed_range_admits_it(
     monkeypatch: pytest.MonkeyPatch, server: _Server
 ) -> None:
-    _enable(monkeypatch)
+    enable_url_guard(monkeypatch)
     with pytest.raises(UrlGuardError):
         await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
     assert server.requests == []
@@ -168,11 +159,13 @@ async def test_loopback_is_refused_unless_an_allowed_range_admits_it(
 
 
 @pytest.mark.parametrize("guard_on", [True, False])
-async def test_http_on_a_non_loopback_host_is_refused(monkeypatch: pytest.MonkeyPatch, guard_on: bool) -> None:
+async def test_http_on_a_non_loopback_host_is_refused(
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], guard_on: bool
+) -> None:
     if guard_on:
-        _enable(monkeypatch)
+        enable_url_guard(monkeypatch)
     else:
-        _disable(monkeypatch)
+        disable_url_guard()
     with pytest.raises(UrlGuardError, match="https"):
         await guarded_request("GET", "http://auth.example.com/token", timeout=2, max_bytes=1024)
 
@@ -187,11 +180,13 @@ async def test_a_redirect_is_returned_not_followed(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize("guard_on", [True, False])
-async def test_the_size_cap_raises(monkeypatch: pytest.MonkeyPatch, server: _Server, guard_on: bool) -> None:
+async def test_the_size_cap_raises(
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], server: _Server, guard_on: bool
+) -> None:
     if guard_on:
         _allow_loopback(monkeypatch)
     else:
-        _disable(monkeypatch)
+        disable_url_guard()
     server.set(payload=b"y" * 5000)
     with pytest.raises(GuardedRequestError, match="1000"):
         await guarded_request("GET", f"{server.base_url}/big", timeout=2, max_bytes=1000)
@@ -246,21 +241,14 @@ async def test_request_headers_are_sent_and_delete_is_supported(
 
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_the_requests_of_one_configuration_on_one_loop_share_one_client(
-    monkeypatch: pytest.MonkeyPatch, server: _Server, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], server: _Server, guard_on: bool
 ) -> None:
     """Every request of one guard setting on a loop rides one client, built by the first request."""
     if guard_on:
         _allow_loopback(monkeypatch)
     else:
-        _disable(monkeypatch)
-    built: list[httpx.AsyncClient] = []
-    original_init = httpx.AsyncClient.__init__
-
-    def _init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
-        original_init(self, *args, **kwargs)
-        built.append(self)
-
-    monkeypatch.setattr(httpx.AsyncClient, "__init__", _init)
+        disable_url_guard()
+    built = record_async_clients(monkeypatch)
     for _ in range(3):
         assert (await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)).status == 200
     assert len(built) == 1
@@ -268,12 +256,12 @@ async def test_the_requests_of_one_configuration_on_one_loop_share_one_client(
 
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_a_cookie_one_request_receives_never_reaches_another_request(
-    monkeypatch: pytest.MonkeyPatch, server: _Server, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], server: _Server, guard_on: bool
 ) -> None:
     if guard_on:
         _allow_loopback(monkeypatch)
     else:
-        _disable(monkeypatch)
+        disable_url_guard()
     server.set(set_cookie="session=first-caller; Path=/")
     await guarded_request("GET", f"{server.base_url}/a", timeout=2, max_bytes=1024)
     await guarded_request("GET", f"{server.base_url}/b", timeout=2, max_bytes=1024)
@@ -285,21 +273,15 @@ async def test_form_and_json_together_are_refused() -> None:
         await guarded_request("POST", "https://a.example.com", form={"a": "b"}, json_body={}, timeout=1, max_bytes=1)
 
 
-async def test_guard_off_keeps_loopback_http_working(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
-    _disable(monkeypatch)
+async def test_guard_off_keeps_loopback_http_working(disable_url_guard: Callable[[], None], server: _Server) -> None:
+    disable_url_guard()
     response = await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
     assert response.status == 200
 
 
-def _closed_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 async def test_error_text_carries_neither_the_query_nor_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_loopback(monkeypatch)
-    url = f"http://127.0.0.1:{_closed_port()}/token?code=query-secret"
+    url = f"http://127.0.0.1:{closed_loopback_port()}/token?code=query-secret"
     with pytest.raises(GuardedRequestError) as info:
         await guarded_request("POST", url, form={"client_secret": "body-secret"}, timeout=2, max_bytes=1024)
     text = _chain_text(info.value)

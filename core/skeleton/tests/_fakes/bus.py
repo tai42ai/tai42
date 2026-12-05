@@ -35,6 +35,8 @@ import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from tai42_contract.errors import ClientDisconnectedError
+
 from tai42_skeleton.app.bus import (
     ExitHold,
     ExitRefusal,
@@ -310,9 +312,55 @@ class FakeBus(GracefulExit):
         return FleetResult(op=op.op, local_only=self._busless, results=results)
 
 
+class OutageBus(FakeBus):
+    """A bus that answers until ``down`` is set, then fails every read the way a severed bus does.
+
+    ``publish`` folds the outage into the bus-unreachable report, as the real bus does.
+    """
+
+    down = False
+
+    async def census(self) -> list[WorkerRow]:
+        if self.down:
+            raise ClientDisconnectedError("bus down")
+        return await super().census()
+
+    async def expected_at_start(self) -> dict[str, int]:
+        if self.down:
+            raise ClientDisconnectedError("bus down")
+        return await super().expected_at_start()
+
+    async def publish(
+        self,
+        op: FleetOp,
+        targets: list[str] | None,
+        local: LocalApplyResult | None,
+        *,
+        expected_at_start: dict[str, int] | None = None,
+    ) -> FleetResult:
+        if self.down:
+            return FleetResult(op=op.op, reachable=False, error="ClientDisconnectedError: bus down")
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+
+
 def fork_child_bus() -> FakeBus:
     """A forked job child's bus: the non-member ``backend-1/fork-7`` acting for its member parent ``backend-1``."""
     bus = FakeBus(origin="backend-1/fork-7", remotes=["backend-1"])
     bus._identity = WorkerIdentity(name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False)
     bus._member = WorkerIdentity(name="backend-1", kind=WorkerKind.backend, pid=1, generation=3)
     return bus
+
+
+class UnreachableBus(FakeBus):
+    """A bus whose broadcast hits a transport fault: it records the op, and its report holds no worker row."""
+
+    async def publish(
+        self,
+        op: FleetOp,
+        targets: list[str] | None,
+        local: LocalApplyResult | None,
+        *,
+        expected_at_start: dict[str, int] | None = None,
+    ) -> FleetResult:
+        await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return FleetResult(op=op.op, reachable=False, error="ConnectionError: bus down")

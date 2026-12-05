@@ -32,9 +32,11 @@ from typing import Any
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from tai42_kit.clients.impl.postgres import Json
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.versioning.store as store_module
+
+from .._fakes.client_ctx import serve_fake_postgres
+from ._backup_pg import FakeVersioningBackupPg, serve_fake_versioning_backup_pg
 
 _ACTIVE_NAME_UNIQUE_INDEX = "versioned_documents_active_name_unique"
 _BASE_TIME = datetime(2024, 1, 1, tzinfo=UTC)
@@ -389,12 +391,14 @@ class FakeVersioningPg:
         return next((v for v in self.versions if v["document_id"] == doc_id and v["version"] == version), None)
 
 
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    # The store resolves its bound database through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+def serve_fake_versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
+    """A fresh ``FakeVersioningPg`` served as the versioning store's Postgres, the default database turned on."""
     fake = FakeVersioningPg()
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
+    serve_fake_postgres(monkeypatch, store_module, fake)
     return fake
+
+
+@pytest.fixture
+def pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningBackupPg:
+    """The versioned-document backup's Postgres fake, served fresh for the test."""
+    return serve_fake_versioning_backup_pg(monkeypatch)

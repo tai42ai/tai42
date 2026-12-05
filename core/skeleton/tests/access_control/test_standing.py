@@ -7,6 +7,7 @@ import logging
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplatedText
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
@@ -19,12 +20,12 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
+from .conftest import FakeAccessControlPg, FakeRedis
 
 
 @pytest.fixture
 def enforcer(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg) -> PolicyEnforcer:
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     return PolicyEnforcer(AccessControlSettings())
 
 

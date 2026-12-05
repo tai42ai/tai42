@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import declared_doors
 from tests._held_door import held_door
 
 from tai42_skeleton.operations.doors import list_doors as list_doors_operation
 from tai42_skeleton.routers import doors as router
+
+from .._http_requests import http_request
+from .._http_responses import response_json
 
 _PROBE_LISTED_DOOR = DoorDeclaration(
     name="probe:listed",
@@ -44,7 +45,6 @@ async def test_the_operation_lists_every_declaration_whole_by_name() -> None:
 
 
 async def test_the_route_serves_the_listing_in_its_envelope() -> None:
-    scope = {"type": "http", "method": "GET", "path": "/api/doors", "query_string": b"", "headers": []}
-    response = await router.list_doors(Request(scope))
+    response = await router.list_doors(http_request("GET", "/api/doors"))
     assert response.status_code == 200
-    assert json.loads(bytes(response.body)) == {"data": {"doors": _expected()}}
+    assert response_json(response) == {"data": {"doors": _expected()}}

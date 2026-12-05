@@ -38,6 +38,8 @@ from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.states.context import state_context
 
+from .._interactions_store import configure_interactions_store
+
 _THREAD = "bridge:chat:+15550001111"
 _OTHER_THREAD = "bridge:chat:+15559990000"
 
@@ -50,7 +52,7 @@ def _turn_context(thread: str) -> StateContext:
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
     # Set BEFORE any InteractionsSettings() is built, so the ask OFF-gate passes.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 def _park_request(

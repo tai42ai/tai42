@@ -19,35 +19,17 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
-from starlette.requests import Request
 
 import tai42_skeleton.operations.runs as ops
 from tai42_skeleton.routers import runs as router
 from tai42_skeleton.runs.models import RunIndexFilter, RunOutcome, RunRow, RunScope, ScopedRunRow
 
-
-def _req(query: str = "", method: str = "GET") -> Request:
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": "/api/runs",
-        "headers": [],
-        "query_string": query.encode(),
-        "path_params": {},
-    }
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    return Request(scope, receive)
+from .._http_requests import http_request
+from .._http_responses import response_data, response_error, response_json
 
 
 def _q(**params) -> str:
     return urlencode(params)
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
 
 
 class _SpyStore:
@@ -140,9 +122,9 @@ async def test_list_returns_the_whole_row_to_its_principal(store, caller):
         _row("r1", outcome="parked", interaction_id="i-1", resumed_interactions=["i-r1", "i-r2"]),
         _row("r2"),
     ]
-    resp = await router.list_runs(_req(""))
+    resp = await router.list_runs(http_request("GET", "/api/runs"))
     assert resp.status_code == 200
-    items = _json(resp)["data"]["items"]
+    items = response_data(resp)["items"]
     assert [i["runId"] for i in items] == ["r1", "r2"]
     first = items[0]
     assert (first["kind"], first["door"], first["principal"], first["key"]) == ("tool", "mcp", "person-1", "key-1")
@@ -158,7 +140,7 @@ async def test_list_returns_the_whole_row_to_its_principal(store, caller):
 
 async def test_a_row_read_through_its_preset_comes_as_its_facts_only(store, caller):
     store.rows = [_row("r1", whole=False)]
-    (item,) = _json(await router.list_runs(_req("")))["data"]["items"]
+    (item,) = response_data(await router.list_runs(http_request("GET", "/api/runs")))["items"]
     assert item == {
         "kind": "tool",
         "door": "mcp",
@@ -173,25 +155,31 @@ async def test_a_row_read_through_its_preset_comes_as_its_facts_only(store, call
 
 
 async def test_the_scope_is_the_callers_own_rows_and_the_presets_it_reads(store, caller):
-    await router.list_runs(_req(""))
+    await router.list_runs(http_request("GET", "/api/runs"))
     assert store.list_calls[0]["scope"] == RunScope(principal="person-1", presets=("wx",))
 
 
 async def test_a_restricted_keys_scope_is_its_own_rows_alone(store, caller):
     caller["restricted"] = "key-1"
-    await router.list_runs(_req(""))
+    await router.list_runs(http_request("GET", "/api/runs"))
     assert store.list_calls[0]["scope"] == RunScope(key="key-1")
 
 
 async def test_with_access_control_off_the_scope_is_every_row(store, caller):
     caller["every"] = True
-    await router.list_runs(_req(""))
+    await router.list_runs(http_request("GET", "/api/runs"))
     assert store.list_calls[0]["scope"] == RunScope(every_row=True)
 
 
 async def test_list_passes_every_filter_through(store, caller):
     await router.list_runs(
-        _req(_q(preset="wx", version="3", principal="person-1", session="s-9", interaction="i-9", outcome="aborted"))
+        http_request(
+            "GET",
+            "/api/runs",
+            query=_q(
+                preset="wx", version="3", principal="person-1", session="s-9", interaction="i-9", outcome="aborted"
+            ),
+        )
     )
     f = store.list_calls[0]["filter"]
     assert (f.preset, f.version, f.principal, f.session, f.interaction, f.outcome) == (
@@ -205,7 +193,11 @@ async def test_list_passes_every_filter_through(store, caller):
 
 
 async def test_list_parses_time_range(store, caller):
-    await router.list_runs(_req(_q(**{"from": "2026-01-01T00:00:00+00:00", "to": "2026-01-02T00:00:00+00:00"})))
+    await router.list_runs(
+        http_request(
+            "GET", "/api/runs", query=_q(**{"from": "2026-01-01T00:00:00+00:00", "to": "2026-01-02T00:00:00+00:00"})
+        )
+    )
     f = store.list_calls[0]["filter"]
     assert f.t0 == datetime(2026, 1, 1, tzinfo=UTC)
     assert f.t1 == datetime(2026, 1, 2, tzinfo=UTC)
@@ -213,40 +205,40 @@ async def test_list_parses_time_range(store, caller):
 
 async def test_list_paging_and_next_page(store, caller):
     store.rows = [_row(f"r{i}") for i in range(2)]
-    resp = await router.list_runs(_req(_q(page="2", pageSize="2")))
-    data = _json(resp)["data"]
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(page="2", pageSize="2")))
+    data = response_data(resp)
     assert (store.list_calls[0]["limit"], store.list_calls[0]["offset"]) == (2, 2)
     assert data["nextPage"] == 3  # a full page implies a possible next
 
 
 async def test_list_page_size_is_clamped_to_cap(store, caller, monkeypatch):
     monkeypatch.setattr(ops, "run_index_settings", lambda: SimpleNamespace(retention_days=None, max_page_size=50))
-    await router.list_runs(_req(_q(pageSize="9999")))
+    await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="9999")))
     assert store.list_calls[0]["limit"] == 50
 
 
 async def test_list_bad_version_is_400(store, caller):
-    resp = await router.list_runs(_req(_q(version="notanint")))
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(version="notanint")))
     assert resp.status_code == 400
-    assert "version" in _json(resp)["error"]
+    assert "version" in response_error(resp)
 
 
 async def test_list_bad_outcome_is_400(store, caller):
-    resp = await router.list_runs(_req(_q(outcome="bogus")))
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(outcome="bogus")))
     assert resp.status_code == 400
-    assert "outcome" in _json(resp)["error"]
+    assert "outcome" in response_error(resp)
 
 
 async def test_list_bad_time_is_400(store, caller):
-    resp = await router.list_runs(_req(_q(**{"from": "not-a-date"})))
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(**{"from": "not-a-date"})))
     assert resp.status_code == 400
-    assert "from" in _json(resp)["error"]
+    assert "from" in response_error(resp)
 
 
 async def test_list_store_off_is_empty_page(monkeypatch):
     monkeypatch.setattr(ops, "component_store_configured", lambda _c: False)
-    resp = await router.list_runs(_req(""))
-    data = _json(resp)["data"]
+    resp = await router.list_runs(http_request("GET", "/api/runs"))
+    data = response_data(resp)
     assert data == {"items": [], "page": 1, "nextPage": None}
 
 
@@ -267,9 +259,11 @@ async def test_the_trace_check_reads_the_callers_whole_scope_and_no_preset_recor
 
 async def test_export_json_is_the_list_unpaged_under_the_same_scope_and_views(store, caller):
     store.rows = [_row("r1"), _row("r2", whole=False)]
-    resp = await router.export_runs(_req(_q(format="json", outcome="success", page="5")))
+    resp = await router.export_runs(
+        http_request("GET", "/api/runs", query=_q(format="json", outcome="success", page="5"))
+    )
     assert resp.status_code == 200
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert [item.get("runId") for item in body["items"]] == ["r1", None]
     call = store.list_calls[0]
     assert (call["limit"], call["offset"], call["filter"].outcome) == (4, 0, "success")
@@ -279,7 +273,7 @@ async def test_export_json_is_the_list_unpaged_under_the_same_scope_and_views(st
 async def test_export_csv_downloads_every_row_and_guards_formula_cells(store, caller, monkeypatch):
     row = _row("r1")
     store.rows = [ScopedRunRow(row=replace(row.row, door="=cmd"), whole=True)]
-    resp = await router.export_runs(_req(""))
+    resp = await router.export_runs(http_request("GET", "/api/runs"))
     assert resp.status_code == 200
     assert resp.media_type == "text/csv"
     header, line = bytes(resp.body).decode().strip().splitlines()
@@ -289,8 +283,10 @@ async def test_export_csv_downloads_every_row_and_guards_formula_cells(store, ca
 
 async def test_export_csv_carries_every_field_of_a_whole_row_and_the_facts_of_a_facts_only_one(store, caller):
     store.rows = [_row("r1", resumed_interactions=["i-1"]), _row("r2", whole=False)]
-    json_items = json.loads(bytes((await router.export_runs(_req(_q(format="json")))).body))["items"]
-    resp = await router.export_runs(_req(""))
+    json_items = json.loads(
+        bytes((await router.export_runs(http_request("GET", "/api/runs", query=_q(format="json")))).body)
+    )["items"]
+    resp = await router.export_runs(http_request("GET", "/api/runs"))
     reader = csv.DictReader(io.StringIO(bytes(resp.body).decode()))
     whole, facts = list(reader)
     assert set(reader.fieldnames or ()) == set(json_items[0])
@@ -311,13 +307,13 @@ def test_the_export_publishes_the_filters_and_its_format_and_no_paging() -> None
 
 async def test_an_export_past_its_bound_is_413_never_a_cut_file(store, caller):
     store.rows = [_row(f"r{i}") for i in range(4)]
-    resp = await router.export_runs(_req(_q(format="json")))
+    resp = await router.export_runs(http_request("GET", "/api/runs", query=_q(format="json")))
     assert resp.status_code == 413
-    assert _json(resp)["error"] == "the export exceeds TAI_RUNS_EXPORT_MAX_ROWS (3); narrow the filters"
+    assert response_error(resp) == "the export exceeds TAI_RUNS_EXPORT_MAX_ROWS (3); narrow the filters"
 
 
 async def test_an_export_in_an_unknown_format_is_400(store, caller):
-    resp = await router.export_runs(_req(_q(format="xml")))
+    resp = await router.export_runs(http_request("GET", "/api/runs", query=_q(format="xml")))
     assert resp.status_code == 400
 
 
@@ -326,16 +322,16 @@ async def test_an_export_in_an_unknown_format_is_400(store, caller):
 
 async def test_prune_store_off_skips(monkeypatch):
     monkeypatch.setattr(ops, "component_store_configured", lambda _c: False)
-    resp = await router.prune_runs(_req(method="POST"))
-    data = _json(resp)["data"]
+    resp = await router.prune_runs(http_request("POST", "/api/runs"))
+    data = response_data(resp)
     assert data["pruned_count"] == 0
     assert "not configured" in data["skipped"]
 
 
 async def test_prune_retention_disabled_skips(store):
     # store fixture leaves retention_days=None (unset) — runs are kept forever.
-    resp = await router.prune_runs(_req(method="POST"))
-    data = _json(resp)["data"]
+    resp = await router.prune_runs(http_request("POST", "/api/runs"))
+    data = response_data(resp)
     assert data["pruned_count"] == 0
     assert "retention disabled" in data["skipped"]
     assert store.pruned_cutoff is None
@@ -343,8 +339,8 @@ async def test_prune_retention_disabled_skips(store):
 
 async def test_prune_active_deletes_and_reports(store, monkeypatch):
     monkeypatch.setattr(ops, "run_index_settings", lambda: SimpleNamespace(retention_days=30, max_page_size=200))
-    resp = await router.prune_runs(_req(method="POST"))
-    data = _json(resp)["data"]
+    resp = await router.prune_runs(http_request("POST", "/api/runs"))
+    data = response_data(resp)
     assert data["retention_days"] == 30
     assert data["pruned_count"] == 4
     assert store.pruned_cutoff is not None

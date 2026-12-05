@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleRecord, ScheduleRowError
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG
 
 from tai42_backend_rq import schedule_store
@@ -17,9 +18,8 @@ from tai42_backend_rq.tasks import tool_execution
 from .conftest import (
     SCHEDULE_OWNERSHIP,
     SCHEDULE_OWNERSHIP_JSON,
+    FakeScheduledJob,
     _make_stateful_scheduler,
-    _StatefulScheduledJob,
-    make_client_ctx,
     scheduler_factory,
 )
 
@@ -49,7 +49,7 @@ def applied(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         assert extra_meta == {"ownership": SCHEDULE_OWNERSHIP_JSON}
 
     monkeypatch.setattr(schedule_store, "apply_normalized_schedule", fake_apply)
-    monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(object()))
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(object()))
     return calls
 
 
@@ -104,7 +104,7 @@ async def test_write_binds_the_settings_queue_name(
 async def test_an_update_of_a_schedule_gone_meanwhile_is_false(monkeypatch: pytest.MonkeyPatch) -> None:
     """The scheduler no longer holds the job: the update answers ``False`` and writes nothing."""
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler({})))
-    monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(object()))
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(object()))
 
     assert await schedule_store.RqScheduleStore().update("gone", cadence=_HOURLY, next_run_at_ts=None) is False
 
@@ -122,13 +122,13 @@ def stored_schedule(monkeypatch: pytest.MonkeyPatch) -> Any:
     redis = fakeredis.FakeRedis()
     settings = rq_settings()
     jobs = {
-        "nightly": _StatefulScheduledJob(
-            "nightly", "tool_execution", [], {"x": 7}, {"interval": 3600, "ownership": SCHEDULE_OWNERSHIP_JSON}
+        "nightly": FakeScheduledJob(
+            "nightly", kwargs={"x": 7}, meta={"interval": 3600, "ownership": SCHEDULE_OWNERSHIP_JSON}
         )
     }
     redis.zadd(settings.rq_scheduler_zset, {"nightly": 1000.0})
     redis.hset(settings.rq_job_key("nightly"), "status", "scheduled")
-    monkeypatch.setattr(schedule_store, "client_ctx", make_client_ctx(redis))
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(redis))
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(jobs)))
     return redis
 

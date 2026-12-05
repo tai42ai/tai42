@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
-from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, permissive_policy
+from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE
 from tai42_kit.sandbox.conformance_harness import held_runtime
 
 from tai42_sandbox_docker import readiness
@@ -28,9 +28,8 @@ from tai42_sandbox_docker.readiness import (
     resolver_from_resolv_conf,
 )
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH, DockerSandboxSession
-from tai42_sandbox_docker.settings import DockerSandboxSettings
 
-from .conftest import FakeDocker, wrapped_exec_id
+from .conftest import FakeDocker, docker_sandbox, session_spec, wrapped_exec_id
 
 SESSION_IMAGE = "img:1"
 PROBE_IMAGE = "probe:nc"
@@ -39,27 +38,17 @@ RESOLVER_ADDR = "10.0.0.53"
 
 
 def _sandbox(fake_docker: FakeDocker, **overrides: Any) -> DockerSandbox:
-    base: dict[str, Any] = {
+    settings: dict[str, Any] = {
         "host": ENGINE_HOST,
         "readiness_probe_enabled": True,
         "readiness_probe_image": PROBE_IMAGE,
     }
-    base.update(overrides)
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=DockerSandboxSettings(**base))
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
+    settings.update(overrides)
+    return docker_sandbox(fake_docker, **settings)
 
 
 def _spec(**overrides: Any) -> SandboxSessionSpec:
-    base: dict[str, Any] = {
-        "image": SESSION_IMAGE,
-        "workspace_key": "ws1",
-        "durability": "ephemeral",
-        "network": "egress",
-        "ttl_seconds": 300,
-    }
-    base.update(overrides)
-    return SandboxSessionSpec(**base)
+    return session_spec(image=SESSION_IMAGE, **overrides)
 
 
 def _seed(fake_docker: FakeDocker) -> None:

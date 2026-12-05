@@ -18,6 +18,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
@@ -28,8 +29,6 @@ from ._bridge_support import (
     drive_status_to_failed,
     post_inbound,
     script_reply,
-    wait_twilio_send,
-    wait_whatsapp_send,
 )
 
 # One test drives the scripted-LLM + FakeTwilio flow, the other the scripted-LLM + FakeWhatsApp
@@ -69,7 +68,7 @@ async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq
     script_reply(bridge.llm_stub, f"tw {answer}")
     inbound = bridge.twilio_inbound(our_identity=identity, client=client, text="hello", port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-    send = await wait_twilio_send(bridge.fake_twilio, answer)
+    send = await wait_one_send(bridge.fake_twilio, answer)
 
     async def post_failed() -> object:
         status = bridge.twilio_status(message_sid=send["sid"], status="failed", port=port)
@@ -104,7 +103,7 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     script_reply(bridge.llm_stub, f"wa {answer}")
     inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=client, text="hello")
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, answer)
+    send = await wait_one_send(bridge.fake_whatsapp, answer)
 
     async def post_failed() -> object:
         status = bridge.whatsapp_status(

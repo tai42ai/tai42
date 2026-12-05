@@ -11,23 +11,13 @@ from starlette.requests import Request
 
 from tai42_skeleton.hooks.payload_parser import parse_any_payload
 
+from .._http_requests import http_request
+from ._multipart_bodies import FIELD_PART, MULTIPART_CONTENT_TYPE, MULTIPART_WITH_FILE, multipart_body
+
 
 def _request(body: bytes = b"", content_type: str | None = None, query: str = "") -> Request:
-    headers = []
-    if content_type is not None:
-        headers.append((b"content-type", content_type.encode()))
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/webhook",
-        "query_string": query.encode(),
-        "headers": headers,
-    }
-
-    async def receive():
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    headers = {} if content_type is None else {"content-type": content_type}
+    return http_request("POST", "/webhook", body=body, query=query, headers=headers)
 
 
 async def test_query_params_are_merged():
@@ -84,25 +74,14 @@ async def test_form_urlencoded_body():
     assert data == {"a": "1", "b": "2"}
 
 
-def _multipart(*parts: bytes) -> bytes:
-    return b"".join(b"--xyz\r\n" + part + b"\r\n" for part in parts) + b"--xyz--\r\n"
-
-
-_FIELD_PART = b'Content-Disposition: form-data; name="note"\r\n\r\nhello'
-_FILE_PART = b'Content-Disposition: form-data; name="doc"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\nbytes'
-MULTIPART_WITH_FILE = _multipart(_FIELD_PART, _FILE_PART)
-
-
 async def test_multipart_plain_fields_are_carried():
-    data = await parse_any_payload(
-        _request(body=_multipart(_FIELD_PART), content_type="multipart/form-data; boundary=xyz")
-    )
+    data = await parse_any_payload(_request(body=multipart_body(FIELD_PART), content_type=MULTIPART_CONTENT_TYPE))
     assert data == {"note": "hello"}
 
 
 async def test_a_multipart_file_part_is_rejected_by_name():
     with pytest.raises(ValueError, match="file parts are not supported: doc"):
-        await parse_any_payload(_request(body=MULTIPART_WITH_FILE, content_type="multipart/form-data; boundary=xyz"))
+        await parse_any_payload(_request(body=MULTIPART_WITH_FILE, content_type=MULTIPART_CONTENT_TYPE))
 
 
 async def test_malformed_form_raises():
@@ -110,7 +89,7 @@ async def test_malformed_form_raises():
         await parse_any_payload(
             _request(
                 body=b"garbage-not-multipart",
-                content_type="multipart/form-data; boundary=xyz",
+                content_type=MULTIPART_CONTENT_TYPE,
             )
         )
 

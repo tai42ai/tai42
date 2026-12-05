@@ -42,7 +42,7 @@ from .conftest import (
     _wire_tool,
 )
 
-pytestmark = pytest.mark.usefixtures("env")
+pytestmark = pytest.mark.usefixtures("conversations_env")
 
 
 class _Input(BaseModel):

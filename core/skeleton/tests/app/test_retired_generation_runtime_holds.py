@@ -23,7 +23,7 @@ import sys
 import threading
 import types
 import weakref
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import httpx
@@ -33,21 +33,23 @@ from mcp.server import streamable_http_manager
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from sse_starlette import EventSourceResponse
 
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
-from ._served_app import ADMIN_KEY, ResponseLog, bearer, install_access_control, manifest, served
+from ._served_app import (
+    ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
+    ResponseLog,
+    bearer,
+    manifest,
+    served,
+    served_process,
+)
 from ._served_app import streamable_session_tools as open_streamable_session
 
-pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the
-    # response iterates to its end and never closes; anyio reports that reader as unclosed
-    # when it is freed. A third-party resource report, matched narrowly.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
-]
+pytestmark = [pytest.mark.usefixtures(served_process.__name__), IGNORE_UNCLOSED_SSE_READER]
 
 _POOLED_STORE_ROUTER = "tests.app._fixtures.pooled_store_route"
 
@@ -118,27 +120,10 @@ _LOOPS = pytest.mark.parametrize(
 
 
 @pytest.fixture(autouse=True)
-def _served_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Access control over in-memory stores, a short cache TTL and short stream pings.
-
-    The env and the route records a boot leaves are restored.
-    """
-    from tai42_kit.settings import reset_all_settings
-
-    from tai42_skeleton.app.route_registry import route_registry
-
-    install_access_control(monkeypatch)
-    snapshot = dict(os.environ)
+def _short_timers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A short access-control cache TTL and short stream pings in the served process."""
     monkeypatch.setenv("ACCESS_CONTROL_CACHE_TTL_SECONDS", str(_CACHE_TTL_SECONDS))
     monkeypatch.setattr(EventSourceResponse, "DEFAULT_PING_INTERVAL", _SSE_PING_INTERVAL_SECONDS)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
 
 
 def _serve_on_a_fresh_thread(

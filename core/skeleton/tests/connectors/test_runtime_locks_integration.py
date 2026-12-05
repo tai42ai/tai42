@@ -10,10 +10,9 @@ SKIP VISIBLY.
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import anyio
@@ -33,22 +32,19 @@ from tai42_skeleton.connectors.runtime.locks import _acquire, _lock_key, _releas
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store import client_store
 
+from .._real_pg_opt_in import require_real_pg
 from .client_store_fake import FakeClientStore
 from .conftest import install, make_discovered_descriptor
-from .oauth_fakes import FakeOAuthServer, Reply, serve
+from .oauth_fakes import FakeOAuthServer, Reply
 
 pytestmark = pytest.mark.integration
-
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 
 @pytest.fixture
 async def real_redis() -> AsyncIterator[list[str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True") or not os.environ.get("CONNECTOR_STORE_REDIS_URL"):
-        pytest.skip(
-            f"real-Redis connection-lock test is opt-in: set {_OPT_IN_ENV}=1 and point CONNECTOR_STORE_REDIS_URL "
-            "at a live Redis (the lock's release under cancellation needs a real round trip — no fake)"
-        )
+    require_real_pg(
+        "a real round trip for the lock's release under cancellation", redis_env="CONNECTOR_STORE_REDIS_URL"
+    )
     reset_all_settings()
     touched: list[str] = []
     yield touched
@@ -105,11 +101,6 @@ async def test_a_holder_cancelled_by_an_anyio_scope_gives_the_key_back(real_redi
 
 
 # -- the full refresh through the real lock ---------------------------------------------------
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
 
 
 class _Store:

@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.tool_runs import await_status, submit
 
 pytestmark = pytest.mark.needs("kind:interactions", "probe-tools")
 
@@ -86,22 +86,11 @@ async def test_background_submit_door_carries_subject(replicas_stack: TaiStack, 
     other = _subject(uniq("other"))
     marker = uniq("bg-park")
 
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={
-            "tool_name": "e2e_async_park_driver",
-            "arguments": {"question": marker, "expiry_seconds": _PARK_EXPIRY_SECONDS},
-            "subject": subject,
-        },
-        expect=202,
+    run_id = await submit(
+        api, "e2e_async_park_driver", {"question": marker, "expiry_seconds": _PARK_EXPIRY_SECONDS}, subject
     )
-    run_id = submitted["run_id"]
 
-    async def _terminal() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(_terminal, deadline=15.0, message=f"background run {run_id} never succeeded")
+    view = await await_status(api, run_id, "succeeded", deadline=15.0)
     interaction_id = view["result"]["interaction_id"]
 
     # The submit door indexed the park under the named subject; the same subject lists it.

@@ -33,9 +33,10 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.tools.binding.errors import UnknownToolError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = pytest.mark.usefixtures(clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform")
 
 tai42_app.bind(app)
 
@@ -64,17 +65,9 @@ class _Engine:
 
 
 @pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
+def _run_log_cleared() -> None:
     BODY_RUNS.clear()
     PAUSE_BODY_RUNS.clear()
-    yield
-    asyncio.run(_clear())
 
 
 def _manifest(*, overlong: bool = False) -> Manifest:

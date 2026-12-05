@@ -24,15 +24,13 @@ from tai42_skeleton.interactions.helper import InteractionLimitError, Interactio
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.tools.turn_budget import _PARKED_QUESTION_ATTR, turn_budget
 
-from .._helpers import await_add_event, set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._interactions_store import await_add_event, configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    # the interactions surface is OFF with no Redis. These tests exercise the ON
-    # feature, so configure its store — the fake connection still stands in; only the
-    # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 def _wire(

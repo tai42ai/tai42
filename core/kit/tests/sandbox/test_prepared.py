@@ -16,28 +16,29 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 
-from tai42_kit.sandbox import ManagedSandbox, permissive_policy
+from tai42_kit.sandbox import ManagedSandbox
 from tai42_kit.sandbox.claims import ClaimLostError, Hold, HoldKind
-from tai42_kit.sandbox.conformance_harness import delayed, overridden_settings, raising, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import (
+    delayed,
+    overridden_settings,
+    raising,
+    with_permissive_policy,
+    wrapped_primitive,
+)
 from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
 from tai42_kit.sandbox.prepared import PreparedEnvironments
 from tai42_kit.sandbox.settings import sandbox_settings
 
 from .fakes import FakeSandbox
+from .slowed_call import slowed_call
 
 
 def _env(tag: str) -> PreparedEnvironment:
     return PreparedEnvironment(image=f"img:{tag}", home_path="/home/user")
 
 
-def _bound() -> FakeSandbox:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
-
-
 async def test_a_second_prepare_of_one_definition_is_a_hit_with_no_work() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     first = await sandbox.prepare_environment(_env("a"))
     assert await sandbox.prepare_environment(_env("a")) == first
     assert sandbox.prepare_calls == 1
@@ -45,7 +46,7 @@ async def test_a_second_prepare_of_one_definition_is_a_hit_with_no_work() -> Non
 
 
 async def test_a_prepare_that_raises_after_its_claim_removes_its_row_and_raises_its_error() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     failure = SandboxError("build failed")
     with wrapped_primitive(sandbox, "_prepare_environment", raising(failure)), pytest.raises(SandboxError) as raised:
         await sandbox.prepare_environment(_env("b"))
@@ -55,7 +56,7 @@ async def test_a_prepare_that_raises_after_its_claim_removes_its_row_and_raises_
 
 
 async def test_the_hold_of_a_prepare_reads_as_its_claim_while_it_runs_and_as_none_once_it_raised() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     prepared = sandbox.prepared_environments
     environment = _env("read-hold")
     seen: list[Hold | None] = []
@@ -94,7 +95,7 @@ async def test_a_read_of_a_prepare_s_hold_raises_the_error_of_its_redis() -> Non
 
 
 async def test_the_retention_removes_an_unused_environment_and_keeps_one_a_row_names() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     named = await sandbox.prepare_environment(_env("named"))
     unused = await sandbox.prepare_environment(_env("unused"))
     session = await sandbox.create_session(
@@ -110,7 +111,7 @@ async def test_the_retention_removes_an_unused_environment_and_keeps_one_a_row_n
 
 
 async def test_a_retention_whose_first_removal_raises_removes_every_other_expired_environment_then_raises() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     for tag in ("a", "b", "c"):
         await sandbox.prepare_environment(_env(tag))
     failing, *others = await sandbox.list_prepared_environments()
@@ -139,7 +140,7 @@ async def test_a_retention_whose_first_removal_raises_removes_every_other_expire
 
 
 async def test_a_create_naming_a_prepared_environment_moves_its_last_used_at() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     ref = await sandbox.prepare_environment(_env("used"))
     retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
     sandbox.clock += timedelta(seconds=retention - 1)
@@ -153,7 +154,7 @@ async def test_a_create_naming_a_prepared_environment_moves_its_last_used_at() -
 
 
 async def test_the_retention_s_claim_is_renewed_while_a_slow_removal_runs() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     slow = await sandbox.prepare_environment(_env("slow"))
     retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
     sandbox.clock += timedelta(seconds=retention * 2)
@@ -167,18 +168,10 @@ async def test_the_retention_s_claim_is_renewed_while_a_slow_removal_runs() -> N
 
 
 async def test_a_prepare_cancelled_during_its_ready_write_leaves_the_environment_ready() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     prepared = sandbox.prepared_environments
-    releasing = asyncio.Event()
-    original_release = prepared._release
-
-    async def slow_release(*args: object, **kwargs: object) -> bool:
-        releasing.set()
-        await asyncio.sleep(0.05)
-        return await original_release(*args, **kwargs)  # pyright: ignore[reportArgumentType]
-
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(prepared, "_release", slow_release)
+        releasing = slowed_call(patch, prepared, "_release")
         preparing = asyncio.create_task(sandbox.prepare_environment(_env("cut")))
         await releasing.wait()
         preparing.cancel()
@@ -209,7 +202,7 @@ def _ready_write_that_lost_its_claim(sandbox: FakeSandbox, patch: pytest.MonkeyP
 
 
 async def test_a_prepare_whose_ready_write_lost_its_claim_removes_what_it_made_and_raises() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with pytest.MonkeyPatch.context() as patch:
         _ready_write_that_lost_its_claim(sandbox, patch)
         with pytest.raises(ClaimLostError, match=r"the hold of the prepare of .* was lost before its release"):
@@ -220,7 +213,7 @@ async def test_a_prepare_whose_ready_write_lost_its_claim_removes_what_it_made_a
 
 
 async def test_a_prepare_whose_ready_write_lost_its_claim_and_whose_removal_raises_names_the_removal_s_error() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with (
         pytest.MonkeyPatch.context() as patch,
         wrapped_primitive(sandbox, "_remove_prepared_environment", raising(SandboxError("removal failed"))),
@@ -238,7 +231,7 @@ async def test_a_prepare_whose_ready_write_lost_its_claim_and_whose_removal_rais
 
 
 async def test_a_prepare_cancelled_during_a_ready_write_that_lost_its_claim_removes_what_it_made() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with pytest.MonkeyPatch.context() as patch:
         releasing = _ready_write_that_lost_its_claim(sandbox, patch)
         preparing = asyncio.create_task(sandbox.prepare_environment(_env("lost-cut")))
@@ -255,7 +248,7 @@ async def test_a_prepare_cancelled_during_a_ready_write_that_lost_its_claim_remo
 
 
 async def test_a_create_naming_an_environment_never_prepared_is_refused() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     unprepared = PreparedEnvironmentRef(cache_key=_env("never").cache_key, ref="fake-env-never")
 
     with pytest.raises(SandboxSpecRejectedError, match=f"prepared_environment {unprepared.cache_key} is not prepared"):
@@ -275,8 +268,7 @@ class _MiskeyingSandbox(FakeSandbox):
 
 
 async def test_an_environment_prepared_under_another_key_is_removed_and_the_prepare_raises() -> None:
-    sandbox = _MiskeyingSandbox()
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(_MiskeyingSandbox())
 
     with pytest.raises(
         SandboxError, match=f"the provider prepared {_env('other').cache_key} for the definition {_env('a').cache_key}"
@@ -293,8 +285,7 @@ class _RemovalLackingSandbox(FakeSandbox):
 
 
 async def test_the_retention_on_a_provider_lacking_the_removal_is_refused_and_keeps_the_environment() -> None:
-    sandbox = _RemovalLackingSandbox()
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(_RemovalLackingSandbox())
     kept = await sandbox.prepare_environment(_env("a"))
     retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
     sandbox.clock += timedelta(seconds=retention * 2)

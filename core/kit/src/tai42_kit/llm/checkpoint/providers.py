@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
@@ -27,7 +28,7 @@ from tai42_kit.llm.settings import llm_provider_settings
 from tai42_kit.registry.staged import NamedFactoryRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import BaseCheckpointSaver, ChannelVersions, Checkpoint
@@ -254,6 +255,18 @@ def register_checkpoint_provider[P: type[CheckpointProvider]](cls: P) -> P:
 
     _PROVIDERS.register(name, cls, before_add=_hold)
     return cls
+
+
+@contextmanager
+def registrations_kept() -> Iterator[None]:
+    """Run the block; on exit the registered checkpoint providers, and the instance held for each, are as on entry."""
+    instances = dict(_instances)
+    with _PROVIDERS.registrations_kept():
+        try:
+            yield
+        finally:
+            _instances.clear()
+            _instances.update(instances)
 
 
 def checkpoint_provider(name: str) -> CheckpointProvider:

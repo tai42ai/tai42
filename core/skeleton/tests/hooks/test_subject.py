@@ -4,30 +4,31 @@ state write during the fire is keyed and attributed to the fire's acting princip
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from tai42_contract.hooks import HookParams, HookSubject
-from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import current_tool_invocation
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.states.context import current_state_context
 
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.hook_runs import MarkRecorder
-from .._fakes.ownership_check import set_ownership_gate
 
 
-def _capture_context(app) -> list[StateContext | None]:
-    """Wrap the fake tool runner so each dispatch records the ambient state context seen
-    at the moment the tool runs — what the hook fire actually establishes."""
-    seen: list[StateContext | None] = []
+def _record_at_dispatch[T](app, read: Callable[[], T]) -> list[T]:
+    """Wrap the fake tool runner so each dispatch records what ``read`` answers at the moment the
+    tool runs — what the hook fire actually establishes around it."""
+    seen: list[T] = []
     original = app.tools.run_tool
 
     async def recording_run_tool(name, tool_input, *, offload_sync=False, extras=None):
-        seen.append(current_state_context())
+        seen.append(read())
         return await original(name, tool_input, offload_sync=offload_sync)
 
     app.tools.run_tool = recording_run_tool
@@ -40,9 +41,7 @@ def _gate(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> None:
     async def _build(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
         return CallerIdentity(user_id=runs_as, principal="owner-alice", key_fingerprint=bound_fingerprint)
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=enable))
-
-    set_ownership_gate(monkeypatch, enable=enable)
+    set_execution_gate(monkeypatch, enable=enable)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)
 
 
@@ -61,7 +60,7 @@ def _hook(subject: HookSubject | None) -> HookParams:
 async def test_declared_subject_establishes_the_hook_door_context(make_app, monkeypatch: pytest.MonkeyPatch) -> None:
     _gate(monkeypatch, enable=True)
     app = make_app()
-    seen = _capture_context(app)
+    seen = _record_at_dispatch(app, current_state_context)
     hook = _hook(
         HookSubject(
             target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(content=".actor")
@@ -97,7 +96,7 @@ async def test_no_subject_deposits_the_hook_door_stamped_with_the_acting_princip
 ) -> None:
     _gate(monkeypatch, enable=enable)
     app = make_app()
-    seen = _capture_context(app)
+    seen = _record_at_dispatch(app, current_state_context)
     await InMemoryHooksManager._run_hook(
         hook, {"actor": "p-42"}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
     )
@@ -114,7 +113,7 @@ async def test_no_subject_deposits_the_hook_door_stamped_with_the_acting_princip
 @pytest.mark.parametrize("payload", [{"actor": ""}, {"actor": None}, {}, {"actor": 7}])
 async def test_key_expr_that_is_not_a_nonempty_string_fails_the_fire(make_app, payload) -> None:
     app = make_app()
-    seen = _capture_context(app)
+    seen = _record_at_dispatch(app, current_state_context)
     hook = _hook(
         HookSubject(
             target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(content=".actor")
@@ -132,7 +131,7 @@ async def test_key_expr_by_id_renders_then_resolves_the_subject_key(make_app) ->
     # A by-id key_expr is rendered through the bound resource manager to its jq program
     # IMMEDIATELY before it is evaluated over the event payload.
     app = make_app(by_id={"hook-key": ".actor"})
-    seen = _capture_context(app)
+    seen = _record_at_dispatch(app, current_state_context)
     hook = _hook(
         HookSubject(target_kind="tool", target_name="assistant", kind="person", key_expr=TemplatedText(id="hook-key"))
     )
@@ -146,29 +145,13 @@ async def test_key_expr_by_id_renders_then_resolves_the_subject_key(make_app) ->
     assert ctx.candidates.by_kind == {"person": "p-42"}
 
 
-def _capture_invocation(app) -> list:
-    """Wrap the fake tool runner so each dispatch records the ambient ToolInvocation seen at
-    the moment the tool runs — the deposit the hook fire actually establishes."""
-    from tai42_contract.tools import current_tool_invocation
-
-    seen: list = []
-    original = app.tools.run_tool
-
-    async def recording_run_tool(name, tool_input, *, offload_sync=False, extras=None):
-        seen.append(current_tool_invocation())
-        return await original(name, tool_input, offload_sync=offload_sync)
-
-    app.tools.run_tool = recording_run_tool
-    return seen
-
-
 async def test_hook_deposits_its_state_binding_on_the_ambient_invocation(make_app) -> None:
     # ``_run_hook`` hands the hook's door binding to ``visit``, which deposits it on ToolInvocation
     # around the started tool alone; so the dispatch that runs the tool sees it applied.
     from tai42_contract.states import StateAttach, StateBinding
 
     app = make_app()
-    seen = _capture_invocation(app)
+    seen = _record_at_dispatch(app, current_tool_invocation)
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".actor"))])
     hook = HookParams(
         owner="owner-alice",

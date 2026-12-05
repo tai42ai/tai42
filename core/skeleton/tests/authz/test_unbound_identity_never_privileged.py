@@ -26,7 +26,7 @@ from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations.errors import OperationFailedError, PermissionDeniedError
 from tai42_skeleton.operations.registry import OperationMetadata
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_caller_resolution_gate
 
 
 async def test_tool_edge_check_denies_unbound_external_caller() -> None:
@@ -47,8 +47,7 @@ async def test_resolve_caller_raises_when_no_identity_is_bound(monkeypatch: pyte
     # The operations authority: gate ON and no execution identity bound — the acting-principal
     # resolution RAISES the typed failure rather than escalating an unbound dispatch to an
     # admin caller.
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    set_ownership_gate(monkeypatch, enable=True)
+    set_caller_resolution_gate(monkeypatch, enable=True)
     assert get_execution_identity() is None
     with pytest.raises(OperationFailedError):
         await authority.resolve_caller()

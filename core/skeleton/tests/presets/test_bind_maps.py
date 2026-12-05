@@ -27,22 +27,7 @@ from tai42_skeleton.tools.binding.result import _serialize_result, _tool_result_
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
 
-
-class _FakeTools:
-    def __init__(self, tool: Tool) -> None:
-        self._tool = tool
-
-    async def get_tool(self, key: str) -> Tool:
-        assert key == self._tool.name
-        return self._tool
-
-
-class _FakeAgents:
-    def __init__(self, names: tuple[str, ...]) -> None:
-        self._names = names
-
-    def all_agents(self) -> dict[str, Any]:
-        return {name: object() for name in self._names}
+from ._bind_app_fakes import NamedAgents, OneToolTools
 
 
 class _FakePresets:
@@ -55,8 +40,8 @@ class _FakePresets:
 
 class _FakeApp:
     def __init__(self, tool: Tool, agent_names: tuple[str, ...], support: dict[str, PresetInputSchemaSupport]) -> None:
-        self.tools = _FakeTools(tool)
-        self.agents = _FakeAgents(agent_names)
+        self.tools = OneToolTools(tool)
+        self.agents = NamedAgents(agent_names)
         self.presets = _FakePresets(support)
 
 

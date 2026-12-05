@@ -41,8 +41,9 @@ from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
+from .._real_pg_opt_in import require_real_pg
 from ..states.fake_service_store import _FakeStorage
-from ..states.outbox.conftest import SCHEMA, execute, require_real_pg
+from ..states.outbox.conftest import SCHEMA, execute
 from .conftest import LuaEnv, _channel_route, pause_call, standing_person
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
@@ -73,7 +74,7 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
 
     Saves stay held until drained.
     """
-    require_real_pg()
+    require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -115,6 +116,30 @@ def _subject() -> StateSubject:
     return StateSubject(target_kind="agent", target_name="echo", kind="person", key=_PERSON)
 
 
+def _held_admit_and_settles(monkeypatch, svc) -> tuple[list[str], asyncio.Event, asyncio.Event]:
+    """Hold the service's first person admit once it passed until ``release`` is set, and record each
+    person-writes settle's start and end in ``order``; answers ``(order, admitted, release)``."""
+    order: list[str] = []
+    admitted, release = asyncio.Event(), asyncio.Event()
+    real_admit = svc._admit_person
+    real_settle = svc._store.settle_person_writes
+
+    async def _held_admit(subject, *, admit_erasing=False):
+        await real_admit(subject, admit_erasing=admit_erasing)
+        if not admitted.is_set():
+            admitted.set()
+            await release.wait()
+
+    async def _settle_spy(subject, *, timeout_seconds):
+        order.append("settling")
+        await real_settle(subject, timeout_seconds=timeout_seconds)
+        order.append("settled")
+
+    monkeypatch.setattr(svc, "_admit_person", _held_admit)
+    monkeypatch.setattr(svc._store, "settle_person_writes", _settle_spy)
+    return order, admitted, release
+
+
 async def _standing(lua_env: LuaEnv) -> None:
     await lua_env.manager.put_route(_channel_route())
     await lua_env.manager.target_configs.upsert(
@@ -139,24 +164,7 @@ async def test_a_write_admitted_before_the_erase_settles_its_gate_commits_first_
 ):
     svc, state = states
     await _standing(lua_env)
-    order: list[str] = []
-    admitted, release = asyncio.Event(), asyncio.Event()
-    real_admit = svc._admit_person
-    real_settle = svc._store.settle_person_writes
-
-    async def _held_admit(subject, *, admit_erasing=False):
-        await real_admit(subject, admit_erasing=admit_erasing)
-        if not admitted.is_set():
-            admitted.set()
-            await release.wait()
-
-    async def _settle_spy(subject, *, timeout_seconds):
-        order.append("settling")
-        await real_settle(subject, timeout_seconds=timeout_seconds)
-        order.append("settled")
-
-    monkeypatch.setattr(svc, "_admit_person", _held_admit)
-    monkeypatch.setattr(svc._store, "settle_person_writes", _settle_spy)
+    order, admitted, release = _held_admit_and_settles(monkeypatch, svc)
     write = asyncio.ensure_future(svc.replace(state, _subject(), {"n": 5}, origin=_ORIGIN))
     await asyncio.wait_for(admitted.wait(), 10)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
@@ -305,24 +313,7 @@ async def test_a_write_through_an_alias_admitted_before_the_erase_holds_the_eras
     svc, state = states
     await _standing(lua_env)
     await _thread_folded_into_the_person(svc, state)
-    order: list[str] = []
-    admitted, release = asyncio.Event(), asyncio.Event()
-    real_admit = svc._admit_person
-    real_settle = svc._store.settle_person_writes
-
-    async def _held_admit(subject, *, admit_erasing=False):
-        await real_admit(subject, admit_erasing=admit_erasing)
-        if not admitted.is_set():
-            admitted.set()
-            await release.wait()
-
-    async def _settle_spy(subject, *, timeout_seconds):
-        order.append("settling")
-        await real_settle(subject, timeout_seconds=timeout_seconds)
-        order.append("settled")
-
-    monkeypatch.setattr(svc, "_admit_person", _held_admit)
-    monkeypatch.setattr(svc._store, "settle_person_writes", _settle_spy)
+    order, admitted, release = _held_admit_and_settles(monkeypatch, svc)
     write = asyncio.ensure_future(_write_on(svc, state, "replace"))
     await asyncio.wait_for(admitted.wait(), 10)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))

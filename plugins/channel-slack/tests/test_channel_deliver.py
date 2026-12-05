@@ -694,11 +694,11 @@ async def test_deliver_form_reserves_record_before_send(stub_app, fake_redis):
         return httpx.Response(200, json={"ok": True, "ts": "1.1", "channel": TEST_DEFAULT_RECIPIENT})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    stub_app.clients.clients[HttpxClient] = client
+    stub_app.clients.by_class[HttpxClient] = client
     try:
         await SlackChannel().deliver(make_delivery(answer_format="form", schema=_FORM_SCHEMA))
     finally:
-        stub_app.clients.clients.pop(HttpxClient, None)
+        stub_app.clients.by_class.pop(HttpxClient, None)
         await client.aclose()
 
     assert seen["present"] is True

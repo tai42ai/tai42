@@ -2,14 +2,12 @@
 
 Every backend (Redis / Postgres / HTTP / MCP) is faked at the kit ``client_ctx``
 seam; no real network or process is touched. Crypto/state secrets are injected
-via env and the settings caches are reset around each test so a ``setenv`` in one
-test never bleeds into the next.
+via env.
 """
 
 from __future__ import annotations
 
 import base64
-import os
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -31,11 +29,14 @@ from tai42_contract.connectors.providers import (
 )
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.connectors.oauth import authorization
+from tai42_skeleton.connectors.oauth import authorization, discovery
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.runtime import refresh, refresh_owner
 from tai42_skeleton.connectors.store import client_store
 
+from .._deployment_settings import turn_default_database_on
 from .client_store_fake import FakeClientStore
+from .oauth_fakes import FakeOAuthServer, serve
 
 # Deterministic test secrets: a 32-byte KEK and a 32-byte state-HMAC key.
 TEST_KEK_B64 = base64.b64encode(bytes(range(32))).decode("ascii")
@@ -48,14 +49,6 @@ ACME_ISSUER = "https://acme.test"
 VENDOR_CLIENT = authorization.ResolvedClient(
     client_id="client-123", client_secret="secret-xyz", auth_method="client_secret_post", source="manual"
 )
-
-
-@pytest.fixture(autouse=True)
-def _reset_settings_caches() -> Iterator[None]:
-    """Drop every cached settings accessor around each test."""
-    reset_all_settings()
-    yield
-    reset_all_settings()
 
 
 @pytest.fixture(autouse=True)
@@ -76,16 +69,7 @@ def crypto_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _default_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The connector store resolves its durable Postgres through the registry; these
-    offline tests fake the transport, so they model a configured deployment with the
-    default database on. A test wanting it absent deletes the var itself.
-
-    Under the real-Postgres integration opt-in (``TAI42_SKELETON_REAL_PG``) this stands
-    down: the store integration layer connects to the operator-provided
-    TAI_DATABASE_DEFAULT_PG_* and a fake password would break the real connection."""
-    if os.environ.get("TAI42_SKELETON_REAL_PG") in ("1", "true", "True"):
-        return
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    turn_default_database_on(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +79,44 @@ def client_store_fake(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     if request.node.get_closest_marker("integration") is None:
         monkeypatch.setattr(client_store, "active_client_store", lambda: fake)
     return fake
+
+
+@pytest.fixture
+def allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the URL guard reach a loopback server."""
+    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
+    reset_all_settings()
+
+
+@pytest.fixture
+def fresh_discovery_cache() -> Iterator[None]:
+    """Clear the OAuth discovery cache before and after the test."""
+    discovery.reset_discovery_cache()
+    yield
+    discovery.reset_discovery_cache()
+
+
+@pytest.fixture
+def fresh_refresh_owner() -> Iterator[None]:
+    """Reset the refresh owner before and after the test."""
+    refresh_owner.reset()
+    yield
+    refresh_owner.reset()
+
+
+@pytest.fixture
+def fresh_keep_alive_state() -> Iterator[None]:
+    """Reset the refresh owner, and the keep-alive stamps before and after the test."""
+    refresh_owner.reset()
+    refresh.reset_keep_alive_stamps()
+    yield
+    refresh.reset_keep_alive_stamps()
+
+
+@pytest.fixture
+def fake() -> Iterator[FakeOAuthServer]:
+    """A loopback OAuth protocol server."""
+    yield from serve()
 
 
 # -- Descriptor / record builders -------------------------------------------

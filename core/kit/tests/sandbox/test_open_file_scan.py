@@ -10,13 +10,13 @@ import contextlib
 import os
 import shlex
 import shutil
-import signal
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from tai42_kit.process_testing import kill_process
 from tai42_kit.sandbox.open_file_scan import OPEN_FILE_SCAN
 
 from .proc_stat import stat_flags, stat_start_time, wait_asleep
@@ -93,8 +93,7 @@ def _holding_in_a_group_of_its_own(path: Path) -> Iterator[tuple[int, int]]:
             yield child, proc.pid
         finally:
             if child is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(child, signal.SIGKILL)
+                kill_process(child)
             proc.kill()
 
 

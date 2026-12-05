@@ -17,28 +17,9 @@ import pytest
 from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.clients import advance_client_epoch, drain_epoch
-from tai42_kit.clients.base import PooledClient
 from tai42_kit.clients.impl.http import HttpxClient
 
-
-class _FakeConn:
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.closed = False
-
-
-def _make_client_cls():
-    class _FakeClient(PooledClient):
-        closed = 0
-
-        async def _create(self, **kwargs):
-            return _FakeConn(**kwargs)
-
-        async def _close(self, client):
-            type(self).closed += 1
-            client.closed = True
-
-    return _FakeClient
+from ._counting_pooled_client import counting_client_class
 
 
 # ---------------------------------------------------------------------------
@@ -159,7 +140,7 @@ async def test_sync_redis_close_offloads_to_thread(monkeypatch):
 # Disconnection-eviction exemption: immediate close regardless of held leases
 # ---------------------------------------------------------------------------
 async def test_disconnection_evicts_immediately_despite_concurrent_lease():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     inst = cls()
     entered = asyncio.Event()
     release = asyncio.Event()

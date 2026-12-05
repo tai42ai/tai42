@@ -67,6 +67,7 @@ from tai42_e2e.fixture_catalog import (
     FixtureArtifacts,
 )
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -77,7 +78,6 @@ from ._market_support import (
     cli_env,
     console_script_interpreter,
     image_holds,
-    installed_refs,
     layer_holds,
     manifest_mcp_titles,
     ok_json,
@@ -159,7 +159,7 @@ async def test_install_go_live_and_uninstall_mcp_server(
     assert ETA_MCP_TITLE in manifest_mcp_titles(stack), (
         f"install did not append the manifest mcp entry {ETA_MCP_TITLE!r}"
     )
-    installed = await installed_refs(stack)
+    installed = await installed_refs(stack.api())
     assert ETA_REF in installed, f"attribution row missing for {ETA_REF!r}: {sorted(installed)}"
     assert installed[ETA_REF]["version"] == "0.1.0"
 
@@ -317,7 +317,7 @@ async def test_an_mcp_server_command_its_package_does_not_declare_is_refused_at_
         "package declares"
     ), body
     # Nothing was installed: no row, no manifest entry, no server environment.
-    assert ETA_REF not in await installed_refs(stack)
+    assert ETA_REF not in await installed_refs(stack.api())
     assert ETA_MCP_TITLE not in manifest_mcp_titles(stack)
     assert plugin_absent(stack, ETA_PACKAGE)
 

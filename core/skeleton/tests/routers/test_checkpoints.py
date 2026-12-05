@@ -8,23 +8,14 @@ admin only, denied to every non-admin regardless of granted level.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from typing import Any, cast
 
 import pytest
-from starlette.requests import Request
 
 from tai42_skeleton.routers import checkpoints as router
 
-
-def _req() -> Request:
-    return cast(Request, SimpleNamespace(path_params={}, reload_gated=False))
-
-
-def _json(resp: Any) -> dict:
-    return json.loads(bytes(resp.body))
+from .._http_requests import path_params_request
+from .._http_responses import response_json
 
 
 async def test_sweep_route_envelopes_result(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,9 +31,9 @@ async def test_sweep_route_envelopes_result(monkeypatch: pytest.MonkeyPatch) -> 
         ledger = await registry.ledger("memory", None)
         await ledger.mark(["bridge:sms:old"], datetime.now(UTC) - timedelta(days=2))
 
-        resp = await router.sweep_checkpoints(_req())
+        resp = await router.sweep_checkpoints(path_params_request())
         assert resp.status_code == 200
-        body = _json(resp)
+        body = response_json(resp)
         assert body["data"]["swept_count"] == 1
         assert body["data"]["finished_swept"] == ["bridge:sms:old"]
         assert body["data"]["waiting_swept"] == []

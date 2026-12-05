@@ -14,8 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from starlette.requests import Request
@@ -55,7 +54,11 @@ from tai42_skeleton.marketplace.errors import (
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import NotSupportedError
 
+from .._fakes.projected_tools import projected_operation_tools
+from .._http_requests import http_request
+from .._http_responses import response_data, response_error, response_json
 from ..marketplace._specs import make_spec, mcp_server_item, tool_item
+from ._json_body_stand_in import json_body_stand_in
 
 # These tests call the route handlers below the HTTP edge a request runs under.
 pytestmark = pytest.mark.usefixtures("http_edge")
@@ -68,27 +71,8 @@ def _marketplace_store_configured(monkeypatch):
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "x")
 
 
-def _get(path: str = "/", query: bytes = b"", **path_params: str) -> Request:
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": path,
-        "query_string": query,
-        "headers": [],
-        "path_params": path_params,
-    }
-    return Request(scope)
-
-
-def _post(body: Any) -> Request:
-    async def _json() -> Any:
-        return body
-
-    return cast(Request, SimpleNamespace(json=_json, path_params={}, query_params={}, headers={}))
-
-
-def _data(resp) -> Any:
-    return json.loads(bytes(resp.body))
+def _get(path: str = "/", query: str = "", **path_params: str) -> Request:
+    return http_request("GET", path, query=query, path_params=path_params)
 
 
 def _mcp_item(name: str) -> dict[str, Any]:
@@ -193,9 +177,9 @@ def _use_installer(monkeypatch: pytest.MonkeyPatch, *, install: Callable[[str, s
 async def test_search_forwards_params_and_wraps_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = _FakeRegistry(search={"items": [{"ref": "tai42/toolbox"}]})
     _use_registry(monkeypatch, registry)
-    resp = await router.marketplace_search(_get(query=b"q=uuid&tags=a&tags=b&tier=official&page_size=5"))
+    resp = await router.marketplace_search(_get(query="q=uuid&tags=a&tags=b&tier=official&page_size=5"))
     assert resp.status_code == 200
-    assert _data(resp) == {"data": {"items": [{"ref": "tai42/toolbox"}]}}
+    assert response_json(resp) == {"data": {"items": [{"ref": "tai42/toolbox"}]}}
     # Repeated tags survive multi-value; single facets forwarded; unknown dropped.
     assert registry.search_params["tags"] == ["a", "b"]
     assert registry.search_params["q"] == "uuid"
@@ -211,7 +195,7 @@ async def test_search_maps_upstream_failure_to_502(monkeypatch: pytest.MonkeyPat
     _use_registry(monkeypatch, _Boom())
     resp = await router.marketplace_search(_get())
     assert resp.status_code == 502
-    assert "registry down" in _data(resp)["error"]
+    assert "registry down" in response_error(resp)
 
 
 # -- detail ------------------------------------------------------------------
@@ -221,7 +205,7 @@ async def test_detail_composes_versions_into_the_body(monkeypatch: pytest.Monkey
     registry = _FakeRegistry(plugin={"ref": "tai42/toolbox", "display_name": "T"}, versions=[{"version": "1.0.0"}])
     _use_registry(monkeypatch, registry)
     resp = await router.marketplace_plugin_detail(_get(ns="tai42", name="toolbox"))
-    body = _data(resp)["data"]
+    body = response_data(resp)
     assert body["display_name"] == "T"
     assert body["versions"] == [{"version": "1.0.0"}]
 
@@ -239,7 +223,7 @@ async def test_detail_unknown_listing_is_404(monkeypatch: pytest.MonkeyPatch) ->
 async def test_categories_proxies_the_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
     _use_registry(monkeypatch, _FakeRegistry(categories=["dev", "data"]))
     resp = await router.marketplace_categories(_get())
-    assert _data(resp) == {"data": ["dev", "data"]}
+    assert response_json(resp) == {"data": ["dev", "data"]}
 
 
 # -- kinds -------------------------------------------------------------------
@@ -248,7 +232,7 @@ async def test_categories_proxies_the_vocabulary(monkeypatch: pytest.MonkeyPatch
 async def test_kinds_proxies_the_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
     _use_registry(monkeypatch, _FakeRegistry(kinds=["tool", "agent"]))
     resp = await router.marketplace_kinds(_get())
-    assert _data(resp) == {"data": ["tool", "agent"]}
+    assert response_json(resp) == {"data": ["tool", "agent"]}
 
 
 # -- installed ---------------------------------------------------------------
@@ -269,7 +253,7 @@ async def test_installed_happy_computes_update_availability(monkeypatch: pytest.
     _use_store(monkeypatch, [_record("tai42/toolbox", "1.0.0")])
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("2.0.0"), _published("1.0.0")]))
     resp = await router.marketplace_installed(_get())
-    body = _data(resp)["data"]
+    body = response_data(resp)
     row = body["installed"][0]
     assert row["latest"] == "2.0.0"
     assert row["update_available"] is True
@@ -296,7 +280,7 @@ async def test_installed_exposes_provided_item_names(monkeypatch: pytest.MonkeyP
     _use_store(monkeypatch, [record, _record("tai42/toolbox", "1.0.0")])
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("1.0.0")]))
     resp = await router.marketplace_installed(_get())
-    rows = {r["ref"]: r for r in _data(resp)["data"]["installed"]}
+    rows = {r["ref"]: r for r in response_data(resp)["installed"]}
     assert rows["tai42/postgres-mcp"]["items"] == [
         {"kind": "mcp-server", "name": "postgres"},
         {"kind": "mcp-server", "name": "replica"},
@@ -318,7 +302,7 @@ async def test_installed_corrupt_stored_spec_is_500_naming_the_ref(monkeypatch: 
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("1.0.0")]))
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 500
-    assert "tai42/toolbox" in json.dumps(_data(resp))
+    assert "tai42/toolbox" in json.dumps(response_json(resp))
 
 
 async def test_installed_corrupt_stored_ref_is_500_naming_the_ref(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -333,7 +317,7 @@ async def test_installed_corrupt_stored_ref_is_500_naming_the_ref(monkeypatch: p
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("1.0.0")]))
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 500
-    assert "the stored ref 'Tai42/Toolbox' is corrupt" in json.dumps(_data(resp))
+    assert "the stored ref 'Tai42/Toolbox' is corrupt" in json.dumps(response_json(resp))
 
 
 async def test_installed_exposes_stored_route_mounts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -352,7 +336,7 @@ async def test_installed_exposes_stored_route_mounts(monkeypatch: pytest.MonkeyP
     _use_store(monkeypatch, [remapped, _record("tai42/toolbox", "1.0.0")])
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("1.0.0")]))
     resp = await router.marketplace_installed(_get())
-    rows = {r["ref"]: r for r in _data(resp)["data"]["installed"]}
+    rows = {r["ref"]: r for r in response_data(resp)["installed"]}
     assert rows["tai42/gateway"]["route_mounts"] == {"gateway": "custom/base"}
     assert rows["tai42/toolbox"]["route_mounts"] == {}
 
@@ -366,7 +350,7 @@ async def test_installed_incompatible_newer_never_advertises_as_update(monkeypat
         _FakeRegistry(versions=[_published("2.0.0", ">=0.4,<0.5"), _published("1.5.0"), _published("1.0.0")]),
     )
     resp = await router.marketplace_installed(_get())
-    row = _data(resp)["data"]["installed"][0]
+    row = response_data(resp)["installed"][0]
     assert row["latest"] == "2.0.0"
     assert row["update_available"] is True  # 1.5.0 is the compatible target
     assert row["incompatible_newer"] == "2.0.0"
@@ -381,7 +365,7 @@ async def test_installed_row_with_vanished_upstream_is_marked(monkeypatch: pytes
     _use_store(monkeypatch, [_record("tai42/gone", "1.0.0"), _record("tai42/live", "1.0.0")])
     _use_registry(monkeypatch, _FakeRegistry(versions=_versions))
     resp = await router.marketplace_installed(_get())
-    rows = {r["ref"]: r for r in _data(resp)["data"]["installed"]}
+    rows = {r["ref"]: r for r in response_data(resp)["installed"]}
     assert rows["tai42/gone"]["missing_upstream"] is True
     assert rows["tai42/gone"]["latest"] is None
     assert rows["tai42/live"]["latest"] == "2.0.0"  # other rows intact
@@ -391,7 +375,7 @@ async def test_installed_zero_published_versions_is_not_a_500(monkeypatch: pytes
     _use_store(monkeypatch, [_record("tai42/toolbox", "1.0.0")])
     _use_registry(monkeypatch, _FakeRegistry(versions=[{"version": "2.0.0", "status": "yanked"}]))
     resp = await router.marketplace_installed(_get())
-    row = _data(resp)["data"]["installed"][0]
+    row = response_data(resp)["installed"][0]
     assert row["latest"] is None
     assert row["update_available"] is False
     assert row["missing_upstream"] is False  # the listing is there, just unpublished
@@ -411,7 +395,7 @@ async def test_installed_non_pep440_published_version_is_502(monkeypatch: pytest
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("not-a-version")]))
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 502
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_installed_non_string_published_version_is_502(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -422,7 +406,7 @@ async def test_installed_non_string_published_version_is_502(monkeypatch: pytest
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published(123)]))  # pyright: ignore[reportArgumentType]
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 502
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_installed_malformed_contract_range_is_502(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,7 +414,7 @@ async def test_installed_malformed_contract_range_is_502(monkeypatch: pytest.Mon
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("2.0.0", "not a specifier !!")]))
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 502
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 async def test_installed_garbled_local_version_is_500(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -440,7 +424,7 @@ async def test_installed_garbled_local_version_is_500(monkeypatch: pytest.Monkey
     _use_registry(monkeypatch, _FakeRegistry(versions=[_published("2.0.0")]))
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 500
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 def _installed_record(spec: PluginSpec) -> InstallRecord:
@@ -463,7 +447,7 @@ async def test_installed_serves_the_verdict_of_each_row_s_declared_contract_rang
 
     resp = await router.marketplace_installed(_get())
 
-    row = _data(resp)["data"]["installed"][0]
+    row = response_data(resp)["installed"][0]
     assert row["compat"] == declared_compat("acme-toolbox", ">=99,<100").as_payload()
     assert row["compat"]["status"] == "incompatible"
     assert row["compat"]["reason"].startswith("acme-toolbox requires tai42-contract <100,>=99, but ")
@@ -476,7 +460,7 @@ async def test_installed_serves_unknown_for_a_row_declaring_no_contract_range(mo
 
     resp = await router.marketplace_installed(_get())
 
-    row = _data(resp)["data"]["installed"][0]
+    row = response_data(resp)["installed"][0]
     assert row["compat"] == {
         "status": "unknown",
         "reason": "distribution 'acme-srv' declares no tai42-contract requirement; treating it as compatible",
@@ -495,7 +479,7 @@ async def test_advisories_serves_the_cache_shape(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(mkt_ops, "advisories", _Adv())
     resp = await router.marketplace_advisories(_get())
-    body = _data(resp)["data"]
+    body = response_data(resp)
     assert body["advisories"] == [{"summary": "x"}]
     assert body["fetched_at"] == fetched.isoformat()
 
@@ -508,9 +492,9 @@ async def test_install_happy_wraps_data(monkeypatch: pytest.MonkeyPatch) -> None
         return {"ref": ref, "version": "1.0.0", "uninstalled": False, "reload": None}
 
     _use_installer(monkeypatch, install=_ok)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     assert resp.status_code == 200
-    assert _data(resp)["data"]["ref"] == "tai42/toolbox"
+    assert response_data(resp)["ref"] == "tai42/toolbox"
 
 
 def _install_result(*, stopped: bool) -> Any:
@@ -598,9 +582,9 @@ async def test_an_install_whose_env_recycle_converged_carries_the_writers_own_de
         return {"ref": ref, "version": "1.0.0", "reload": _install_result(stopped=False)}
 
     _use_installer(monkeypatch, install=_ok)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     assert resp.status_code == 200
-    reload = _data(resp)["data"]["reload"]
+    reload = response_data(resp)["reload"]
     assert [entry["status"] for entry in reload["recycle"]["recycle"]] == ["recycled", "self-deferred"]
     assert reload["awaiting_respawn"] == []
 
@@ -614,8 +598,8 @@ async def test_an_install_whose_env_recycle_stopped_names_the_workers_awaiting(
         return {"ref": ref, "version": "1.0.0", "reload": _install_result(stopped=True)}
 
     _use_installer(monkeypatch, install=_ok)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
-    reload = _data(resp)["data"]["reload"]
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
+    reload = response_data(resp)["reload"]
     assert [w["name"] for w in reload["awaiting_respawn"]] == ["backend-1", "serve-1"]
 
 
@@ -626,7 +610,6 @@ async def test_a_projected_install_whose_env_recycle_converged_runs_the_writer_s
     from tai42_contract.manifest import ApiToolsConfig
 
     from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
-    from tai42_skeleton.operations.projection import project_operations
 
     exits = _with_bus(monkeypatch)
 
@@ -646,20 +629,8 @@ async def test_a_projected_install_whose_env_recycle_converged_runs_the_writer_s
     monkeypatch.setattr(mkt_ops, "component_store_configured", lambda _component: True)
     reg = OperationRegistry()
     reg.register(operation_metadata_of(mkt_ops.marketplace_install))
-    registered: dict[str, Any] = {}
-
-    class _Tools:
-        def tool(self, *, force, name, tags, annotations, meta):  # type: ignore[no-untyped-def]
-            def decorator(func):  # type: ignore[no-untyped-def]
-                registered[name] = func
-                return func
-
-            return decorator
-
-    project_operations(
-        SimpleNamespace(tools=_Tools()),
-        ApiToolsConfig(include=["marketplace_install"], expose_destructive=True),
-        registry=reg,
+    registered = projected_operation_tools(
+        reg, ApiToolsConfig(include=["marketplace_install"], expose_destructive=True)
     )
     reply = await registered["marketplace_install"](ref="tai42/toolbox")
 
@@ -669,9 +640,9 @@ async def test_a_projected_install_whose_env_recycle_converged_runs_the_writer_s
 
 
 async def test_install_naming_neither_a_ref_nor_an_address_is_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    resp = await router.marketplace_install(_post({"version": "1.0.0"}))
+    resp = await router.marketplace_install(json_body_stand_in({"version": "1.0.0"}))
     assert resp.status_code == 400
-    assert _data(resp)["error"] == "give exactly one of ref or address"
+    assert response_error(resp) == "give exactly one of ref or address"
 
 
 async def test_install_bad_ref_is_400(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -679,7 +650,7 @@ async def test_install_bad_ref_is_400(monkeypatch: pytest.MonkeyPatch) -> None:
         raise MalformedRefError("ref must be 'namespace/name', got 'noslash'")
 
     _use_installer(monkeypatch, install=_bad)
-    resp = await router.marketplace_install(_post({"ref": "noslash"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "noslash"}))
     assert resp.status_code == 400
 
 
@@ -689,9 +660,9 @@ async def test_install_during_a_reload_is_503_reloading(monkeypatch: pytest.Monk
 
     _use_installer(monkeypatch, install=_never)
     async with reload_gate.driving():
-        resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
+        resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     assert resp.status_code == 503
-    body = _data(resp)
+    body = response_json(resp)
     assert body["reloading"] is True
     assert resp.headers["Retry-After"] == "5"
 
@@ -701,9 +672,9 @@ async def test_install_operation_in_progress_is_retriable_503(monkeypatch: pytes
         raise OperationInProgressError("another marketplace operation is in progress; retry shortly")
 
     _use_installer(monkeypatch, install=_busy)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     assert resp.status_code == 503
-    assert "in progress" in _data(resp)["error"]
+    assert "in progress" in response_error(resp)
 
 
 @pytest.mark.parametrize(
@@ -745,9 +716,9 @@ async def test_install_error_families_map_to_status(
         raise error
 
     _use_installer(monkeypatch, install=_raise)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     assert resp.status_code == status
-    assert "error" in _data(resp)
+    assert "error" in response_json(resp)
 
 
 _RESTORED = "the previous plugin environment was restored"
@@ -773,9 +744,9 @@ async def test_install_error_envelope_ends_with_the_restored_notice(
         raise _restored(error)
 
     _use_installer(monkeypatch, install=_raise)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     assert resp.status_code == status
-    assert _data(resp)["error"] == f"{text}\n{_RESTORED}"
+    assert response_error(resp) == f"{text}\n{_RESTORED}"
 
 
 async def test_install_pip_failure_keeps_its_output_and_ends_with_the_restored_notice(
@@ -785,8 +756,8 @@ async def test_install_pip_failure_keeps_its_output_and_ends_with_the_restored_n
         raise _restored(PipFailedError(["install", "x"], 1, "pip said no"))
 
     _use_installer(monkeypatch, install=_raise)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
-    body = _data(resp)
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
+    body = response_json(resp)
     assert body["error"].endswith(f"\n{_RESTORED}")
     assert body["pip_output"] == "pip said no"
 
@@ -800,9 +771,9 @@ async def test_install_artifact_integrity_carries_digests_in_envelope(monkeypatc
         )
 
     _use_installer(monkeypatch, install=_raise)
-    resp = await router.marketplace_install(_post({"ref": "tai42/toolbox"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "tai42/toolbox"}))
     assert resp.status_code == 500
-    body = _data(resp)
+    body = response_json(resp)
     assert body["expected_sha256"] == "a" * 64
     assert body["actual_sha256"] == "b" * 64
     assert body["artifact_ref"] == "https://codeload/x.tgz"
@@ -817,9 +788,9 @@ async def test_install_route_collision_carries_code_and_list(monkeypatch: pytest
         raise RouteCollisionError(collisions)
 
     _use_installer(monkeypatch, install=_raise)
-    resp = await router.marketplace_install(_post({"ref": "acme/relay"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "acme/relay"}))
     assert resp.status_code == 409
-    body = _data(resp)
+    body = response_json(resp)
     assert body["code"] == "ROUTE_COLLISION"
     assert body["collisions"] == collisions
 
@@ -833,9 +804,9 @@ async def test_install_public_not_accepted_carries_code_and_list(monkeypatch: py
         raise PublicRoutesNotAcceptedError(rows)
 
     _use_installer(monkeypatch, install=_raise)
-    resp = await router.marketplace_install(_post({"ref": "acme/relay"}))
+    resp = await router.marketplace_install(json_body_stand_in({"ref": "acme/relay"}))
     assert resp.status_code == 400
-    body = _data(resp)
+    body = response_json(resp)
     assert body["code"] == "PUBLIC_ROUTES_NOT_ACCEPTED"
     assert body["public_routes"] == rows
 
@@ -845,10 +816,10 @@ async def test_uninstall_and_update_wrap_data(monkeypatch: pytest.MonkeyPatch) -
         return {"ref": ref, "ok": True, "reload": None}
 
     _use_installer(monkeypatch, install=_ok)
-    r1 = await router.marketplace_uninstall(_post({"ref": "tai42/toolbox"}))
-    r2 = await router.marketplace_update(_post({"ref": "tai42/toolbox", "version": "2.0.0"}))
-    assert _data(r1)["data"]["ok"] is True
-    assert _data(r2)["data"]["ok"] is True
+    r1 = await router.marketplace_uninstall(json_body_stand_in({"ref": "tai42/toolbox"}))
+    r2 = await router.marketplace_update(json_body_stand_in({"ref": "tai42/toolbox", "version": "2.0.0"}))
+    assert response_data(r1)["ok"] is True
+    assert response_data(r2)["ok"] is True
 
 
 async def test_uninstall_refused_while_a_connection_is_in_use_answers_409(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -858,9 +829,9 @@ async def test_uninstall_refused_while_a_connection_is_in_use_answers_409(monkey
         raise ConnectorInUseError("connector acme has 1 connection(s) in use; disconnect them first")
 
     _use_installer(monkeypatch, install=_in_use)
-    resp = await router.marketplace_uninstall(_post({"ref": "acme/acme"}))
+    resp = await router.marketplace_uninstall(json_body_stand_in({"ref": "acme/acme"}))
     assert resp.status_code == 409
-    assert "connector acme has 1 connection(s) in use" in _data(resp)["error"]
+    assert "connector acme has 1 connection(s) in use" in response_error(resp)
 
 
 async def test_install_preview_wraps_data(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -868,9 +839,9 @@ async def test_install_preview_wraps_data(monkeypatch: pytest.MonkeyPatch) -> No
         return {"ref": ref, "items": [], "collisions": [], "requires_public_acceptance": False}
 
     _use_installer(monkeypatch, install=_preview)
-    resp = await router.marketplace_install_preview(_post({"ref": "acme/relay"}))
+    resp = await router.marketplace_install_preview(json_body_stand_in({"ref": "acme/relay"}))
     assert resp.status_code == 200
-    assert _data(resp)["data"]["ref"] == "acme/relay"
+    assert response_data(resp)["ref"] == "acme/relay"
 
 
 # -- upgrade-all --------------------------------------------------------------
@@ -888,10 +859,10 @@ async def test_upgrade_all_wraps_the_per_ref_report(monkeypatch: pytest.MonkeyPa
         return UpgradeAllReport(results=report, roll=None)
 
     _use_installer(monkeypatch, install=_run)
-    resp = await router.marketplace_upgrade_all(_post({}))
+    resp = await router.marketplace_upgrade_all(json_body_stand_in({}))
     assert resp.status_code == 200
     # The batch reloaded nothing, so no roll ran and nobody awaits a respawn.
-    assert _data(resp)["data"] == {
+    assert response_data(resp) == {
         "results": report,
         "recycle": None,
         "awaiting_respawn": [],
@@ -932,10 +903,10 @@ async def test_an_upgrade_all_whose_roll_converged_carries_it_with_the_writers_o
 
     _use_installer(monkeypatch, install=_run)
     monkeypatch.setattr(mkt_ops, "component_store_configured", lambda _component: True)
-    resp = await router.marketplace_upgrade_all(_post({}))
+    resp = await router.marketplace_upgrade_all(json_body_stand_in({}))
 
     assert resp.status_code == 200
-    data = _data(resp)["data"]
+    data = response_data(resp)
     assert data["results"] == rows
     assert [(e["name"], e["status"], e["keys"]) for e in data["recycle"]["recycle"]] == [
         ("backend-1", "recycled", ["BACKEND_MANIFEST_KEY"]),
@@ -949,9 +920,9 @@ async def test_upgrade_all_busy_fleet_lock_is_retriable_503(monkeypatch: pytest.
         raise OperationInProgressError("another marketplace operation is in progress; retry shortly")
 
     _use_installer(monkeypatch, install=_busy)
-    resp = await router.marketplace_upgrade_all(_post({}))
+    resp = await router.marketplace_upgrade_all(json_body_stand_in({}))
     assert resp.status_code == 503
-    assert "in progress" in _data(resp)["error"]
+    assert "in progress" in response_error(resp)
 
 
 async def test_upgrade_all_during_a_reload_is_503_reloading(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -960,9 +931,9 @@ async def test_upgrade_all_during_a_reload_is_503_reloading(monkeypatch: pytest.
 
     _use_installer(monkeypatch, install=_never)
     async with reload_gate.driving():
-        resp = await router.marketplace_upgrade_all(_post({}))
+        resp = await router.marketplace_upgrade_all(json_body_stand_in({}))
     assert resp.status_code == 503
-    assert _data(resp)["reloading"] is True
+    assert response_json(resp)["reloading"] is True
 
 
 # -- OFF state: no install-attribution store configured -----------------

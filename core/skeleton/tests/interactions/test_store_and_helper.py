@@ -5,15 +5,12 @@ blocking ``ask`` helper resolving when an answer lands on the reply channel.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 from tai42_contract.interactions import (
     MEDIA_ROUTE_PREFIX,
-    AnswerFormat,
     AskAnswer,
-    InteractionRequest,
     InteractionResponse,
     MediaItem,
     MediaKind,
@@ -24,28 +21,14 @@ from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.origin import reset_interaction_origin, set_interaction_origin
 
-from .._helpers import await_add_event
+from .._fakes.client_ctx import client_ctx_recording
+from .._interactions_store import await_add_event, configure_interactions_store
+from .conftest import text_request
 
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    # the interactions surface is OFF with no Redis. These tests exercise the ON
-    # feature, so configure its store — the fake connection still stands in; only the
-    # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
-
-
-def _request(interaction_id: str, group_id: str, store: InteractionStore) -> InteractionRequest:
-    now = datetime.now(UTC)
-    return InteractionRequest(
-        interaction_id=interaction_id,
-        group_id=group_id,
-        question="proceed?",
-        answer_format=AnswerFormat.TEXT,
-        reply_to=store.reply_key(interaction_id),
-        created_at=now,
-        timeout_at=now + timedelta(seconds=60),
-    )
+    configure_interactions_store(monkeypatch)
 
 
 async def test_audience_round_trips_through_store(fake_redis):
@@ -53,8 +36,8 @@ async def test_audience_round_trips_through_store(fake_redis):
     # and the pending list both preserve it, and it defaults to None (unaddressed) when
     # the field is absent from the stored record.
     store = InteractionStore("t:")
-    addressed = _request("i1", "g1", store).model_copy(update={"audience": "alice", "audience_kind": "human"})
-    unaddressed = _request("i2", "g2", store)
+    addressed = text_request("i1", "g1", store).model_copy(update={"audience": "alice", "audience_kind": "human"})
+    unaddressed = text_request("i2", "g2", store)
 
     await store.add(fake_redis, addressed, idle_ttl=100)
     await store.add(fake_redis, unaddressed, idle_ttl=100)
@@ -75,10 +58,10 @@ async def test_answered_removed_events_carry_the_ask_s_address(fake_redis):
     # kind and the key its run was bound as — so the tail-only SSE gates those frames
     # directly (no record left to read). An unaddressed key-less ask omits every field.
     store = InteractionStore("t:")
-    addressed = _request("i1", "g1", store).model_copy(
+    addressed = text_request("i1", "g1", store).model_copy(
         update={"audience": "svc", "audience_kind": "service", "key": "svc-key"}
     )
-    unaddressed = _request("i2", "g2", store)
+    unaddressed = text_request("i2", "g2", store)
     await store.add(fake_redis, addressed, idle_ttl=100)
     await store.add(fake_redis, unaddressed, idle_ttl=100)
 
@@ -110,8 +93,8 @@ async def test_prune_pending_reason_tags_the_removed_event(fake_redis):
     # timeout/expiry removal. An UNTAGGED prune (the timeout path / thread cascade) emits
     # the removed event with NO reason field.
     store = InteractionStore("t:")
-    await store.add(fake_redis, _request("cx", "gc", store), idle_ttl=100)
-    await store.add(fake_redis, _request("tx", "gt", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("cx", "gc", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("tx", "gt", store), idle_ttl=100)
 
     assert await store.prune_pending(fake_redis, "cx", "gc", reason="cancelled") == "pruned"
     assert await store.prune_pending(fake_redis, "tx", "gt") == "pruned"
@@ -132,7 +115,7 @@ async def test_add_indexes_media_and_extends_to_group_horizon(fake_redis):
     await fake_redis.hset(key, mapping={"mime": "image/png", "b64": "AA=="})
     fake_redis._expire(key, 10)  # a short bootstrap TTL, as substitute_media sets
     ref = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + media_id)
-    req = _request("i1", "g1", store).model_copy(update={"media": [ref]})
+    req = text_request("i1", "g1", store).model_copy(update={"media": [ref]})
 
     await store.add(fake_redis, req, idle_ttl=100)
 
@@ -151,7 +134,7 @@ async def test_answer_drops_media_from_index_leaving_key_to_ttl(fake_redis):
     key = store.media_key(media_id)
     await fake_redis.hset(key, mapping={"mime": "image/png", "b64": "AA=="})
     ref = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + media_id)
-    req = _request("i1", "g1", store).model_copy(update={"media": [ref]})
+    req = text_request("i1", "g1", store).model_copy(update={"media": [ref]})
     await store.add(fake_redis, req, idle_ttl=100)
     assert media_id in await fake_redis.smembers(store.media_index_key("g1"))
 
@@ -175,7 +158,7 @@ async def test_prune_drops_media_from_index_leaving_key_to_ttl(fake_redis):
     key = store.media_key(media_id)
     await fake_redis.hset(key, mapping={"mime": "image/png", "b64": "AA=="})
     ref = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + media_id)
-    req = _request("i1", "g1", store).model_copy(update={"media": [ref]})
+    req = text_request("i1", "g1", store).model_copy(update={"media": [ref]})
     await store.add(fake_redis, req, idle_ttl=100)
 
     assert await store.prune_pending(fake_redis, "i1", "g1") == "pruned"
@@ -193,12 +176,12 @@ async def test_no_media_add_extends_a_prior_questions_media_ttl(fake_redis):
     key = store.media_key(media_id)
     await fake_redis.hset(key, mapping={"mime": "image/png", "b64": "AA=="})
     ref = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + media_id)
-    q1 = _request("i1", "g1", store).model_copy(update={"media": [ref]})
+    q1 = text_request("i1", "g1", store).model_copy(update={"media": [ref]})
     await store.add(fake_redis, q1, idle_ttl=100)
     assert await fake_redis.ttl(key) == 100
 
     # A second question in the same group with a longer horizon and no media.
-    q2 = _request("i2", "g1", store)
+    q2 = text_request("i2", "g1", store)
     await store.add(fake_redis, q2, idle_ttl=200)
 
     assert await fake_redis.ttl(key) == 200  # q2's add raised q1's media TTL to the new horizon
@@ -214,8 +197,8 @@ async def test_add_denormalizes_media_ids_onto_the_state_hash(fake_redis):
         MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + id_a),
         MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + id_b),
     ]
-    with_media = _request("i1", "g1", store).model_copy(update={"media": refs})
-    without_media = _request("i2", "g2", store)
+    with_media = text_request("i1", "g1", store).model_copy(update={"media": refs})
+    without_media = text_request("i2", "g2", store)
 
     await store.add(fake_redis, with_media, idle_ttl=100)
     await store.add(fake_redis, without_media, idle_ttl=100)
@@ -238,7 +221,7 @@ def test_media_ids_of_reads_both_relative_and_absolute_served_forms():
         MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/p.png"),  # off-origin: no stored id
         MediaItem(kind=MediaKind.LINK, url="https://docs.example/p"),  # link: no stored id
     ]
-    req = _request("i1", "g1", store).model_copy(update={"media": refs})
+    req = text_request("i1", "g1", store).model_copy(update={"media": refs})
 
     assert _media_ids_of(req) == [rel_id, abs_id]
 
@@ -253,7 +236,7 @@ async def test_channel_ask_absolute_served_media_joins_index_and_extends_ttl(fak
     key = store.media_key(media_id)
     await fake_redis.hset(key, mapping={"mime": "image/png", "b64": "AA=="})
     ref = MediaItem(kind=MediaKind.IMAGE, url=f"https://host.example{MEDIA_ROUTE_PREFIX}{media_id}")
-    q1 = _request("i1", "g1", store).model_copy(update={"media": [ref]})
+    q1 = text_request("i1", "g1", store).model_copy(update={"media": [ref]})
     await store.add(fake_redis, q1, idle_ttl=100)
 
     # Denormalized onto the state hash and joined to the group index, keyed by the served id.
@@ -262,7 +245,7 @@ async def test_channel_ask_absolute_served_media_joins_index_and_extends_ttl(fak
     assert await fake_redis.ttl(key) == 100
 
     # A later co-grouped question with a longer horizon raises the absolute-served bytes TTL.
-    q2 = _request("i2", "g1", store)
+    q2 = text_request("i2", "g1", store)
     await store.add(fake_redis, q2, idle_ttl=200)
 
     assert await fake_redis.ttl(key) == 200
@@ -302,7 +285,7 @@ async def test_no_media_add_makes_no_extra_round_trip(fake_redis, monkeypatch):
     monkeypatch.setattr(fake_redis, "smembers", counting_smembers)
     monkeypatch.setattr(fake_redis, "pipeline", counting_pipeline)
 
-    await store.add(fake_redis, _request("i1", "g1", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("i1", "g1", store), idle_ttl=100)
 
     assert round_trips["n"] == 2
 
@@ -317,8 +300,8 @@ async def test_media_round_trips_through_store(fake_redis):
         MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/p.png", caption="A product"),
         MediaItem(kind=MediaKind.LINK, url="https://docs.example/p"),
     ]
-    with_media = _request("i1", "g1", store).model_copy(update={"media": media})
-    without_media = _request("i2", "g2", store)
+    with_media = text_request("i1", "g1", store).model_copy(update={"media": media})
+    without_media = text_request("i2", "g2", store)
 
     await store.add(fake_redis, with_media, idle_ttl=100)
     await store.add(fake_redis, without_media, idle_ttl=100)
@@ -336,7 +319,7 @@ async def test_media_round_trips_through_store(fake_redis):
 
 async def test_write_read_mark_cycle(fake_redis):
     store = InteractionStore("t:")
-    request = _request("i1", "g1", store)
+    request = text_request("i1", "g1", store)
 
     await store.add(fake_redis, request, idle_ttl=100)
 
@@ -490,13 +473,7 @@ async def test_ask_zero_timeout_raises_before_redis(monkeypatch):
     # Redis BLPOP treats 0 as "block forever", so a non-positive budget must
     # raise ValueError up front — before any redis connection is opened.
     calls: list = []
-
-    @asynccontextmanager
-    async def tracking_ctx(*args, **kwargs):
-        calls.append((args, kwargs))
-        yield None
-
-    monkeypatch.setattr(helper_module, "client_ctx", tracking_ctx)
+    monkeypatch.setattr(helper_module, "client_ctx", client_ctx_recording(calls))
     with pytest.raises(ValueError, match="timeout must be positive"):
         await ask("too impatient", timeout=0)
     assert calls == []

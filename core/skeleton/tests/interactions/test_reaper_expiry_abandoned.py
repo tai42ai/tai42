@@ -19,14 +19,9 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.operations import interactions as ops
 
 from .._fakes.caller_identity import bound_caller_identity
-from ._continuation_support import (
-    RecordingHooks,
-    async_req,
-    await_continuation_tasks,
-    configure_interactions_store,
-    make_captured,
-    make_wired,
-)
+from .._fakes.hooks_manager import RecordingHooksManager
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import async_req, await_continuation_tasks, make_captured, make_wired
 
 _ABANDONED = "interactions_ask_expiry_abandoned"
 
@@ -52,12 +47,12 @@ def captured(monkeypatch):
 def hooks(monkeypatch):
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    recording = RecordingHooks()
+    recording = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: recording)
     return recording
 
 
-def _abandoned(hooks: RecordingHooks) -> list[dict]:
+def _abandoned(hooks: RecordingHooksManager) -> list[dict]:
     return [event.payload for event in hooks.events if event.topic == _ABANDONED]
 
 

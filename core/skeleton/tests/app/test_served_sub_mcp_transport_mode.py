@@ -11,57 +11,33 @@ A stateful boot's sub-MCP app keeps minting session ids.
 from __future__ import annotations
 
 import json
-import os
-from collections.abc import Iterator
 
 import pytest
 
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.instance import app
 
 from ._served_app import (
     ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
     INITIALIZE_BODY,
     MCP_POST_HEADERS,
     TOOL_NAME,
     bearer,
-    install_access_control,
     manifest,
     raw_request,
     served,
+    served_process,
 )
 
 pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the
-    # response iterates to its end and never closes; anyio reports that reader as unclosed
-    # when it is freed. A third-party resource report, matched narrowly.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
+    pytest.mark.usefixtures(served_process.__name__),
+    IGNORE_UNCLOSED_SSE_READER,
 ]
 
 SESSION_HEADER = "mcp-session-id"
 SUB_MCP_SLUG = "app-svc"
 
 INITIALIZED_NOTIFICATION_BODY = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode()
-
-
-@pytest.fixture(autouse=True)
-def _gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_access_control(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _process_state_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Restore what a boot leaves on the process: the env applied and the registry's records."""
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
 
 
 async def _post(origin: str, body: bytes) -> tuple[int, dict[str, str], bytes]:

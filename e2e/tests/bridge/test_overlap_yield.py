@@ -15,16 +15,10 @@ from collections.abc import Callable
 
 import pytest
 
-from ._bridge_support import BridgeHarness, wait_probe_entries, wait_probe_record, wait_record_status
-from ._overlap_support import (
-    create_web_tool_route,
-    entry_texts,
-    joined,
-    open_visitor,
-    reply_matching,
-    send_web,
-    yield_start_expr,
-)
+from tai42_e2e.probe_records import wait_decoded_records
+
+from ._bridge_support import BridgeHarness, create_web_tool_route, open_visitor, wait_probe_entries, wait_record_status
+from ._overlap_support import entry_texts, joined, reply_matching, send_web, yield_start_expr
 
 _WAIT_SECONDS = 5.0
 
@@ -58,7 +52,7 @@ async def test_a_tool_that_yields_hands_its_turn_to_the_newer_message(
     # 1. Message 1's turn starts and, after gathering, records its ``entered`` barrier and begins
     #    watching the pending seam.
     id1 = await send_web(web, t1)
-    await wait_probe_record(bridge, f"{marker}:entered")
+    await wait_decoded_records(bridge.stack, f"{marker}:entered")
 
     # 2. A newer message is accepted AFTER turn 1 has gathered, so it is pending, not merged. Turn 1
     #    reads it off the pending seam and yields.

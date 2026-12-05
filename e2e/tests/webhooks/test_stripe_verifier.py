@@ -10,26 +10,18 @@ own (``405`` post-only, ``401`` verify-failed), and the strictness is the point.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import time
 from collections.abc import Callable
 
 import pytest
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stripe_signatures import stripe_signature
 
 pytestmark = pytest.mark.needs(
     "kind:webhook_verifiers:stripe",
     "setting:E2E_STRIPE_WEBHOOK_SECRET=known-to-test",
 )
-
-
-def _sign(secret: bytes, body: bytes, *, timestamp: int) -> str:
-    """A Stripe-Signature header value over ``"<timestamp>.<body>"``, exactly as the
-    verifier recomputes it."""
-    digest = hmac.new(secret, f"{timestamp}".encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
-    return f"t={timestamp},v1={digest}"
 
 
 async def test_stripe_verifier_locks_topic(replicas_stack: TaiStack, uniq: Callable[[str], str]) -> None:
@@ -52,7 +44,7 @@ async def test_stripe_verifier_locks_topic(replicas_stack: TaiStack, uniq: Calla
 
     # Correctly signed POST: accepted (200). No hook is registered, so the door verifies,
     # dispatches nothing, and answers the ingress 200.
-    good = _sign(secret, body, timestamp=int(time.time()))
+    good = stripe_signature(secret, body, timestamp=int(time.time()))
     accepted = await api.request_raw("POST", path, headers={"Stripe-Signature": good}, content=body)
     assert accepted.status_code == 200, accepted.text
 
@@ -63,6 +55,6 @@ async def test_stripe_verifier_locks_topic(replicas_stack: TaiStack, uniq: Calla
 
     # Signed with a stale timestamp (older than the default 300s tolerance): a valid HMAC over
     # a too-old payload is a replay and is rejected 401.
-    stale = _sign(secret, body, timestamp=int(time.time()) - 400)
+    stale = stripe_signature(secret, body, timestamp=int(time.time()) - 400)
     stale_resp = await api.request_raw("POST", path, headers={"Stripe-Signature": stale}, content=body)
     assert stale_resp.status_code == 401, stale_resp.text

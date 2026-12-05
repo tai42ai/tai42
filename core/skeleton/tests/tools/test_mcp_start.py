@@ -9,7 +9,7 @@ import os
 import threading
 import time
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,11 +21,10 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.tools import mcp_start
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId, start_listing
 
+from .._fork_timing import fork_and_time, forks_guarded
 from ..app.lifecycle._doubles import _mixin
 from ..connectors.credential_path import bind_as_serving, job_loop, owner_loop
 
-# A guarded fork that waited on its own reload would take this long; one that does not, milliseconds.
-_GUARD_WAIT = 30.0
 _PROMPT = 3.0
 
 # A scope a caller sets around its wait, as a request sets its identity.
@@ -526,17 +525,24 @@ async def test_a_key_whose_start_ended_starts_again() -> None:
     assert run.starts == 2
 
 
-@pytest.mark.usefixtures("serving_here")
-async def test_a_start_runs_on_the_callers_loop_as_the_rebuilds_own_work() -> None:
-    # A start a re-importing rebuild asks for is a task of the loop that asked, and it
-    # belongs to that rebuild: the fork gate counts its work as the rebuild's own.
-    seen: dict[str, object] = {}
+def _start_recording_into(seen: dict[str, object]) -> Callable[[], Awaitable[str]]:
+    """A start listing ``"tools"`` that records into ``seen`` its loop and whether the fork gate counts it its own."""
 
     async def run() -> str:
         seen["loop"] = asyncio.get_running_loop()
         with fork_gate._cond:
             seen["own_work"] = fork_gate._runs_own_work()
         return "tools"
+
+    return run
+
+
+@pytest.mark.usefixtures("serving_here")
+async def test_a_start_runs_on_the_callers_loop_as_the_rebuilds_own_work() -> None:
+    # A start a re-importing rebuild asks for is a task of the loop that asked, and it
+    # belongs to that rebuild: the fork gate counts its work as the rebuild's own.
+    seen: dict[str, object] = {}
+    run = _start_recording_into(seen)
 
     async with fork_gate.exclusive_async(timeout=5.0):
         assert await start_listing(run, title="svc", key="svc", wait=5.0, lifetime=10.0, on_late_outcome=_Hook()) == (
@@ -564,12 +570,7 @@ def test_a_start_a_job_loop_launches_runs_on_the_serving_loop_and_reaches_a_late
 
 def test_a_start_a_job_loop_asks_for_inside_a_rebuild_runs_on_the_serving_loop_as_its_own_work(serving) -> None:
     seen: dict[str, object] = {}
-
-    async def run() -> str:
-        seen["loop"] = asyncio.get_running_loop()
-        with fork_gate._cond:
-            seen["own_work"] = fork_gate._runs_own_work()
-        return "tools"
+    run = _start_recording_into(seen)
 
     async def rebuild() -> Any:
         async with fork_gate.exclusive_async(timeout=5.0):
@@ -580,16 +581,8 @@ def test_a_start_a_job_loop_asks_for_inside_a_rebuild_runs_on_the_serving_loop_a
     assert seen == {"loop": serving, "own_work": True}
 
 
-@pytest.fixture
-def _guarded_forks() -> Iterator[None]:
-    """Guard the process's forks for one test; the fork hooks stay registered but do nothing after it."""
-    fork_gate.guard_forks(timeout=_GUARD_WAIT)
-    yield
-    fork_gate._fork_hooks.guard = None
-
-
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
-@pytest.mark.usefixtures("_guarded_forks")
+@pytest.mark.usefixtures(forks_guarded.__name__)
 async def test_a_stdio_start_a_reimporting_reload_asks_for_forks_as_the_reloads_own(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -597,13 +590,7 @@ async def test_a_stdio_start_a_reimporting_reload_asks_for_forks_as_the_reloads_
     # fork is the reload's own: it neither waits on the reload's hold nor is reported as a
     # fork racing a module re-import.
     async def run() -> float:
-        started = time.monotonic()
-        pid = os.fork()
-        if pid == 0:  # pragma: no cover - runs in the child
-            os._exit(0)
-        _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0
-        return time.monotonic() - started
+        return fork_and_time()
 
     async def reload_body() -> float:
         return await start_listing(run, title="svc", key="svc", wait=None, lifetime=60.0, on_late_outcome=_Hook())

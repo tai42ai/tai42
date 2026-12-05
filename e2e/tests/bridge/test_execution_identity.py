@@ -16,6 +16,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM_B
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
@@ -25,7 +26,6 @@ from ._bridge_support import (
     default_twilio_identity,
     post_inbound,
     script_reply,
-    wait_twilio_send,
 )
 
 # The scripted-LLM + FakeTwilio round-trips are the mock leg for BOTH the 'twilio' channel seam
@@ -75,7 +75,7 @@ async def test_headline_automatic_revocation(bridge: BridgeHarness, uniq: Callab
     answer = uniq("l4-ok")
     script_reply(bridge.llm_stub, f"answered {answer}")
     await _fire(bridge, identity, client, "first question")
-    await wait_twilio_send(bridge.fake_twilio, answer)
+    await wait_one_send(bridge.fake_twilio, answer)
 
     # Revoke the runs_as key by deleting it — no route-side step.
     await bridge.delete_key(runs_as)
@@ -84,7 +84,7 @@ async def test_headline_automatic_revocation(bridge: BridgeHarness, uniq: Callab
     bridge.fake_twilio.reset()
     bridge.llm_stub.reset()
     await _fire(bridge, identity, client, "second question after revocation")
-    send = await wait_twilio_send(bridge.fake_twilio, ERROR_ANSWER_TEXT)
+    send = await wait_one_send(bridge.fake_twilio, ERROR_ANSWER_TEXT)
     assert send["from"] == identity
     assert send["to"] == client
     # The turn never reached the agent — the seam denied it before any model call.

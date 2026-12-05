@@ -57,7 +57,8 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.recycle_policy import X_CLASSIFIED_DEPLOYMENT_BARE_READS
 from tai42_skeleton.config.service import ConfigService
 
-from .._helpers import recapture_deployment_env
+from .._deployment_env import recapture_deployment_env
+from .._worker_bus import enable_bus
 from .fake_pipeline import (
     ComboChecks,
     FakeConfigStore,
@@ -66,13 +67,7 @@ from .fake_pipeline import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-
-@pytest.fixture(autouse=True)
-def _reset_settings_after() -> Iterator[None]:
-    yield
-    reset_all_settings()
+    pass
 
 
 def _service(store: FakeConfigStore) -> tuple[ConfigService, FakeReloadAdmin, RecordingBus]:
@@ -104,8 +99,7 @@ _X_KEYS = [
 
 @pytest.mark.parametrize("x_key", _X_KEYS)
 async def test_apply_env_change_refuses_x_band_key(monkeypatch: pytest.MonkeyPatch, x_key: str) -> None:
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 
@@ -180,8 +174,7 @@ def test_key_material_keys_are_registered_and_not_x_band() -> None:
 async def test_apply_env_change_refuses_changed_key_material_key(monkeypatch: pytest.MonkeyPatch, km_key: str) -> None:
     # SETTING key material to a value different from the current store (here: introducing it
     # into a store that lacks it) is a rotation-via-editor and is refused.
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 
@@ -203,8 +196,7 @@ async def test_apply_env_change_allows_unchanged_key_material_carry(
     # read-modify-write save re-sends it UNCHANGED (real value from ``GET /api/config/env``)
     # while editing an unrelated key. The change-aware refusal allows the carry, so the save
     # lands — the KEK reaches the store unchanged and the edit applies.
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={km_key: "provisioned", "EDITME": "old"})
     service, _admin, _bus = _service(store)
 
@@ -295,8 +287,7 @@ def test_refuse_incomplete_admin_pair_is_per_name() -> None:
 async def test_apply_env_change_refuses_half_set_admin_pair(monkeypatch: pytest.MonkeyPatch) -> None:
     # Wired into apply_env_change (the plain editor / backup-import path): a change resulting in
     # a half-set admin identity is refused at the validate step before any write.
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 
@@ -507,8 +498,7 @@ async def test_backup_import_setting_key_material_is_refused(monkeypatch: pytest
     # one the store lacks — is refused by the shared validator BY CONSTRUCTION; the KEK never
     # reaches the store, exactly as the env editor and profile paths refuse a key-material
     # change (an unchanged carry would be allowed).
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 

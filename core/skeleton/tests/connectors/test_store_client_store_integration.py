@@ -8,7 +8,6 @@ the opt-in it SKIPS VISIBLY.
 from __future__ import annotations
 
 import base64
-import os
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -29,11 +28,11 @@ from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, c
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
 from tai42_skeleton.db import skeleton_entry
 
+from .._real_pg_opt_in import require_real_pg
 from .conftest import TEST_KEK_B64
 
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 ISSUER = "https://as.example.com"
 OTHER = "https://other-as.example.com"
 CALLBACK = "https://app.example.com/oauth-bridge.html"
@@ -41,11 +40,7 @@ CALLBACK = "https://app.example.com/oauth-bridge.html"
 
 @pytest.fixture
 async def connector() -> AsyncIterator[str]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"the real-Postgres client store suite is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres (needs the real table, its constraints and bytea)"
-        )
+    require_real_pg("the real table, its constraints and bytea")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     token = f"conn-it-{uuid.uuid4().hex[:12]}"

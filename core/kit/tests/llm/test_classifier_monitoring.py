@@ -18,7 +18,6 @@ carrying the kit's dispatch-usage reporter, which the classifier's call never fi
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -27,21 +26,20 @@ import pytest
 
 pytest.importorskip("langchain_typesafe")
 
-import httpx2
-from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage, TraceContext, ambient_trace_context
 from tai42_contract.tools import collect_dispatch_usage
 
 from tai42_kit.llm import classifier
 from tai42_kit.llm.classifier import (
-    ChoiceQuestion,
     ClassifyRequest,
     ClassifyResponse,
     NoulQuestion,
-    ScoreQuestion,
     get_classifier,
 )
 from tai42_kit.llm.run_trace import bind_run_trace
+
+from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from .typesafe_vendor_stub import sample_classify_request, vendor_clients
 
 # ``TypeSafeClassifier`` is marked ``@beta`` by the vendor and warns on construction;
 # these tests build it on purpose, so that warning is not an error here.
@@ -51,53 +49,9 @@ pytestmark = pytest.mark.filterwarnings("ignore::langchain_core._api.beta_decora
 # --- the classifier, driven against an injected mock transport -------------------------
 
 
-def _sample_request() -> ClassifyRequest:
-    return ClassifyRequest(
-        state={"events": ["a", "b"]},
-        questions={
-            "flag": NoulQuestion(instructions="Is this an alert?"),
-            "lane": ChoiceQuestion(instructions="Which lane?", criteria={"events": "an event", "status": "a status"}),
-            "severity": ScoreQuestion(instructions="How severe?", criteria=["low", "medium", "high"]),
-        },
-    )
-
-
-def _vendor_answer(question: dict) -> dict:
-    if question["type"] == "noul":
-        return {"type": "noul", "noul": 0.75}
-    if question["type"] == "choice":
-        labels = list(question["criteria"])
-        share = 1.0 / len(labels)
-        return {"type": "choice", "choice": labels[0], "probabilities": dict.fromkeys(labels, share), "confidence": 0.9}
-    levels = question["criteria"]
-    share = 1.0 / len(levels)
-    return {
-        "type": "score",
-        "score": 1.0,
-        "legend": {str(index): level for index, level in enumerate(levels)},
-        "probabilities": {str(index): share for index in range(len(levels))},
-        "confidence": 0.8,
-    }
-
-
-def _mock_handler(request: httpx2.Request) -> httpx2.Response:
-    payload = json.loads(request.content)
-    body = {
-        "model": payload["model"],
-        "answers": {name: _vendor_answer(question) for name, question in payload["questions"].items()},
-        "usage": {"input_tokens": 7, "output_tokens": 11},
-    }
-    return httpx2.Response(200, json=body, headers={"x-typesafe-request-id": "req-vendor"})
-
-
-def _mock_clients() -> dict:
-    transport = httpx2.MockTransport(_mock_handler)
-    return {"client": httpx2.Client(transport=transport), "async_client": httpx2.AsyncClient(transport=transport)}
-
-
 def _built() -> Any:
     classifier._cached_classifier.cache_clear()
-    return get_classifier("typesafe", api_key="sk-test", **_mock_clients())
+    return get_classifier("typesafe", api_key="sk-test", **vendor_clients())
 
 
 # --- a recording monitoring backend bound to tai42_app ---------------------------------
@@ -169,29 +123,10 @@ class _RecordingWriter:
         yield span
 
 
-class _Monitoring:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self.writer = writer
-
-
-class _MonitoringFacet:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self._backend = _Monitoring(writer)
-
-    @property
-    def active(self) -> _Monitoring:
-        return self._backend
-
-
-class _FakeApp:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self.monitoring = _MonitoringFacet(writer)
-
-
 @pytest.fixture
 def writer() -> Any:
     recording = _RecordingWriter()
-    with tai42_app.bound(_FakeApp(recording)):
+    with bound_monitoring_writer(recording):
         yield recording
 
 
@@ -210,7 +145,7 @@ def _assert_model_record(opened: _OpenSpan) -> None:
 def test_in_run_invoke_records_one_llm_span_under_the_run_trace(writer: _RecordingWriter) -> None:
     built = _built()
     with ambient_trace_context(TraceContext(trace_id="run-trace", parent_span_id="run-root")):
-        response = built.invoke(_sample_request())
+        response = built.invoke(sample_classify_request())
     assert isinstance(response, ClassifyResponse)
     assert len(writer.opened) == 1
     opened = writer.opened[0]
@@ -225,7 +160,7 @@ def test_in_run_ainvoke_records_one_llm_span_under_the_run_trace(writer: _Record
 
     async def _run() -> ClassifyResponse:
         with ambient_trace_context(TraceContext(trace_id="run-trace", parent_span_id="run-root")):
-            return await built.ainvoke(_sample_request())
+            return await built.ainvoke(sample_classify_request())
 
     response = asyncio.run(_run())
     assert isinstance(response, ClassifyResponse)
@@ -239,7 +174,7 @@ def test_in_run_ainvoke_records_one_llm_span_under_the_run_trace(writer: _Record
 
 def test_standalone_call_records_one_llm_span_with_no_lineage(writer: _RecordingWriter) -> None:
     built = _built()
-    built.invoke(_sample_request())
+    built.invoke(sample_classify_request())
     assert len(writer.opened) == 1
     assert writer.opened[0].trace_context is None
     _assert_model_record(writer.opened[0])
@@ -265,8 +200,8 @@ def test_a_call_reports_its_usage_to_the_dispatch_once_on_each_path(writer: _Rec
 
     async def _run() -> list[TokenUsage]:
         with collect_dispatch_usage() as reported:
-            built.invoke(_sample_request(), config)
-            await built.ainvoke(_sample_request(), config)
+            built.invoke(sample_classify_request(), config)
+            await built.ainvoke(sample_classify_request(), config)
         return reported
 
     assert asyncio.run(_run()) == [TokenUsage(input_tokens=7, output_tokens=11)] * 2

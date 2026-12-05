@@ -16,10 +16,10 @@ _SHIPPED = {"text": "x", "backend_tool_name": "probe"}
 
 
 def test_the_worker_runs_the_named_tool_without_the_omitted_argument(stub_app: Any) -> None:
-    stub_app.tools.run_tool_result = "ran"
+    stub_app.tools.run_result = "ran"
     try:
         out = tool_execution.apply(kwargs=loads(dumps(_SHIPPED))).get()
     finally:
         tool_execution.close_loop()
     assert out == "ran"
-    assert stub_app.tools.run_tool_calls == [("probe", {"text": "x"})]
+    assert stub_app.tools.run_calls == [("probe", {"text": "x"})]

@@ -21,6 +21,8 @@ from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import store as store_module
 from tai42_skeleton.interactions.store import KillDue
 
+from .conftest import text_request
+
 # The context an async park captured: a subject, a thread and an actor.
 _PARK_CONTEXT = StateContext(
     door="api:conversations-messages",
@@ -28,19 +30,6 @@ _PARK_CONTEXT = StateContext(
     thread="thread-1",
     actor="alice",
 )
-
-
-def _request(interaction_id: str, group_id: str, store: InteractionStore) -> InteractionRequest:
-    now = datetime.now(UTC)
-    return InteractionRequest(
-        interaction_id=interaction_id,
-        group_id=group_id,
-        question="proceed?",
-        answer_format=AnswerFormat.TEXT,
-        reply_to=store.reply_key(interaction_id),
-        created_at=now,
-        timeout_at=now + timedelta(seconds=60),
-    )
 
 
 def _async_request(interaction_id: str, group_id: str, store: InteractionStore) -> InteractionRequest:
@@ -86,11 +75,11 @@ async def test_get_state_returns_none_when_missing(fake_redis):
 
 async def test_second_question_in_group_keeps_both_states_and_extends_shared_ttl(fake_redis):
     store = InteractionStore("t:")
-    await store.add(fake_redis, _request("i1", "g", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("i1", "g", store), idle_ttl=100)
     # A second add to the same group leaves the first question's state intact and
     # set-or-extends the shared group stream + count_key TTL (extend-only, never
     # shrinks below any live state's own TTL).
-    await store.add(fake_redis, _request("i2", "g", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("i2", "g", store), idle_ttl=100)
 
     assert (await store.get_state(fake_redis, "i1")) is not None
     assert (await store.get_state(fake_redis, "i2")) is not None
@@ -106,15 +95,15 @@ async def test_add_tolerates_preexisting_malformed_group_stream_entry(fake_redis
     # choking on the group's prior stream entries.
     fake_redis._streams.setdefault(store.group_key("g"), []).append(("0-0", {"junk": "x"}))
 
-    await store.add(fake_redis, _request("i1", "g", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("i1", "g", store), idle_ttl=100)
 
     assert (await store.get_state(fake_redis, "i1")) is not None
 
 
 async def test_group_stays_pending_after_one_of_two_answers(fake_redis):
     store = InteractionStore("t:")
-    await store.add(fake_redis, _request("i1", "g", store), idle_ttl=100)
-    await store.add(fake_redis, _request("i2", "g", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("i1", "g", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("i2", "g", store), idle_ttl=100)
 
     assert await store.record_answer(fake_redis, _response("i1"), "g", reply_ttl=60) is True
 
@@ -126,7 +115,7 @@ async def test_group_stays_pending_after_one_of_two_answers(fake_redis):
 
 async def test_record_answer_retries_on_watch_conflict(fake_redis):
     store = InteractionStore("t:")
-    await store.add(fake_redis, _request("i1", "g", store), idle_ttl=100)
+    await store.add(fake_redis, text_request("i1", "g", store), idle_ttl=100)
 
     real_pipeline = fake_redis.pipeline
     state = {"raised": False}

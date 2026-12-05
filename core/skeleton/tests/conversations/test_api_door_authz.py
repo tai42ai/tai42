@@ -14,12 +14,10 @@ from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
 import tai42_skeleton.conversations as conversations_package
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
@@ -27,13 +25,9 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.conversations.turn import ApiSubmitResult
 
 from .._fakes.access_control_gate import set_access_control
-from ..access_control.conftest import (
-    FakeAccessControlPg,
-    FakeRedis,
-    _FakeApp,
-    install_access_control_pg,
-    make_client_ctx,
-)
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
+
+pytestmark = pytest.mark.usefixtures("bound_app")
 
 _MESSAGES_PATTERN = r"/api/conversations/.+/messages"
 _TEMPLATE = "/conversations-messages"
@@ -94,17 +88,6 @@ def turns(monkeypatch) -> _Recorder:
 
 
 @pytest.fixture
-def bound_app():
-    """A fake ``tai42_app`` so the enforcer can render an admitted key's (empty) policy
-    condition."""
-    from tai42_contract.app import tai42_app
-
-    app = _FakeApp()
-    with tai42_app.bound(app):
-        yield app
-
-
-@pytest.fixture
 def client(monkeypatch, bound_app) -> TestClient:
     """The door behind the real auth stack: the identity store resolves each credential to
     its principal, and the policy store carries that principal's grants. Access control is on."""
@@ -133,12 +116,7 @@ def client(monkeypatch, bound_app) -> TestClient:
     # The owner principal every key belongs to (["*"] caps nothing).
     pg.add_policy("owner1", scopes=["*"])
 
-    ctx = make_client_ctx(redis)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
+    install_access_control_stores(monkeypatch, pg, redis)
     role_grants_module.reset_role_grants_cache()
 
     routes = [Route("/api/conversations/{route_name}/messages", _door(), methods=["POST"])]
@@ -254,11 +232,7 @@ def event_client(monkeypatch, bound_app) -> TestClient:
     # The owner principal every key belongs to (["*"] caps nothing).
     pg.add_policy("owner1", scopes=["*"])
 
-    ctx = make_client_ctx(redis)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
+    install_access_control_stores(monkeypatch, pg, redis)
     role_grants_module.reset_role_grants_cache()
 
     routes = [Route("/api/conversations/{route_name}/events", _event_door(), methods=["POST"])]

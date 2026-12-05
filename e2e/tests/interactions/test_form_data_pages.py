@@ -27,6 +27,7 @@ from collections.abc import Callable
 import pytest
 from fastmcp.client.client import CallToolResult
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.interaction_records import callback_ticket
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.stack import TaiStack
@@ -61,22 +62,19 @@ async def test_form_data_pages_render_prefilled_stepped_and_the_post_carries_eve
     pages = [{"title": "Who", "fields": ["label", "color"]}, {"title": "How many", "fields": ["count", "when"]}]
     answer = {"label": label, "color": "green", "count": 4, "when": "2024-01-15"}
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "stub",
-                    "answer_format": "form",
-                    "schema": _SCHEMA,
-                    "data": data,
-                    "pages": pages,
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "stub",
+                "answer_format": "form",
+                "schema": _SCHEMA,
+                "data": data,
+                "pages": pages,
+            },
+        )
+    )
     try:
         add = await find_pending(stack, stack.port_b, None, question)
         interaction_id = add["interaction_id"]
@@ -141,21 +139,18 @@ async def test_form_shapes_ride_the_page_and_the_door_refuses_with_the_fields_se
     stack = replicas_stack
     question = uniq("form_shape_q")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "stub",
-                    "answer_format": "form",
-                    "schema": _SHAPED_SCHEMA,
-                    "wording": {"form": {"fields": {"email": {"invalid": "Enter your full address"}}}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "stub",
+                "answer_format": "form",
+                "schema": _SHAPED_SCHEMA,
+                "wording": {"form": {"fields": {"email": {"invalid": "Enter your full address"}}}},
+            },
+        )
+    )
     try:
         add = await find_pending(stack, stack.port_b, None, question)
         ticket = callback_ticket(stack, add["interaction_id"])

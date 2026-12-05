@@ -12,7 +12,8 @@ from tai42_skeleton.config.service import ApplyResult, ConfigService
 from tai42_skeleton.marketplace import manifest_apply
 from tai42_skeleton.operations import tool_extensions
 
-from .._fakes.combo_check_app import LiveStore, booted_check_app, clean_server, live_store
+from .._fakes.combo_check_app import LiveStore, booted_check_app, live_store
+from .._fakes.mcp_surface import clean_server
 
 # The bound on a write whose last step is a full config reload. A reload is CPU-bound (it
 # re-imports the manifest modules, rebinds every operation tool and reads the installed

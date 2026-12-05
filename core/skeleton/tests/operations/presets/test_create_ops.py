@@ -86,7 +86,7 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
 # -- create: typed store errors + residual register-failure branches ---------
 
 
-def test_create_store_name_conflict_maps_409(pg, monkeypatch) -> None:
+def test_create_store_name_conflict_maps_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -101,7 +101,7 @@ def test_create_store_name_conflict_maps_409(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_create_store_exists_maps_409(pg, monkeypatch) -> None:
+def test_create_store_exists_maps_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -115,7 +115,7 @@ def test_create_store_exists_maps_409(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_create_of_a_store_present_name_keeps_its_overlay_and_409s(pg) -> None:
+def test_create_of_a_store_present_name_keeps_its_overlay_and_409s(versioning_pg) -> None:
     """The create door on a name that is already a live preset in the STORE but not in
     THIS worker's registry — a sibling worker's create or a boot seed applier, neither of
     which fans out here. The locked claim conflicts on the stored row BEFORE the
@@ -139,7 +139,7 @@ def test_create_of_a_store_present_name_keeps_its_overlay_and_409s(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_register_exists_race_rolls_back_and_409(pg, monkeypatch) -> None:
+def test_create_register_exists_race_rolls_back_and_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -157,7 +157,7 @@ def test_create_register_exists_race_rolls_back_and_409(pg, monkeypatch) -> None
     asyncio.run(run())
 
 
-def test_create_register_name_conflict_race_rolls_back_and_409(pg, monkeypatch) -> None:
+def test_create_register_name_conflict_race_rolls_back_and_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -171,7 +171,7 @@ def test_create_register_name_conflict_race_rolls_back_and_409(pg, monkeypatch) 
     asyncio.run(run())
 
 
-def test_create_rollback_delete_failure_reraises_delete_error(pg, monkeypatch) -> None:
+def test_create_rollback_delete_failure_reraises_delete_error(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -194,7 +194,7 @@ def test_create_rollback_delete_failure_reraises_delete_error(pg, monkeypatch) -
 # -- create response cross-references ----------------------------------------
 
 
-def test_create_returns_uses_and_updates_used_by(pg) -> None:
+def test_create_returns_uses_and_updates_used_by(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A live preset the composing create can name as a tool.
@@ -215,7 +215,7 @@ def test_create_returns_uses_and_updates_used_by(pg) -> None:
     asyncio.run(run())
 
 
-def test_plain_create_returns_empty_references(pg) -> None:
+def test_plain_create_returns_empty_references(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             created = await preset_ops.create_preset(
@@ -240,7 +240,7 @@ def test_plain_create_returns_empty_references(pg) -> None:
 # registers a validator for the fixture ``weather`` base tool.
 
 
-def test_create_rejected_by_write_validator_400(pg) -> None:
+def test_create_rejected_by_write_validator_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -258,7 +258,7 @@ def test_create_rejected_by_write_validator_400(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_accepted_when_write_validator_passes(pg) -> None:
+def test_create_accepted_when_write_validator_passes(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -272,7 +272,7 @@ def test_create_accepted_when_write_validator_passes(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_untouched_when_no_write_validator(pg) -> None:
+def test_create_untouched_when_no_write_validator(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # No validator registered for the base tool — the write path runs ungated.
@@ -282,7 +282,7 @@ def test_create_untouched_when_no_write_validator(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_write_validator_exception_propagates(pg) -> None:
+def test_create_write_validator_exception_propagates(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 

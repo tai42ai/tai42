@@ -58,6 +58,10 @@ from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.state_binding_validation import record_binding_validation
+from .._log_assertions import assert_nothing_logged, assert_one_error_logged, assert_one_warning_naming
+
+pytestmark = pytest.mark.usefixtures("access_control_off")
 
 
 class _FakeTools:
@@ -78,6 +82,18 @@ class _FakeTools:
         if key not in self._registered:
             raise UnknownToolError(key)
         return self._run_result
+
+
+class _DispatchRecordingTools(_FakeTools):
+    """Records the arguments of each dispatch, in order, before running it."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.dispatched: list[dict] = []
+
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+        self.dispatched.append(dict(arguments))
+        return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
 
 class _FakeScheduleInteractions:
@@ -110,12 +126,6 @@ class _FakeScheduleInteractions:
         )
 
 
-@pytest.fixture(autouse=True)
-def _access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control OFF unless a case turns it on: a recurring create then names no key."""
-    set_access_control(monkeypatch, enable=False)
-
-
 @pytest.fixture
 def install(monkeypatch: pytest.MonkeyPatch, serve_tools):
     def _install(fake: _FakeTools) -> _FakeTools:
@@ -138,43 +148,6 @@ _MARKERS = {"backend_list_schedules", "backend_delete_schedule"}
 _EVERY_MINUTE = CrontabCadence()
 
 
-def _assert_logged_server_side(caplog: pytest.LogCaptureFixture, detail: str) -> None:
-    """Exactly one ERROR record from the schedules ops logger, carrying the caught
-    exception, with ``detail`` present in the formatted log. ``detail`` is asserted
-    against the FULL server-side record — the caught exception's own text, reaching the
-    log through the attached traceback — which covers both what the bounded client
-    message withholds (a backend's host and port) and what it does show (the inner tool's
-    name on a mismatched unknown-tool error)."""
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.name == schedules_ops.logger.name]
-    assert len(errors) == 1
-    assert errors[0].exc_info is not None
-    # Formatting the record renders its own message and appends the attached traceback,
-    # so ``detail`` is pinned to THAT record rather than to anything else the capture
-    # happens to hold.
-    assert detail in logging.Formatter().format(errors[0])
-
-
-def _assert_warned_server_side(caplog: pytest.LogCaptureFixture, door: str, tool_name: str) -> None:
-    """Exactly one WARNING record from the schedules ops logger, naming the door and the
-    tool that did not resolve at the dispatch."""
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == schedules_ops.logger.name]
-    assert len(warnings) == 1
-    message = warnings[0].getMessage()
-    assert door in message
-    assert tool_name in message
-
-
-def _assert_nothing_logged_server_side(caplog: pytest.LogCaptureFixture) -> None:
-    """No record at all from the schedules ops logger, at any level. Silence is the
-    contract wherever the outcome is not an anomaly: a caller naming a tool that is not
-    registered is an ordinary caller error the 404 already answers in full; and a typed
-    ``OperationError`` from the dispatch seam is the tool's own answer delivered to the
-    caller intact, a routine refusal such as a 403 rather than a server-side failure.
-    Pinning the absence keeps a later log line from turning any of them into per-request
-    noise."""
-    assert [r for r in caplog.records if r.name == schedules_ops.logger.name] == []
-
-
 async def test_list_501_without_backend(install) -> None:
     install(_FakeTools(set()))
     with pytest.raises(NotSupportedError, match="no installed backend"):
@@ -192,7 +165,7 @@ async def test_list_raise_during_execution_is_500(install, caplog) -> None:
     ):
         await schedules_ops.list_schedules()
     assert caught.value.message == "schedule listing failed (RuntimeError)"
-    _assert_logged_server_side(caplog, "10.0.0.7:6379")
+    assert_one_error_logged(caplog, schedules_ops.logger.name, "10.0.0.7:6379")
 
 
 async def test_list_vanished_marker_is_501(install, caplog) -> None:
@@ -206,7 +179,7 @@ async def test_list_vanished_marker_is_501(install, caplog) -> None:
         pytest.raises(NotSupportedError, match="no installed backend"),
     ):
         await schedules_ops.list_schedules()
-    _assert_warned_server_side(caplog, "list-schedules", SCHEDULE_LIST_TOOL)
+    assert_one_warning_naming(caplog, schedules_ops.logger.name, "list-schedules", SCHEDULE_LIST_TOOL)
 
 
 async def test_list_maps_unknown_tool_raised_for_another_name_to_structured_500(install, caplog) -> None:
@@ -220,7 +193,7 @@ async def test_list_maps_unknown_tool_raised_for_another_name_to_structured_500(
     ):
         await schedules_ops.list_schedules()
     assert caught.value.message == "schedule listing failed (unknown tool some_inner_tool)"
-    _assert_logged_server_side(caplog, "No such tool: some_inner_tool.")
+    assert_one_error_logged(caplog, schedules_ops.logger.name, "No such tool: some_inner_tool.")
 
 
 async def test_list_sibling_marker_unknown_tool_is_structured_500(install) -> None:
@@ -243,7 +216,7 @@ async def test_list_permission_denied_passes_through(install, caplog) -> None:
         pytest.raises(PermissionDeniedError, match="listing refused"),
     ):
         await schedules_ops.list_schedules()
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
 async def test_list_unsettled_operation_surface_is_503(install, caplog) -> None:
@@ -259,7 +232,7 @@ async def test_list_unsettled_operation_surface_is_503(install, caplog) -> None:
     ):
         await schedules_ops.list_schedules()
     assert caught.value.status == 503
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
 async def test_server_datetime_reads_the_platform_clock_without_any_tool(install, caplog) -> None:
@@ -272,7 +245,7 @@ async def test_server_datetime_reads_the_platform_clock_without_any_tool(install
     assert set(result) == {"utc", "local", "system"}
     assert result["utc"]["iso"].endswith("+00:00")
     assert isinstance(result["system"]["epoch_nanoseconds"], int)
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
 async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_500(install, caplog) -> None:
@@ -286,7 +259,7 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
     ):
         await schedules_ops.create_schedule("send", {})
     assert caught.value.message == "schedule creation failed (unknown tool some_inner_tool)"
-    _assert_logged_server_side(caplog, "No such tool: some_inner_tool.")
+    assert_one_error_logged(caplog, schedules_ops.logger.name, "No such tool: some_inner_tool.")
 
 
 async def test_a_create_whose_dispatch_its_door_may_not_start_propagates_the_seams_refusal(install) -> None:
@@ -310,7 +283,7 @@ async def test_create_raise_during_execution_is_500(install, caplog) -> None:
     ):
         await schedules_ops.create_schedule("send", {})
     assert caught.value.message == "schedule creation failed (RuntimeError)"
-    _assert_logged_server_side(caplog, "10.0.0.7:6379")
+    assert_one_error_logged(caplog, schedules_ops.logger.name, "10.0.0.7:6379")
 
 
 async def test_create_permission_denied_from_the_dispatch_passes_through(install, caplog) -> None:
@@ -324,7 +297,7 @@ async def test_create_permission_denied_from_the_dispatch_passes_through(install
         pytest.raises(PermissionDeniedError, match="dispatch refused"),
     ):
         await schedules_ops.create_schedule("send", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
 async def test_create_authorizes_the_submitted_tool_with_the_translated_dispatch(install, monkeypatch) -> None:
@@ -421,7 +394,7 @@ async def test_create_unknown_tool_is_400(install, caplog) -> None:
         pytest.raises(BadRequestError, match=r"^scheduled tool 'typo' is not a registered tool$"),
     ):
         await schedules_ops.create_schedule("typo", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
 async def test_delete_501_without_backend(install) -> None:
@@ -441,7 +414,7 @@ async def test_delete_raise_during_execution_is_500(install, caplog) -> None:
     ):
         await schedules_ops.delete_schedule("nightly")
     assert caught.value.message == "schedule deletion failed (RuntimeError)"
-    _assert_logged_server_side(caplog, "10.0.0.7:6379")
+    assert_one_error_logged(caplog, schedules_ops.logger.name, "10.0.0.7:6379")
 
 
 async def test_delete_vanished_marker_is_501(install, caplog) -> None:
@@ -455,7 +428,7 @@ async def test_delete_vanished_marker_is_501(install, caplog) -> None:
         pytest.raises(NotSupportedError, match="no installed backend"),
     ):
         await schedules_ops.delete_schedule("nightly")
-    _assert_warned_server_side(caplog, "delete-schedule", SCHEDULE_DELETE_TOOL)
+    assert_one_warning_naming(caplog, schedules_ops.logger.name, "delete-schedule", SCHEDULE_DELETE_TOOL)
 
 
 async def test_delete_maps_unknown_tool_raised_for_another_name_to_structured_500(install, caplog) -> None:
@@ -469,7 +442,7 @@ async def test_delete_maps_unknown_tool_raised_for_another_name_to_structured_50
     ):
         await schedules_ops.delete_schedule("nightly")
     assert caught.value.message == "schedule deletion failed (unknown tool some_inner_tool)"
-    _assert_logged_server_side(caplog, "No such tool: some_inner_tool.")
+    assert_one_error_logged(caplog, schedules_ops.logger.name, "No such tool: some_inner_tool.")
 
 
 async def test_delete_sibling_marker_unknown_tool_is_structured_500(install) -> None:
@@ -492,7 +465,7 @@ async def test_delete_permission_denied_passes_through(install, caplog) -> None:
         pytest.raises(PermissionDeniedError, match="deletion refused"),
     ):
         await schedules_ops.delete_schedule("nightly")
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
 async def test_delete_unsettled_operation_surface_is_503(install, caplog) -> None:
@@ -508,7 +481,7 @@ async def test_delete_unsettled_operation_surface_is_503(install, caplog) -> Non
     ):
         await schedules_ops.delete_schedule("nightly")
     assert caught.value.status == 503
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
 # -- schedule subject validation --------------------------------------
@@ -523,14 +496,9 @@ async def test_create_stamps_the_top_level_subject_as_the_reserved_door_arg(inst
     from tai42_contract.states import StateSubject
     from tai42_kit.utils.schedule_subject import SCHEDULE_SUBJECT_ARG
 
-    dispatched: list[dict] = []
-
-    class _RecordingTools(_FakeTools):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
-            dispatched.append(dict(arguments))
-            return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
-
-    install(_RecordingTools(_MARKERS | {"send", "send_schedule_task"}, run_result="ok"))
+    recording = _DispatchRecordingTools(_MARKERS | {"send", "send_schedule_task"}, run_result="ok")
+    dispatched = recording.dispatched
+    install(recording)
     out = await schedules_ops.create_schedule(
         "send", {"to": "x"}, cadence=_EVERY_MINUTE, subject=StateSubject.model_validate(_VALID_SUBJECT)
     )
@@ -646,14 +614,9 @@ async def test_a_keyless_create_with_access_control_off_stamps_no_identity(insta
     from tai42_contract.template import TemplatedText
     from tai42_kit.utils.schedule_subject import SCHEDULE_RUNS_AS_ARG, SCHEDULE_RUNS_AS_FINGERPRINT_ARG
 
-    dispatched: list[dict] = []
-
-    class _Recording(_FakeTools):
-        async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
-            dispatched.append(dict(arguments))
-            return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
-
-    install(_Recording(_MARKERS | {"send", "send_schedule_task"}, run_result="ok"))
+    recording = _DispatchRecordingTools(_MARKERS | {"send", "send_schedule_task"}, run_result="ok")
+    dispatched = recording.dispatched
+    install(recording)
     out = await schedules_ops.create_schedule(
         "send", {"to": "x"}, cadence=_EVERY_MINUTE, start_expr=TemplatedText(content="{k: .m}")
     )
@@ -805,25 +768,11 @@ def _ghost_binding():
     return StateBinding(states=[StateAttach(state="ghost", subject_expr=TemplatedText(content=".x"))])
 
 
-def _patch_schedule_binding_check(monkeypatch: pytest.MonkeyPatch, error: Exception | None) -> list:
-    import tai42_skeleton.tools.state_binding as sb_mod
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(sb_mod, "validate_and_attach_binding", _validate_and_attach)
-    return calls
-
-
 async def test_create_with_a_binding_naming_an_undeclared_state_is_not_found(install, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
-    _patch_schedule_binding_check(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
+    record_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid schedule: state 'ghost' is not declared$"):
         await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
 
@@ -834,7 +783,7 @@ async def test_create_with_a_store_fault_during_the_binding_check_propagates(ins
 
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
     fault = getattr(states_errors, fault_class)("store down")
-    _patch_schedule_binding_check(monkeypatch, fault)
+    record_binding_validation(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
     assert caught.value is fault
@@ -842,7 +791,7 @@ async def test_create_with_a_store_fault_during_the_binding_check_propagates(ins
 
 async def test_create_with_an_uncompilable_binding_jq_is_a_bad_request(install, monkeypatch) -> None:
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
-    _patch_schedule_binding_check(monkeypatch, ValueError("jq does not compile"))
+    record_binding_validation(monkeypatch, ValueError("jq does not compile"))
     with pytest.raises(BadRequestError, match=r"^invalid schedule: jq does not compile$"):
         await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
 

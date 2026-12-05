@@ -9,7 +9,6 @@ import pytest
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
-import tai42_skeleton.access_control.policy as policy_module
 import tai42_skeleton.access_control.role_grants as role_grants_module
 from tai42_skeleton.access_control.feature_reach import readable_feature_tags
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, grantable_feature_tags
@@ -18,7 +17,7 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 # Feature tags a role's level opens, one the base tier keeps for an admin, and one no route carries.
 _ASKED = frozenset({"presets", "hooks", "schedules", "states", "access-control", "no-such-feature"})
@@ -30,8 +29,7 @@ def policies(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg = FakeAccessControlPg()
     pg.add_policy("member", scopes=["presets"], policy_data={ROLE_POINTER_KEY: "member-role"})
     pg.add_policy("unroled", scopes=["presets"])
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     return pg
 
 

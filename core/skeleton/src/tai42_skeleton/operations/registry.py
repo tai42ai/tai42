@@ -15,7 +15,7 @@ synthesis and the fences' ``{"method", "path"}`` context need both.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -177,6 +177,10 @@ class OperationRegistry:
         A no-op if no build staged.
         """
         self._generation.abort()
+
+    def registrations_kept(self) -> AbstractContextManager[None]:
+        """Run the block; on exit the committed operations are again those registered on entry."""
+        return self._generation.committed_kept()
 
     @contextmanager
     def rebuilding(self) -> Iterator[None]:

@@ -16,20 +16,14 @@ from tai42_kit.settings import (
     refuse_unknown_owned_env,
     reset_all_settings,
 )
-from tai42_kit.settings import registry as registry_mod
+from tai42_kit.settings.registry import registered_only
 
 
 @pytest.fixture(autouse=True)
 def _only_the_provider_group() -> Iterator[None]:
     """Audit against the groups under the prefix alone, then restore every registration."""
-    saved = dict(registry_mod._REGISTRY)
-    registry_mod._clear_registry()
-    registry_mod._register(LLMProviderSettings)
-    registry_mod._register(LlmStoreConnectionOptions)
-    registry_mod._register(LlmCheckpointConnectionOptions)
-    yield
-    registry_mod._clear_registry()
-    registry_mod._REGISTRY.update(saved)
+    with registered_only(LLMProviderSettings, LlmStoreConnectionOptions, LlmCheckpointConnectionOptions):
+        yield
 
 
 def test_the_provider_group_owns_its_prefix() -> None:

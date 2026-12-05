@@ -18,7 +18,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings, fleet_env_names
 
-from .._helpers import another_skeleton_major
+from .._worker_bus import another_skeleton_major
 
 
 def _settings(

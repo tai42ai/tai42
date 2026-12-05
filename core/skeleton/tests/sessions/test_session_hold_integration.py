@@ -37,6 +37,7 @@ from tai42_skeleton.sessions.queue import pending_commands, take_hold
 from tai42_skeleton.sessions.store import read_record, sessions_transaction
 from tai42_skeleton.sessions.streams import _redis, commands_key, events_key
 
+from .._fakes.hanging_call import hang_signalling
 from .conftest import (
     ENGINE_ORIGIN,
     LISTENER_LOST,
@@ -1622,12 +1623,7 @@ async def test_a_hold_cancelled_in_its_drain_after_it_ended_on_its_failure_logs_
     stopping = RuntimeError("the hold's work failed")
     reading = asyncio.Event()
 
-    async def read_held(read_id: str) -> list[Any]:
-        reading.set()
-        await asyncio.Event().wait()
-        raise AssertionError("the queue's read was never answered")
-
-    monkeypatch.setattr(holder_module, "pending_commands", read_held)
+    monkeypatch.setattr(holder_module, "pending_commands", hang_signalling(reading))
     monkeypatch.setenv("TAI_SESSIONS_STOP_SECONDS", "0.5")
     reset_all_settings()
     caplog.set_level(logging.WARNING)

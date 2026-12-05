@@ -5,11 +5,9 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from starlette.applications import Starlette
-from starlette.requests import Request
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
@@ -54,49 +52,9 @@ from .._fakes.template_holders import (
     fresh_referees,
     hold_jq_gate,
 )
-
-
-def _req(body=None) -> Request:
-    async def _json():
-        if isinstance(body, Exception):
-            raise body
-        return body
-
-    return cast(Request, SimpleNamespace(json=_json, path_params={}, query_params={}))
-
-
-def _data(resp):
-    return json.loads(bytes(resp.body))
-
-
-class _FakeResourceManager:
-    def __init__(self):
-        self.uploaded = {}
-        self.deleted = []
-        self.cleared = False
-
-    async def fetch_template(self, template_id):
-        return f"content of {template_id}"
-
-    async def get_template_schema(self, content=None, template_id=None):
-        return {"vars": ["name"]}
-
-    async def upload_template(self, path, content):
-        self.uploaded[path] = content
-
-    async def delete_template(self, path, *, standing):
-        async with standing:
-            self.deleted.append(path)
-
-    async def delete_template_dir(self, path, ids, *, standing):
-        async with standing:
-            self.deleted.append(path)
-
-    async def render_templated_text(self, text, locale=None):
-        return f"rendered:{text.id or text.content}:{text.kwargs}"
-
-    def clear_cache(self):
-        self.cleared = True
+from .._fakes.template_store import RecordingTemplateStore
+from .._http_responses import response_data, response_error, response_json
+from ._json_body_stand_in import json_body_stand_in
 
 
 @pytest.fixture(autouse=True)
@@ -109,7 +67,7 @@ def files(monkeypatch) -> MemoryStoredFileOwnership:
 
 @pytest.fixture
 def manager(monkeypatch):
-    tm = _FakeResourceManager()
+    tm = RecordingTemplateStore()
     fake_app = SimpleNamespace(storage=SimpleNamespace(resource_manager=tm))
     # The handlers are thin adapters over operations.templates; the business logic
     # reads ``tai42_app`` from the OP module, so the fake is installed there (the
@@ -124,36 +82,36 @@ def manager(monkeypatch):
 async def test_list(manager, files):
     files.own("b.j2")
     files.own("a.j2")
-    resp = await router.list_templates(_req())
-    assert _data(resp)["data"] == ["a.j2", "b.j2"]
+    resp = await router.list_templates(json_body_stand_in())
+    assert response_data(resp) == ["a.j2", "b.j2"]
 
 
 async def test_get_missing_id_400(manager):
-    resp = await router.get_template(_req({}))
+    resp = await router.get_template(json_body_stand_in({}))
     assert resp.status_code == 400
 
 
 async def test_get_invalid_json_400(manager):
-    resp = await router.get_template(_req(ValueError("bad json")))
+    resp = await router.get_template(json_body_stand_in(ValueError("bad json")))
     assert resp.status_code == 400
-    assert "invalid JSON body" in _data(resp)["error"]
+    assert "invalid JSON body" in response_error(resp)
 
 
 async def test_get_non_object_body_400(manager):
-    resp = await router.get_template(_req("a string"))
+    resp = await router.get_template(json_body_stand_in("a string"))
     assert resp.status_code == 400
-    assert "must be a JSON object" in _data(resp)["error"]
+    assert "must be a JSON object" in response_error(resp)
 
 
 async def test_upload(manager):
-    resp = await router.upload_template(_req({"path": "dir/x.j2", "content": "hi"}))
+    resp = await router.upload_template(json_body_stand_in({"path": "dir/x.j2", "content": "hi"}))
     assert resp.status_code == 200
     assert manager.uploaded == {"dir/x.j2": "hi"}
 
 
 @pytest.mark.parametrize("bad", ["/abs.j2", "../escape.j2", "a/../../etc", "back\\slash"])
 async def test_upload_traversal_rejected(manager, bad):
-    resp = await router.upload_template(_req({"path": bad, "content": "x"}))
+    resp = await router.upload_template(json_body_stand_in({"path": bad, "content": "x"}))
     assert resp.status_code == 400
     assert manager.uploaded == {}
 
@@ -167,9 +125,9 @@ async def test_upload_directory_id_collision_is_409(manager, monkeypatch):
         raise StoragePathConflictError(path, ["dir/x.j2", "dir/y.j2"])
 
     monkeypatch.setattr(manager, "upload_template", _conflict)
-    resp = await router.upload_template(_req({"path": "dir", "content": "hi"}))
+    resp = await router.upload_template(json_body_stand_in({"path": "dir", "content": "hi"}))
     assert resp.status_code == 409
-    assert _data(resp)["error"] == (
+    assert response_error(resp) == (
         "cannot upload template 'dir': it collides with stored objects: 'dir/x.j2', 'dir/y.j2'; delete them first"
     )
 
@@ -182,10 +140,10 @@ async def test_upload_beneath_a_file_id_is_409_naming_the_file_without_placing_i
         raise StoragePathConflictError(path, ["d"])
 
     monkeypatch.setattr(manager, "upload_template", _conflict)
-    resp = await router.upload_template(_req({"path": "d/x", "content": "hi"}))
+    resp = await router.upload_template(json_body_stand_in({"path": "d/x", "content": "hi"}))
     assert resp.status_code == 409
     assert (
-        _data(resp)["error"] == "cannot upload template 'd/x': it collides with stored objects: 'd'; delete them first"
+        response_error(resp) == "cannot upload template 'd/x': it collides with stored objects: 'd'; delete them first"
     )
 
 
@@ -214,9 +172,9 @@ async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handl
     monkeypatch.setattr(templates_ops, "tai42_app", fake_app)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
     hold_jq_gate(monkeypatch)
-    resp = await handler(_req({"path": path}))
+    resp = await handler(json_body_stand_in({"path": path}))
     assert resp.status_code == 409
-    assert _data(resp) == {"error": refusal, "holders": HELD_HOLDERS}
+    assert response_json(resp) == {"error": refusal, "holders": HELD_HOLDERS}
     assert list(provider.objects) == ["jq/gate"]
 
 
@@ -258,9 +216,9 @@ def _identities_name_jq_gate(monkeypatch) -> RecordingStorage:
 async def test_a_role_member_refused_delete_counts_the_identities_and_reads_who_removes_them(monkeypatch):
     provider = _identities_name_jq_gate(monkeypatch)
     with bound_caller(monkeypatch, {"templates": "write"}):
-        resp = await router.delete_template(_req({"path": "jq/gate"}))
+        resp = await router.delete_template(json_body_stand_in({"path": "jq/gate"}))
     assert resp.status_code == 409
-    body = _data(resp)
+    body = response_json(resp)
     assert body["error"] == (
         "file jq/gate cannot be deleted — held by:\n"
         "- principal: 1 not readable with your role\n"
@@ -295,30 +253,30 @@ def test_with_access_control_off_a_refused_delete_over_http_names_the_identities
 
 
 async def test_delete_traversal_rejected(manager):
-    resp = await router.delete_template(_req({"path": "../secret"}))
+    resp = await router.delete_template(json_body_stand_in({"path": "../secret"}))
     assert resp.status_code == 400
     assert manager.deleted == []
 
 
 async def test_delete(manager, files):
     files.own("x.j2")
-    resp = await router.delete_template(_req({"path": "x.j2"}))
+    resp = await router.delete_template(json_body_stand_in({"path": "x.j2"}))
     assert resp.status_code == 200
     assert manager.deleted == ["x.j2"]
 
 
 async def test_delete_of_no_stored_file_is_404(manager):
-    resp = await router.delete_template(_req({"path": "never-existed.j2"}))
+    resp = await router.delete_template(json_body_stand_in({"path": "never-existed.j2"}))
     assert resp.status_code == 404
-    assert _data(resp) == {"error": "file never-existed.j2 is not yours or does not exist"}
+    assert response_json(resp) == {"error": "file never-existed.j2 is not yours or does not exist"}
     assert manager.deleted == []
 
 
 async def test_delete_dir(manager, files):
     files.own("prompts/archive/a.j2")
-    resp = await router.delete_template_dir(_req({"path": "prompts/archive"}))
+    resp = await router.delete_template_dir(json_body_stand_in({"path": "prompts/archive"}))
     assert resp.status_code == 200
-    data = _data(resp)["data"]
+    data = response_data(resp)
     assert data["path"] == "prompts/archive"
     assert data["deleted"] is True
     assert manager.deleted == ["prompts/archive"]
@@ -326,16 +284,16 @@ async def test_delete_dir(manager, files):
 
 @pytest.mark.parametrize("bad", ["/abs", "../escape", "a/../../etc", "back\\slash"])
 async def test_delete_dir_traversal_rejected(manager, bad):
-    resp = await router.delete_template_dir(_req({"path": bad}))
+    resp = await router.delete_template_dir(json_body_stand_in({"path": bad}))
     assert resp.status_code == 400
     assert manager.deleted == []
 
 
 async def test_delete_dir_holding_no_stored_file_is_404(manager):
     # A directory holding none of the caller's stored files is a loud 404, not a silent no-op.
-    resp = await router.delete_template_dir(_req({"path": "prompts/gone"}))
+    resp = await router.delete_template_dir(json_body_stand_in({"path": "prompts/gone"}))
     assert resp.status_code == 404
-    assert _data(resp) == {"error": "directory 'prompts/gone' not found"}
+    assert response_json(resp) == {"error": "directory 'prompts/gone' not found"}
     assert manager.deleted == []
 
 
@@ -349,39 +307,39 @@ def _non_canonical(key: str) -> str:
 @pytest.mark.parametrize("key", _NON_CANONICAL)
 async def test_every_template_route_refuses_a_non_canonical_key(manager, key):
     responses = [
-        await router.upload_template(_req({"path": key, "content": "x"})),
-        await router.delete_template(_req({"path": key})),
-        await router.delete_template_dir(_req({"path": key})),
-        await router.get_template(_req({"template_id": key})),
-        await router.render_template(_req({"text": {"id": key}})),
+        await router.upload_template(json_body_stand_in({"path": key, "content": "x"})),
+        await router.delete_template(json_body_stand_in({"path": key})),
+        await router.delete_template_dir(json_body_stand_in({"path": key})),
+        await router.get_template(json_body_stand_in({"template_id": key})),
+        await router.render_template(json_body_stand_in({"text": {"id": key}})),
     ]
     for resp in responses:
         assert resp.status_code == 400
-        assert _data(resp) == {"error": _non_canonical(key)}
+        assert response_json(resp) == {"error": _non_canonical(key)}
     assert manager.uploaded == {}
     assert manager.deleted == []
 
 
 async def test_a_canonical_nested_key_passes_the_template_routes(manager):
-    resp = await router.upload_template(_req({"path": "a/b.txt", "content": "x"}))
+    resp = await router.upload_template(json_body_stand_in({"path": "a/b.txt", "content": "x"}))
     assert resp.status_code == 200
     assert manager.uploaded == {"a/b.txt": "x"}
 
 
 @pytest.mark.parametrize("bad", ["/abs.j2", "../escape.j2", "a/../../etc", "back\\slash"])
 async def test_get_template_id_traversal_rejected(manager, bad):
-    resp = await router.get_template(_req({"template_id": bad}))
+    resp = await router.get_template(json_body_stand_in({"template_id": bad}))
     assert resp.status_code == 400
 
 
 @pytest.mark.parametrize("bad", ["/abs.j2", "../escape.j2", "a/../../etc", "back\\slash"])
 async def test_render_template_id_traversal_rejected(manager, bad):
-    resp = await router.render_template(_req({"text": {"id": bad}}))
+    resp = await router.render_template(json_body_stand_in({"text": {"id": bad}}))
     assert resp.status_code == 400
 
 
 async def test_render_legit_template_id_passes(manager):
-    resp = await router.render_template(_req({"text": {"id": "dir/ok.j2"}}))
+    resp = await router.render_template(json_body_stand_in({"text": {"id": "dir/ok.j2"}}))
     assert resp.status_code == 200
 
 
@@ -418,7 +376,7 @@ def test_safe_path_symlink_inside_root_passes(monkeypatch, tmp_path):
 
 
 async def test_render_requires_source(manager):
-    resp = await router.render_template(_req({}))
+    resp = await router.render_template(json_body_stand_in({}))
     assert resp.status_code == 400
 
 
@@ -426,18 +384,18 @@ async def test_render_requires_source(manager):
 async def test_render_non_string_content_rejected(manager, bad):
     """A non-string inline ``content`` is refused with a clean 400 before it can
     reach Jinja and surface as a 500."""
-    resp = await router.render_template(_req({"text": {"content": bad}}))
+    resp = await router.render_template(json_body_stand_in({"text": {"content": bad}}))
     assert resp.status_code == 400
 
 
 async def test_render(manager):
-    resp = await router.render_template(_req({"text": {"id": "a.j2", "kwargs": {"name": "Z"}}}))
-    assert "rendered:a.j2" in _data(resp)["data"]["rendered"]
+    resp = await router.render_template(json_body_stand_in({"text": {"id": "a.j2", "kwargs": {"name": "Z"}}}))
+    assert "rendered:a.j2" in response_data(resp)["rendered"]
 
 
 async def test_clear_cache(manager):
-    resp = await router.clear_templates_cache(_req())
-    assert _data(resp)["data"]["cleared"] is True
+    resp = await router.clear_templates_cache(json_body_stand_in())
+    assert response_data(resp)["cleared"] is True
     assert manager.cleared is True
 
 
@@ -451,9 +409,9 @@ async def test_render_missing_template_404(manager, monkeypatch):
         )
 
     monkeypatch.setattr(manager, "render_templated_text", _missing)
-    resp = await router.render_template(_req({"text": {"id": "gone.j2"}}))
+    resp = await router.render_template(json_body_stand_in({"text": {"id": "gone.j2"}}))
     assert resp.status_code == 404
-    assert _data(resp)["error"] == (
+    assert response_error(resp) == (
         "text references stored id 'gone.j2', which could not be fetched: Template 'gone.j2' not found."
     )
 
@@ -463,15 +421,15 @@ async def test_render_bad_jinja_400(manager, monkeypatch):
         raise TemplateBodyError("is not a renderable template: bad syntax")
 
     monkeypatch.setattr(manager, "render_templated_text", _broken)
-    resp = await router.render_template(_req({"text": {"content": "{{ oops"}}))
+    resp = await router.render_template(json_body_stand_in({"text": {"content": "{{ oops"}}))
     assert resp.status_code == 400
-    assert _data(resp)["error"] == "text is not a renderable template: bad syntax"
+    assert response_error(resp) == "text is not a renderable template: bad syntax"
 
 
 async def test_render_both_content_and_id_400(manager):
-    resp = await router.render_template(_req({"text": {"content": "hi", "id": "a.j2"}}))
+    resp = await router.render_template(json_body_stand_in({"text": {"content": "hi", "id": "a.j2"}}))
     assert resp.status_code == 400
-    assert "not both" in _data(resp)["error"]
+    assert "not both" in response_error(resp)
 
 
 async def test_render_infra_error_propagates_as_500(manager, monkeypatch):
@@ -482,7 +440,7 @@ async def test_render_infra_error_propagates_as_500(manager, monkeypatch):
 
     monkeypatch.setattr(manager, "render_templated_text", _boom)
     with pytest.raises(RuntimeError, match="redis down"):
-        await router.render_template(_req({"text": {"id": "a.j2"}}))
+        await router.render_template(json_body_stand_in({"text": {"id": "a.j2"}}))
 
 
 # --- door-level: the REAL ResourceManager behind the route -------------------
@@ -506,14 +464,14 @@ def real_manager(monkeypatch, files: MemoryStoredFileOwnership) -> StoredFilesSt
 
 
 async def _entry(template_id: str):
-    return await router.get_template(_req({"template_id": template_id}))
+    return await router.get_template(json_body_stand_in({"template_id": template_id}))
 
 
 async def test_get_answers_the_template_entry_shape(real_manager):
     real_manager.put("a.j2", b"Hello {{ name }}", "text/plain")
     resp = await _entry("a.j2")
     assert resp.status_code == 200
-    body = _data(resp)["data"]
+    body = response_data(resp)
     assert set(body) == {"kind", "id", "content_type", "size", "content", "schema", "schema_error"}
     assert body["kind"] == "text"
     assert body["content"] == "Hello {{ name }}"
@@ -524,13 +482,13 @@ async def test_get_answers_the_template_entry_shape(real_manager):
 async def test_get_real_manager_uninferable_template_200_degraded(real_manager):
     """A valid, renderable template that jinja2schema cannot infer reads back 200
     with a degraded schema — not the 500 the op's declared errors forbid."""
-    upload = await router.upload_template(_req({"path": "d.j2", "content": "{{ {'a': 1} }}{{ who }}"}))
+    upload = await router.upload_template(json_body_stand_in({"path": "d.j2", "content": "{{ {'a': 1} }}{{ who }}"}))
     assert upload.status_code == 200
 
     resp = await _entry("d.j2")
 
     assert resp.status_code == 200
-    body = _data(resp)["data"]
+    body = response_data(resp)
     assert body["content"] == "{{ {'a': 1} }}{{ who }}"
     assert body["schema"]["x-tai42-inference"] == "partial"
     assert body["schema"]["properties"] == {"who": {"title": "who"}}
@@ -538,23 +496,23 @@ async def test_get_real_manager_uninferable_template_200_degraded(real_manager):
 
 async def test_get_real_manager_inferable_template_200_rich(real_manager):
     """The enricher is untouched for a template jinja2schema understands."""
-    await router.upload_template(_req({"path": "r.j2", "content": "{{ name }}"}))
+    await router.upload_template(json_body_stand_in({"path": "r.j2", "content": "{{ name }}"}))
 
     resp = await _entry("r.j2")
 
     assert resp.status_code == 200
-    schema = _data(resp)["data"]["schema"]
+    schema = response_data(resp)["schema"]
     assert "x-tai42-inference" not in schema
     assert schema["required"] == ["name"]
 
 
 async def test_get_broken_jinja_serves_the_content_with_the_schema_error(real_manager):
-    await router.upload_template(_req({"path": "b.j2", "content": "Hello {{ name }"}))
+    await router.upload_template(json_body_stand_in({"path": "b.j2", "content": "Hello {{ name }"}))
 
     resp = await _entry("b.j2")
 
     assert resp.status_code == 200
-    body = _data(resp)["data"]
+    body = response_data(resp)
     assert body["content"] == "Hello {{ name }"
     assert body["schema"] is None
     assert body["schema_error"] == "template error: unexpected '}'"
@@ -564,28 +522,28 @@ async def test_get_a_stored_file_whose_object_is_missing_is_404(real_manager):
     real_manager.records.own("gone.j2")
     resp = await _entry("gone.j2")
     assert resp.status_code == 404
-    assert _data(resp) == {"error": "resource 'gone.j2' not found"}
+    assert response_json(resp) == {"error": "resource 'gone.j2' not found"}
 
 
 async def test_get_sql_and_javascript_are_text_entries(real_manager):
     real_manager.put("queries/lookup.sql", SQL)
     real_manager.put("app/greet.js", JAVASCRIPT)
-    sql = _data(await _entry("queries/lookup.sql"))["data"]
+    sql = response_data(await _entry("queries/lookup.sql"))
     assert (sql["kind"], sql["content"]) == ("text", SQL.decode())
     assert list(sql["schema"]["properties"]) == ["account_id"]
-    script = _data(await _entry("app/greet.js"))["data"]
+    script = response_data(await _entry("app/greet.js"))
     assert (script["kind"], script["content"]) == ("text", JAVASCRIPT.decode())
 
 
 async def test_get_empty_object_is_empty_text(real_manager):
     real_manager.put("empty.j2", b"")
-    body = _data(await _entry("empty.j2"))["data"]
+    body = response_data(await _entry("empty.j2"))
     assert (body["kind"], body["content"]) == ("text", "")
 
 
 async def test_get_pdf_is_a_document_with_a_null_schema(real_manager):
     real_manager.put("docs/notes.pdf", NOTES_PDF, "application/pdf")
-    body = _data(await _entry("docs/notes.pdf"))["data"]
+    body = response_data(await _entry("docs/notes.pdf"))
     assert body["kind"] == "document"
     assert "Quarterly notes" in body["content"]
     assert body["schema"] is None
@@ -597,14 +555,14 @@ async def test_get_refusals_answer_400_with_their_text(real_manager):
     real_manager.put("data/scores.csv", RAGGED_CSV)
     latin = await _entry("queries/latin.sql")
     assert latin.status_code == 400
-    assert _data(latin)["error"].startswith("resource 'queries/latin.sql' cannot be loaded: ")
+    assert response_error(latin).startswith("resource 'queries/latin.sql' cannot be loaded: ")
     locked = await _entry("docs/locked.pdf")
-    assert (locked.status_code, _data(locked)) == (
+    assert (locked.status_code, response_json(locked)) == (
         400,
         {"error": f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"},
     )
     ragged = await _entry("data/scores.csv")
-    assert (ragged.status_code, _data(ragged)) == (
+    assert (ragged.status_code, response_json(ragged)) == (
         400,
         {"error": f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"},
     )
@@ -615,7 +573,7 @@ async def test_get_without_the_files_extra_is_501_while_a_by_id_render_still_ren
     real_manager.put("greet.j2", b"Hello {{ name }}")
     resp = await _entry("greet.j2")
     assert resp.status_code == 501
-    assert _data(resp) == {"error": FILES_INSTALL_LINE, "code": "files-not-configured"}
-    render = await router.render_template(_req({"text": {"id": "greet.j2", "kwargs": {"name": "Ada"}}}))
+    assert response_json(resp) == {"error": FILES_INSTALL_LINE, "code": "files-not-configured"}
+    render = await router.render_template(json_body_stand_in({"text": {"id": "greet.j2", "kwargs": {"name": "Ada"}}}))
     assert render.status_code == 200
-    assert _data(render)["data"]["rendered"] == "Hello Ada"
+    assert response_data(render)["rendered"] == "Hello Ada"

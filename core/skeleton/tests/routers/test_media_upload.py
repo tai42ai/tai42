@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,6 +11,7 @@ from tai42_contract.interactions import MediaKind, MediaStoreUnavailableError
 from tai42_skeleton.interactions.media_ingest import MediaOverCapError, MediaTypeRefusedError
 from tai42_skeleton.routers import media as router
 
+from .._http_responses import response_json
 from .interactions._harness import make_request
 
 _BOUNDARY = "xyz"
@@ -52,7 +52,7 @@ def ingest(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_a_file_is_ingested_as_the_caller_s_pending_media(ingest: dict[str, Any]) -> None:
     response = await router.upload_media(_request(_multipart()))
     assert response.status_code == 200
-    assert json.loads(bytes(response.body)) == {"data": {"media_id": "m1", "kind": "image", "mime": "image/png"}}
+    assert response_json(response) == {"data": {"media_id": "m1", "kind": "image", "mime": "image/png"}}
     assert ingest["bytes"] == b"PNGDATA"
     assert (ingest["filename"], ingest["principal"]) == ("a.png", "alice")
 
@@ -71,10 +71,10 @@ async def test_each_refusal_answers_its_status(
     ingest["raise"] = error
     response = await router.upload_media(_request(_multipart()))
     assert response.status_code == status
-    assert json.loads(bytes(response.body)) == {"error": text}
+    assert response_json(response) == {"error": text}
 
 
 async def test_a_form_without_a_file_is_refused(ingest: dict[str, Any]) -> None:
     response = await router.upload_media(_request(_multipart(with_file=False)))
     assert response.status_code == 400
-    assert json.loads(bytes(response.body)) == {"error": "the upload carries no file"}
+    assert response_json(response) == {"error": "the upload carries no file"}

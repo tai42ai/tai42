@@ -1,4 +1,4 @@
-"""What the tests of a job's private event loop share: the loop, the steps it records, a job that sleeps."""
+"""What the tests of a job's private event loop share: the loop and the steps it records."""
 
 from __future__ import annotations
 
@@ -10,11 +10,6 @@ import pytest
 from tai42_kit.backend import PrivateLoop, private_loop
 
 _LOGGER = "tai42_kit.backend.private_loop"
-
-
-async def _sleep_then(seconds: float, value: object = None) -> object:
-    await asyncio.sleep(seconds)
-    return value
 
 
 @pytest.fixture

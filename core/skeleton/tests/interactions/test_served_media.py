@@ -26,7 +26,7 @@ from tai42_skeleton.interactions.served_media import load_served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
 from ..conversations.conftest import media_meta_on_fakeredis
 
 _PNG = bytes.fromhex("89504e470d0a1a0a") + b"\x00" * 24

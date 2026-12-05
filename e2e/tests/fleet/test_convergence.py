@@ -31,6 +31,8 @@ import pytest
 import yaml
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import serves_tool
+from tai42_e2e.worker_lives import worker_generations
 from tai42_e2e_kinds.names import FAKE_KIND, FAKE_KIND_MODULE
 
 from ._fleet import (
@@ -41,7 +43,6 @@ from ._fleet import (
     build_fleet_stack,
     call_start,
     manifest_file,
-    serve_generations,
     serve_members,
     wait_op_stamped,
     wait_present,
@@ -110,11 +111,9 @@ async def test_tool_extensions_apply_converges(fresh_stack: Callable[..., TaiSta
     assert_applied_by(assert_fleet_fanout(result), members)
 
     # The branch tool is served (the live tool listing gained ``e2e_echo_batch``).
-    async def serves_branch() -> bool:
-        async with stack.mcp() as mcp:
-            return "e2e_echo_batch" in await mcp.tool_names()
-
-    await wait_present(serves_branch, message="e2e_echo_batch was not served after the apply")
+    await wait_present(
+        lambda: serves_tool(stack, "e2e_echo_batch"), message="e2e_echo_batch was not served after the apply"
+    )
 
 
 # ---- mcp-config add server ----------------------------------------------
@@ -185,7 +184,7 @@ async def test_fleet_reload_applies_out_of_band_edit(
     document = yaml.safe_load(path.read_text()) or {}
     title = uniq("b5b_mcp")
     document["mcp"] = [*document.get("mcp", []), _mcp_entry(title)]
-    generations = serve_generations(stack)
+    generations = worker_generations(stack, "serve")
     started_at = call_start()
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
@@ -298,7 +297,7 @@ async def test_mcp_entries_add_duplicate_refused(
     # The seed's own stamps land before the refused call starts.
     wait_op_stamped(stack, seeded, seed_started)
 
-    generations = serve_generations(stack)
+    generations = worker_generations(stack, "serve")
     started_at = call_start()
     body = await api.post("/api/mcp-config/entries", json={"entries": [_mcp_entry(title)]}, expect=400)
     assert title in body["error"], body
@@ -483,7 +482,7 @@ async def test_api_tools_lists_update_converges(
     assert name in (await _exported_manifest(stack)).get("api_tools", {}).get("exclude", [])
 
     # Adding the same name again → loud 400 naming it; no op reaches any worker.
-    generations = serve_generations(stack)
+    generations = worker_generations(stack, "serve")
     started_at = call_start()
     dup = await api.post("/api/api-tools", json={"exclude_add": [name]}, expect=400)
     assert name in dup["error"], dup

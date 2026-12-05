@@ -15,7 +15,6 @@ import pytest
 from tai42_contract.hooks import HookParams
 from tai42_contract.ownership import RecordDisabledError
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -23,13 +22,7 @@ from tai42_skeleton.hooks.managers.base_hooks_manager import TopicFiresNoHookErr
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 
-from .._fakes.ownership_check import set_ownership_gate
-
-
-def _gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    gate_off = AccessControlSettings(enable=False)
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: gate_off)
-    set_ownership_gate(monkeypatch, enable=False)
+from .._fakes.access_control_gate import set_execution_gate
 
 
 def _gate_on_recording_binds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -40,9 +33,7 @@ def _gate_on_recording_binds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         bound.append(key)
         return CallerIdentity(user_id=key, principal=key, key_fingerprint=bound_fingerprint)
 
-    gate_on = AccessControlSettings(enable=True)
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: gate_on)
-    set_ownership_gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)
     return bound
 
@@ -124,7 +115,7 @@ async def test_a_one_hook_topic_whose_key_does_not_bind_gives_the_bind_s_text(
 async def test_a_one_hook_topic_whose_hook_is_disabled_gives_its_name(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _gate_off(monkeypatch)
+    set_execution_gate(monkeypatch, enable=False)
     make_app()
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(HookParams(owner="deployment", name="h1", topic="t", tool="ok", enabled=False))
@@ -134,7 +125,7 @@ async def test_a_one_hook_topic_whose_hook_is_disabled_gives_its_name(
 
 
 async def test_a_topic_with_no_hooks_passes(make_app, monkeypatch: pytest.MonkeyPatch) -> None:
-    _gate_off(monkeypatch)
+    set_execution_gate(monkeypatch, enable=False)
     make_app()
     manager = InMemoryHooksManager(HooksSettings())
 

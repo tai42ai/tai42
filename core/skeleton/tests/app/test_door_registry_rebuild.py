@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import os
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -20,13 +19,14 @@ from typing import Any
 import pytest
 from tai42_kit.doors import declared_doors
 from tai42_kit.doors import registry as door_registry
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import RouteDoorError, route_registry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
+
+from ._stored_config import stub_stored_config
 
 _DIST_ROOT = Path(__file__).parent / "_fixtures" / "_door_plugin_dist"
 _PACKAGES = ("door_multi_router_plugin", "door_route_sibling_plugin", "door_public_flip_plugin")
@@ -52,24 +52,20 @@ def _forget_fixture_packages() -> None:
     importlib.invalidate_caches()
 
 
+pytestmark = pytest.mark.usefixtures("process_env_restored", "route_registry_restored")
+
+
 @pytest.fixture(autouse=True)
 def _fixture_plugins_on_path(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Put the fixture plugins on ``sys.path``; restore the env, the route table and the doors after."""
+    """Put the fixture plugins on ``sys.path``; restore the doors after."""
     monkeypatch.syspath_prepend(str(_DIST_ROOT))
     _forget_fixture_packages()
-    env = dict(os.environ)
-    routes = dict(route_registry._routes)  # pyright: ignore[reportPrivateUsage]
     committed_doors = dict(door_registry._DOORS.committed())  # pyright: ignore[reportPrivateUsage]
     yield
     restored = door_registry._DOORS.committed()  # pyright: ignore[reportPrivateUsage]
     restored.clear()
     restored.update(committed_doors)
     _forget_fixture_packages()
-    os.environ.clear()
-    os.environ.update(env)
-    reset_all_settings()
-    for key in [key for key in route_registry._routes if key not in routes]:  # pyright: ignore[reportPrivateUsage]
-        del route_registry._routes[key]  # pyright: ignore[reportPrivateUsage]
 
 
 def _manifest(*router_modules: str, default_routers: str = "none") -> dict[str, Any]:
@@ -86,8 +82,7 @@ def _served(path: str, method: str) -> str | None:
 
 
 async def _reload(monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any]) -> None:
-    monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: manifest)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
+    stub_stored_config(monkeypatch, manifest=manifest, env={})
     await reload_gate.run(app.admin.reload_config, reimports=True)
 
 

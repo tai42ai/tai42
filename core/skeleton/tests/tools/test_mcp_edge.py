@@ -18,51 +18,21 @@ from tests.app._fixtures.fenced_runs import FENCED_RUNS
 import tai42_skeleton.operations._authority as authority
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.mcp_surface import clean_server
+from .._fakes.run_index_store import RecordingRunIndexStore
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
 
 tai42_app.bind(app)
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
+pytestmark = pytest.mark.usefixtures(clean_server.__name__, "preset_use_admitted", "as_the_platform")
 
 
 @pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
+def _run_log_cleared() -> None:
     FENCED_RUNS.clear()
-    yield
-    asyncio.run(_clear())
-
-
-class _SpyRuns:
-    def __init__(self) -> None:
-        self.starts: list[dict[str, Any]] = []
-        self.outcomes: list[str] = []
-
-    async def insert_start(self, run_id: str, **fields: Any) -> None:
-        self.starts.append(fields)
-
-    async def update_outcome(self, run_id: str, outcome: str, ended_at: str, **_fields: Any) -> None:
-        self.outcomes.append(outcome)
-
-
-@pytest.fixture
-def runs(monkeypatch: pytest.MonkeyPatch) -> _SpyRuns:
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    spy = _SpyRuns()
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: spy)
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
-    return spy
 
 
 @dataclass
@@ -84,7 +54,7 @@ def _call(name: str, arguments: dict[str, Any]) -> Any:
 
 @pytest.mark.parametrize(("tool", "kind"), [("plain_job", "tool"), ("model_job", "model-call")])
 def test_an_mcp_call_is_one_outermost_dispatch_recorded_under_the_mcp_door(
-    runs: _SpyRuns, monkeypatch: pytest.MonkeyPatch, tool: str, kind: str
+    runs: RecordingRunIndexStore, monkeypatch: pytest.MonkeyPatch, tool: str, kind: str
 ):
     _admin_is(monkeypatch, True)
     result = _call(tool, {"q": "x"})

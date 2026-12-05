@@ -5,8 +5,6 @@ here). Single-threaded async, so each faked ``eval`` runs atomically.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 
@@ -48,11 +46,3 @@ class FakeConfigRedis:
             self._strings[version_key] = token
             return removed
         raise NotImplementedError(f"FakeConfigRedis.eval: unknown script {script[:60]!r}")
-
-
-def make_config_client_ctx(fake: FakeConfigRedis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs) -> AsyncIterator[FakeConfigRedis]:
-        yield fake
-
-    return _ctx

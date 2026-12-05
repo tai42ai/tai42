@@ -37,7 +37,7 @@ from .conftest import (
 )
 
 
-async def test_tool_payload_builder_always_carries_the_thread_id(env, monkeypatch):
+async def test_tool_payload_builder_always_carries_the_thread_id(conversations_env, monkeypatch):
     # Unit on the payload builder: the payload the ``start_expr`` sees always carries this
     # turn's canonical thread_id alongside the message/sender/channel/our_identity fields. An
     # identity expr (".") surfaces the whole payload as the dispatched kwargs.
@@ -87,7 +87,7 @@ async def test_tool_payload_builder_always_carries_the_thread_id(env, monkeypatc
     }
 
 
-async def test_tool_start_expr_by_id_renders_then_maps(env, monkeypatch):
+async def test_tool_start_expr_by_id_renders_then_maps(conversations_env, monkeypatch):
     # A by-id start_expr is rendered through the bound resource manager to its jq program
     # IMMEDIATELY before the map runs, so the tool receives the mapped kwargs.
     route = ChannelConversationRoute(
@@ -135,7 +135,7 @@ class _MediaFakeChannel(FakeChannel):
     supports_media_notifications = True
 
 
-async def test_tool_route_array_reply_delivers_ordered_parts(env, monkeypatch):
+async def test_tool_route_array_reply_delivers_ordered_parts(conversations_env, monkeypatch):
     # A tool route whose reply_expr emits a JSON array of strings produces an ORDERED
     # multi-message answer: each string is its own part, delivered as its own message in order,
     # and ``answer`` is the blank-line join every plain-text reader sees.
@@ -165,7 +165,7 @@ async def test_tool_route_array_reply_delivers_ordered_parts(env, monkeypatch):
     assert [n.message for n in channel.sends] == ["first", "second", "third"]
 
 
-async def test_tool_route_direct_list_result_mixes_string_and_part_object(env, monkeypatch):
+async def test_tool_route_direct_list_result_mixes_string_and_part_object(conversations_env, monkeypatch):
     # A no-reply_expr tool may return a list directly; its elements are EITHER a plain string
     # (text-only part shorthand) or a part object — both normalize to the one internal part.
     channel = FakeChannel()
@@ -191,7 +191,7 @@ async def test_tool_route_direct_list_result_mixes_string_and_part_object(env, m
     assert [n.message for n in channel.sends] == ["plain", "rich object"]
 
 
-async def test_tool_route_mixed_text_and_media_parts_deliver_in_order(env, monkeypatch):
+async def test_tool_route_mixed_text_and_media_parts_deliver_in_order(conversations_env, monkeypatch):
     # A mixed sequence: text, then a media part, then text — delivered in order, and only the
     # media part's notification carries media.
     channel = _MediaFakeChannel()
@@ -233,7 +233,7 @@ async def test_tool_route_mixed_text_and_media_parts_deliver_in_order(env, monke
     assert channel.sends[2].media is None
 
 
-async def test_tool_route_empty_array_reply_is_a_loud_error(env, monkeypatch):
+async def test_tool_route_empty_array_reply_is_a_loud_error(conversations_env, monkeypatch):
     # An empty array has no message to send: a loud error outcome, never a silent drop.
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".parts")
@@ -261,7 +261,7 @@ async def test_tool_route_empty_array_reply_is_a_loud_error(env, monkeypatch):
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t"])
-async def test_tool_route_blank_array_element_is_a_loud_error(env, monkeypatch, blank):
+async def test_tool_route_blank_array_element_is_a_loud_error(conversations_env, monkeypatch, blank):
     # A blank string element would deliver an empty message: a loud error, never coerced away.
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".parts")
@@ -288,7 +288,7 @@ async def test_tool_route_blank_array_element_is_a_loud_error(env, monkeypatch, 
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_route_malformed_part_object_is_a_loud_error(env, monkeypatch):
+async def test_tool_route_malformed_part_object_is_a_loud_error(conversations_env, monkeypatch):
     # Parts are strict from birth: an unknown key in a part object is a loud error, never a
     # silently dropped field.
     channel = FakeChannel()
@@ -316,7 +316,7 @@ async def test_tool_route_malformed_part_object_is_a_loud_error(env, monkeypatch
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_payload_carries_params_when_passed(env, monkeypatch):
+async def test_tool_payload_carries_params_when_passed(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")  # pass the whole payload through as kwargs
     _wire(monkeypatch, FakeManager(route), channel)
@@ -353,7 +353,7 @@ async def test_tool_payload_carries_params_when_passed(env, monkeypatch):
 
 
 @pytest.mark.parametrize("params", [None, {}])
-async def test_tool_payload_omits_params_when_none_or_empty(env, monkeypatch, params):
+async def test_tool_payload_omits_params_when_none_or_empty(conversations_env, monkeypatch, params):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -390,7 +390,7 @@ async def test_tool_payload_omits_params_when_none_or_empty(env, monkeypatch, pa
     assert "params" not in kwargs
 
 
-async def test_a_param_named_like_a_root_field_stays_under_params_only(env, monkeypatch):
+async def test_a_param_named_like_a_root_field_stays_under_params_only(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -418,7 +418,7 @@ async def test_a_param_named_like_a_root_field_stays_under_params_only(env, monk
     assert seen["params"] == {"sender": "spoofed", "message": "spoofed", "channel": "spoofed"}
 
 
-async def test_api_path_params_reach_the_tool_payload(env, monkeypatch):
+async def test_api_path_params_reach_the_tool_payload(conversations_env, monkeypatch):
     route = _tool_api_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -432,7 +432,7 @@ async def test_api_path_params_reach_the_tool_payload(env, monkeypatch):
     assert tools.calls[0]["arguments"]["params"] == {"token": "xyz"}
 
 
-async def test_payload_mapping_failure_is_value_free_in_log_and_record(env, monkeypatch, caplog):
+async def test_payload_mapping_failure_is_value_free_in_log_and_record(conversations_env, monkeypatch, caplog):
     channel = FakeChannel()
     # A jq runtime error (string + number) whose text embeds the offending input value; the
     # platform's mapping-error path must persist and log the error CLASS only.
@@ -467,7 +467,7 @@ async def test_payload_mapping_failure_is_value_free_in_log_and_record(env, monk
     assert all(secret not in rec.getMessage() for rec in caplog.records)
 
 
-async def test_turn_block_on_the_channel_door(env, monkeypatch):
+async def test_turn_block_on_the_channel_door(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -505,7 +505,7 @@ async def test_turn_block_on_the_channel_door(env, monkeypatch):
     assert "event" not in kwargs
 
 
-async def test_turn_block_on_the_api_door(env, monkeypatch):
+async def test_turn_block_on_the_api_door(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
@@ -537,7 +537,7 @@ async def test_turn_block_on_the_api_door(env, monkeypatch):
     assert "event" not in kwargs
 
 
-async def test_operator_send_runs_no_tool_turn_and_carries_no_turn_block(env, monkeypatch):
+async def test_operator_send_runs_no_tool_turn_and_carries_no_turn_block(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route()
     _wire(monkeypatch, FakeManager(route), channel)
@@ -560,7 +560,7 @@ async def test_operator_send_runs_no_tool_turn_and_carries_no_turn_block(env, mo
     assert record.answer == "a human reply"
 
 
-async def test_conversation_state_context_deposited_for_the_tool_branch(env, monkeypatch):
+async def test_conversation_state_context_deposited_for_the_tool_branch(conversations_env, monkeypatch):
     # The tool a conversation turn dispatches runs inside the route's door state context: it
     # carries the turn's thread, its candidates no person (a non-multichannel target resolves
     # none), actor is the turn's attribution user_id, turn_id is the record id.

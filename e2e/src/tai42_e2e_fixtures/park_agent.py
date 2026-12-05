@@ -13,14 +13,13 @@ carry the baked tool names). Nothing here participates in the resume.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from contextlib import aclosing
-from typing import Any, ClassVar, cast
+from collections.abc import Sequence
+from typing import ClassVar
 
 from pydantic import BaseModel, Field
-from tai42_contract.agent import AddressedMemory, Agent
-from tai42_contract.agent.events import StreamEvent
 from tai42_contract.app import tai42_app
+
+from tai42_e2e_fixtures.tools_agent_delegate import ToolsAgentDelegate
 
 AGENT_NAME = "e2e_park_agent"
 
@@ -40,7 +39,7 @@ class _ParkAgentInput(BaseModel):
 
 
 @tai42_app.agents.agent(AGENT_NAME, tags={"e2e"})
-class E2eParkAgent(Agent):
+class E2eParkAgent(ToolsAgentDelegate):
     """A ``tools_agent`` with :data:`BAKED_TOOL_NAMES` baked in, registered under its own name so
     a conversation route can target it."""
 
@@ -52,26 +51,4 @@ class E2eParkAgent(Agent):
     ToolInput: ClassVar[type[BaseModel]] = _ParkAgentInput
     parks: ClassVar[bool] = True
 
-    @classmethod
-    def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        """The memory the delegate ``tools_agent`` reports for the same run kwargs."""
-        return type(tai42_app.agents.get_agent("tools_agent")).addressed_memory(run_kwargs)
-
-    async def run(self, **kwargs: Any) -> Any:
-        return await self._delegate().run(tool_names=list(BAKED_TOOL_NAMES), **kwargs)
-
-    async def astream(self, **kwargs: Any) -> AsyncIterator[StreamEvent]:
-        # Straight passthrough — including the ``SuspendedFinal`` a park emits, which is what the
-        # conversation door reads to end the turn silently.
-        delegate = cast(
-            "AsyncGenerator[StreamEvent]", self._delegate().astream(tool_names=list(BAKED_TOOL_NAMES), **kwargs)
-        )
-        async with aclosing(delegate) as events:
-            async for event in events:
-                yield event
-
-    @staticmethod
-    def _delegate() -> Agent:
-        """The real ``tools_agent`` instance — resolved per call, so a reload that re-registers
-        the agent is picked up rather than pinned at import."""
-        return tai42_app.agents.get_agent("tools_agent")
+    baked_tool_names: ClassVar[Sequence[str]] = BAKED_TOOL_NAMES

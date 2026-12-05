@@ -21,10 +21,14 @@ from tests.app._fixtures.replayed_runs import REPLAYED_RUNS
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.run_admission import detached_submit_run
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 tai42_app.bind(app)
 
@@ -32,18 +36,6 @@ _TOOLS = "tests.app._fixtures.run_kind_tools"
 _EXTENSIONS = "tests.app._fixtures.pause_extensions"
 # A BACKEND-kind extension: its branch relocates the body's execution.
 _RELOCATING_EXTENSIONS = "tests.app._fixtures.relocate_ext"
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 def _manifest(module: str = _TOOLS, extensions: dict[str, list[list[str]]] | None = None) -> Manifest:

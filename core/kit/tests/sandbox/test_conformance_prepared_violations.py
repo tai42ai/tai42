@@ -17,10 +17,11 @@ from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, 
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.claims import new_token
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_prepared import check_prepared_environment
 from tai42_kit.sandbox.prepared import PreparedEnvironments
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, with_permissive_policy
+from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox
 
 
 async def _keeping_last_used_at[T](store: PreparedEnvironments, cache_key: str, act: Callable[[], Awaitable[T]]) -> T:

@@ -13,13 +13,9 @@ from typing import Any
 
 import pytest
 
+from .._worker_bus import enable_bus
 from ..db import _chain_plugin as probe
-from .fake_pipeline import (
-    FakeConfigStore,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-    _with_bus,
-)
+from .fake_pipeline import FakeConfigStore, _service
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -38,7 +34,7 @@ def connector_probe(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch:
 
 @pytest.mark.usefixtures("connector_probe")
 async def test_a_manifest_write_refuses_the_row_and_persists_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
@@ -54,7 +50,7 @@ async def test_a_manifest_write_refuses_the_row_and_persists_nothing(monkeypatch
 
 @pytest.mark.usefixtures("connector_probe")
 async def test_an_env_write_over_a_stored_manifest_holding_the_row_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"tools": [dict(_ROW)]}, env={})
     service, admin, _bus = _service(store)
 
@@ -69,7 +65,7 @@ async def test_an_env_write_over_a_stored_manifest_holding_the_row_is_refused(mo
 
 @pytest.mark.usefixtures("connector_probe")
 async def test_a_manifest_write_of_the_row_the_installer_writes_is_persisted(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, _admin, _bus = _service(store)
     document: dict[str, Any] = {

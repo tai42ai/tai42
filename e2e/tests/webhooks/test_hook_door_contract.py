@@ -25,6 +25,7 @@ import pytest
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.probe_records import first_record
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -87,11 +88,9 @@ async def test_hook_start_and_extras_expr_drive_the_fire(replicas_stack: TaiStac
     )
     await _fire(api, topic, {"marker": marker})
 
-    async def _record() -> dict[str, Any] | None:
-        records = replicas_stack.records(f"extras:{marker}")
-        return json.loads(records[0]) if records else None
-
-    record = await wait_for_async(_record, deadline=20.0, message=f"the hook fire never ran the probe for {marker!r}")
+    record = await first_record(
+        replicas_stack, f"extras:{marker}", deadline=20.0, message=f"the hook fire never ran the probe for {marker!r}"
+    )
     # start_expr mapped the event payload to the tool's kwargs, and extras_expr reached the run
     # beside the platform's idempotency key, which every hook start carries.
     assert record["marker"] == marker, record

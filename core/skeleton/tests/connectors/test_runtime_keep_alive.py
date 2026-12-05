@@ -5,7 +5,6 @@ other writer loses its compare-and-set."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -19,10 +18,11 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.client import TokenResponse
-from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.refresh import serve_record
 
 from .conftest import CID, install, make_form_stdio_descriptor, make_oauth_descriptor, make_oauth_record
+
+pytestmark = pytest.mark.usefixtures("fresh_keep_alive_state")
 
 
 class _Store:
@@ -52,14 +52,6 @@ class _Wiring:
     def __init__(self) -> None:
         self.store: _Store | None = None
         self.markers: set[str] = set()
-
-
-@pytest.fixture(autouse=True)
-def _reset() -> Iterator[None]:
-    refresh_owner.reset()
-    refresh_mod.reset_keep_alive_stamps()
-    yield
-    refresh_mod.reset_keep_alive_stamps()
 
 
 @pytest.fixture

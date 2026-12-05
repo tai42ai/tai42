@@ -14,6 +14,7 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.ownership import standing as standing_module
 from tai42_skeleton.ownership.standing import owned_write, owned_writes
 
+from .._deployment_settings import turn_default_database_on
 from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 
 KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
@@ -22,7 +23,7 @@ KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="wi
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     """Access control on over a fake access-control database holding ``alice`` and the disabled ``bob``."""
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    turn_default_database_on(monkeypatch)
     reset_all_settings()
     fake = FakeAccessControlPg()
     fake.add_principal("alice")

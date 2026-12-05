@@ -8,9 +8,8 @@ test SKIPS VISIBLY.
 
 from __future__ import annotations
 
-import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 import pytest
@@ -18,42 +17,27 @@ from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.service.connection_service import disconnect
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 from tai42_skeleton.db import skeleton_entry
 
+from ..._real_pg_opt_in import require_real_pg
 from ..conftest import CID, make_discovered_descriptor
-from ..oauth_fakes import FakeOAuthServer, Reply, serve
+from ..oauth_fakes import FakeOAuthServer, Reply
 from .conftest import install_in_place
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache")]
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 CALLBACK = "https://app.example.com/oauth-bridge.html"
 
 
 @pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeOAuthServer]:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    reset_all_settings()
-    discovery.reset_discovery_cache()
-    yield from serve()
-    discovery.reset_discovery_cache()
-
-
-@pytest.fixture
 async def connector_id() -> AsyncIterator[str]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"the real-Postgres client store disconnect test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres"
-        )
+    require_real_pg("the real client store")
     await apply_migrations([skeleton_entry()])
     token = f"discit{uuid.uuid4().hex[:12]}"
     yield token

@@ -13,19 +13,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.interactions import (
     SuspendedInteraction,
-    reset_resume_continuation_tool,
-    set_resume_continuation_tool,
 )
-from tai42_contract.tools import tool_call_frame
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import AddressingChannel
 
-from tai42_skeleton.app.instance import app
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import delivery as delivery_module
@@ -33,10 +26,11 @@ from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
+from .._ask_delivery import delivery_frame, delivery_window
+from .._deployment_settings import set_public_base_url
 from .._fakes.recording_monitoring import RecordingMonitoring
-from .._helpers import delivery_frame, delivery_window, pending_question_store, set_public_base_url
+from .._interactions_store import configure_interactions_store, pending_question_store
 
 
 class _FlakyChannel(AddressingChannel):
@@ -57,7 +51,7 @@ class _FlakyChannel(AddressingChannel):
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -65,43 +59,10 @@ def _store(monkeypatch, fake_redis, fake_client_ctx):
     return pending_question_store(monkeypatch, fake_redis, fake_client_ctx, "i-1")
 
 
-@pytest.fixture
-def driver():
-    tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
-    with tool_call_frame():
-        yield
-    reset_execution_identity(id_token)
-    reset_resume_continuation_tool(tool_token)
-
-
-@pytest.fixture
-def backend():
-    reset_monitoring()
-    backend = RecordingMonitoring()
-    init_monitoring(backend)
-    yield backend
-    reset_monitoring()
-
-
-@pytest.fixture
-def register_channel():
-    # Bind the app for the test's duration: registration goes through the ``tai42_app`` handle,
-    # so this module cannot lean on some EARLIER module's import-time bind — that only holds
-    # when the whole member suite runs, and leaves this test failing on its own.
-    app._channel_registry.reset()
-
-    def _register(name, channel):
-        tai42_app.channels.register(name, channel)
-        return channel
-
-    with tai42_app.bound(app):
-        yield _register
-    app._channel_registry.reset()
-
-
-async def test_one_span_per_delivery_attempt(monkeypatch, fake_client_ctx, driver, backend, register_channel):
-    backend.writer.active_trace_id = "trace-1"
+async def test_one_span_per_delivery_attempt(
+    monkeypatch, fake_client_ctx, parkable_tool_call, recording_monitoring, register_channel
+):
+    recording_monitoring.writer.active_trace_id = "trace-1"
     set_public_base_url(monkeypatch, "https://host.example")
     settings = InteractionsSettings(
         delivery_max_attempts=3,
@@ -123,15 +84,15 @@ async def test_one_span_per_delivery_attempt(monkeypatch, fake_client_ctx, drive
     assert channel.attempts == 2
 
     # One span per attempt: attempt 1 ERROR (retryable), attempt 2 accepted (no ERROR).
-    assert [s["name"] for s in backend.writer.spans] == ["send:flaky", "send:flaky"]
-    assert [s["metadata"]["retry.attempt"] for s in backend.writer.spans] == [1, 2]
-    first_updates = backend.writer.spans[0]["span"].updates
+    assert [s["name"] for s in recording_monitoring.writer.spans] == ["send:flaky", "send:flaky"]
+    assert [s["metadata"]["retry.attempt"] for s in recording_monitoring.writer.spans] == [1, 2]
+    first_updates = recording_monitoring.writer.spans[0]["span"].updates
     assert first_updates[0]["level"].value == "ERROR"
     assert first_updates[0]["metadata"]["retryable"] is True
     # The accepted attempt's span carries no ERROR update.
-    assert all(u["level"] is None for u in backend.writer.spans[1]["span"].updates)
+    assert all(u["level"] is None for u in recording_monitoring.writer.spans[1]["span"].updates)
     # The recipient rides the input path on every attempt.
-    assert backend.writer.spans[0]["input"] == {"recipient": "+15550001111"}
+    assert recording_monitoring.writer.spans[0]["input"] == {"recipient": "+15550001111"}
 
 
 class _RecordingChannel(AddressingChannel):
@@ -150,7 +111,7 @@ class _RecordingChannel(AddressingChannel):
 
 @pytest.mark.parametrize("sensitive", [True, False])
 async def test_the_delivered_frame_carries_the_asks_sensitive(
-    monkeypatch, fake_client_ctx, driver, register_channel, sensitive
+    monkeypatch, fake_client_ctx, parkable_tool_call, register_channel, sensitive
 ):
     set_public_base_url(monkeypatch, "https://host.example")
     settings = InteractionsSettings()
@@ -218,12 +179,12 @@ def terminal_failures(monkeypatch) -> list[BaseException]:
     return seen
 
 
-def _retryable_flags(backend: RecordingMonitoring) -> list[object]:
-    return [s["span"].updates[0]["metadata"]["retryable"] for s in backend.writer.spans]
+def _retryable_flags(recording_monitoring: RecordingMonitoring) -> list[object]:
+    return [s["span"].updates[0]["metadata"]["retryable"] for s in recording_monitoring.writer.spans]
 
 
-async def test_the_last_delivery_attempt_says_not_retryable(monkeypatch, backend, terminal_failures):
-    backend.writer.active_trace_id = "trace-1"
+async def test_the_last_delivery_attempt_says_not_retryable(monkeypatch, recording_monitoring, terminal_failures):
+    recording_monitoring.writer.active_trace_id = "trace-1"
     settings = InteractionsSettings(delivery_max_attempts=2, delivery_retry_backoff_seconds=0.01)
     channel_obj = _AlwaysRetryableFailure()
 
@@ -231,12 +192,14 @@ async def test_the_last_delivery_attempt_says_not_retryable(monkeypatch, backend
         await _deliver(monkeypatch, channel_obj, settings, delivery_window(30))
 
     assert channel_obj.attempts == 2
-    assert _retryable_flags(backend) == [True, False]
+    assert _retryable_flags(recording_monitoring) == [True, False]
     assert len(terminal_failures) == 1
 
 
-async def test_a_window_too_short_for_the_backoff_says_not_retryable_and_stops(monkeypatch, backend, terminal_failures):
-    backend.writer.active_trace_id = "trace-1"
+async def test_a_window_too_short_for_the_backoff_says_not_retryable_and_stops(
+    monkeypatch, recording_monitoring, terminal_failures
+):
+    recording_monitoring.writer.active_trace_id = "trace-1"
     settings = InteractionsSettings(delivery_max_attempts=3, delivery_retry_backoff_seconds=60)
     channel_obj = _AlwaysRetryableFailure()
 
@@ -244,13 +207,13 @@ async def test_a_window_too_short_for_the_backoff_says_not_retryable_and_stops(m
         await _deliver(monkeypatch, channel_obj, settings, delivery_window(5))
 
     assert channel_obj.attempts == 1
-    assert _retryable_flags(backend) == [False]
+    assert _retryable_flags(recording_monitoring) == [False]
 
 
 async def test_the_retry_decision_is_made_once_per_failed_attempt_and_drives_the_backoff(
-    monkeypatch, backend, terminal_failures
+    monkeypatch, recording_monitoring, terminal_failures
 ):
-    backend.writer.active_trace_id = "trace-1"
+    recording_monitoring.writer.active_trace_id = "trace-1"
     settings = InteractionsSettings(delivery_max_attempts=3, delivery_retry_backoff_seconds=0.01)
     calls: list[int] = []
     real_retry_delay = delivery_module.retry_delay
@@ -274,4 +237,4 @@ async def test_the_retry_decision_is_made_once_per_failed_attempt_and_drives_the
 
     assert calls == [1, 2, 3]
     assert sleeps == [0.01, 0.02]
-    assert _retryable_flags(backend) == [True, True, False]
+    assert _retryable_flags(recording_monitoring) == [True, True, False]

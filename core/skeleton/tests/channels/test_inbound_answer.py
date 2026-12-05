@@ -16,16 +16,16 @@ a PLATFORM EVENT captured on the hooks manager's ``on_event``.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, ChannelNotification, Correlation, SendOutcome
+from tai42_contract.channels import Correlation
 from tai42_contract.conversations import BlankInboundTextError
-from tests._helpers import AddressingChannel
+from tai42_kit.clients.testing import client_ctx_yielding
+from tests._fakes.addressing_channels import FailingNotifyChannel, NotifyRecordingChannel
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import inbound as inbound_module
@@ -39,7 +39,8 @@ from tai42_skeleton.channels.inbound import (
 )
 from tai42_skeleton.hooks import cache as hooks_cache
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._fakes.hooks_manager import RecordingHooksManager
 
 _CALLBACK_URL = "https://host.example/api/interactions/callback/tkt"
 _INTERACTION_ID = "int-42"
@@ -60,44 +61,6 @@ class FakeStore:
 
     async def release_correlation(self, key: str) -> None:
         self.released.append(key)
-
-
-class RecordingChannel(AddressingChannel):
-    """A registered channel that records every participant notice handed to ``notify``."""
-
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
-    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
-        return self.outcome(delivery, [])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
-
-
-class FailingNotifyChannel(AddressingChannel):
-    """A channel whose ``notify`` raises — proves a notify failure is non-fatal."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
-        return self.outcome(delivery, [])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.calls += 1
-        raise RuntimeError("provider unreachable")
-
-
-class FakeHooksManager:
-    """Captures every ``on_event`` the handler emits."""
-
-    def __init__(self) -> None:
-        self.events: list[SimpleNamespace] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.events.append(SimpleNamespace(topic=topic, payload=payload))
 
 
 def _entry(**overrides) -> Correlation:
@@ -125,12 +88,10 @@ def _bridge(*, owns_retry_notice: bool = False, reply_to_medium_message_id: str 
 
 
 @pytest.fixture
-def wired(monkeypatch):
+def wired(monkeypatch, register_channel):
     """Register a recording participant channel and capture the conversation-bridge and
     operator-event seams. Yields a namespace of the captured side effects."""
-    app._channel_registry.reset()
-    channel = RecordingChannel()
-    tai42_app.channels.register("fakechan", channel)
+    channel = register_channel("fakechan", NotifyRecordingChannel())
 
     accept_calls: list[SimpleNamespace] = []
 
@@ -167,15 +128,14 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(app, "_conversation_accept", _fake_accept)
 
-    hooks = FakeHooksManager()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
 
     # The host-pin fails CLOSED when the public base is unset, so configure it to the
     # host _CALLBACK_URL is on; the pin-specific tests re-point it via _pin_public_base.
     _pin_public_base(monkeypatch, "https://host.example")
 
-    yield SimpleNamespace(channel=channel, accept_calls=accept_calls, events=hooks.events)
-    app._channel_registry.reset()
+    return SimpleNamespace(channel=channel, accept_calls=accept_calls, events=hooks.events)
 
 
 def _stub_forward(monkeypatch, response: httpx.Response | None = None, *, raises: Exception | None = None):
@@ -480,14 +440,12 @@ async def test_transport_fault_raises_and_keeps_correlation(wired, monkeypatch):
 # -- 7. a notify failure on the 400 path is swallowed ----------------------------
 
 
-async def test_400_retryable_notify_failure_is_swallowed(monkeypatch):
+async def test_400_retryable_notify_failure_is_swallowed(register_channel, monkeypatch):
     # A participant-notice failure must never turn a handled rejection into a lost
     # webhook: the event still fires and RETRY_KEPT still returns.
-    app._channel_registry.reset()
-    failing = FailingNotifyChannel()
-    tai42_app.channels.register("fakechan", failing)
+    failing = register_channel("fakechan", FailingNotifyChannel())
 
-    hooks = FakeHooksManager()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     _pin_public_base(monkeypatch, "https://host.example")
 
@@ -502,7 +460,6 @@ async def test_400_retryable_notify_failure_is_swallowed(monkeypatch):
     assert failing.calls == 1  # the notice was attempted
     assert store.released == []
     assert len(hooks.events) == 1  # the event still fired despite the notify failure
-    app._channel_registry.reset()
 
 
 # -- door-body parse: a malformed 400 body degrades to retry-in-place ------------
@@ -831,11 +788,7 @@ class _RecordingClient:
 def _record_posts(monkeypatch) -> _RecordingClient:
     client = _RecordingClient()
 
-    @asynccontextmanager
-    async def _ctx(*args, **kwargs):
-        yield client
-
-    monkeypatch.setattr(tai42_app.clients, "client_ctx", _ctx)
+    monkeypatch.setattr(tai42_app.clients, "client_ctx", client_ctx_yielding(client))
     return client
 
 

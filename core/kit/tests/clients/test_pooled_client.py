@@ -4,36 +4,14 @@ import asyncio
 
 import pytest
 
-from tai42_kit.clients import ClientSettings, PooledClient, client_ctx
+from tai42_kit.clients import ClientSettings, client_ctx
 from tai42_kit.clients.base import _shutdown_all_clients
 
-
-def _make_client_cls():
-    """A fresh PooledClient subclass per test so the module-global pool (keyed by
-    class) never leaks counts across tests."""
-
-    class _Conn:
-        def __init__(self, kwargs):
-            self.kwargs = kwargs
-            self.closed = False
-
-    class _FakeClient(PooledClient):
-        created = 0
-        closed = 0
-
-        async def _create(self, **kwargs):
-            type(self).created += 1
-            return _Conn(kwargs)
-
-        async def _close(self, client):
-            type(self).closed += 1
-            client.closed = True
-
-    return _FakeClient
+from ._counting_pooled_client import CountingPooledClient, counting_client_class
 
 
 async def test_current_pools_by_key():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     async with cls().current(url="a") as c1:
         async with cls().current(url="a") as c2:
             assert c1 is c2  # same key -> one pooled connection
@@ -46,7 +24,7 @@ def test_current_pools_by_key_per_loop():
     # The loop-keyed isolation invariant: the same class + key resolves to one
     # shared connection WITHIN a loop, but each event loop gets its own pooled
     # connection (async pools bind to the loop that created them).
-    cls = _make_client_cls()
+    cls = counting_client_class()
     seen = []
 
     async def _use():
@@ -65,7 +43,7 @@ def test_current_pools_by_key_per_loop():
 
 
 async def test_close_drops_pooled_connection():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     async with cls().current(url="a"):
         pass
     await cls().close(url="a")
@@ -77,7 +55,7 @@ async def test_close_drops_pooled_connection():
 
 
 async def test_close_where_drops_every_pooled_connection_its_match_accepts():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     for url, user in (("a", "alice"), ("a", "bob"), ("b", "alice")):
         async with cls().current(url=url, user=user):
             pass
@@ -89,7 +67,7 @@ async def test_close_where_drops_every_pooled_connection_its_match_accepts():
 
 
 async def test_close_where_closes_every_match_when_an_earlier_close_raises():
-    cls = _make_client_cls()
+    cls = counting_client_class()
 
     class _FailingFirstClose(cls):
         async def _close(self, client):
@@ -112,7 +90,7 @@ async def test_close_where_closes_every_match_when_an_earlier_close_raises():
 
 
 async def test_fresh_path_builds_and_closes_off_pool():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     async with client_ctx(cls, fresh=True, url="a") as conn:
         assert conn.closed is False
     assert cls.created == 1
@@ -120,7 +98,7 @@ async def test_fresh_path_builds_and_closes_off_pool():
 
 
 async def test_client_ctx_uses_settings_kwargs():
-    cls = _make_client_cls()
+    cls = counting_client_class()
 
     class _Settings(ClientSettings):
         def client_kwargs(self):
@@ -131,7 +109,7 @@ async def test_client_ctx_uses_settings_kwargs():
 
 
 async def test_shutdown_all_clients_closes_live_pools():
-    cls = _make_client_cls()
+    cls = counting_client_class()
     async with cls().current(url="a"):
         pass
     async with cls().current(url="b"):
@@ -143,32 +121,16 @@ async def test_shutdown_all_clients_closes_live_pools():
 def _make_identity_client_cls():
     """A subclass whose identity is ``url`` alone, with ``size`` a build option."""
 
-    class _Conn:
-        def __init__(self, kwargs):
-            self.kwargs = kwargs
-            self.closed = False
-
-    class _IdentityClient(PooledClient):
-        created = 0
-        closed = 0
-
+    class _IdentityClient(CountingPooledClient):
         def _identity(self, **kwargs):
             return {"url": kwargs["url"]}
-
-        async def _create(self, **kwargs):
-            type(self).created += 1
-            return _Conn(kwargs)
-
-        async def _close(self, client):
-            type(self).closed += 1
-            client.closed = True
 
     return _IdentityClient
 
 
 async def test_default_identity_is_all_kwargs():
     # The base identity is every non-passenger kwarg, so a differing kwarg keys a different pool.
-    cls = _make_client_cls()
+    cls = counting_client_class()
     base = cls()
     assert base._identity(url="a", size=1) == {"url": "a", "size": 1}
     async with cls().current(url="a", size=1) as c1, cls().current(url="a", size=2) as c2:

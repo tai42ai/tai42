@@ -29,19 +29,15 @@ from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 
+from .._deployment_env import recapture_deployment_env
 from .._fakes.caller_reach import bound_caller
 from .._fakes.configuration_race import Pause, lower_to_private, race_lowering
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_over_staged_records
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, register_prompted_settings
-from .._helpers import recapture_deployment_env
-from .fake_pipeline import (
-    FakeConfigStore,
-    _no_bus,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-)
+from .._worker_bus import disable_bus
+from .fake_pipeline import FakeConfigStore, _service
 
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 
@@ -56,7 +52,7 @@ def _refusal(env_var: str, resource_id: str) -> str:
 
 @pytest.fixture
 def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     register_prompted_settings(monkeypatch)
     with tai42_app.bound(instance.build_app()):
         records = stage_gated_stored_files(monkeypatch)

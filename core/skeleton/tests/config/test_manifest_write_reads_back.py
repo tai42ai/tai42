@@ -12,12 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_skeleton.config.file_manager import FileConfigManager
 
-from .fake_pipeline import (  # noqa: F401  — autouse fixture, active on import
-    _no_bus,
-    _reset_settings_after,
-    _service,
-    _with_bus,
-)
+from .._worker_bus import disable_bus
+from .fake_pipeline import _service
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,7 +30,7 @@ _MERGED_ENTRY = "- <<: *base\n  title: copy\n"
 def _manager(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, defaults: str = "", stored: str | None = None
 ) -> FileConfigManager:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
     (tmp_path / "templates").mkdir()
     (tmp_path / "templates" / "manifest.yml").write_text(defaults, encoding="utf-8")

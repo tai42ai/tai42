@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     AttachConflictError,
     SchemaValidationError,
@@ -18,23 +17,14 @@ from tai42_contract.states.models import AttachBody, StateDeclaration
 from tai42_kit.compute import ComputeWorkerLostError
 from tai42_kit.utils.data import JqBudgetExceededError
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import attachments as attachments_mod
 from tai42_skeleton.states.templates import validate_template
 
-from .._fakes.recording_storage import MappedStorage
-from .._fakes.stored_file_ownership import install_held_stored_files
 from . import fake_service_store
-from .fake_service_store import _STATE, FakeStatesStore, _FakeApp, _template_doc
+from .fake_service_store import _STATE, FakeStatesStore, _template_doc
 
-
-@pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    install_held_stored_files(monkeypatch, MappedStorage(fake_service_store._CHECK_RESOURCES))
-    with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+pytestmark = pytest.mark.usefixtures("check_resources_held")
 
 
 async def test_list_attachments_every_form(svc: StatesService) -> None:

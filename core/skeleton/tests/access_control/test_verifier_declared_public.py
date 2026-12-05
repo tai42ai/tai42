@@ -8,13 +8,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import CORE_OWNER, RouteOwner, RouteRegistry
 
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 _PLUGIN_OWNER = RouteOwner(kind="plugin", owner_ref="acme/one", item_name="web")
 
@@ -24,11 +23,7 @@ async def _handler(request: Request) -> Response:
     return JSONResponse({"data": {}})
 
 
-@pytest.fixture(autouse=True)
-def _reset_reserved_memo():
-    verifier_module.reset_registered_reserved_paths()
-    yield
-    verifier_module.reset_registered_reserved_paths()
+pytestmark = pytest.mark.usefixtures("isolate_reserved_paths_memo")
 
 
 def _record(
@@ -62,8 +57,7 @@ def _plugin_registry() -> RouteRegistry:
 
 def _wire(monkeypatch, registry: RouteRegistry, pg: FakeAccessControlPg) -> None:
     monkeypatch.setattr(verifier_module, "route_registry", registry)
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
 
 
 async def test_declared_public_route_resolves_public_anonymously(monkeypatch) -> None:

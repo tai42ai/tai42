@@ -7,30 +7,26 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.hooks import trigger_link_backup, trigger_links
-from tai42_skeleton.hooks.cache import get_hooks_manager as _cache_get_manager  # noqa: F401
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 
 from .._fakes.ownership_check import set_ownership_gate
-from .._helpers import inline_templated_text
-from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
+from .._fakes.template_renderer import FakeTemplateRenderer
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_stores
 from ..access_control.conftest import FakeRedis as FakeAccessControlRedis
-from ..access_control.conftest import make_client_ctx as make_access_control_client_ctx
-from ..hooks.conftest import FakeRedis, make_client_ctx
+from ..hooks.conftest import FakeRedis
 
 
 @pytest.fixture(autouse=True)
-def execution_gate_off(monkeypatch):
+def _every_test_with_execution_gate_off(execution_gate_off: None) -> None:
     """Access control OFF, so the import's token-free-evaluable assertion short-circuits
     and these oracles stay on the section's own envelope. ``policy_store`` turns it on."""
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
 
 
 @pytest.fixture
@@ -42,7 +38,7 @@ def store(monkeypatch):
 
     fake = FakeRedis()
     manager = RedisHooksManager(HooksSettings())
-    ctx = make_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     for module in (trigger_links, trigger_link_backup):
         monkeypatch.setattr(module, "get_hooks_manager", lambda: manager)
         monkeypatch.setattr(module, "client_ctx", ctx)
@@ -62,19 +58,6 @@ def in_memory_store(monkeypatch):
     return type("Store", (), {"manager": manager})()
 
 
-class _CountingRenderer:
-    """Condition renderer that records every render so a test can count them; inline
-    ``content`` renders to itself and no stored resource resolves."""
-
-    def __init__(self) -> None:
-        self.rendered: list[str] = []
-
-    async def render_templated_text(self, text, locale=None) -> str:
-        rendered = inline_templated_text(text)
-        self.rendered.append(rendered)
-        return rendered
-
-
 @pytest.fixture
 def policy_store(monkeypatch):
     """The execution gate ON over a fake policy store and condition renderer.
@@ -84,11 +67,8 @@ def policy_store(monkeypatch):
     from types import SimpleNamespace
 
     pg = FakeAccessControlPg()
-    renderer = _CountingRenderer()
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_access_control_client_ctx(FakeAccessControlRedis()))
+    renderer = FakeTemplateRenderer()
+    install_access_control_stores(monkeypatch, pg, FakeAccessControlRedis())
     # One settings object for the whole test, as the cached accessor answers in production,
     # so a batch reaches one policy enforcer (memoized on the settings object).
     settings = AccessControlSettings(enable=True)

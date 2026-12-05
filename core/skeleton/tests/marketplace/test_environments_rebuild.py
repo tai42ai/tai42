@@ -29,6 +29,8 @@ from tai42_skeleton.marketplace.environments.swap import current_build
 from tai42_skeleton.marketplace.environments.verify import verify_environments
 from tai42_skeleton.marketplace.errors import PipFailedError, PipUnavailableError
 
+from ._environment_builds import build_ids
+
 _TOOLBOX = make_spec(name="toolbox", package="tai42-fixture-toolbox")
 _SERVER = make_spec(name="srv", package="tai42-fixture-srv", provides=[mcp_server_item()], contract=None)
 _ALPHA = make_spec(
@@ -50,11 +52,6 @@ def pip_checks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def _fixture_pip() -> LayingPip:
     """pip laying the toolbox into the layer and the server package, declaring its command, into its venv."""
     return LayingPip([("tai42-fixture-toolbox", "1.0.0", [])], console_scripts={"tai42-fixture-srv": ["srv-mcp"]})
-
-
-def _builds(root: Path) -> list[str]:
-    builds = root / "builds"
-    return sorted(entry.name for entry in builds.iterdir()) if builds.is_dir() else []
 
 
 async def test_an_empty_plugins_directory_is_rebuilt_from_the_store(tmp_path: Path, pip_checks: list[str]) -> None:
@@ -120,7 +117,7 @@ async def test_a_rebuild_makes_the_new_build_current_and_prunes_the_old(tmp_path
 
     rebuilt = current_build(layer_dir(tmp_path))
     assert rebuilt != old
-    assert _builds(layer_dir(tmp_path).root) == [rebuilt]
+    assert build_ids(layer_dir(tmp_path).root) == [rebuilt]
     # The layer now serves no in-process plugin.
     assert [(outcome.label, outcome.action) for outcome in rebuild.outcomes] == [("layer", REBUILT)]
     assert rebuild.layer_rebuilt_with_plugins is False
@@ -138,7 +135,7 @@ async def test_a_layer_whose_current_record_is_unreadable_is_rebuilt(tmp_path: P
     assert rebuild.outcomes[0].detail.startswith("plugin environment has an unreadable build record ")
     rebuilt = current_build(layer_dir(tmp_path))
     assert rebuilt != old
-    assert _builds(layer_dir(tmp_path).root) == [rebuilt]
+    assert build_ids(layer_dir(tmp_path).root) == [rebuilt]
     assert verify_environments(tmp_path, rows).findings == []
 
 
@@ -207,7 +204,7 @@ async def test_a_build_failure_raises_and_leaves_the_current_build_in_place(
         await rebuild_environments(tmp_path, updated, pip_runner=LayingPip(fail="ERROR: no index"))
 
     assert current_build(layer_dir(tmp_path)) == before
-    assert _builds(layer_dir(tmp_path).root) == [before]
+    assert build_ids(layer_dir(tmp_path).root) == [before]
 
 
 async def test_a_stale_environment_without_pip_raises_before_any_build(

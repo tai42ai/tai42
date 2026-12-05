@@ -32,11 +32,7 @@ pytestmark = pytest.mark.integration
 
 async def _an_input_held_in_its_start(world: SessionWorld) -> tuple[str, asyncio.Task[None], asyncio.Task[Any]]:
     """A released session whose next input's ``kind.start`` waits on ``hold_start``; the holder's task, the send."""
-    session_id = await world.opened()
-    await world.released(session_id)
-    world.kind.hold_start.clear()
-    sending = asyncio.create_task(world.send(session_id, "hello"))
-    await world.until_kind_called("start held")
+    session_id, sending = await world.input_held_in_its_start("hello")
     return session_id, _HOLDERS[session_id][1], sending
 
 

@@ -12,20 +12,21 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.app.facets import AppConversations
-from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
+from tai42_contract.channels import ChannelNotification
 from tai42_contract.conversations import (
     ChannelConversationRoute,
     ConversationRoute,
     DeliveryReceipt,
     InboundRejectionReason,
 )
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import NotifyRecordingChannel
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
-from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels.inbound_rejection import _REJECTION_NOTICES, INBOUND_REJECTED_EVENT_TOPIC
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.hooks import cache as hooks_cache
+
+from .._fakes.hooks_manager import RecordingHooksManager
 
 
 class _FakeApp:
@@ -267,30 +268,6 @@ def test_the_facet_exposes_exactly_the_channel_surface(method):
     assert callable(getattr(facet, method))
 
 
-class _RecordingChannel(AddressingChannel):
-    """A registered channel that records every participant notice handed to ``notify``."""
-
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
-    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
-        return self.outcome(delivery, [])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
-
-
-class _FakeHooksManager:
-    """Captures every ``on_event`` the chokepoint emits."""
-
-    def __init__(self) -> None:
-        self.events: list[SimpleNamespace] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.events.append(SimpleNamespace(topic=topic, payload=payload))
-
-
 class _RoutesManager:
     """A conversations manager double serving one plain channel line for ``op-1`` on ``fakechan``."""
 
@@ -311,20 +288,16 @@ class _RoutesManager:
 
 
 @pytest.fixture
-def rejection_wired(monkeypatch):
+def rejection_wired(monkeypatch, register_channel):
     """Bind the real app, register a recording participant channel, serve the route table the
     notice resolves and capture the platform-event seam, so a call through
     ``tai42_app.conversations`` runs the whole facet -> forwarder -> chokepoint path for real."""
-    app._channel_registry.reset()
-    channel = _RecordingChannel()
-    hooks = _FakeHooksManager()
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     routes = _RoutesManager()
     monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: routes)
-    with tai42_app.bound(app):
-        tai42_app.channels.register("fakechan", channel)
-        yield SimpleNamespace(channel=channel, events=hooks.events)
-    app._channel_registry.reset()
+    return SimpleNamespace(channel=channel, events=hooks.events)
 
 
 _REASON_COPY = [

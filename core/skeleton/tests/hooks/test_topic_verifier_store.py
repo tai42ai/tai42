@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 from tai42_contract.hooks import TopicVerifierBinding
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
@@ -18,20 +19,20 @@ def _in_memory() -> InMemoryHooksManager:
     return InMemoryHooksManager(HooksSettings())
 
 
-def _redis(fake_redis, monkeypatch, make_ctx) -> RedisHooksManager:
+def _redis(fake_redis, monkeypatch) -> RedisHooksManager:
     from tai42_skeleton.hooks.managers import redis_hooks_manager
 
-    monkeypatch.setattr(redis_hooks_manager, "client_ctx", make_ctx(fake_redis))
+    monkeypatch.setattr(redis_hooks_manager, "client_ctx", client_ctx_yielding(fake_redis))
     # A redis_url makes HooksSettings.in_memory False; the connection is faked.
     monkeypatch.setenv("HOOKS_REDIS_URL", "redis://localhost:6379/0")
     return RedisHooksManager(HooksSettings())
 
 
 @pytest.fixture(params=["in_memory", "redis"])
-def manager(request, fake_redis, monkeypatch, make_ctx):
+def manager(request, fake_redis, monkeypatch):
     if request.param == "in_memory":
         return _in_memory()
-    return _redis(fake_redis, monkeypatch, make_ctx)
+    return _redis(fake_redis, monkeypatch)
 
 
 async def test_set_get_round_trip(manager) -> None:
@@ -73,11 +74,11 @@ async def test_set_rejects_wrong_shape(manager, bad) -> None:
         await manager.set_topic_verifier("events", bad)
 
 
-async def test_redis_reads_reject_wrong_shape_binding(fake_redis, monkeypatch, make_ctx) -> None:
+async def test_redis_reads_reject_wrong_shape_binding(fake_redis, monkeypatch) -> None:
     # A valid-JSON but wrong-shape value already in the store raises loudly at
     # BOTH read boundaries (single-topic and all-topics), matching every other
     # read in the module — never flows untyped into the ingress.
-    manager = _redis(fake_redis, monkeypatch, make_ctx)
+    manager = _redis(fake_redis, monkeypatch)
     fake_redis._hashes[manager.settings.topic_verifiers_key] = {"events": '{"missing": "verifier"}'}
 
     with pytest.raises(ValidationError):

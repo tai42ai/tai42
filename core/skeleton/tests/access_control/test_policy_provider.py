@@ -12,12 +12,13 @@ import json
 
 import pytest
 from starlette.authentication import AuthenticationError
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer, PolicyEvaluationError, RenderedCondition
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 # -- PolicyEnforcer ----------------------------------------------------------
 
@@ -26,8 +27,7 @@ async def test_fetch_policy_builds_from_store(monkeypatch):
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     pg.add_policy("u1", scopes=["admin"], policy_data={"plan_limit": 100})
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     enforcer = PolicyEnforcer(settings)
     policy = await enforcer.get_policy("u1")
     assert policy.scopes == ["admin"]
@@ -36,8 +36,7 @@ async def test_fetch_policy_builds_from_store(monkeypatch):
 
 async def test_fetch_policy_empty_when_no_data(monkeypatch):
     settings = AccessControlSettings()
-    install_access_control_pg(monkeypatch, FakeAccessControlPg())
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), FakeRedis())
     enforcer = PolicyEnforcer(settings)
     policy = await enforcer.get_policy("missing")
     assert policy.scopes == []
@@ -50,8 +49,7 @@ async def test_fetch_policy_raises_on_error_is_fail_closed(monkeypatch):
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     pg.fault = ("SELECT scopes, policy_data", RuntimeError("pg down"))
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     enforcer = PolicyEnforcer(settings)
     with pytest.raises(RuntimeError, match="pg down"):
         await enforcer.get_policy("u1")
@@ -62,7 +60,7 @@ async def test_live_context_returns_redis_value(monkeypatch):
     so an integer counter stored as ``"3"`` comes back as a real int ``3``."""
     settings = AccessControlSettings()
     fake = FakeRedis(hashes={f"{settings.context_prefix}u1": {"used": "3"}})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(fake))
     enforcer = PolicyEnforcer(settings)
     assert await enforcer.get_live_context("u1") == {"used": 3}
 
@@ -72,14 +70,14 @@ async def test_live_context_decodes_mixed_field_types(monkeypatch):
     nested objects into a plain typed dict before it reaches jq."""
     settings = AccessControlSettings()
     fake = FakeRedis(hashes={f"{settings.context_prefix}u1": {"used": "3", "tier": '"gold"', "usage": '{"a": 1}'}})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(fake))
     enforcer = PolicyEnforcer(settings)
     assert await enforcer.get_live_context("u1") == {"used": 3, "tier": "gold", "usage": {"a": 1}}
 
 
 async def test_live_context_empty_when_missing(monkeypatch):
     settings = AccessControlSettings()
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     enforcer = PolicyEnforcer(settings)
     assert await enforcer.get_live_context("u1") == {}
 
@@ -90,7 +88,7 @@ async def test_live_context_malformed_field_raises_fail_closed(monkeypatch):
     error propagates so the auth decision fails closed."""
     settings = AccessControlSettings()
     fake = FakeRedis(hashes={f"{settings.context_prefix}u1": {"used": "not-json"}})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(fake))
     enforcer = PolicyEnforcer(settings)
     with pytest.raises(json.JSONDecodeError):
         await enforcer.get_live_context("u1")
@@ -102,7 +100,7 @@ async def test_live_context_propagates_error_fail_closed(monkeypatch):
     into an allow. The error propagates so the auth decision fails closed."""
     settings = AccessControlSettings()
     fake = FakeRedis(raise_hgetall=RuntimeError("redis down"))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(fake))
     enforcer = PolicyEnforcer(settings)
     with pytest.raises(RuntimeError, match="redis down"):
         await enforcer.get_live_context("u1")
@@ -114,7 +112,7 @@ async def test_live_context_numeric_condition_passes_through_jq(monkeypatch):
     (a ``"3"`` stored as a string would break every ``<`` comparison)."""
     settings = AccessControlSettings()
     fake = FakeRedis(hashes={f"{settings.context_prefix}u1": {"used": "3"}})
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(fake))
     enforcer = PolicyEnforcer(settings)
 
     context = await enforcer.get_live_context("u1")
@@ -149,8 +147,7 @@ async def test_policy_version_bump_busts_warm_cache(monkeypatch):
     pg = FakeAccessControlPg()
     pg.add_policy("u1", scopes=["s1"])
     fake = FakeRedis(strings={})
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
+    install_access_control_stores(monkeypatch, pg, fake)
     enforcer = PolicyEnforcer(settings)
 
     # Warm the cache at version 0 (no version key set yet).
@@ -170,6 +167,6 @@ async def test_policy_version_read_error_fails_closed(monkeypatch):
     silent default that would pin the cache to one slot."""
     settings = AccessControlSettings()
     fake = FakeRedis(raise_get=RuntimeError("redis down"))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(fake))
     with pytest.raises(RuntimeError, match="redis down"):
         await PolicyEnforcer(settings).get_policy("u1")

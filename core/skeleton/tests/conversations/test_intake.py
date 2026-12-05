@@ -34,7 +34,7 @@ from .conftest import (
 )
 
 
-async def test_accept_channel_happy_path(env, monkeypatch):
+async def test_accept_channel_happy_path(conversations_env, monkeypatch):
     agent = EchoAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
@@ -65,7 +65,7 @@ async def test_accept_channel_happy_path(env, monkeypatch):
     assert await _store().resolve_outbound("twilio", "out-1") == message_id
 
 
-async def test_accept_is_idempotent_on_provider_message_id(env, monkeypatch):
+async def test_accept_is_idempotent_on_provider_message_id(conversations_env, monkeypatch):
     agent = EchoAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
@@ -98,7 +98,7 @@ async def test_accept_is_idempotent_on_provider_message_id(env, monkeypatch):
     assert len(agent.calls) == 1  # the redelivery started no second turn
 
 
-async def test_no_matching_route_raises_loudly(env, monkeypatch):
+async def test_no_matching_route_raises_loudly(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_channel_route()))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
     with pytest.raises(turn_module.ConversationRouteResolutionError):
@@ -114,7 +114,7 @@ async def test_no_matching_route_raises_loudly(env, monkeypatch):
         )
 
 
-async def test_two_routes_claiming_one_channel_identity_is_a_loud_corrupt_table(env, monkeypatch):
+async def test_two_routes_claiming_one_channel_identity_is_a_loud_corrupt_table(conversations_env, monkeypatch):
     # Two channel routes bound to the SAME (channel, our_identity) is a corrupt routing table:
     # the resolver refuses to pick one and raises rather than silently routing to either.
     _wire(monkeypatch, FakeManager(_channel_route("line-a"), _channel_route("line-b")))
@@ -132,7 +132,7 @@ async def test_two_routes_claiming_one_channel_identity_is_a_loud_corrupt_table(
         )
 
 
-async def test_blank_inbound_text_is_refused_before_any_state(env, monkeypatch):
+async def test_blank_inbound_text_is_refused_before_any_state(conversations_env, monkeypatch):
     from tai42_contract.conversations import BlankInboundTextError
 
     _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
@@ -155,7 +155,7 @@ async def test_blank_inbound_text_is_refused_before_any_state(env, monkeypatch):
     assert (await _store().list_by_status(frozenset(DeliveryStatus))).items == []
 
 
-async def test_a_blank_accountable_cap_key_is_refused_loudly(env, monkeypatch):
+async def test_a_blank_accountable_cap_key_is_refused_loudly(conversations_env, monkeypatch):
     # A door that omits the accountable key must fail at the seam, never fall back to
     # sharing one bucket — a blank cap_key raises rather than resolving.
     _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
@@ -178,7 +178,7 @@ async def test_a_blank_accountable_cap_key_is_refused_loudly(env, monkeypatch):
     assert (await _store().list_by_status(frozenset(DeliveryStatus))).items == []
 
 
-async def test_two_messages_from_one_address_remember_via_the_thread_id(env, monkeypatch):
+async def test_two_messages_from_one_address_remember_via_the_thread_id(conversations_env, monkeypatch):
     agent = MemoryAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
@@ -217,7 +217,7 @@ async def test_two_messages_from_one_address_remember_via_the_thread_id(env, mon
     assert first != second
 
 
-async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(env, monkeypatch):
+async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
     agent = EchoAgent()
@@ -282,7 +282,7 @@ async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(env, monkeyp
     assert [n.message for n in channel.sends] == ["echo: one", intake_module._SLOW_DOWN_TEXT]
 
 
-async def test_rate_shed_sends_the_route_slow_down_reply_when_set(env, monkeypatch):
+async def test_rate_shed_sends_the_route_slow_down_reply_when_set(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
     agent = EchoAgent()
@@ -321,7 +321,7 @@ async def test_rate_shed_sends_the_route_slow_down_reply_when_set(env, monkeypat
     assert [n.message for n in channel.sends] == ["echo: one", spanish]
 
 
-async def test_a_blank_provider_message_id_is_refused_with_nothing_written(env, monkeypatch):
+async def test_a_blank_provider_message_id_is_refused_with_nothing_written(conversations_env, monkeypatch):
     # A blank id is not a usable idempotency key: every blank id on the channel names the
     # SAME dedupe marker, so the first such message would swallow every later one as its
     # own redelivery. The door refuses loudly before it writes anything.
@@ -349,7 +349,7 @@ async def test_a_blank_provider_message_id_is_refused_with_nothing_written(env, 
     assert (await _store().list_by_status(frozenset(DeliveryStatus))).items == []
 
 
-async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(env, monkeypatch):
+async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(conversations_env, monkeypatch):
     # The slow-down reply's record and its inbound claim land in one atomic step, so a
     # concurrent attempt that already owns the pair leaves this one with nothing written:
     # no record a sweep could deliver for a message another attempt owns.
@@ -373,7 +373,7 @@ async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(env,
     )
     await _settle()
     # The concurrent attempt committed between this one's fast-path read and its create.
-    await env.set(ConversationsSettings().keyspace.dedupe_key("twilio", "PID2"), first)
+    await conversations_env.set(ConversationsSettings().keyspace.dedupe_key("twilio", "PID2"), first)
 
     async def _no_owner_yet(self, channel_name, provider_message_id):
         return None
@@ -400,7 +400,7 @@ async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(env,
 _FORM = {"name": "Alice", "size": 42}
 
 
-async def test_accept_with_form_stamps_the_record_and_the_tool_payload(env, monkeypatch):
+async def test_accept_with_form_stamps_the_record_and_the_tool_payload(conversations_env, monkeypatch):
     # A channel door hands the turn the participant's structured submission WITH its rendered
     # text: the record stores it beside inbound_text, both read doors publish it, and a
     # tool target's jq payload gains a "form" key the route's start_expr can map.
@@ -430,7 +430,7 @@ async def test_accept_with_form_stamps_the_record_and_the_tool_payload(env, monk
     assert record.caller_view()["inbound_form"] == _FORM
 
 
-async def test_accept_without_form_keeps_the_payload_byte_identical(env, monkeypatch):
+async def test_accept_without_form_keeps_the_payload_byte_identical(conversations_env, monkeypatch):
     # A form-less inbound emits NO "form" key at all — an existing start_expr over the
     # whole payload sees exactly the shape it saw before the field existed.
     channel = FakeChannel()
@@ -457,7 +457,7 @@ async def test_accept_without_form_keeps_the_payload_byte_identical(env, monkeyp
     assert record.caller_view()["inbound_form"] is None
 
 
-async def test_accept_form_reaches_an_agent_target_as_text_only(env, monkeypatch):
+async def test_accept_form_reaches_an_agent_target_as_text_only(conversations_env, monkeypatch):
     # An agent target sees the RENDERED TEXT only — the structured submission stays on the
     # record (and on a tool payload), never in the agent's user message.
     agent = EchoAgent()
@@ -484,7 +484,7 @@ async def test_accept_form_reaches_an_agent_target_as_text_only(env, monkeypatch
     assert record.inbound_form == {"name": "Alice"}
 
 
-async def test_accept_refuses_an_invalid_form_before_any_state(env, monkeypatch):
+async def test_accept_refuses_an_invalid_form_before_any_state(conversations_env, monkeypatch):
     # The defensive transport-bounds check runs at the seam (the params pattern): a
     # non-object form is refused loudly BEFORE any record or claim is written.
     channel = FakeChannel()
@@ -508,7 +508,7 @@ async def test_accept_refuses_an_invalid_form_before_any_state(env, monkeypatch)
     assert await _store().get_inbound_owner("twilio", "PID1") is None
 
 
-async def test_shed_records_carry_the_inbound_form(env, monkeypatch):
+async def test_shed_records_carry_the_inbound_form(conversations_env, monkeypatch):
     # Both shed shapes stamp the form beside the verbatim text, so a rate-capped
     # submission still reads back complete from the record.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
@@ -564,7 +564,7 @@ async def test_shed_records_carry_the_inbound_form(env, monkeypatch):
     assert silent.inbound_form == {"name": "Bob"}
 
 
-async def test_api_submit_with_form_stamps_the_record_and_the_tool_payload(env, monkeypatch):
+async def test_api_submit_with_form_stamps_the_record_and_the_tool_payload(conversations_env, monkeypatch):
     # The api door twin: ConversationMessage.form threads through submit_api_message with
     # the same record + payload semantics the channel door has.
     route = _tool_api_route(start_expr="{msg: .message, form: .form}")
@@ -590,7 +590,7 @@ _DOC = MediaItem(kind=MediaKind.DOCUMENT, url="https://cdn.example/report.pdf", 
 _LOCATION = LocationElement(latitude=51.5, longitude=-0.12, name="HQ")
 
 
-async def test_accept_with_attachments_and_location_stamps_record_and_the_tool_payload(env, monkeypatch):
+async def test_accept_with_attachments_and_location_stamps_record_and_the_tool_payload(conversations_env, monkeypatch):
     # A channel door hands the turn the participant's structured media and shared location WITH the
     # rendered text: the record stores them beside inbound_text, both read doors publish them,
     # and a tool target's payload gains stable "attachments"/"location" keys.
@@ -641,7 +641,7 @@ async def test_accept_with_attachments_and_location_stamps_record_and_the_tool_p
     assert record.caller_view()["inbound_location"] == _LOCATION.model_dump(mode="json")
 
 
-async def test_accept_without_attachments_or_location_keeps_payload_byte_identical(env, monkeypatch):
+async def test_accept_without_attachments_or_location_keeps_payload_byte_identical(conversations_env, monkeypatch):
     # A plain inbound emits NEITHER key — an existing start_expr over the whole payload sees
     # exactly the shape it saw before the fields existed.
     channel = FakeChannel()
@@ -669,7 +669,7 @@ async def test_accept_without_attachments_or_location_keeps_payload_byte_identic
     assert record.inbound_location is None
 
 
-async def test_accept_attachments_reach_an_agent_target_as_text_only(env, monkeypatch):
+async def test_accept_attachments_reach_an_agent_target_as_text_only(conversations_env, monkeypatch):
     # An agent target sees the RENDERED TEXT only — the structured media/location stay on the
     # record (and a tool payload), never in the agent's user message.
     agent = EchoAgent()
@@ -696,7 +696,7 @@ async def test_accept_attachments_reach_an_agent_target_as_text_only(env, monkey
     assert record.inbound_attachments == [_DOC]
 
 
-async def test_accept_refuses_invalid_attachments_before_any_state(env, monkeypatch):
+async def test_accept_refuses_invalid_attachments_before_any_state(conversations_env, monkeypatch):
     # The defensive list-level media check runs at the seam (the params pattern): a present-but-
     # empty attachments list is refused loudly BEFORE any record or claim is written.
     channel = FakeChannel()
@@ -720,7 +720,7 @@ async def test_accept_refuses_invalid_attachments_before_any_state(env, monkeypa
     assert await _store().get_inbound_owner("twilio", "PID1") is None
 
 
-async def test_shed_records_carry_attachments_and_location(env, monkeypatch):
+async def test_shed_records_carry_attachments_and_location(conversations_env, monkeypatch):
     # Both shed shapes stamp the structured media/location beside the verbatim text.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
@@ -774,7 +774,7 @@ async def test_shed_records_carry_attachments_and_location(env, monkeypatch):
     assert silent.inbound_location == _LOCATION
 
 
-async def test_api_submit_with_attachments_and_location(env, monkeypatch):
+async def test_api_submit_with_attachments_and_location(conversations_env, monkeypatch):
     # The api door twin: ConversationMessage.attachments/.location thread through
     # submit_api_message with the same record + payload semantics the channel door has.
     route = _tool_api_route(start_expr="{msg: .message, attachments: .attachments, location: .location}")
@@ -805,7 +805,7 @@ async def test_api_submit_with_attachments_and_location(env, monkeypatch):
     assert record.inbound_location == _LOCATION
 
 
-async def test_media_params_surface_on_target_payload(env, monkeypatch):
+async def test_media_params_surface_on_target_payload(conversations_env, monkeypatch):
     # The opaque media_* parity params a channel bridges alongside a byte-backed attachment reach a
     # tool target's payload UNCHANGED, under the stable "params" key (never merged into the root).
     channel = FakeChannel()
@@ -838,7 +838,7 @@ async def test_media_params_surface_on_target_payload(env, monkeypatch):
     assert record is not None
 
 
-async def test_accept_with_form_tag_stamps_the_record_and_the_tool_payload(env, monkeypatch):
+async def test_accept_with_form_tag_stamps_the_record_and_the_tool_payload(conversations_env, monkeypatch):
     # The caller-set opaque per-send tag rides back WITH the submission: the record stores it
     # beside inbound_form, both read doors publish it, and a tool target's jq payload gains a
     # "form_tag" key the route's start_expr can map.
@@ -869,7 +869,7 @@ async def test_accept_with_form_tag_stamps_the_record_and_the_tool_payload(env, 
     assert record.caller_view()["inbound_form_tag"] == "ref-42"
 
 
-async def test_accept_without_form_tag_keeps_the_payload_byte_identical(env, monkeypatch):
+async def test_accept_without_form_tag_keeps_the_payload_byte_identical(conversations_env, monkeypatch):
     # A tag-less form submission emits NO "form_tag" key at all.
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")
@@ -896,7 +896,7 @@ async def test_accept_without_form_tag_keeps_the_payload_byte_identical(env, mon
     assert record.caller_view()["inbound_form_tag"] is None
 
 
-async def test_accept_form_tag_requires_a_form_before_any_state(env, monkeypatch):
+async def test_accept_form_tag_requires_a_form_before_any_state(conversations_env, monkeypatch):
     # A tag naming a submission that is not there is refused loudly BEFORE any record or claim.
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
@@ -918,7 +918,7 @@ async def test_accept_form_tag_requires_a_form_before_any_state(env, monkeypatch
     assert await _store().get_inbound_owner("twilio", "PID1") is None
 
 
-async def test_accept_form_tag_bound_is_enforced_before_any_state(env, monkeypatch):
+async def test_accept_form_tag_bound_is_enforced_before_any_state(conversations_env, monkeypatch):
     # An out-of-charset tag (a reserved ``:``) is refused at the seam before any state.
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
@@ -941,7 +941,7 @@ async def test_accept_form_tag_bound_is_enforced_before_any_state(env, monkeypat
     assert await _store().get_inbound_owner("twilio", "PID1") is None
 
 
-async def test_shed_records_carry_the_inbound_form_tag(env, monkeypatch):
+async def test_shed_records_carry_the_inbound_form_tag(conversations_env, monkeypatch):
     # Both shed shapes stamp the form tag beside the submission, so a rate-capped tagged
     # submission still reads back complete from the record.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
@@ -998,7 +998,7 @@ async def test_shed_records_carry_the_inbound_form_tag(env, monkeypatch):
     assert silent.inbound_form_tag == "tag-b"
 
 
-async def test_api_submit_with_form_tag_stamps_the_record_and_the_tool_payload(env, monkeypatch):
+async def test_api_submit_with_form_tag_stamps_the_record_and_the_tool_payload(conversations_env, monkeypatch):
     # The api door twin: ConversationMessage.form_tag threads through submit_api_message with
     # the same record + payload semantics the channel door has.
     route = _tool_api_route(start_expr="{msg: .message, form: .form, tag: .form_tag}")

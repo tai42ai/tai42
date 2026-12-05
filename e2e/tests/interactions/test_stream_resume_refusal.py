@@ -9,13 +9,12 @@ no backend seam, so the module is ``backendless``."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import httpx
 import pytest
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_status, submit
 
 pytestmark = [
     pytest.mark.backendless,
@@ -26,18 +25,9 @@ pytestmark = [
 async def _park_one_ask(stack: TaiStack, question: str) -> None:
     """Park one user ask, so the events stream holds at least one event."""
     api = stack.api(port=stack.port_a)
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "e2e_async_park_driver", "arguments": {"question": question, "expiry_seconds": 3600}},
-        expect=202,
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, "e2e_async_park_driver", {"question": question, "expiry_seconds": 3600})
 
-    async def _succeeded() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == "succeeded" else None
-
-    await wait_for_async(_succeeded, deadline=20.0, message=f"run {run_id} never parked its ask")
+    await await_status(api, run_id, "succeeded", deadline=20.0)
 
 
 async def _open_stream(stack: TaiStack, last_event_id: str) -> httpx.Response:

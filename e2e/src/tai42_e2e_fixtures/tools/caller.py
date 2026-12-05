@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Literal
+from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
@@ -24,6 +24,7 @@ from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
+from tai42_e2e_fixtures.tools.park import _on_expiry_policy
 
 # The resume answer that makes a resumed ``held_run`` drive reach a FAILED terminal: the drive
 # RAISES the typed run failure (a terminal failure to deliver FAILED, distinct from a plain raise,
@@ -40,16 +41,6 @@ _TRANSIENT_ANSWER = "__held_transient__"
 def _held_record_key(interaction_id: str) -> str:
     """The probe channel a resumed ``held_run`` drive records its answer and restored chain on."""
     return f"e2e:rec:held_run:{interaction_id}"
-
-
-def _expiry_policy(value: str) -> Literal["kill", "resume"]:
-    """Narrow a fixture caller's ``on_expiry`` to the ask expiry policy, raising on any other
-    value — the tools take it as a plain ``str`` so the agent tool binder can resolve them."""
-    if value == "kill":
-        return "kill"
-    if value == "resume":
-        return "resume"
-    raise ValueError(f"on_expiry must be 'kill' or 'resume', got {value!r}")
 
 
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
@@ -125,7 +116,7 @@ async def held_ask(
             to="caller",
             mode="async",
             expiry_at=expiry_at,
-            on_expiry=_expiry_policy(on_expiry),
+            on_expiry=_on_expiry_policy(on_expiry),
             payload={"reask": reask, "deeper": deeper},
         )
 

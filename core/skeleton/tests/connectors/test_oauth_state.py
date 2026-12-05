@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
 import pytest
 from tai42_contract.connectors.service import FlowOperation
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.connectors.oauth.state as state_mod
 from tai42_skeleton.connectors.oauth import state
@@ -175,11 +174,7 @@ class _FakeRedis:
 def fake_redis(monkeypatch):
     redis = _FakeRedis()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield redis
-
-    monkeypatch.setattr(state_mod, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(state_mod, "client_ctx", client_ctx_yielding(redis))
     return redis
 
 

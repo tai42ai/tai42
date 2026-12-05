@@ -18,28 +18,22 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers import agents, backend, backup, setup, storage
 from tai42_skeleton.routers.conversations import extractors
 
+from .._http_requests import http_request
+from .._http_responses import response_error
+
 _PATH_PARAMS = {"route_name": "synthetic-line", "target_kind": "tool", "target_name": "synthetic"}
 
 
 def _request(body: bytes) -> Request:
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/synthetic",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": dict(_PATH_PARAMS),
-        "client": ("127.0.0.1", 50000),
-    }
-    sent = {"done": False}
-
-    async def receive():
-        if sent["done"]:
-            return {"type": "http.disconnect"}
-        sent["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request(
+        "POST",
+        "/api/synthetic",
+        body=body,
+        headers={"content-type": "application/json"},
+        path_params=dict(_PATH_PARAMS),
+        client=("127.0.0.1", 50000),
+        after_body="disconnect",
+    )
 
 
 _EXTRACTORS = [
@@ -68,7 +62,7 @@ async def test_an_operation_door_refuses_with_the_shared_text(extract, raw: byte
 
 def _error_of(response: Response) -> str:
     assert response.status_code == 400
-    return json.loads(bytes(response.body))["error"]
+    return response_error(response)
 
 
 @pytest.mark.parametrize(("raw", "message"), _REFUSALS)

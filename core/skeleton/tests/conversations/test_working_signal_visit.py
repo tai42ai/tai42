@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,6 +21,8 @@ from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
+from .._interactions_store import configure_interactions_store
+from ..interactions._continuation_support import bind_no_identity
 from ._working_signal_support import (
     TARGET,
     CountingChannel,
@@ -44,7 +45,7 @@ THREAD = "bridge:line:+15550002222"
 
 @pytest.fixture
 async def env(monkeypatch, fake_redis, fake_client_ctx):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "60")
     monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS", "5")
     install_clock(monkeypatch, ManualClock())
@@ -58,11 +59,7 @@ async def env(monkeypatch, fake_redis, fake_client_ctx):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
 
-    @asynccontextmanager
-    async def _bind_nothing(identity, *, bound_fingerprint="", door, owner=None):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind_nothing)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
     store = InteractionStore(settings.key_prefix)
     yield channel, sends, store, fake_redis
     await stop_all()

@@ -13,6 +13,7 @@ import pytest
 from redis import Redis
 from rq.timeouts import BaseDeathPenalty, JobTimeoutException, TimerDeathPenalty, UnixSignalDeathPenalty
 from tai42_kit.backend import private_loop
+from tai42_kit.backend.testing import host_loop_on_thread
 
 from tai42_backend_rq import worker_pools
 from tai42_backend_rq.job_loop import HostLoopJob, PrivateLoopJob
@@ -155,15 +156,8 @@ def test_a_private_loop_job_past_its_budget_fails_within_it_while_a_thread_it_aw
 @pytest.fixture
 def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
     """A loop the host runs on a thread of its own, as it runs its loop beside the gevent pool's work loop."""
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, name="host loop", daemon=True)
-    thread.start()
-    try:
+    with host_loop_on_thread() as loop:
         yield loop
-    finally:
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(5)
-        loop.close()
 
 
 def test_a_private_loop_job_runs_its_coroutine_and_releases_the_kit_s_resources_on_that_loop_before_it_closes(

@@ -83,7 +83,9 @@ async def _assert_still_on_version_2() -> None:
     assert (await instance.app.presets.store.get_active_body("p")).fixed_kwargs == {"units": "good"}
 
 
-def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused(pg, routes: _RoutesManager) -> None:
+def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused(
+    versioning_pg, routes: _RoutesManager
+) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app.conversations.register_target_validator("tool", "weather", _weather_validator)
@@ -102,7 +104,9 @@ def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused(pg, r
     asyncio.run(run())
 
 
-def test_a_rollback_to_a_version_that_breaks_a_composing_route_is_refused(pg, routes: _RoutesManager) -> None:
+def test_a_rollback_to_a_version_that_breaks_a_composing_route_is_refused(
+    versioning_pg, routes: _RoutesManager
+) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app.conversations.register_target_validator("tool", "plan_tool", _plan_validator)

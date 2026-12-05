@@ -18,7 +18,10 @@ from tai42_skeleton.interactions.ask.session_frames import link_frame, question_
 from tai42_skeleton.interactions.ask.validate import validate_ask_arguments
 from tai42_skeleton.interactions.store import InteractionStore
 
-from .._helpers import AddressingChannel, delivery_window, pending_question_store, set_public_base_url
+from .._ask_delivery import delivery_window
+from .._deployment_settings import set_public_base_url
+from .._fakes.addressing_channels import AddressingChannel
+from .._interactions_store import pending_question_store
 
 _FLAT = {"type": "object", "properties": {"name": {"type": "string"}}}
 _NESTED = {"type": "object", "properties": {"inner": {"type": "object", "properties": {"x": {"type": "string"}}}}}

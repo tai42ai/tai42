@@ -12,20 +12,17 @@ from __future__ import annotations
 import time
 
 import pytest
-from pydantic import BaseModel
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute
 from tai42_contract.template import TemplatedText
-from tests._helpers import AddressingChannel
+from tai42_kit.clients.testing import client_ctx_yielding
 from tests.agent._memoryless import MemorylessTestAgent
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
@@ -41,12 +38,17 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.registry import operation_registry
 
 from .._fakes.access_control_gate import set_access_control
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
-from .conftest import FakeManager
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
+from .conftest import FakeChannel, FakeManager, _EchoInput, _FakeApp
+from .fake_record_redis import FakeRecordRedis
+
+pytestmark = pytest.mark.usefixtures("unbound_with_registries_restored")
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
 _AGENT = "conv-agent"
@@ -69,17 +71,13 @@ def _manifest() -> Manifest:
     )
 
 
-class _ToolInput(BaseModel):
-    user_message: str = ""
-
-
 class ToolCallingAgent(MemorylessTestAgent):
     """Resolves ONE tool by name mid-turn from the process-global facet and invokes it,
     answering with its result — the agent-facing seam an agent (or a subagent) crosses for
     a tool it resolves itself."""
 
     tool_name = "conv-agent"
-    ToolInput = _ToolInput
+    ToolInput = _EchoInput
 
     def __init__(self, tool: str, arguments: dict) -> None:
         self._tool = tool
@@ -88,28 +86,6 @@ class ToolCallingAgent(MemorylessTestAgent):
     async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
         [tool] = await tai42_app.tools.get_client_tools([self._tool])
         return str(await tool.invoke(self._arguments))
-
-
-class FakeChannel(AddressingChannel):
-    def __init__(self) -> None:
-        self.sends: list = []
-
-    async def notify(self, notification):
-        self.sends.append(notification)
-        return self.outcome(notification, [f"out-{len(self.sends)}"])
-
-
-class _FakeChannels:
-    def __init__(self, channel: FakeChannel) -> None:
-        self._channel = channel
-
-    def get(self, name: str) -> FakeChannel:
-        return self._channel
-
-
-class _FakeDeliveryApp:
-    def __init__(self, channel: FakeChannel) -> None:
-        self.channels = _FakeChannels(channel)
 
 
 def _route(runs_as: str) -> ConversationRoute:
@@ -144,12 +120,7 @@ def ac(monkeypatch) -> FakeAccessControlPg:
     # A non-admin key holding the run door's scope but NOT the probe scope: runs the agent
     # but is denied the grantable read op for want of scope.
     pg.add_policy("k-runonly", scopes=[_RUN_SCOPE, _KEPT_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-runonly"})
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     reset_route_index()
     role_grants_module.reset_role_grants_cache()
     return pg
@@ -160,25 +131,12 @@ def store(monkeypatch) -> ConversationRecordStore:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(ledger_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(target_config_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(thread_lease_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(ledger_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(thread_lease_module, "client_ctx", client_ctx_yielding(fake))
     return ConversationRecordStore(ConversationsSettings())
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registries():
-    routes_snapshot = dict(route_registry._routes)
-    ops_snapshot = dict(operation_registry._generation.committed())
-    with tai42_app.bound(None):
-        try:
-            yield
-        finally:
-            route_registry._routes = routes_snapshot
-            operation_registry._generation.committed().clear()
-            operation_registry._generation.committed().update(ops_snapshot)
 
 
 def _wire_turn(monkeypatch, runs_as: str, tool: str, arguments: dict) -> tuple[FakeChannel, ConversationRoute]:
@@ -188,8 +146,8 @@ def _wire_turn(monkeypatch, runs_as: str, tool: str, arguments: dict) -> tuple[F
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
     # The reply's send and the turn's reply-window read resolve the SAME registered channel.
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeDeliveryApp(channel))
-    monkeypatch.setattr(reply_window_module, "tai42_app", _FakeDeliveryApp(channel))
+    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {_AGENT: ToolCallingAgent(tool, arguments)})
     return channel, route
 
@@ -239,7 +197,7 @@ class _IdentityProbeAgent(MemorylessTestAgent):
     the principal it is running as."""
 
     tool_name = _AGENT
-    ToolInput = _ToolInput
+    ToolInput = _EchoInput
 
     async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
         identity = get_execution_identity()

@@ -103,4 +103,4 @@ def test_the_section_registers_once_and_not_as_a_secret(stub_app, monkeypatch):
 def test_the_routes_package_arms_the_section_on_startup(stub_app):
     import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 
-    assert backup.register_words_backup_section in stub_app.lifecycle.startup_handlers
+    assert backup.register_words_backup_section in stub_app.lifecycle.startup_hooks

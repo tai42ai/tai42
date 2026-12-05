@@ -10,8 +10,10 @@ Single-writer: the caller serialises rebuilds, and nothing on the serving path w
 
 from __future__ import annotations
 
+import copy
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,26 @@ class StagedGeneration[C]:
     def committed(self) -> C:
         """The committed generation — the serving read."""
         return self._committed
+
+    @contextmanager
+    def committed_kept(self) -> Iterator[None]:
+        """Run the block on a copy of the committed generation; on exit the generation of entry is back, untouched."""
+        kept = self._committed
+        self._committed = copy.copy(kept)
+        try:
+            yield
+        finally:
+            self._committed = kept
+
+    @contextmanager
+    def fresh(self) -> Iterator[None]:
+        """Run the block on an empty committed generation with none staged; on exit both of entry are back."""
+        committed, staged = self._committed, self._staged
+        self._committed, self._staged = self._empty(), None
+        try:
+            yield
+        finally:
+            self._committed, self._staged = committed, staged
 
 
 class StagedSlot[T]:
@@ -206,3 +228,11 @@ class NamedFactoryRegistry[F]:
     def abort_staging(self) -> None:
         """Drop the staged generation; a no-op when none is open."""
         self._generation.abort()
+
+    def registrations_kept(self) -> AbstractContextManager[None]:
+        """Run the block; on exit the committed generation holds again the registrations it held on entry."""
+        return self._generation.committed_kept()
+
+    def registrations_fresh(self) -> AbstractContextManager[None]:
+        """Run the block on an empty registry with no staging open; on exit the registrations of entry are back."""
+        return self._generation.fresh()

@@ -17,7 +17,6 @@ from tai42_e2e.fixture_catalog import (
     BETA_REF,
     EPSILON_PACKAGE,
     EPSILON_REF,
-    EPSILON_V2_VERSION,
     ETA_PACKAGE,
     ETA_REF,
     GAMMA_PACKAGE,
@@ -106,6 +105,16 @@ async def _admin_seed(mp: MarketplaceService, entries: Sequence[tuple[str, str]]
         raise RuntimeError(f"admin seed failed to register {len(failed_rows)} listing(s): {detail}")
 
 
+async def _publish_wheel(
+    mp: MarketplaceService, index: FixturePackageIndex, package: str, ref: str, wheel: BuiltWheel
+) -> None:
+    """Stage ``wheel`` on the index, seed ``package`` with its stamped spec, and wait until ``ref`` publishes its
+    version."""
+    index.register(wheel)
+    await _admin_seed(mp, ((package, wheel.plugin_yml),))
+    await _wait_published(mp, ref, wheel.version)
+
+
 async def seed_fixture_catalog(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
     """Stage the pypi-sourced browse fixtures on the package index and drive the
     real admin-seed + ingest pipeline until they publish.
@@ -141,9 +150,7 @@ async def seed_fixture_catalog(mp: MarketplaceService, index: FixturePackageInde
 
     # Publish alpha 0.2.0 by registering its wheel and re-seeding alpha with the
     # stamped 0.2.0 spec (the synchronous seed publishes it in the request).
-    index.register(artifacts.alpha_v2)
-    await _admin_seed(mp, ((ALPHA_PACKAGE, artifacts.alpha_v2.plugin_yml),))
-    await _wait_published(mp, ALPHA_REF, "0.2.0")
+    await _publish_wheel(mp, index, ALPHA_PACKAGE, ALPHA_REF, artifacts.alpha_v2)
 
 
 def forge_zeta_wheel(
@@ -203,9 +210,7 @@ async def seed_zeta_listing(mp: MarketplaceService, index: FixturePackageIndex, 
     :func:`seed_fixture_catalog` like delta and epsilon, so the shared browse
     catalog stays alpha/beta/gamma."""
     for wheel in wheels:
-        index.register(wheel)
-        await _admin_seed(mp, ((ZETA_PACKAGE, wheel.plugin_yml),))
-        await _wait_published(mp, ZETA_REF, wheel.version)
+        await _publish_wheel(mp, index, ZETA_PACKAGE, ZETA_REF, wheel)
 
 
 async def seed_epsilon_listing(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
@@ -216,9 +221,7 @@ async def seed_epsilon_listing(mp: MarketplaceService, index: FixturePackageInde
     kept OUT of :func:`seed_fixture_catalog` so it never pollutes the shared browse
     catalog — only the router-merge spec's own registry carries it, exactly as
     delta is seeded by the webhook-ingest spec rather than the shared seed."""
-    index.register(artifacts.epsilon_v1)
-    await _admin_seed(mp, ((EPSILON_PACKAGE, artifacts.epsilon_v1.plugin_yml),))
-    await _wait_published(mp, EPSILON_REF, "0.1.0")
+    await _publish_wheel(mp, index, EPSILON_PACKAGE, EPSILON_REF, artifacts.epsilon_v1)
 
 
 async def seed_epsilon_v2_listing(
@@ -231,9 +234,7 @@ async def seed_epsilon_v2_listing(
     seed publishes each version in its own request, no background poller), so the
     route-mounting update spec can install ``0.1.0`` and then move onto the ``0.2.0``
     whose spec declares a route the older version did not."""
-    index.register(artifacts.epsilon_v2)
-    await _admin_seed(mp, ((EPSILON_PACKAGE, artifacts.epsilon_v2.plugin_yml),))
-    await _wait_published(mp, EPSILON_REF, EPSILON_V2_VERSION)
+    await _publish_wheel(mp, index, EPSILON_PACKAGE, EPSILON_REF, artifacts.epsilon_v2)
 
 
 async def seed_theta_listing(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
@@ -247,9 +248,7 @@ async def seed_theta_listing(mp: MarketplaceService, index: FixturePackageIndex,
     :func:`seed_fixture_catalog` so it never pollutes the shared browse catalog —
     only the route-mounting spec's own registry carries it, exactly as
     delta/epsilon/eta are seeded by their own specs rather than the shared seed."""
-    index.register(artifacts.theta_v1)
-    await _admin_seed(mp, ((THETA_PACKAGE, artifacts.theta_v1.plugin_yml),))
-    await _wait_published(mp, THETA_REF, "0.1.0")
+    await _publish_wheel(mp, index, THETA_PACKAGE, THETA_REF, artifacts.theta_v1)
 
 
 async def seed_lambda_listing(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
@@ -259,9 +258,7 @@ async def seed_lambda_listing(mp: MarketplaceService, index: FixturePackageIndex
     Lambda is the late-loaded settings fixture the supervised marketplace spec installs:
     its tool module defines a recycle-class settings group. Kept OUT of
     :func:`seed_fixture_catalog` so it never pollutes the shared browse catalog."""
-    index.register(artifacts.lambda_v1)
-    await _admin_seed(mp, ((LAMBDA_PACKAGE, artifacts.lambda_v1.plugin_yml),))
-    await _wait_published(mp, LAMBDA_REF, "0.1.0")
+    await _publish_wheel(mp, index, LAMBDA_PACKAGE, LAMBDA_REF, artifacts.lambda_v1)
 
 
 async def seed_eta_listing(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
@@ -276,9 +273,7 @@ async def seed_eta_listing(mp: MarketplaceService, index: FixturePackageIndex, a
     contract-less mcp-server kind branch. The index also serves the etalib library
     eta depends on, which its server environment resolves at install."""
     index.register(artifacts.etalib)
-    index.register(artifacts.eta_v1)
-    await _admin_seed(mp, ((ETA_PACKAGE, artifacts.eta_v1.plugin_yml),))
-    await _wait_published(mp, ETA_REF, "0.1.0")
+    await _publish_wheel(mp, index, ETA_PACKAGE, ETA_REF, artifacts.eta_v1)
 
 
 async def publish_eta_v2(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
@@ -286,9 +281,7 @@ async def publish_eta_v2(mp: MarketplaceService, index: FixturePackageIndex, art
 
     Registers the ``0.2.0`` wheel and re-seeds eta with its stamped spec, so an installed
     ``0.1.0`` has an update to take."""
-    index.register(artifacts.eta_v2)
-    await _admin_seed(mp, ((ETA_PACKAGE, artifacts.eta_v2.plugin_yml),))
-    await _wait_published(mp, ETA_REF, "0.2.0")
+    await _publish_wheel(mp, index, ETA_PACKAGE, ETA_REF, artifacts.eta_v2)
 
 
 def forge_eta_wheel(version: str, out_dir: Path, *, mcp_command: str, fixtures_dir: Path | None = None) -> BuiltWheel:
@@ -304,9 +297,7 @@ def forge_eta_wheel(version: str, out_dir: Path, *, mcp_command: str, fixtures_d
 async def publish_eta_wheel(mp: MarketplaceService, index: FixturePackageIndex, wheel: BuiltWheel) -> None:
     """Publish a forged eta ``wheel`` (:func:`forge_eta_wheel`) over a seeded eta listing
     (:func:`seed_eta_listing`): register the wheel and re-seed eta with its stamped spec."""
-    index.register(wheel)
-    await _admin_seed(mp, ((ETA_PACKAGE, wheel.plugin_yml),))
-    await _wait_published(mp, ETA_REF, wheel.version)
+    await _publish_wheel(mp, index, ETA_PACKAGE, ETA_REF, wheel)
 
 
 def forge_xi_wheel(out_dir: Path, fixtures_dir: Path | None = None) -> BuiltWheel:
@@ -318,9 +309,7 @@ def forge_xi_wheel(out_dir: Path, fixtures_dir: Path | None = None) -> BuiltWhee
 async def seed_xi_listing(mp: MarketplaceService, index: FixturePackageIndex, wheel: BuiltWheel) -> None:
     """Stage xi's forged ``wheel`` (:func:`forge_xi_wheel`) and drive the real admin-seed +
     ingest pipeline until it publishes, in the calling spec's registry only."""
-    index.register(wheel)
-    await _admin_seed(mp, ((XI_PACKAGE, wheel.plugin_yml),))
-    await _wait_published(mp, XI_REF, wheel.version)
+    await _publish_wheel(mp, index, XI_PACKAGE, XI_REF, wheel)
 
 
 def forge_pi_wheel(version: str, out_dir: Path, fixtures_dir: Path | None = None) -> BuiltWheel:
@@ -333,9 +322,7 @@ async def seed_pi_listing(mp: MarketplaceService, index: FixturePackageIndex, wh
     """Stage pi's forged ``wheels`` (:func:`forge_pi_wheel`) and publish each, in order, through
     the real admin-seed + ingest pipeline, in the calling spec's registry only."""
     for wheel in wheels:
-        index.register(wheel)
-        await _admin_seed(mp, ((PI_PACKAGE, wheel.plugin_yml),))
-        await _wait_published(mp, PI_REF, wheel.version)
+        await _publish_wheel(mp, index, PI_PACKAGE, PI_REF, wheel)
 
 
 def forge_omicron_wheel(out_dir: Path, fixtures_dir: Path | None = None) -> BuiltWheel:
@@ -349,9 +336,7 @@ async def seed_omicron_listing(mp: MarketplaceService, index: FixturePackageInde
     ingest pipeline until it publishes, in the calling spec's registry only. Its server
     environment resolves the eta package it depends on, so seed eta first
     (:func:`seed_eta_listing`)."""
-    index.register(wheel)
-    await _admin_seed(mp, ((OMICRON_PACKAGE, wheel.plugin_yml),))
-    await _wait_published(mp, OMICRON_REF, wheel.version)
+    await _publish_wheel(mp, index, OMICRON_PACKAGE, OMICRON_REF, wheel)
 
 
 async def seed_mu_nu_listings(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:

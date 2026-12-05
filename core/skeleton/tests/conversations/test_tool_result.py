@@ -48,7 +48,7 @@ def _raise(outcome):
 
 
 @pytest.mark.parametrize("status", ["aborted", "stopped", "error"])
-async def test_a_raised_failure_is_an_error_turn(env, monkeypatch, status):
+async def test_a_raised_failure_is_an_error_turn(conversations_env, monkeypatch, status):
     # A failed terminal RAISES RunTerminalFailed; the turn records its payload and delivers the
     # route's client-safe error — the half-finished run is never answered as a completed one.
     channel = FakeChannel()
@@ -79,7 +79,7 @@ async def test_a_raised_failure_is_an_error_turn(env, monkeypatch, status):
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(env, monkeypatch):
+async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(conversations_env, monkeypatch):
     # The turn records the payload WHOLE — every field the driver wrote, verbatim — never pulling
     # ``error_kind`` / ``missing_results`` / ``session_id`` out by name. The whole dict's repr is
     # the detail, so a token in any field survives, and the partial ``result`` is recorded too (it
@@ -123,7 +123,7 @@ async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(env, monke
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
 
 
-async def test_a_raised_failures_payload_is_capped_with_a_truncation_marker(env, monkeypatch):
+async def test_a_raised_failures_payload_is_capped_with_a_truncation_marker(conversations_env, monkeypatch):
     # A payload large enough to bloat the record is clipped — and says so, so a truncated detail
     # never reads as a complete one.
     channel = FakeChannel()
@@ -152,7 +152,7 @@ async def test_a_raised_failures_payload_is_capped_with_a_truncation_marker(env,
     assert "boom-" in record.error
 
 
-async def test_a_raised_failure_uses_the_route_reply_texts_error(env, monkeypatch):
+async def test_a_raised_failure_uses_the_route_reply_texts_error(conversations_env, monkeypatch):
     # A raised failure is surfaced with the route's own participant-facing wording when it carries one.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
     channel = FakeChannel()
@@ -179,7 +179,7 @@ async def test_a_raised_failure_uses_the_route_reply_texts_error(env, monkeypatc
 
 
 @pytest.mark.parametrize("status", ["aborted", "stopped", "error", "suspended", "interrupt", "queued"])
-async def test_a_returned_dict_with_a_status_key_is_delivered_as_a_success(env, monkeypatch, status):
+async def test_a_returned_dict_with_a_status_key_is_delivered_as_a_success(conversations_env, monkeypatch, status):
     # A RETURNED value is a SUCCESS the route maps with NO status inspection — the turn is the
     # neutral consumer: a success payload that happens to carry a ``status`` key (any value) is a
     # plain field that keeps mapping, never mistaken for a failure or a pause.
@@ -212,7 +212,7 @@ def _park() -> SuspendedInteraction:
     return SuspendedInteraction(interaction_id="i-async", interaction_ids=["i-async"], caller_interaction_ids=[])
 
 
-async def test_a_parked_typed_value_ends_the_turn_silently(env, monkeypatch):
+async def test_a_parked_typed_value_ends_the_turn_silently(conversations_env, monkeypatch):
     # A still-parked run returns a SuspendedInteraction typed value; the visit normalises a
     # user-only park to a silent turn — no reply, no error reply — and the real reply delivers out
     # of band when the resume drives past the pause.
@@ -241,7 +241,7 @@ async def test_a_parked_typed_value_ends_the_turn_silently(env, monkeypatch):
     assert channel.sends == []
 
 
-async def test_a_mapping_failure_logs_the_value_free_result_shape(env, monkeypatch, caplog):
+async def test_a_mapping_failure_logs_the_value_free_result_shape(conversations_env, monkeypatch, caplog):
     # A success terminal whose flagged nodes ride DIRECTLY under `result` (no `result.outputs`
     # level) mapped by a reply_expr reading a stale `.result.outputs.*` path: the guard raises and
     # the turn takes the mapping-failure arm. The diagnostic names the shape mismatch while NEVER
@@ -345,7 +345,7 @@ async def test_result_shape_caps_the_key_names_per_level():
     assert "k040" not in shape
 
 
-async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(env, monkeypatch):
+async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(conversations_env, monkeypatch):
     # End-to-end: a parked run returns a SuspendedInteraction, the turn ends silently, and the
     # generic tool-route completion is bound around the dispatch naming THIS thread — so when the
     # resume drives past the pause and fires deliver_tool_completion, the route's reply_expr maps the
@@ -408,7 +408,7 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(env,
     assert "your quote is ready" in [n.message for n in channel.sends]
 
 
-async def test_a_parked_typed_value_over_the_api_door_delivers_a_silent_marker(env, monkeypatch):
+async def test_a_parked_typed_value_over_the_api_door_delivers_a_silent_marker(conversations_env, monkeypatch):
     # Parity over the api door: an api-door tool turn that parks returns the explicit silent marker
     # through the durable machine (the door promised a callback), never an error notice.
     route = _tool_api_route(reply_expr=".result.reply // null")

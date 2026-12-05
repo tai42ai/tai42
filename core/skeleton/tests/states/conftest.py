@@ -1,4 +1,5 @@
-"""A stateful in-memory fake Postgres for the subject-keyed state store tests.
+"""A stateful in-memory fake Postgres for the subject-keyed state store tests, and the store and
+service fixtures the states tests share, with the neutral deferred-call kind ``probe``.
 
 ``FakeStatesPg`` models the eight tables :class:`~tai42_skeleton.states.store.
 PostgresStatesStore` touches — ``state_declarations``, ``state_templates``, ``state_attachments``,
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -41,11 +43,22 @@ from typing import Any
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from psycopg.types.json import Jsonb
-from tests._fakes.postgres_client import fake_postgres_client_ctx
+from tai42_contract.app import tai42_app
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.loop_bound import release_loop_bound_resources
 
 import tai42_skeleton.states.store as store_module
+from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.states.outbox import calls as calls_mod
+from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
+
+from .._deployment_settings import turn_default_database_on
+from .._fakes.client_ctx import serve_fake_postgres
+from .._fakes.recording_storage import MappedStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
+from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp
 
 _BASE_TIME = datetime(2024, 1, 1, tzinfo=UTC)
 
@@ -1557,14 +1570,18 @@ def _outbox_unapplied_states(cur, pg, norm, params):
     cur._all = [{"state": s} for s in sorted({st for o in pg.outbox.values() if _unapplied(o) for st in o["states"]})]
 
 
-@pytest.fixture
-def pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
-    # The store resolves its bound database through the registry; a fake transport models a
-    # configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+def serve_fake_states_pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
+    """Serve the states store from a fresh in-memory Postgres through its pooled ``client_ctx``."""
     fake = FakeStatesPg()
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(_FakePool(fake)))
+    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
     return fake
+
+
+def serve_states_store_to_any_client(monkeypatch: pytest.MonkeyPatch, fake: FakeStatesPg) -> None:
+    """Serve the states store from ``fake`` through its ``client_ctx`` for whatever client class it opens. The store
+    resolves its bound database through the registry, so the default database is turned on."""
+    turn_default_database_on(monkeypatch)
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(_FakePool(fake)))
 
 
 @pytest.fixture
@@ -1576,3 +1593,91 @@ def catalog(store: PostgresStatesStore) -> CatalogSnapshot:
 @pytest.fixture
 def store() -> PostgresStatesStore:
     return PostgresStatesStore()
+
+
+@pytest.fixture
+def svc(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+    """A states service over the in-memory fake store, the store configured and a fake app bound for
+    the service's lifetime: the attach-check evaluation and the by-id save compile render through
+    the bound resource manager."""
+    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    with tai42_app.bound(_FakeApp()):
+        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def check_resources_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake store's check resources served by the app's storage provider as held stored files, so a
+    by-id body naming one renders."""
+    install_held_stored_files(monkeypatch, MappedStorage(_CHECK_RESOURCES))
+
+
+@pytest.fixture
+def pg_svc(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+    """A states service over the real store on the fake Postgres, a fake app bound for its lifetime."""
+    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    with tai42_app.bound(_FakeApp()):
+        yield StatesService(store=PostgresStatesStore())
+
+
+@pytest.fixture
+def states_fake_app_bound() -> Iterator[None]:
+    """The fake app bound for the test, so a program body renders through
+    ``tai42_app.storage.resource_manager`` (inline ``content`` verbatim) without the full app."""
+    with tai42_app.bound(_FakeApp()):
+        yield
+
+
+@pytest.fixture
+async def loop_pools_released() -> AsyncIterator[None]:
+    """Close the test's pooled Postgres clients at teardown.
+
+    Each test runs on its own event loop and the store caches its pool per loop, so without the
+    close the pool's connections outlive the test and a real-Postgres run exhausts the server's
+    ``max_connections``. Requested before the test's other fixtures (a ``usefixtures`` mark), so
+    this teardown runs after their cleanup has opened and returned its own connections."""
+    yield
+    await release_loop_bound_resources()
+
+
+# A real-Postgres states test's fixtures, ``loop_pools_released`` ahead of the test's own so its
+# teardown runs after theirs.
+REAL_POSTGRES_FIXTURES = pytest.mark.usefixtures("states_fake_app_bound", "loop_pools_released", "door_context")
+
+
+@pytest.fixture
+def unbound_svc(monkeypatch: pytest.MonkeyPatch) -> StatesService:
+    """A states service over the in-memory fake store, the store configured and no app bound."""
+    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    return StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+
+
+class ProbeKind:
+    """A neutral deferred-call kind: captures its arguments; every apply is recorded, optionally gated."""
+
+    def __init__(self) -> None:
+        self.applied: list[tuple[dict[str, Any], str]] = []
+        self.gate: Any = None
+        self.raises: BaseException | None = None
+        self.resume = False
+
+    async def capture(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {"target": target, "arguments": arguments}
+
+    async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
+        self.applied.append((payload, idempotency_key))
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.raises is not None:
+            raise self.raises
+
+    async def resumable(self, payload: dict[str, Any]) -> bool:
+        return self.resume
+
+
+@pytest.fixture
+def probe(monkeypatch: pytest.MonkeyPatch) -> ProbeKind:
+    kind = ProbeKind()
+    monkeypatch.setattr(calls_mod, "_kinds", {})
+    calls_mod.register_deferred_call_kind("tool", kind)
+    return kind

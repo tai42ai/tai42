@@ -5,20 +5,22 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.conversations import TargetConversationConfig
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.conversations.target_config_backup import export_target_configs, import_target_configs
 
-from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
+from .._fakes.state_binding_validation import record_binding_and_restore_validation
+from .fake_config_redis import FakeConfigRedis
 
 
 @pytest.fixture
 def store(monkeypatch) -> ConversationTargetConfigStore:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeConfigRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
     return ConversationTargetConfigStore(ConversationsSettings())
 
 
@@ -132,27 +134,10 @@ def _row(name: str, state: str = "status") -> dict:
     }
 
 
-def _patch_binding_validation(monkeypatch, error_for=None) -> list:
-    """Patch the validate-and-attach seam: record each binding, raise ``error_for(binding)`` when it returns one."""
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        error = error_for(binding) if error_for is not None else None
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    monkeypatch.setattr(state_binding_module, "validate_restored_binding", _validate_and_attach)
-    return calls
-
-
 async def test_a_bad_binding_is_a_per_row_refusal_and_a_good_one_attaches(store, monkeypatch):
     from tai42_contract.states.errors import StateNotFoundError
 
-    calls = _patch_binding_validation(
+    calls = record_binding_and_restore_validation(
         monkeypatch,
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
@@ -173,7 +158,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(store, m
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    _patch_binding_validation(monkeypatch, lambda b: fault)
+    record_binding_and_restore_validation(monkeypatch, lambda b: fault)
 
     with pytest.raises(type(fault), match="store down"):
         await import_target_configs({"target_configs": [_row("lookup")]}, "skip")
@@ -184,7 +169,7 @@ async def test_a_preset_target_config_restores_before_its_preset_exists(store, m
     # The target's existence is the door's rule against the live registries, never the restore's:
     # a config whose target is a preset a later section restores is stored, and its binding's
     # templates are attached, on a deployment that has no such preset yet.
-    calls = _patch_binding_validation(monkeypatch)
+    calls = record_binding_and_restore_validation(monkeypatch)
 
     report = await import_target_configs({"target_configs": [_row("probe-preset")]}, "skip")
 
@@ -196,7 +181,7 @@ async def test_a_preset_target_config_restores_before_its_preset_exists(store, m
 
 
 async def test_a_binding_whose_jq_does_not_compile_is_a_per_row_refusal(store, monkeypatch):
-    _patch_binding_validation(monkeypatch, lambda b: ValueError("subject_expr is not valid jq"))
+    record_binding_and_restore_validation(monkeypatch, lambda b: ValueError("subject_expr is not valid jq"))
 
     report = await import_target_configs({"target_configs": [_row("lookup")]}, "skip")
 

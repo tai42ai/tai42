@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import pytest
@@ -21,8 +21,9 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.tools.builtin import interactions as builtin_interactions
 
 from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.client_ctx import client_ctx_recording
 from ..._fakes.principal_rows import principal_rows
-from ..._helpers import await_add_event
+from ..._interactions_store import await_add_event, configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +33,7 @@ def _interactions_store_configured(monkeypatch):
     # presence gate reads this env var. The settings are cached, so clear the cache after
     # setting the env (an earlier test may have cached the unconfigured value) and again on
     # teardown so the configured value does not leak to a later test.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     interactions_settings.cache_clear()
     yield
     interactions_settings.cache_clear()
@@ -376,13 +377,7 @@ async def _persisted_addressee(
 
 def _no_connection(monkeypatch: pytest.MonkeyPatch) -> list:
     calls: list = []
-
-    @asynccontextmanager
-    async def tracking_ctx(*args, **kwargs):
-        calls.append((args, kwargs))
-        yield None
-
-    monkeypatch.setattr(helper_module, "client_ctx", tracking_ctx)
+    monkeypatch.setattr(helper_module, "client_ctx", client_ctx_recording(calls))
     return calls
 
 

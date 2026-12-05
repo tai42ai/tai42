@@ -9,92 +9,36 @@ unsupported root state raises the vendor's ``TypeError`` at call time.
 """
 
 import asyncio
-import json
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
 pytest.importorskip("langchain_typesafe")
 
-import httpx2
 from langchain_typesafe import Question
 
 from tai42_kit.llm import classifier
 from tai42_kit.llm.classifier import (
     ChoiceAnswer,
-    ChoiceQuestion,
     ClassifyRequest,
     ClassifyResponse,
     NoulQuestion,
     ScoreAnswer,
-    ScoreQuestion,
     get_classifier,
 )
+
+from .typesafe_vendor_stub import sample_classify_request, vendor_clients
 
 # ``TypeSafeClassifier`` is marked ``@beta`` by the vendor and warns on construction;
 # these tests build it on purpose, so that warning is not an error here.
 pytestmark = pytest.mark.filterwarnings("ignore::langchain_core._api.beta_decorator.LangChainBetaWarning")
 
 
-def _sample_request() -> ClassifyRequest:
-    return ClassifyRequest(
-        state={"events": ["a", "b"]},
-        questions={
-            "flag": NoulQuestion(instructions="Is this an alert?"),
-            "lane": ChoiceQuestion(instructions="Which lane?", criteria={"events": "an event", "status": "a status"}),
-            "severity": ScoreQuestion(instructions="How severe?", criteria=["low", "medium", "high"]),
-        },
-    )
-
-
-def _vendor_answer(question: dict) -> dict:
-    if question["type"] == "noul":
-        return {"type": "noul", "noul": 0.75}
-    if question["type"] == "choice":
-        labels = list(question["criteria"])
-        share = 1.0 / len(labels)
-        return {
-            "type": "choice",
-            "choice": labels[0],
-            "probabilities": dict.fromkeys(labels, share),
-            "confidence": 0.9,
-        }
-    levels = question["criteria"]
-    share = 1.0 / len(levels)
-    # JSON object keys are strings on the wire; the vendor and the kit both coerce
-    # the score legend/probabilities back to integer levels on validation.
-    return {
-        "type": "score",
-        "score": 1.0,
-        "legend": {str(index): level for index, level in enumerate(levels)},
-        "probabilities": {str(index): share for index in range(len(levels))},
-        "confidence": 0.8,
-    }
-
-
-def _mock_handler(request: httpx2.Request) -> httpx2.Response:
-    payload = json.loads(request.content)
-    body = {
-        "model": payload["model"],
-        "answers": {name: _vendor_answer(question) for name, question in payload["questions"].items()},
-        "usage": {"input_tokens": 7, "output_tokens": 11},
-    }
-    return httpx2.Response(200, json=body, headers={"x-typesafe-request-id": "req-vendor"})
-
-
-def _mock_clients() -> dict:
-    transport = httpx2.MockTransport(_mock_handler)
-    return {
-        "client": httpx2.Client(transport=transport),
-        "async_client": httpx2.AsyncClient(transport=transport),
-    }
-
-
 def test_vendor_question_union_accepts_kit_dumps_and_rejects_malformed():
     adapter: TypeAdapter[dict[str, Question]] = TypeAdapter(dict[str, Question])
     dumped = {
         name: question.model_dump(mode="json", exclude_none=True)
-        for name, question in _sample_request().questions.items()
+        for name, question in sample_classify_request().questions.items()
     }
 
     validated = adapter.validate_python(dumped)
@@ -121,9 +65,9 @@ def test_vendor_constructor_rejects_unknown_keyword():
 
 def test_composition_round_trips_through_invoke_and_ainvoke(noop_monitoring):
     classifier._cached_classifier.cache_clear()
-    built = get_classifier("typesafe", api_key="sk-test", **_mock_clients())
+    built = get_classifier("typesafe", api_key="sk-test", **vendor_clients())
 
-    for response in (built.invoke(_sample_request()), asyncio.run(built.ainvoke(_sample_request()))):
+    for response in (built.invoke(sample_classify_request()), asyncio.run(built.ainvoke(sample_classify_request()))):
         assert isinstance(response, ClassifyResponse)
         assert response.model == "jev-latest"
         assert response.answers["flag"].type == "noul"
@@ -140,7 +84,7 @@ def test_composition_round_trips_through_invoke_and_ainvoke(noop_monitoring):
 
 def test_unsupported_root_state_raises_vendor_type_error(noop_monitoring):
     classifier._cached_classifier.cache_clear()
-    built = get_classifier("typesafe", api_key="sk-test", **_mock_clients())
+    built = get_classifier("typesafe", api_key="sk-test", **vendor_clients())
 
     # The kit contract's ``state`` is any JSON value; the vendor rejects a bare
     # scalar root, and that ``TypeError`` propagates unchanged through the factory.

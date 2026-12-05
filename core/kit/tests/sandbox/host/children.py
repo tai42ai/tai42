@@ -5,16 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import signal
 import subprocess
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
-from tai42_contract.sandbox import (
-    SandboxStreamChunk,
-    SandboxStreamExit,
-)
+from tai42_contract.sandbox import SandboxStreamChunk
 
+from tai42_kit.process_testing import kill_process
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, run_host_process
 
 # A child that leaves a descendant in its own session holding the child's stdout and stderr (the
@@ -119,33 +116,11 @@ def recorded_killpg(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     yield calls
 
 
-async def drain(process: HostProcess) -> list[SandboxStreamChunk]:
+async def drain_process(process: HostProcess) -> list[SandboxStreamChunk]:
     chunks: list[SandboxStreamChunk] = []
     while (chunk := await process.next_output()) is not None:
         chunks.append(chunk)
     return chunks
-
-
-async def collect(output: AsyncIterator[SandboxStreamChunk | SandboxStreamExit]) -> list[object]:
-    return [item async for item in output]
-
-
-def kill_pid(pid: int) -> None:
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
-
-
-async def is_gone(pid: int) -> bool:
-    """Whether ``pid`` no longer exists within the prompt bound (the survivors here are reaped by init)."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + PROMPT_SECONDS
-    while loop.time() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        await asyncio.sleep(0.05)
-    return False
 
 
 async def first_pid(process: HostProcess) -> int:
@@ -183,5 +158,5 @@ async def holding_descendant(argv: tuple[str, ...]) -> AsyncIterator[tuple[HostP
     try:
         yield process, descendant_pid
     finally:
-        kill_pid(descendant_pid)
+        kill_process(descendant_pid)
         await process.kill()

@@ -22,21 +22,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import pytest
-from redis import Redis
+from .conftest import LIVE_REDIS_URL, needs_live_redis
 
-_REDIS_URL = os.environ.get("TAI_TEST_RQ_REDIS", "redis://localhost:6379/15")
-
-
-def _redis_reachable(url: str) -> bool:
-    try:
-        Redis.from_url(url).ping()
-    except Exception:
-        return False
-    return True
-
-
-pytestmark = pytest.mark.skipif(not _redis_reachable(_REDIS_URL), reason=f"no Redis reachable at {_REDIS_URL}")
+pytestmark = needs_live_redis
 
 # The worker process: patch first and name the prelude, as the gevent pool's process prelude does, and bind asyncio's
 # future chaining after it, as the host's entry does; bind the suite's stub app (``conftest``); on
@@ -245,7 +233,7 @@ _TESTS_DIR = Path(__file__).parent
 
 def _run_case(case: str, budget: int = 60) -> dict[str, Any]:
     completed = subprocess.run(
-        [sys.executable, "-c", _WORKER_SCRIPT, _REDIS_URL, str(_TESTS_DIR), case],
+        [sys.executable, "-c", _WORKER_SCRIPT, LIVE_REDIS_URL, str(_TESTS_DIR), case],
         capture_output=True,
         text=True,
         timeout=60,

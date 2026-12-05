@@ -24,11 +24,11 @@ from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakeRedis, _deadline
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
-_TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
+TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 
 
 def _entries(fake: FakeRedis) -> list[tuple[str, dict[str, str]]]:
-    return fake.streams.get(_TRANSCRIPT_KEY, [])
+    return fake.streams.get(TRANSCRIPT_KEY, [])
 
 
 def _data(entry: tuple[str, dict[str, str]]) -> dict:
@@ -54,7 +54,7 @@ async def test_append_message_writes_frame_and_refreshes_ttl(fake_redis: FakeRed
     assert payload["direction"] == "in"
     assert payload["text"] == "hello"
     assert "ts" in payload
-    assert fake_redis.ttls[_TRANSCRIPT_KEY] == 30 * 86400
+    assert fake_redis.ttls[TRANSCRIPT_KEY] == 30 * 86400
 
 
 async def test_append_message_mints_id_when_none(fake_redis: FakeRedis):
@@ -302,7 +302,7 @@ async def test_read_backlog_emits_a_placeholder_for_a_malformed_entry(
     # A malformed entry (missing event/data) becomes a dedicated placeholder frame,
     # never fatal and never a silent gap — and the recovery is still visible at WARNING,
     # like every other recovered-from corruption in this store.
-    fake_redis.streams[_TRANSCRIPT_KEY].append(("999-0", {"garbage": "x"}))
+    fake_redis.streams[TRANSCRIPT_KEY].append(("999-0", {"garbage": "x"}))
     with caplog.at_level("WARNING"):
         async with connection.pooled_redis_ctx() as redis:
             start, frames = await read_backlog_batch(redis, IDENTITY, VISITOR_ID, "-", "+", 100)
@@ -344,7 +344,7 @@ async def test_read_backlog_places_a_placeholder_for_a_malformed_entry_in_a_late
     # still starts in the right place.
     for i in range(3):
         await append_message(IDENTITY, VISITOR_ID, "in", f"m{i}")
-    fake_redis.streams[_TRANSCRIPT_KEY].insert(2, ("2-5", {"garbage": "x"}))
+    fake_redis.streams[TRANSCRIPT_KEY].insert(2, ("2-5", {"garbage": "x"}))
 
     seen: list[str] = []
     start: str | None = "-"

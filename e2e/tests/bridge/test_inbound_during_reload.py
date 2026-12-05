@@ -13,19 +13,21 @@ it: the window is closed by the test, never by the clock.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import secrets
 from collections.abc import Callable
 from urllib.parse import urlencode
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.httpapi import _is_reloading
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_probe_record, wait_twilio_send
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
 
 # One fan-out reload has been measured at 13.6-25.9 s under load. The bound on one awaited fan-out
 # reload is the derived 150 s (the 30 s bus apply timeout plus a 120 s boot-scale build), more than
@@ -52,14 +54,6 @@ pytestmark = [
         reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
     ),
 ]
-
-
-async def _cancel_and_join(task: asyncio.Task) -> None:
-    if task.done():
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await task
 
 
 # The module fixture's boot (<= 120 s) plus one awaited fan-out reload (<= 150 s, the lock wait runs
@@ -102,7 +96,7 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
     )
     reload_task: asyncio.Task | None = None
     try:
-        await wait_probe_record(bridge, hold_key, deadline=30.0)
+        await wait_decoded_records(bridge.stack, hold_key, deadline=30.0)
 
         # Force the reload through A; B's reload is bus-driven and drains the held request.
         reload_task = asyncio.create_task(
@@ -155,9 +149,9 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
         # The vendor's redelivery of the SAME signed message runs the turn once.
         redelivered = await post_inbound(stack, TWILIO_INBOUND_PATH, inbound, port=stack.port_b)
         assert redelivered.status_code == 204, redelivered.text
-        records = await wait_probe_record(bridge, f"extras:{marker}")
+        records = await wait_decoded_records(bridge.stack, f"extras:{marker}")
         assert len(records) == 1, records
-        await wait_twilio_send(bridge.fake_twilio, reply)
+        await wait_one_send(bridge.fake_twilio, reply)
 
         async def answered() -> list | None:
             threads = await api_b.get(f"/api/conversations/{route_name}/threads")
@@ -171,6 +165,6 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
         assert len(items) == 1, items
     finally:
         stack.infra.redis.release(hold_key)
-        await _cancel_and_join(hold)
+        await cancel_and_wait(hold)
         if reload_task is not None:
-            await _cancel_and_join(reload_task)
+            await cancel_and_wait(reload_task)

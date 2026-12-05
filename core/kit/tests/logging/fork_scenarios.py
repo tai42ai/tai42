@@ -265,6 +265,12 @@ def _os_fork_child(in_child: Callable[[], None]) -> _Child:
     return _Child(pid, _waitpid_exit_code(pid))
 
 
+def _subprocess_child(preexec: Callable[[], None]) -> _Child:
+    """Start an empty Python through ``subprocess``, its ``preexec_fn`` ``preexec``."""
+    process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=preexec)
+    return _Child(process.pid, process.poll)
+
+
 def _log_the_child_line_and_exit(log: logging.Logger) -> None:
     log.warning(_CHILD_LINE)
     os._exit(0)
@@ -293,12 +299,9 @@ def a_child_os_fork_makes_logs_prints_and_finalises() -> Result:
 
 def a_subprocess_logs_from_its_preexec_fn() -> Result:
     """``subprocess`` with a ``preexec_fn`` that logs through the held handler; ``Popen`` must return."""
-
-    def door(log: logging.Logger) -> _Child:
-        process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=lambda: log.warning(_CHILD_LINE))
-        return _Child(process.pid, process.poll)
-
-    return _fork_while_a_writer_holds_the_lock(door, _Held.FILE_STREAM)
+    return _fork_while_a_writer_holds_the_lock(
+        lambda log: _subprocess_child(lambda: log.warning(_CHILD_LINE)), _Held.FILE_STREAM
+    )
 
 
 def a_fork_context_process_logs_and_returns() -> Result:
@@ -329,12 +332,9 @@ def a_child_os_fork_exits_while_another_thread_holds_a_stderr_it_cannot_rebuild(
 
 def a_subprocess_starts_while_another_thread_holds_a_stderr_it_cannot_rebuild() -> Result:
     """``subprocess`` with a ``preexec_fn`` that writes nothing while ``lastResort`` holds a utf-16 ``sys.stderr``."""
-
-    def door(log: logging.Logger) -> _Child:
-        process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=lambda: None)
-        return _Child(process.pid, process.poll)
-
-    return _fork_while_a_writer_holds_the_lock(door, _Held.STDERR_THROUGH_LAST_RESORT, "utf-16")
+    return _fork_while_a_writer_holds_the_lock(
+        lambda log: _subprocess_child(lambda: None), _Held.STDERR_THROUGH_LAST_RESORT, "utf-16"
+    )
 
 
 # A handler the hook cannot rebuild, a stream over a socket, so the child's hook has a failure to
@@ -357,12 +357,7 @@ def a_child_os_fork_exits_while_another_thread_holds_the_buffer_beneath_stderr(h
 def a_subprocess_starts_while_another_thread_holds_the_buffer_beneath_stderr(held: str) -> Result:
     """``subprocess`` with a ``preexec_fn`` that writes nothing while ``lastResort`` holds that buffer."""
     _a_handler_over_a_socket()
-
-    def door(log: logging.Logger) -> _Child:
-        process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=lambda: None)
-        return _Child(process.pid, process.poll)
-
-    return _fork_while_a_writer_holds_the_lock(door, _Held[held])
+    return _fork_while_a_writer_holds_the_lock(lambda log: _subprocess_child(lambda: None), _Held[held])
 
 
 _SCENARIOS: dict[str, Callable[..., Result]] = {

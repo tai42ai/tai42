@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.doors import DoorDeclaration
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_accounts_postgres import rate_limit, routes_login, service
 from tai42_accounts_postgres.hashing import DUMMY_HASH, HashCapacityError, hash_password
@@ -15,18 +16,8 @@ from .conftest import FakeRedis, _FakeHttp, build_request, future, reimport_reco
 @pytest.fixture
 def redis_fake(monkeypatch):
     fake = FakeRedis()
-    monkeypatch.setattr(rate_limit, "client_ctx", lambda cls, s=None, **k: _ctx(fake))
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     return fake
-
-
-def _ctx(fake):
-    from contextlib import asynccontextmanager
-
-    @asynccontextmanager
-    async def _cm():
-        yield fake
-
-    return _cm()
 
 
 # Distinguishes "caller passed no hash, derive one from the password" from an

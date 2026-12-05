@@ -20,7 +20,11 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.pending_asks import visible_pending
+from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_result, await_status, submit
+
+from ._caller_support import person_subject
 
 pytestmark = [
     pytest.mark.backendless,
@@ -54,17 +58,17 @@ async def test_a_caller_ask_stays_off_the_human_pending_surfaces(
 ) -> None:
     api_a = replicas_stack.api(port=replicas_stack.port_a)
     api_b = replicas_stack.api(port=replicas_stack.port_b)
-    subject = _subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
     user_question = uniq("user-question")
     caller_marker = uniq("caller-marker")
 
     # A user ask (a question for a person) submitted as a background run.
-    await _submit(api_a, "ask", {"question": user_question})
+    await submit(api_a, "ask", {"question": user_question})
     # A caller ask parked on the subject.
-    await _submit(api_a, "held_run", {"marker": caller_marker}, subject)
+    await submit(api_a, "held_run", {"marker": caller_marker}, subj)
 
     # Read the caller ask's id off its own subject (never a human surface).
-    list_result = await _await_run_result(api_a, await _submit(api_b, "caller_list", {}, subject))
+    list_result = await await_result(api_a, await submit(api_b, "caller_list", {}, subj))
     assert len(list_result) == 1
     caller_ask_id = list_result[0]["id"]
 
@@ -89,14 +93,6 @@ async def test_a_caller_ask_stays_off_the_human_pending_surfaces(
     assert refused.status_code in {403, 404, 409}, refused.text
 
 
-async def _await_status(api: Any, run_id: str, status: str, *, deadline: float = 20.0) -> dict[str, Any]:
-    async def _reached() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == status else None
-
-    return await wait_for_async(_reached, deadline=deadline, message=f"run {run_id} never reached {status}")
-
-
 @pytest.mark.needs("setting:INTERACTIONS_MAX_CONCURRENT_CALLER=1")
 async def test_caller_asks_carry_a_separate_concurrency_cap_from_user_asks(
     caller_cap_stack: TaiStack, uniq: Callable[[str], str]
@@ -105,18 +101,18 @@ async def test_caller_asks_carry_a_separate_concurrency_cap_from_user_asks(
     api_b = caller_cap_stack.api(port=caller_cap_stack.port_b)
 
     # The caller cap is pinned to 1: the first caller ask parks and fills it.
-    first = await _submit(api_a, "held_run", {"marker": uniq("q1")}, _subject(uniq("s1")))
-    await _await_status(api_a, first, "parked")
+    first = await submit(api_a, "held_run", {"marker": uniq("q1")}, person_subject(uniq("s1")))
+    await await_status(api_a, first, "parked")
 
     # A second concurrent caller ask is refused by the caller cap, so its run fails.
-    second = await _submit(api_b, "held_run", {"marker": uniq("q2")}, _subject(uniq("s2")))
-    second_view = await _await_status(api_a, second, "failed")
+    second = await submit(api_b, "held_run", {"marker": uniq("q2")}, person_subject(uniq("s2")))
+    second_view = await await_status(api_a, second, "failed")
     assert "caller" in (second_view["error"] or "").lower()
 
     # A user ask is bound by its OWN (default-high) cap, not the caller cap: it is admitted
     # while the caller cap is full.
-    user = await _submit(api_b, "e2e_async_park_driver", {"question": uniq("uq"), "expiry_seconds": 3600})
-    await _await_status(api_a, user, "succeeded")
+    user = await submit(api_b, "e2e_async_park_driver", {"question": uniq("uq"), "expiry_seconds": 3600})
+    await await_status(api_a, user, "succeeded")
 
 
 def _frame_question(frame: str) -> str | None:
@@ -133,7 +129,7 @@ def _frame_question(frame: str) -> str | None:
 
 async def test_a_caller_ask_never_reaches_the_live_stream(replicas_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api_a = replicas_stack.api(port=replicas_stack.port_a)
-    subj = _subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
     user_question = uniq("user-question")
     caller_marker = uniq("caller-marker")
     url = f"{replicas_stack.origin(replicas_stack.port_b)}/api/interactions/stream"
@@ -142,24 +138,20 @@ async def test_a_caller_ask_never_reaches_the_live_stream(replicas_stack: TaiSta
         assert response.status_code == 200, response
         # Both asks are raised AFTER the tail cursor is captured, so each is a live-tail add: the
         # user ask must stream, the caller ask must be filtered off it.
-        await _submit(api_a, "held_run", {"marker": caller_marker}, subj)
-        await _submit(api_a, "e2e_async_park_driver", {"question": user_question, "expiry_seconds": 3600})
+        await submit(api_a, "held_run", {"marker": caller_marker}, subj)
+        await submit(api_a, "e2e_async_park_driver", {"question": user_question, "expiry_seconds": 3600})
 
         async def _read_to_user_ask() -> bool:
-            buffer = ""
-            async for chunk in response.aiter_text():
-                buffer += chunk
-                while "\n\n" in buffer:
-                    frame, buffer = buffer.split("\n\n", 1)
-                    question = _frame_question(frame)
-                    # The caller ask must never appear on the human stream.
-                    assert question != caller_marker, f"a caller ask leaked onto the stream: {frame!r}"
-                    if question == user_question:
-                        return True
+            async for frame in sse_frames(response):
+                question = _frame_question(frame)
+                # The caller ask must never appear on the human stream.
+                assert question != caller_marker, f"a caller ask leaked onto the stream: {frame!r}"
+                if question == user_question:
+                    return True
             raise AssertionError("the stream ended before the user ask add frame")
 
         assert await asyncio.wait_for(_read_to_user_ask(), timeout=10.0)
 
     # The caller ask really did park (so its absence from the stream is the filter, not a no-op).
-    list_run = await _submit(api_a, "caller_list", {}, subj)
-    assert len(await _await_run_result(api_a, list_run)) == 1
+    list_run = await submit(api_a, "caller_list", {}, subj)
+    assert len(await await_result(api_a, list_run)) == 1

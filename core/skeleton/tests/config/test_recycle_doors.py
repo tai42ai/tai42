@@ -27,13 +27,8 @@ from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.operations._broadcast import SELF_DEFERRED, apply_response, profile_apply_response
 
 from .._fakes.bus import FakeBus
-from .fake_pipeline import (
-    FakeConfigStore,
-    FakeReloadAdmin,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-    _with_bus,
-)
+from .._worker_bus import enable_bus
+from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -135,7 +130,7 @@ def door(request: pytest.FixtureRequest) -> Any:
 async def _run(
     door: Any, case: _Case, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     bus = _bus(case.reporting)
     # The reply's fan-out summary reads the process bus, so the doors run through this one.
     monkeypatch.setattr(instance.app, "_bus", bus)

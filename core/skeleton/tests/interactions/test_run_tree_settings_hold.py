@@ -27,7 +27,8 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 from tai42_kit.utils.state_context import state_context
-from tests._helpers import AddressingChannel, delivery_window
+from tests._ask_delivery import delivery_window
+from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.app import tool_rename_referees as referees_module
 from tai42_skeleton.channels import notifications_sink as notifications_sink_module
@@ -47,7 +48,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as interaction_ops
 
 from .._fakes.interactions_redis import FakeRedis
-from ._continuation_support import configure_interactions_store
+from .._interactions_store import configure_interactions_store
 
 # The settings types a run's interactions coroutines read through their cached accessors.
 _HELD_TYPES = (".InteractionsSettings", ".ChannelsSettings")

@@ -35,6 +35,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
     SLACK_BOT_USER_ID,
 )
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.settings import HarnessSettings
 
@@ -48,7 +49,6 @@ from ._bridge_support import (
     get_served_media,
     post_inbound,
     wait_channel_send_count,
-    wait_probe_record,
 )
 
 pytestmark = [
@@ -119,7 +119,7 @@ async def _ingest_and_serve(
     resp = await post_inbound(bridge.stack, inbound_path, inbound, port=bridge.stack.port_b)
     assert resp.status_code in (200, 204), resp.text
 
-    recorded = await wait_probe_record(bridge, probe)
+    recorded = await wait_decoded_records(bridge.stack, probe)
     assert len(recorded) == 1, f"expected exactly one bridged turn, saw {recorded!r}"
     seen = json.loads(recorded[0]["value"])
 

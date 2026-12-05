@@ -27,30 +27,22 @@ from tai42_skeleton.access_control.roles import (
 )
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
-from .test_policy_store import _MemStore
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .conftest import FakeAccessControlPg
 
 
 @pytest.fixture
-def mem() -> _MemStore:
-    return _MemStore()
+def mem() -> MemoryVersionedStore:
+    return MemoryVersionedStore()
 
 
 @pytest.fixture(autouse=True)
-def _wire(monkeypatch, mem: _MemStore) -> None:
+def _wire(monkeypatch, mem: MemoryVersionedStore) -> None:
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     # A fresh grant cache + route index per test so a prior test's cache never leaks.
     role_grants_module.reset_role_grants_cache()
     reset_route_index()
-
-
-@pytest.fixture
-def redis_mgmt(monkeypatch) -> FakeRedis:
-    fake = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(fake))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(fake))
-    return fake
 
 
 def _admin_caller(monkeypatch) -> None:
@@ -107,7 +99,7 @@ async def test_role_crud_with_the_gate_off_needs_no_gate_redis(mem, pg: FakeAcce
     assert await roles_ops.delete_role("ops") == {"name": "ops", "deleted": True}
 
 
-async def test_management_crud_roundtrip(mem, pg: FakeAccessControlPg, redis_mgmt, monkeypatch):
+async def test_management_crud_roundtrip(mem, pg: FakeAccessControlPg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -136,14 +128,14 @@ async def test_management_crud_roundtrip(mem, pg: FakeAccessControlPg, redis_mgm
     assert "ops" not in {r["name"] for r in await role_store().list_roles()}
 
 
-async def test_create_duplicate_conflicts(mem, pg, redis_mgmt, monkeypatch):
+async def test_create_duplicate_conflicts(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     with pytest.raises(ConflictError):
         await roles_ops.create_role("editor", "dup", "editor", {})
 
 
-async def test_edit_and_delete_unknown_404(mem, pg, redis_mgmt, monkeypatch):
+async def test_edit_and_delete_unknown_404(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     with pytest.raises(NotFoundError):
@@ -155,14 +147,14 @@ async def test_edit_and_delete_unknown_404(mem, pg, redis_mgmt, monkeypatch):
 # -- validate-before-persist -------------------------------------------------
 
 
-async def test_create_rejects_nonexistent_or_fenced_tag(mem, pg, redis_mgmt, monkeypatch):
+async def test_create_rejects_nonexistent_or_fenced_tag(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     with pytest.raises(BadRequestError):
         await roles_ops.create_role("ops", "x", "editor", {"does-not-exist": "read"})
 
 
-async def test_create_rejects_bad_base_tier(mem, pg, redis_mgmt, monkeypatch):
+async def test_create_rejects_bad_base_tier(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     with pytest.raises(BadRequestError):
@@ -174,7 +166,7 @@ async def test_create_rejects_bad_base_tier(mem, pg, redis_mgmt, monkeypatch):
 # -- reserved admin / block-downgrade ----------------------------------------
 
 
-async def test_reserved_admin_cannot_be_created_edited_deleted(mem, pg, redis_mgmt, monkeypatch):
+async def test_reserved_admin_cannot_be_created_edited_deleted(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     with pytest.raises(ForbiddenError):
@@ -187,7 +179,7 @@ async def test_reserved_admin_cannot_be_created_edited_deleted(mem, pg, redis_mg
         await roles_ops.rollback_role("admin", 1)
 
 
-async def test_non_admin_caller_denied_every_mutation(mem, pg, redis_mgmt, monkeypatch):
+async def test_non_admin_caller_denied_every_mutation(mem, pg, redis, monkeypatch):
     _nonadmin_caller(monkeypatch)
     await seed_default_roles()
     with pytest.raises(ForbiddenError):
@@ -201,7 +193,7 @@ async def test_non_admin_caller_denied_every_mutation(mem, pg, redis_mgmt, monke
 # -- delete-of-assigned rejected --------------------------------------------
 
 
-async def test_delete_of_assigned_role_rejected(mem, pg: FakeAccessControlPg, redis_mgmt, monkeypatch):
+async def test_delete_of_assigned_role_rejected(mem, pg: FakeAccessControlPg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     await roles_ops.create_role("ops", "x", "editor", {})
@@ -210,7 +202,7 @@ async def test_delete_of_assigned_role_rejected(mem, pg: FakeAccessControlPg, re
         await roles_ops.delete_role("ops")
 
 
-async def test_delete_role_counts_assignments_before_opening_the_tx(mem, pg, redis_mgmt, monkeypatch):
+async def test_delete_role_counts_assignments_before_opening_the_tx(mem, pg, redis, monkeypatch):
     # The assigned-role guard reads a DIFFERENT store (access_control_store) that cannot ride
     # the versioned-store tx, so it MUST run before the transaction opens — inside it would
     # pin a SECOND pooled connection for the tx's whole duration (a pool-exhaustion deadlock
@@ -243,7 +235,7 @@ async def test_delete_role_counts_assignments_before_opening_the_tx(mem, pg, red
 # -- multiple admins ---------------------------------------------------------
 
 
-async def test_multiple_admins_and_admin_pointer_absent(mem, pg: FakeAccessControlPg, redis_mgmt, monkeypatch):
+async def test_multiple_admins_and_admin_pointer_absent(mem, pg: FakeAccessControlPg, redis, monkeypatch):
     await seed_default_roles()
     await apply_role("alice", "admin")
     await apply_role("bob", "admin")
@@ -261,7 +253,7 @@ def test_role_pointer_key_is_role():
     assert ROLE_POINTER_KEY == "role"
 
 
-async def test_apply_role_refuses_conditionless_non_admin_role(mem, pg, redis_mgmt, monkeypatch):
+async def test_apply_role_refuses_conditionless_non_admin_role(mem, pg, redis, monkeypatch):
     # Fail-closed guard on the admin discriminator: a non-allow_all role with no base-tier
     # condition would assign a condition-free ["*"] policy that is_admin_policy misreads as
     # full admin. apply_role refuses it loudly rather than silently escalating.
@@ -274,7 +266,7 @@ async def test_apply_role_refuses_conditionless_non_admin_role(mem, pg, redis_mg
         await apply_role("bob", "broken")
 
 
-async def test_editor_pointer_lives_in_policy_data(mem, pg, redis_mgmt, monkeypatch):
+async def test_editor_pointer_lives_in_policy_data(mem, pg, redis, monkeypatch):
     await seed_default_roles()
     await apply_role("bob", "editor")
     body = pg.policy_body("bob")
@@ -284,7 +276,7 @@ async def test_editor_pointer_lives_in_policy_data(mem, pg, redis_mgmt, monkeypa
 # -- LIVE propagation + the version-keyed grant cache ------------------------
 
 
-async def test_live_edit_propagates_via_version_keyed_cache(mem, pg, redis_mgmt, monkeypatch):
+async def test_live_edit_propagates_via_version_keyed_cache(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -302,7 +294,7 @@ async def test_live_edit_propagates_via_version_keyed_cache(mem, pg, redis_mgmt,
     assert (await resolve_role_grants("ops", 1))[tag] == "read"
 
 
-async def test_missing_role_denies_fail_closed(mem, pg, redis_mgmt, monkeypatch):
+async def test_missing_role_denies_fail_closed(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     # A policy pointing at a role that does not exist is denied on a grantable route.
@@ -321,7 +313,7 @@ async def test_missing_role_denies_fail_closed(mem, pg, redis_mgmt, monkeypatch)
     )
 
 
-async def test_role_level_decision_allows_a_method_less_non_http_scope(mem, pg, redis_mgmt):
+async def test_role_level_decision_allows_a_method_less_non_http_scope(mem, pg, redis):
     # A websocket/MCP scope legitimately carries NO method. The per-tag HTTP-route fence
     # governs HTTP routes only — every fenced/secret route IS an HTTP route that always
     # arrives WITH its method — so a method-less scope is not an HTTP-route request and the
@@ -338,7 +330,7 @@ async def test_role_level_decision_allows_a_method_less_non_http_scope(mem, pg, 
     assert cause is None
 
 
-async def test_role_level_decision_does_not_act_on_a_path_with_no_registered_route(mem, pg, redis_mgmt):
+async def test_role_level_decision_does_not_act_on_a_path_with_no_registered_route(mem, pg, redis):
     # Caller-REQUESTED paths (SPA shell, probes) carry no registered route, and the scope
     # layer plus jq base govern there. Not an allow-by-omission: a registered route always
     # resolves back to itself (the boot audit refuses to start otherwise), and only a
@@ -377,7 +369,7 @@ def _a_grantable_write_route():
     raise AssertionError("no concrete grantable write route found")
 
 
-async def test_owned_key_inherits_owner_role(mem, pg, redis_mgmt, monkeypatch):
+async def test_owned_key_inherits_owner_role(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     read_route = _a_grantable_read_route()
@@ -397,7 +389,7 @@ async def test_owned_key_inherits_owner_role(mem, pg, redis_mgmt, monkeypatch):
     assert cause is DenialCause.HARD_FENCE
 
 
-async def test_owned_key_of_admin_owner_is_fence_exempt(mem, pg, redis_mgmt, monkeypatch):
+async def test_owned_key_of_admin_owner_is_fence_exempt(mem, pg, redis, monkeypatch):
     await seed_default_roles()
     # The fence exemption follows the EFFECTIVE (owner-attenuated) admin verdict: an admin
     # owner's own condition-free ["*"] key is admin because the owner is, so it is
@@ -409,7 +401,7 @@ async def test_owned_key_of_admin_owner_is_fence_exempt(mem, pg, redis_mgmt, mon
     assert cause is None
 
 
-async def test_owned_wildcard_key_of_conditioned_owner_is_hard_fenced(mem, pg, redis_mgmt, monkeypatch):
+async def test_owned_wildcard_key_of_conditioned_owner_is_hard_fenced(mem, pg, redis, monkeypatch):
     await seed_default_roles()
     # A condition-free ["*"] key owned by a CONDITIONED (non-admin) owner inherits the
     # owner's jq base through the owner-condition conjunct — NOT admin, so a non-admin can
@@ -421,7 +413,7 @@ async def test_owned_wildcard_key_of_conditioned_owner_is_hard_fenced(mem, pg, r
     assert cause is DenialCause.HARD_FENCE
 
 
-async def test_admin_owned_scoped_key_cannot_reach_backup_import(mem, pg, redis_mgmt):
+async def test_admin_owned_scoped_key_cannot_reach_backup_import(mem, pg, redis):
     await seed_default_roles()
     # The common delegated-key shape (admin-owned, scoped) is hard-fenced at
     # ``/api/backup/import``, so the restore writers are reached only by an admin.
@@ -435,7 +427,7 @@ async def test_admin_owned_scoped_key_cannot_reach_backup_import(mem, pg, redis_
 # -- the default roles' reach (structural) ------------------------------------
 
 
-async def test_default_grant_maps_cover_all_grantable_tags(mem, pg, redis_mgmt, monkeypatch):
+async def test_default_grant_maps_cover_all_grantable_tags(mem, pg, redis, monkeypatch):
     await seed_default_roles()
     grantable = grantable_feature_tags()
     roles = {r["name"]: r for r in await role_store().list_roles()}
@@ -445,7 +437,7 @@ async def test_default_grant_maps_cover_all_grantable_tags(mem, pg, redis_mgmt, 
     assert roles["admin"]["grants"] == {}
 
 
-async def test_new_tag_is_fail_closed_none(mem, pg, redis_mgmt, monkeypatch):
+async def test_new_tag_is_fail_closed_none(mem, pg, redis, monkeypatch):
     await seed_default_roles()
     # A brand-new tag is absent from every non-admin grant map → level none → the per-tag
     # check denies it (the grant_map_admits absent-tag rule).
@@ -460,7 +452,7 @@ async def test_new_tag_is_fail_closed_none(mem, pg, redis_mgmt, monkeypatch):
 # -- audit trail -------------------------------------------------------------
 
 
-async def test_audit_records_actor_and_before_after(mem, pg, redis_mgmt, monkeypatch):
+async def test_audit_records_actor_and_before_after(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -479,7 +471,7 @@ async def test_audit_records_actor_and_before_after(mem, pg, redis_mgmt, monkeyp
 # -- distinguishable denials -------------------------------------------------
 
 
-async def test_denial_causes_are_internally_distinguishable(mem, pg, redis_mgmt, monkeypatch):
+async def test_denial_causes_are_internally_distinguishable(mem, pg, redis, monkeypatch):
     await seed_default_roles()
     editor = AccessPolicy(
         scopes=["*"], condition=TemplatedText(content="editorbase"), policy_data={ROLE_POINTER_KEY: "editor"}
@@ -510,7 +502,7 @@ _ADMIN_CONTROL_ROUTES = [
 ]
 
 
-async def test_admin_control_routes_hard_fenced_to_editor_and_viewer(mem, pg, redis_mgmt):
+async def test_admin_control_routes_hard_fenced_to_editor_and_viewer(mem, pg, redis):
     # The role/policy-administration routes are fenced/secret, so no per-tag level opens
     # them — every non-admin (editor + viewer) is a HARD_FENCE deny, whatever its grant map
     # holds. The action-class fence is the boundary.
@@ -528,7 +520,7 @@ async def test_admin_control_routes_hard_fenced_to_editor_and_viewer(mem, pg, re
             assert cause is DenialCause.HARD_FENCE
 
 
-async def test_seeded_maps_hold_only_tags_a_level_opens(mem, pg, redis_mgmt):
+async def test_seeded_maps_hold_only_tags_a_level_opens(mem, pg, redis):
     # The access-control tag carries no route a level opens: its routes are admin-only or
     # self-service. A self-service route is admitted without a level, so the tag is in no
     # seeded grant map, and an editor still mints its own key.
@@ -542,7 +534,7 @@ async def test_seeded_maps_hold_only_tags_a_level_opens(mem, pg, redis_mgmt):
     assert await role_level_decision(editor, None, "/api/auth/api-keys", "POST", 1) == (True, None)
 
 
-async def test_editor_reaches_a_self_service_read_without_a_grant(mem, pg, redis_mgmt):
+async def test_editor_reaches_a_self_service_read_without_a_grant(mem, pg, redis):
     # A self-service read (GET /scopes) is admitted without a level: the editor's seeded map
     # holds no key for its tag, so the per-tag check alone would deny it, and the decision
     # admits it from the route's self-service declaration.
@@ -566,14 +558,14 @@ def _viewer_policy() -> AccessPolicy:
     )
 
 
-async def test_viewer_reaches_its_self_service_writes(mem, pg, redis_mgmt):
+async def test_viewer_reaches_its_self_service_writes(mem, pg, redis):
     await seed_default_roles()
     viewer = _viewer_policy()
     assert await role_level_decision(viewer, None, "/api/auth/logout", "POST", 1) == (True, None)
     assert await role_level_decision(viewer, None, "/api/auth/api-keys", "POST", 1) == (True, None)
 
 
-async def test_role_without_grants_reaches_its_self_service_writes(mem, pg, redis_mgmt, monkeypatch):
+async def test_role_without_grants_reaches_its_self_service_writes(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     await roles_ops.create_role("bare", "x", "viewer", {})
@@ -584,7 +576,7 @@ async def test_role_without_grants_reaches_its_self_service_writes(mem, pg, redi
     assert await role_level_decision(bare, None, "/api/auth/api-keys", "POST", 1) == (True, None)
 
 
-async def test_self_service_fenced_routes_stay_admin_only(mem, pg, redis_mgmt):
+async def test_self_service_fenced_routes_stay_admin_only(mem, pg, redis):
     await seed_default_roles()
     viewer = _viewer_policy()
     for path, method in (
@@ -597,7 +589,7 @@ async def test_self_service_fenced_routes_stay_admin_only(mem, pg, redis_mgmt):
         assert await role_level_decision(viewer, None, path, method, 1) == (False, DenialCause.HARD_FENCE)
 
 
-async def test_non_self_service_write_still_needs_the_level(mem, pg, redis_mgmt):
+async def test_non_self_service_write_still_needs_the_level(mem, pg, redis):
     await seed_default_roles()
     meta = resolve_route_meta("/api/auth/scopes", "POST")
     assert meta is not None
@@ -625,7 +617,7 @@ def test_grantable_tags_exclude_self_service_and_control_plane_routes() -> None:
     assert reach("/health", "GET") == "public"
 
 
-async def test_grant_on_a_tag_no_level_opens_is_refused(mem, pg, redis_mgmt, monkeypatch):
+async def test_grant_on_a_tag_no_level_opens_is_refused(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     for tag, level in (("access-control", "write"), ("health", "read")):
@@ -660,7 +652,7 @@ def test_scope_and_public_route_mutations_keep_the_write_class() -> None:
 # -- description-only edit keeps the grant map -------------------------------
 
 
-async def test_description_only_edit_keeps_grants(mem, pg, redis_mgmt, monkeypatch):
+async def test_description_only_edit_keeps_grants(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -670,7 +662,7 @@ async def test_description_only_edit_keeps_grants(mem, pg, redis_mgmt, monkeypat
     assert edited["description"] == "new desc"
 
 
-async def test_edit_with_grants_replaces_them(mem, pg, redis_mgmt, monkeypatch):
+async def test_edit_with_grants_replaces_them(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -679,7 +671,7 @@ async def test_edit_with_grants_replaces_them(mem, pg, redis_mgmt, monkeypatch):
     assert edited["grants"] == {tag: "read"}
 
 
-async def test_update_role_validates_before_persist(mem, pg, redis_mgmt, monkeypatch):
+async def test_update_role_validates_before_persist(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     await roles_ops.create_role("ops", "x", "editor", {})
@@ -743,7 +735,7 @@ def test_resolve_templated_routes():
 # -- delete + rollback audit before->after -----------------------------------
 
 
-async def test_rollback_and_delete_audit_before_after(mem, pg, redis_mgmt, monkeypatch):
+async def test_rollback_and_delete_audit_before_after(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -774,7 +766,7 @@ async def test_rollback_and_delete_audit_before_after(mem, pg, redis_mgmt, monke
 # -- the list-roles op is admin-only (op-level backstop) ---------------------
 
 
-async def test_list_roles_op_requires_admin(mem, pg, redis_mgmt, monkeypatch):
+async def test_list_roles_op_requires_admin(mem, pg, redis, monkeypatch):
     import tai42_skeleton.operations.api_keys as api_keys_ops
     from tai42_skeleton.operations._authority import Caller
 
@@ -791,7 +783,7 @@ async def test_list_roles_op_requires_admin(mem, pg, redis_mgmt, monkeypatch):
 # -- atomic role mutation + audit (the unit of work) -------------------------
 
 
-async def test_role_change_and_audit_commit_together(mem, pg, redis_mgmt, monkeypatch):
+async def test_role_change_and_audit_commit_together(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     await roles_ops.create_role("ops", "x", "editor", {})
@@ -801,7 +793,7 @@ async def test_role_change_and_audit_commit_together(mem, pg, redis_mgmt, monkey
     assert [e["body"]["action"] for e in history["audit"]] == ["create"]
 
 
-async def test_audit_failure_rolls_back_the_role_mutation(mem, pg, redis_mgmt, monkeypatch):
+async def test_audit_failure_rolls_back_the_role_mutation(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     from tai42_skeleton.access_control import role_audit as role_audit_module
@@ -818,12 +810,12 @@ async def test_audit_failure_rolls_back_the_role_mutation(mem, pg, redis_mgmt, m
     assert ("role_audit", "ops") not in mem.docs
 
 
-async def test_version_bump_only_after_commit(mem, pg, redis_mgmt, monkeypatch):
+async def test_version_bump_only_after_commit(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
-    before = redis_mgmt.policy_version()
+    before = redis.policy_version()
     await roles_ops.create_role("ops", "x", "editor", {})
-    after = redis_mgmt.policy_version()
+    after = redis.policy_version()
     assert after == before + 1  # a successful commit bumps once
 
     # A mutation whose audit append fails rolls back and does NOT bump (the bump is
@@ -836,13 +828,13 @@ async def test_version_bump_only_after_commit(mem, pg, redis_mgmt, monkeypatch):
     monkeypatch.setattr(role_audit_module.RoleAuditView, "record", _boom)
     with pytest.raises(RuntimeError, match="audit down"):
         await roles_ops.create_role("ops2", "x", "editor", {})
-    assert redis_mgmt.policy_version() == after  # no bump on rollback
+    assert redis.policy_version() == after  # no bump on rollback
 
 
 # -- the read-modify-write's locking read rides the transaction --------------
 
 
-async def test_update_role_before_read_is_locked_inside_the_tx(mem, pg, redis_mgmt, monkeypatch):
+async def test_update_role_before_read_is_locked_inside_the_tx(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -872,7 +864,7 @@ async def test_update_role_before_read_is_locked_inside_the_tx(mem, pg, redis_mg
     assert all(tx is not None for _kind, _name, tx, _fu in calls)
 
 
-async def test_second_edit_reads_first_edits_committed_body_no_lost_update(mem, pg, redis_mgmt, monkeypatch):
+async def test_second_edit_reads_first_edits_committed_body_no_lost_update(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
@@ -899,7 +891,7 @@ def _two_grantable_tags() -> tuple[str, str]:
     return tags[0], tags[1]
 
 
-async def test_modify_grants_set_upserts_new_and_overwrites_existing(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_set_upserts_new_and_overwrites_existing(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, b = _two_grantable_tags()
@@ -909,7 +901,7 @@ async def test_modify_grants_set_upserts_new_and_overwrites_existing(mem, pg, re
     assert edited["grants"][b] == "read"  # new tag added
 
 
-async def test_modify_grants_remove_drops_tag(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_remove_drops_tag(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, b = _two_grantable_tags()
@@ -919,7 +911,7 @@ async def test_modify_grants_remove_drops_tag(mem, pg, redis_mgmt, monkeypatch):
     assert edited["grants"][b] == "write"
 
 
-async def test_modify_grants_set_and_remove_in_one_call(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_set_and_remove_in_one_call(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, b = _two_grantable_tags()
@@ -929,7 +921,7 @@ async def test_modify_grants_set_and_remove_in_one_call(mem, pg, redis_mgmt, mon
     assert edited["grants"][b] == "write"
 
 
-async def test_modify_grants_both_empty_400(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_both_empty_400(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     await roles_ops.create_role("ops", "x", "editor", {})
@@ -937,7 +929,7 @@ async def test_modify_grants_both_empty_400(mem, pg, redis_mgmt, monkeypatch):
         await roles_ops.modify_role_grants("ops")
 
 
-async def test_modify_grants_overlapping_tag_400(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_overlapping_tag_400(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, _ = _two_grantable_tags()
@@ -946,7 +938,7 @@ async def test_modify_grants_overlapping_tag_400(mem, pg, redis_mgmt, monkeypatc
         await roles_ops.modify_role_grants("ops", upsert={a: "write"}, remove=[a])
 
 
-async def test_modify_grants_absent_remove_404_names_tags(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_absent_remove_404_names_tags(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, b = _two_grantable_tags()
@@ -955,7 +947,7 @@ async def test_modify_grants_absent_remove_404_names_tags(mem, pg, redis_mgmt, m
         await roles_ops.modify_role_grants("ops", remove=[b])
 
 
-async def test_modify_grants_unknown_role_404(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_unknown_role_404(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, _ = _two_grantable_tags()
@@ -963,7 +955,7 @@ async def test_modify_grants_unknown_role_404(mem, pg, redis_mgmt, monkeypatch):
         await roles_ops.modify_role_grants("nope", upsert={a: "read"})
 
 
-async def test_modify_grants_reserved_admin_forbidden(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_reserved_admin_forbidden(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, _ = _two_grantable_tags()
@@ -971,7 +963,7 @@ async def test_modify_grants_reserved_admin_forbidden(mem, pg, redis_mgmt, monke
         await roles_ops.modify_role_grants("admin", upsert={a: "read"})
 
 
-async def test_modify_grants_allow_all_forbidden(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_allow_all_forbidden(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, _ = _two_grantable_tags()
@@ -984,7 +976,7 @@ async def test_modify_grants_allow_all_forbidden(mem, pg, redis_mgmt, monkeypatc
         await roles_ops.modify_role_grants("super", upsert={a: "read"})
 
 
-async def test_modify_grants_invalid_level_400_via_validate_grants(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_invalid_level_400_via_validate_grants(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, _ = _two_grantable_tags()
@@ -996,7 +988,7 @@ async def test_modify_grants_invalid_level_400_via_validate_grants(mem, pg, redi
     assert len(history["versions"]) == 1
 
 
-async def test_update_role_rejects_invalid_level_via_direct_op_call(mem, pg, redis_mgmt, monkeypatch):
+async def test_update_role_rejects_invalid_level_via_direct_op_call(mem, pg, redis, monkeypatch):
     # The sanctioned ``_validate_grants`` extension closes update_role's projection-path gap:
     # model validation is skipped on the direct op-call path (and on any extractor route), so a
     # bad LEVEL must be refused loudly in the op layer, not only by the request model.
@@ -1010,7 +1002,7 @@ async def test_update_role_rejects_invalid_level_via_direct_op_call(mem, pg, red
     assert len(history["versions"]) == 1  # only the create persisted
 
 
-async def test_modify_grants_records_edit_audit(mem, pg, redis_mgmt, monkeypatch):
+async def test_modify_grants_records_edit_audit(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     a, b = _two_grantable_tags()
@@ -1029,63 +1021,63 @@ async def test_modify_grants_records_edit_audit(mem, pg, redis_mgmt, monkeypatch
 # -- role_write_transaction: one bump after commit ----------------------------
 
 
-async def test_role_write_transaction_bumps_once_after_commit(mem, pg, redis_mgmt):
+async def test_role_write_transaction_bumps_once_after_commit(mem, pg, redis):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
-    before = redis_mgmt.policy_version()
+    before = redis.policy_version()
     async with role_write_transaction() as tx:
         # Inside the body nothing is invalidated yet: the write is not committed.
         assert tx is not None
-        assert redis_mgmt.policy_version() == before
-    assert redis_mgmt.policy_version() == before + 1
+        assert redis.policy_version() == before
+    assert redis.policy_version() == before + 1
 
 
-async def test_role_write_transaction_does_not_bump_on_rollback(mem, pg, redis_mgmt):
+async def test_role_write_transaction_does_not_bump_on_rollback(mem, pg, redis):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
-    before = redis_mgmt.policy_version()
+    before = redis.policy_version()
     with pytest.raises(RuntimeError, match="body failed"):
         async with role_write_transaction():
             raise RuntimeError("body failed")
-    assert redis_mgmt.policy_version() == before
+    assert redis.policy_version() == before
 
 
-async def test_every_role_definition_writer_bumps_exactly_once(mem, pg, redis_mgmt, monkeypatch):
+async def test_every_role_definition_writer_bumps_exactly_once(mem, pg, redis, monkeypatch):
     _admin_caller(monkeypatch)
     await seed_default_roles()
     tag = _grantable_tag()
 
-    v = redis_mgmt.policy_version()
+    v = redis.policy_version()
     await roles_ops.create_role("ops", "x", "editor", {})
-    assert redis_mgmt.policy_version() == v + 1
+    assert redis.policy_version() == v + 1
     await roles_ops.update_role("ops", None, "y")
-    assert redis_mgmt.policy_version() == v + 2
+    assert redis.policy_version() == v + 2
     await roles_ops.modify_role_grants("ops", upsert={tag: "read"})
-    assert redis_mgmt.policy_version() == v + 3
+    assert redis.policy_version() == v + 3
     await roles_ops.rollback_role("ops", 1)
-    assert redis_mgmt.policy_version() == v + 4
+    assert redis.policy_version() == v + 4
     await roles_ops.delete_role("ops")
-    assert redis_mgmt.policy_version() == v + 5
+    assert redis.policy_version() == v + 5
 
 
-async def test_role_write_transaction_closes_its_stack_after_the_commit_s_bump(mem, pg, redis_mgmt):
+async def test_role_write_transaction_closes_its_stack_after_the_commit_s_bump(mem, pg, redis):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
-    before = redis_mgmt.policy_version()
+    before = redis.policy_version()
     at_release: list[int] = []
 
     async def release() -> None:
-        at_release.append(redis_mgmt.policy_version())
+        at_release.append(redis.policy_version())
 
     async with AsyncExitStack() as hold, role_write_transaction(hold):
         hold.push_async_callback(release)
     assert at_release == [before + 1]
 
 
-async def test_a_release_that_raises_after_the_commit_raises_after_the_bump(mem, pg, redis_mgmt):
+async def test_a_release_that_raises_after_the_commit_raises_after_the_bump(mem, pg, redis):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
-    before = redis_mgmt.policy_version()
+    before = redis.policy_version()
 
     async def release_fails() -> None:
         raise ConnectionError("the records connection was lost at its commit")
@@ -1093,13 +1085,13 @@ async def test_a_release_that_raises_after_the_commit_raises_after_the_bump(mem,
     with pytest.raises(ConnectionError, match="lost at its commit"):
         async with AsyncExitStack() as hold, role_write_transaction(hold):
             hold.push_async_callback(release_fails)
-    assert redis_mgmt.policy_version() == before + 1
+    assert redis.policy_version() == before + 1
 
 
-async def test_a_release_that_raises_after_the_body_raised_raises_chained_to_it_and_bumps_nothing(mem, pg, redis_mgmt):
+async def test_a_release_that_raises_after_the_body_raised_raises_chained_to_it_and_bumps_nothing(mem, pg, redis):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
-    before = redis_mgmt.policy_version()
+    before = redis.policy_version()
 
     async def release_fails() -> None:
         raise ConnectionError("the records connection was lost")
@@ -1110,10 +1102,10 @@ async def test_a_release_that_raises_after_the_body_raised_raises_chained_to_it_
         async with hold, role_write_transaction(hold):
             raise RuntimeError("body failed")
     assert isinstance(caught.value.__context__, RuntimeError)
-    assert redis_mgmt.policy_version() == before
+    assert redis.policy_version() == before
 
 
-async def test_a_bump_that_raises_after_the_commit_raises_and_closes_the_stack(mem, pg, redis_mgmt, monkeypatch):
+async def test_a_bump_that_raises_after_the_commit_raises_and_closes_the_stack(mem, pg, redis, monkeypatch):
     from tai42_skeleton.access_control.roles import role_write_transaction
 
     released: list[bool] = []

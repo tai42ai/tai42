@@ -22,10 +22,10 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
+from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
-from ..template.test_resource_manager import _InMemoryStorage
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -45,12 +45,11 @@ _STORED_BASE = {
 _STORED: dict[str, str] = {}
 
 
-class _Store(_InMemoryStorage):
+class _Store(MappedStorage):
     """Serves ``_STORED`` itself, so a test edits a stored body in place."""
 
     def __init__(self) -> None:
-        super().__init__()
-        self.items = _STORED
+        super().__init__(_STORED)
 
 
 class _App:

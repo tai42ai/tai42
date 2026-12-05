@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 
 import anyio
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.connectors.runtime.locks as locks
 from tai42_skeleton.connectors.runtime.locks import (
@@ -55,11 +55,7 @@ class FakeRedis:
 @pytest.fixture
 def install_redis(monkeypatch):
     def _install(redis):
-        @asynccontextmanager
-        async def fake_client_ctx(client_cls, settings=None, **kwargs):
-            yield redis
-
-        monkeypatch.setattr(locks, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(locks, "client_ctx", client_ctx_yielding(redis))
         return redis
 
     return _install

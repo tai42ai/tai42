@@ -18,10 +18,9 @@ from __future__ import annotations
 import logging
 
 import pytest
-from pydantic import BaseModel
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute, ReplyTexts
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
-from tests._helpers import AddressingChannel
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
@@ -31,44 +30,12 @@ from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import CompletionDeliveryError, deliver_agent_completion
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
-from .conftest import FakeManager, _settle
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
-
-
-class _EchoInput(BaseModel):
-    user_message: str = ""
-
-
-class FakeChannel(AddressingChannel):
-    # A neutral fixture channel declares its OWN outbound split cap through the generic
-    # ``max_message_chars`` seam, read off the channel by the conversation-delivery machine.
-    max_message_chars = 1600
-
-    def __init__(self) -> None:
-        self.sends: list = []
-
-    async def notify(self, notification):
-        self.sends.append(notification)
-        return self.outcome(notification, [f"out-{len(self.sends)}"])
-
-
-class _FakeChannels:
-    def __init__(self, channel: FakeChannel) -> None:
-        self._channel = channel
-
-    def get(self, name: str) -> FakeChannel:
-        return self._channel
-
-
-class _FakeApp:
-    def __init__(self, channel: FakeChannel) -> None:
-        self.channels = _FakeChannels(channel)
+from .conftest import FakeChannel, FakeManager, _FakeApp, _settle, _store
+from .fake_record_redis import FakeRecordRedis
 
 
 def _channel_route() -> ConversationRoute:
@@ -91,13 +58,9 @@ def env(monkeypatch):
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
     for module in (records_module, ledger_module, mode_module, thread_lease_module):
-        monkeypatch.setattr(module, "client_ctx", make_record_client_ctx(fake))
+        monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake))
     fake.seed_route("line")
     return fake
-
-
-def _store() -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
 
 
 def _wire(monkeypatch, manager: FakeManager, channel: FakeChannel) -> None:

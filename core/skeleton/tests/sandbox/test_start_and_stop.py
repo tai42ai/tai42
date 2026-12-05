@@ -9,14 +9,13 @@ from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 
 from tai42_skeleton.app.instance import build_app
 
-from .in_memory_provider import InMemorySandbox, ledger_on_fakeredis
+from .in_memory_provider import InMemorySandbox
 
 _OPEN_POLICY = SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True)
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> InMemorySandbox:
-    ledger_on_fakeredis(monkeypatch)
+def provider(ledger_redis: object) -> InMemorySandbox:
     sandbox = InMemorySandbox()
     sandbox.bind_policy(_OPEN_POLICY)
     return sandbox

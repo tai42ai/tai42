@@ -27,6 +27,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import KitSandboxSession, ManagedSandboxSession
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_session import (
     check_file_transfer,
     check_list_dir_and_directory_transfer,
@@ -51,14 +52,8 @@ from .fakes import (
     NothingReapingSandbox,
     PhantomFileSandbox,
     ReadFailingSandbox,
-    with_permissive_policy,
+    session_spec,
 )
-
-
-def _capped_spec() -> SandboxSessionSpec:
-    return SandboxSessionSpec(
-        image="fake:image", workspace_key="capped", durability="ephemeral", network="egress", ttl_seconds=300, cpu=1.0
-    )
 
 
 class _FileOnlySession(FakeSandboxSession):
@@ -247,7 +242,7 @@ async def test_a_reaped_session_still_resolvable_is_caught() -> None:
 
 
 async def test_a_spec_the_provider_should_reject_but_accepts_is_caught() -> None:
-    config = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, reject_specs=[_capped_spec()])
+    config = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, reject_specs=[session_spec(workspace_key="capped", cpu=1.0)])
     with pytest.raises(AssertionError, match="was not rejected"):
         await check_spec_rejection(with_permissive_policy(FakeSandbox(reject_caps=False)), config)
 

@@ -18,13 +18,14 @@ present on every leg), set in the stack's process env.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e import child_env
 from tai42_e2e.manifests import build_minimal_stack
 from tai42_e2e.stack import TaiStack
+
+from ._settings_schema_support import schema_field
 
 _KEY = "TAI_LOG_LEVEL"
 _DEPLOYMENT_VALUE = "WARNING"
@@ -43,21 +44,13 @@ def _deployment_stack(fresh_stack: Callable[..., TaiStack]) -> TaiStack:
     return stack
 
 
-async def _schema_field(stack: TaiStack, env_var: str) -> dict[str, Any]:
-    """The settings-schema row of the field read from ``env_var``."""
-    schema = await stack.api().get("/api/config/settings-schema")
-    rows = [field for group in schema["groups"] for field in group["fields"] if field["env_var"] == env_var]
-    assert len(rows) == 1, f"expected one settings-schema field for {env_var}: {rows}"
-    return rows[0]
-
-
 async def test_a_deployment_key_reports_its_deployment_value_and_refuses_a_write(
     fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = _deployment_stack(fresh_stack)
     api = stack.api()
 
-    field = await _schema_field(stack, _KEY)
+    field = await schema_field(stack, _KEY)
     assert field["value_source"] == "deployment", field
     assert field["value"] == _DEPLOYMENT_VALUE, field
 
@@ -70,7 +63,7 @@ async def test_a_deployment_key_reports_its_deployment_value_and_refuses_a_write
     # The refusal is whole-write: neither the deployment key nor its sibling was stored.
     assert await api.get("/api/config/env") == before
 
-    field = await _schema_field(stack, _KEY)
+    field = await schema_field(stack, _KEY)
     assert (field["value_source"], field["value"]) == ("deployment", _DEPLOYMENT_VALUE), field
 
 
@@ -90,7 +83,7 @@ async def test_a_stored_copy_of_a_deployment_key_never_wins_and_may_be_carried_o
     view = await api.get("/api/config/env")
     assert view["env"].get(_KEY) == _STORED_VALUE, view
     assert view["deployment_keys"] == [_KEY], view
-    field = await _schema_field(stack, _KEY)
+    field = await schema_field(stack, _KEY)
     assert (field["value_source"], field["value"]) == ("deployment", _DEPLOYMENT_VALUE), field
 
     # A write that carries the stored copy unchanged is accepted with the rest of its keys.
@@ -104,5 +97,5 @@ async def test_a_stored_copy_of_a_deployment_key_never_wins_and_may_be_carried_o
     view = await api.get("/api/config/env")
     assert _KEY not in view["env"], view
     assert view["deployment_keys"] == [], view
-    field = await _schema_field(stack, _KEY)
+    field = await schema_field(stack, _KEY)
     assert (field["value_source"], field["value"]) == ("deployment", _DEPLOYMENT_VALUE), field

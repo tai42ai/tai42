@@ -16,7 +16,7 @@ from .conftest import _create, _manifest
 # -- validate: create-mode verdict branches ----------------------------------
 
 
-def test_validate_create_invalid_name_verdict(pg) -> None:
+def test_validate_create_invalid_name_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             data = await preset_ops.validate_preset(name="bad/name", base_tool="weather")
@@ -26,7 +26,7 @@ def test_validate_create_invalid_name_verdict(pg) -> None:
     asyncio.run(run())
 
 
-def test_validate_create_quarantined_verdict(pg) -> None:
+def test_validate_create_quarantined_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A quarantined name whose stored record does not resolve to an active body
@@ -39,7 +39,7 @@ def test_validate_create_quarantined_verdict(pg) -> None:
     asyncio.run(run())
 
 
-def test_validate_create_agent_name_collision_verdict(pg, monkeypatch) -> None:
+def test_validate_create_agent_name_collision_verdict(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             monkeypatch.setattr(preset_ops, "_agent_tool_names", lambda: {"agentic"})
@@ -50,7 +50,7 @@ def test_validate_create_agent_name_collision_verdict(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_validate_create_base_is_preset_verdict(pg) -> None:
+def test_validate_create_base_is_preset_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("basep", fixed_kwargs={"units": "v"})
@@ -61,7 +61,7 @@ def test_validate_create_base_is_preset_verdict(pg) -> None:
     asyncio.run(run())
 
 
-def test_validate_create_authoring_error_verdict(pg) -> None:
+def test_validate_create_authoring_error_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # An agent base baking a field the agent does not honor — the create-mode
@@ -78,7 +78,7 @@ def test_validate_create_authoring_error_verdict(pg) -> None:
 # -- validate: version-mode authoring error ----------------------------------
 
 
-def test_validate_version_authoring_error(pg) -> None:
+def test_validate_version_authoring_error(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # An authored agent whose new ``fixed_kwargs`` bakes a field the agent does
@@ -94,7 +94,7 @@ def test_validate_version_authoring_error(pg) -> None:
 # -- validate: write-validator verdict ---------------------------------------
 
 
-def test_validate_verdict_carries_write_validator_issues(pg) -> None:
+def test_validate_verdict_carries_write_validator_issues(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -109,7 +109,7 @@ def test_validate_verdict_carries_write_validator_issues(pg) -> None:
     asyncio.run(run())
 
 
-def test_validate_create_write_validator_sees_the_state_binding(pg) -> None:
+def test_validate_create_write_validator_sees_the_state_binding(versioning_pg) -> None:
     # The dry-run write validator must judge the SAME body create's does — state_binding included.
     # Otherwise a base tool whose validator inspects the binding blesses a draft at validate that
     # create would 400.

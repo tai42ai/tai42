@@ -9,36 +9,33 @@ timed-out wait, a failed read of the answer's quote, a cancel).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelAddress, ChannelDelivery, SendOutcome
 from tai42_contract.interactions import (
     InteractionResponse,
     SuspendedInteraction,
     reset_park_completion,
-    reset_resume_continuation_tool,
     set_park_completion,
-    set_resume_continuation_tool,
 )
-from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
-from tests._helpers import DeliverOnlyChannel, await_add_event
+from tai42_contract.tools import RunDelivery, run_delivery
+from tests._fakes.addressing_channels import DeliverOnlyChannel
+from tests._interactions_store import await_add_event
 
-from tai42_skeleton.app.instance import app
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions.ask import wait as wait_module
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
 from tai42_skeleton.interactions.run_completion import run_completion_id
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .._helpers import set_public_base_url
-from ._continuation_support import configure_interactions_store, make_wired
+from .._deployment_settings import set_public_base_url
+from .._fakes.hanging_call import hang_signalling
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import make_wired
 
 RUN_DELIVERY = "rd-ask"
 RUN_ID = run_completion_id(RUN_DELIVERY)
@@ -107,29 +104,6 @@ class _RefusingChannel(DeliverOnlyChannel):
         raise NotImplementedError
 
 
-@pytest.fixture
-def register_channel():
-    app._channel_registry.reset()
-
-    def _register(name: str, channel: Any) -> Any:
-        tai42_app.channels.register(name, channel)
-        return channel
-
-    with tai42_app.bound(app):
-        yield _register
-    app._channel_registry.reset()
-
-
-@pytest.fixture
-def driver():
-    tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
-    with tool_call_frame():
-        yield
-    reset_execution_identity(id_token)
-    reset_resume_continuation_tool(tool_token)
-
-
 async def _answer_when_asked(wired) -> None:
     interaction_id, group_id = await await_add_event(wired.fake, wired.store)
     response = InteractionResponse(
@@ -148,7 +122,7 @@ async def test_a_sync_ask_with_no_channel_pauses_the_signal_until_its_answer(wir
     assert calls == [("sent", RUN_ID, interaction_id), ("answered", RUN_ID, interaction_id, None)]
 
 
-async def test_an_async_ask_pauses_the_signal_and_leaves_its_question_standing(wired, calls, driver):
+async def test_an_async_ask_pauses_the_signal_and_leaves_its_question_standing(wired, calls, parkable_tool_call):
     with run_delivery(RunDelivery(RUN_DELIVERY, None)):
         parked = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
 
@@ -231,16 +205,10 @@ async def test_a_sync_ask_that_times_out_withdraws_its_question(wired, calls, in
 async def test_a_cancelled_sync_ask_withdraws_its_question(wired, calls, in_run, monkeypatch):
     waiting = asyncio.Event()
 
-    async def _blpop(*args, **kwargs):
-        waiting.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(wired.fake, "blpop", _blpop)
+    monkeypatch.setattr(wired.fake, "blpop", hang_signalling(waiting))
     task = asyncio.create_task(ask("proceed?", timeout=30))
     await waiting.wait()
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
+    await cancel_and_wait(task)
 
     interaction_id = calls[0][2]
     assert calls == [("sent", RUN_ID, interaction_id), ("withdrawn", RUN_ID, interaction_id)]

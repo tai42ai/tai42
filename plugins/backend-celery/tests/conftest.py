@@ -11,31 +11,28 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
-import threading
-from collections.abc import AsyncIterator, Iterable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import ScheduleOwnership
-from tai42_contract.interactions import VisitOutcome
-from tai42_contract.ownership import (
-    OwnedKind,
-    OwnedKindRegistration,
-    OwnedRecord,
-    OwnershipAct,
-    RecordDisabledError,
+from tai42_kit.backend.fork_safety_testing import unshared_compute_pool
+from tai42_kit.backend.testing import (
+    RecordingFireInteractions,
+    RecordingWorkerTools,
+    StoredTemplates,
+    WorkerLifecycle,
+    host_loop_on_thread,
 )
-from tai42_contract.states import StateContext
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_kit.clients.testing import ClientsYieldingOne
 from tai42_kit.compute import stop_compute_pool
-from tai42_kit.utils.detached_util import in_detached_run
-from tai42_kit.utils.run_bound import run_bound
-from tai42_kit.utils.state_context import current_state_context, state_context
+from tai42_kit.fork_gate import fork_gate
+from tai42_kit.liveness.testing import liveness_file_at
+from tai42_kit.ownership.testing import AccessOffOwnership
+from tai42_kit.plugins.testing import RecordingBackends, RecordingExtensions
 
 #: The ownership fields every schedule a test stores carries: the one principal's, access control off.
 SCHEDULE_OWNERSHIP = ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None)
@@ -43,92 +40,6 @@ SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
 
 #: The ownership fields a listed schedule row carries for :data:`SCHEDULE_OWNERSHIP`.
 SCHEDULE_OWNERSHIP_ROW = {**SCHEDULE_OWNERSHIP.model_dump(mode="json"), "transferred_by": None, "transferred_at": None}
-
-
-class _RecordingTools:
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-        self.tags: dict[str, set[str]] = {}
-        self.run_tool_calls: list[tuple[str, dict[str, Any]]] = []
-        self.run_tool_result: Any = None
-        # The detached flag observed inside each call — a worker execution has no
-        # live caller, so the tool must run detached and the turn budget be skipped.
-        self.detached_seen: list[bool] = []
-        # The bounded flag observed inside each call — a worker execution runs under its job budget.
-        self.bounded_seen: list[bool] = []
-        # The ``offload_sync`` value each call received — a worker execution runs a
-        # blocking sync tool off the shared event loop.
-        self.offloads: list[bool] = []
-
-    def tool(self, func: Any = None, /, *args: Any, **kwargs: Any) -> Any:
-        tags = kwargs.get("tags", set())
-        if callable(func):
-            self.registered[func.__name__] = func
-            self.tags[func.__name__] = tags
-            return func
-
-        def decorate(f: Any) -> Any:
-            self.registered[f.__name__] = f
-            self.tags[f.__name__] = tags
-            return f
-
-        return decorate
-
-    async def run_tool(
-        self, key: str, arguments: dict[str, Any], *, offload_sync: bool = False, extras: dict[str, Any] | None = None
-    ) -> Any:
-        self.run_tool_calls.append((key, arguments))
-        self.detached_seen.append(in_detached_run())
-        self.bounded_seen.append(run_bound() is not None)
-        self.offloads.append(offload_sync)
-        return self.run_tool_result
-
-
-class _RecordingExtensions:
-    def __init__(self) -> None:
-        self.registered: dict[str, tuple[Any, Any]] = {}
-
-    def extension(self, f: Any = None, *, kind: Any = None, name: str | None = None) -> Any:
-        def decorate(fn: Any) -> Any:
-            self.registered[name or fn.__name__] = (kind, fn)
-            return fn
-
-        return decorate(f) if callable(f) else decorate
-
-
-class _RecordingBackends:
-    def __init__(self) -> None:
-        self.registered_cls: type | None = None
-        self.instance: Any = None
-
-    def register_backend(self, cls: type | None = None) -> Any:
-        def decorate(klass: type) -> type:
-            self.registered_cls = klass
-            self.instance = klass()
-            return klass
-
-        return decorate(cls) if cls is not None else decorate
-
-
-class _ClientCtx:
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    async def __aenter__(self) -> Any:
-        return self._client
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _StubClients:
-    def __init__(self) -> None:
-        self.client: Any = None
-
-    def client_ctx(self, client_cls: Any, settings: Any = None, **kwargs: Any) -> _ClientCtx:
-        if self.client is None:
-            raise RuntimeError("test must set stub_app.clients.client before using a redis-backed tool")
-        return _ClientCtx(self.client)
 
 
 class _StubAdmin:
@@ -168,176 +79,18 @@ class _StubAdmin:
         return self._record("list_failed_mcps")
 
 
-class _StubResourceManager:
-    """Mirrors ``ResourceManager.render_templated_text``: inline ``content`` renders to
-    itself, a stored ``id`` resolves through this double's own template map, and a
-    missing id — or the by-construction-impossible no-source text — raises loudly
-    instead of silently rendering empty."""
-
-    def __init__(self) -> None:
-        self.templates: dict[str, str] = {}
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.content is not None:
-            return text.content
-        if text.id is None:
-            raise ValueError("a templated text sets exactly one of 'content' or 'id'; neither was supplied")
-        if text.id not in self.templates:
-            raise TemplateNotFoundError(f"references stored id {text.id!r}, which could not be fetched: not stored")
-        return self.templates[text.id]
-
-
-class _RecordingLifecycle:
-    """Records ``on_fleet_op_applied`` registrations and drives the boot-ready latch
-    the worker gate awaits. ``ready`` is pre-set, so ``wait_until_ready`` resolves at
-    once unless a test clears it to exercise the gate. ``waiting_on_fleet`` is set
-    inside a ``waiting_on_fleet_work`` span and ``fleet_waits`` counts the spans.
-    ``admitted_job`` admits nothing: no serving generation counts the stub's jobs."""
-
-    def __init__(self) -> None:
-        self.fleet_op_applied: list[Any] = []
-        self.ready = asyncio.Event()
-        self.ready.set()
-        self.fleet_waits = 0
-        self.waiting_on_fleet = False
-
-    def on_fleet_op_applied(self, func: Any) -> Any:
-        self.fleet_op_applied.append(func)
-        return func
-
-    async def wait_until_ready(self) -> None:
-        await self.ready.wait()
-
-    @asynccontextmanager
-    async def waiting_on_fleet_work(self) -> AsyncIterator[None]:
-        self.fleet_waits += 1
-        self.waiting_on_fleet = True
-        try:
-            yield
-        finally:
-            self.waiting_on_fleet = False
-
-    @contextmanager
-    def admitted_job(self) -> Iterator[None]:
-        yield
-
-
-class _RecordingInteractions:
-    """Records each job's bind ``backend_fire`` enters, its door's, and the ``visit`` it drives.
-
-    The continuation frame deposits the job's carried context under the ``continuation`` door.
-    ``visit`` runs the start callable (so the tool runs under the deposited context) and reports a
-    result; with ``park_sentinel`` set it reports a caller-ask park instead, so a follow-up
-    whose tool asks hands back the re-park sentinel rather than a value.
-    """
-
-    def __init__(self) -> None:
-        self.visit_calls: list[SimpleNamespace] = []
-        self.binds: list[tuple[str, str | None, str | None]] = []
-        self.fire_owners: list[str] = []
-        self.parked_contexts: list[Any] = []
-        self.fire_identity: tuple[str, str] | None = None
-        self.park_sentinel: Any = None
-
-    def current_fire_identity(self) -> tuple[str, str] | None:
-        return self.fire_identity
-
-    async def list_parked_for(self, context: Any) -> list[Any]:
-        self.parked_contexts.append(context)
-        return []
-
-    async def visit(
-        self,
-        *,
-        target_name: str,
-        cancel: list[str],
-        resume: list[Any],
-        start: Any,
-        extras: dict[str, Any],
-        state_binding: Any,
-        receives_outcome: bool,
-    ) -> VisitOutcome:
-        result = await start(extras) if start is not None else None
-        self.visit_calls.append(
-            SimpleNamespace(
-                target_name=target_name,
-                cancel=list(cancel),
-                resume=list(resume),
-                started=start is not None,
-                extras=dict(extras),
-                state_binding=state_binding,
-                receives_outcome=receives_outcome,
-                context=current_state_context(),
-            )
-        )
-        if self.park_sentinel is not None:
-            return VisitOutcome(action="started", kind="asks", suspended=self.park_sentinel)
-        return VisitOutcome(
-            action="started" if start is not None else "none",
-            kind="result" if start is not None else "none",
-            result=result,
-        )
-
-    def bound_execution_identity_for_fire(self, runs_as: str | None, fingerprint: str | None, *, owner: str) -> Any:
-        self.binds.append(("schedule", runs_as, fingerprint))
-        self.fire_owners.append(owner)
-
-        @asynccontextmanager
-        async def _cm() -> AsyncIterator[None]:
-            yield
-
-        return _cm()
-
-    @asynccontextmanager
-    async def continuation_job_frame(
-        self, runs_as: str | None, fingerprint: str | None, context: StateContext | None
-    ) -> AsyncIterator[None]:
-        self.binds.append(("continuation", runs_as, fingerprint))
-        if context is None:
-            yield
-            return
-        with state_context(context.model_copy(update={"door": "continuation"})):
-            yield
-
-
-class StubOwnership:
-    """The ownership facet as access control off has it: the one principal owns every record.
-
-    A use of a disabled record is refused; every check asked is recorded in :attr:`checks`.
-    """
-
-    def __init__(self) -> None:
-        self.registered: list[OwnedKindRegistration] = []
-        self.checks: list[tuple[OwnershipAct, str]] = []
-
-    def register(self, registration: OwnedKindRegistration) -> None:
-        self.registered.append(registration)
-
-    async def check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
-        self.checks.append((act, name))
-        if act is OwnershipAct.USE and not record.enabled:
-            raise RecordDisabledError(record.ownership_kind, name)
-
-    async def in_reach[K, R: OwnedRecord](self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]:
-        return list(keyed)
-
-    @asynccontextmanager
-    async def owned_write(self, kind: OwnedKind, owner: str | None) -> AsyncIterator[str | None]:
-        yield owner
-
-
 class _StubApp:
     def __init__(self) -> None:
-        self.ownership = StubOwnership()
-        self.tools = _RecordingTools()
-        self.extensions = _RecordingExtensions()
-        self.backends = _RecordingBackends()
-        self.clients = _StubClients()
+        self.ownership = AccessOffOwnership()
+        self.tools = RecordingWorkerTools()
+        self.extensions = RecordingExtensions()
+        self.backends = RecordingBackends()
+        self.clients = ClientsYieldingOne()
         self.admin = _StubAdmin()
-        self.lifecycle = _RecordingLifecycle()
-        self.interactions = _RecordingInteractions()
+        self.lifecycle = WorkerLifecycle()
+        self.interactions = RecordingFireInteractions()
         self.storage = MagicMock()
-        self.storage.resource_manager = _StubResourceManager()
+        self.storage.resource_manager = StoredTemplates()
         self.monitoring = MagicMock()
         self.config = MagicMock()
 
@@ -385,15 +138,10 @@ def loop_releases() -> _LoopReleases:
 
 
 @pytest.fixture(autouse=True)
-def liveness_path(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+def liveness_path(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Point the liveness file at a per-test path, so no test reads or writes the default one."""
-    from tai42_kit.liveness import backend_liveness_settings
-
-    path = tmp_path_factory.mktemp("liveness") / "liveness"
-    monkeypatch.setenv("TAI_BACKEND_LIVENESS_PATH", str(path))
-    backend_liveness_settings.cache_clear()
-    yield path
-    backend_liveness_settings.cache_clear()
+    with liveness_file_at(tmp_path_factory.mktemp("liveness") / "liveness") as path:
+        yield path
 
 
 @pytest.fixture(autouse=True)
@@ -409,12 +157,10 @@ def _fresh_progress_registrations(monkeypatch: pytest.MonkeyPatch) -> Iterator[N
     """
     from celery import _state as celery_state
     from celery import signals
-    from tai42_kit.fork_gate import fork_gate
 
     from tai42_backend_celery.core import embedded_beat, liveness_step
     from tai42_backend_celery.core.app import celery_app
 
-    monkeypatch.setattr(fork_gate._fork_hooks, "guard", None)
     for state in ("beat_reporter", "worker_progress", "embedded_beat", "job_watch", "shared_loop"):
         monkeypatch.setattr(celery_app, state, None)
     blueprints = [liveness_step.consumer_steps(celery_app), embedded_beat.worker_steps(celery_app)]
@@ -432,7 +178,8 @@ def _fresh_progress_registrations(monkeypatch: pytest.MonkeyPatch) -> Iterator[N
     receivers = [list(signal.receivers or []) for signal in connected]
     current_app = celery_state.get_current_app()
     assert current_app is not None
-    yield
+    with fork_gate.without_fork_guard():
+        yield
     current_app.set_current()
     for signal, kept in zip(connected, receivers, strict=True):
         signal.receivers = kept
@@ -443,30 +190,22 @@ def _fresh_progress_registrations(monkeypatch: pytest.MonkeyPatch) -> Iterator[N
 
 
 @pytest.fixture(autouse=True)
-def _unshared_compute_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+def _unshared_compute_pool() -> Iterator[None]:
     """Keep the fork guard a test installs from sharing the test session's compute pool.
 
     Sharing starts a serving thread for the life of the process and points every later fork at this
     process's pool; each test stands for its own process, so one that shares does so in a process
     it forks.
     """
-    from tai42_kit.backend import fork_safety
-
-    monkeypatch.setattr(fork_safety, "share_compute_pool", lambda: None)
+    with unshared_compute_pool():
+        yield
 
 
 @pytest.fixture
 def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
     """A loop the host runs on a thread of its own, as it runs its loop on a green pool's main green thread."""
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, name="host loop", daemon=True)
-    thread.start()
-    try:
+    with host_loop_on_thread() as loop:
         yield loop
-    finally:
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(5)
-        loop.close()
 
 
 @pytest.fixture(autouse=True)
@@ -483,8 +222,8 @@ def _no_compute_pool_left_running() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _reset_stub_state() -> Any:
     """Per-test isolation for the mutable parts of the process-wide stub."""
-    stub_app_instance.tools.run_tool_calls.clear()
-    stub_app_instance.tools.run_tool_result = None
+    stub_app_instance.tools.run_calls.clear()
+    stub_app_instance.tools.run_result = None
     stub_app_instance.tools.detached_seen.clear()
     stub_app_instance.tools.bounded_seen.clear()
     stub_app_instance.tools.offloads.clear()

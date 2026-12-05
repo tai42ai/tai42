@@ -90,7 +90,8 @@ def test_parse_plugin_spec_validates_in_memory_bytes():
         parse_plugin_spec(b"\xff\xfe\x00\x01")
 
 
-def _write_wheel(tmp_path: Path, entries: dict[str, str]) -> Path:
+def _write_wheel(tmp_path: Path, entries: dict[str, str | bytes]) -> Path:
+    """A wheel holding each of ``entries``, by member name."""
     wheel = tmp_path / "tai42_toolbox-0.1.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as zf:
         for name, content in entries.items():
@@ -397,21 +398,12 @@ description: The landing page.
 """
 
 
-def _write_docs_wheel(tmp_path: Path, entries: dict[str, str | bytes]) -> Path:
-    """A wheel carrying a spec and (usually) a ``docs/`` tree beside it."""
-    wheel = tmp_path / "tai42_toolbox-0.1.0-py3-none-any.whl"
-    with zipfile.ZipFile(wheel, "w") as zf:
-        for name, content in entries.items():
-            zf.writestr(name, content)
-    return wheel
-
-
 def _page(body: str, *, title: str = "T", description: str = "D") -> bytes:
     return f"---\ntitle: {title}\ndescription: {description}\n---\n\n{body}\n".encode()
 
 
 def test_read_wheel_docs_reads_the_packaged_tree(tmp_path: Path):
-    wheel = _write_docs_wheel(
+    wheel = _write_wheel(
         tmp_path,
         {
             f"tai42_toolbox/{PLUGIN_SPEC_FILENAME}": _VALID_SPEC,
@@ -428,19 +420,19 @@ def test_read_wheel_docs_reads_the_packaged_tree(tmp_path: Path):
 
 
 def test_read_wheel_docs_missing_tree_raises(tmp_path: Path):
-    wheel = _write_docs_wheel(tmp_path, {f"tai42_toolbox/{PLUGIN_SPEC_FILENAME}": _VALID_SPEC})
+    wheel = _write_wheel(tmp_path, {f"tai42_toolbox/{PLUGIN_SPEC_FILENAME}": _VALID_SPEC})
     with pytest.raises(PluginDocsError, match="packages no docs/ tree"):
         read_wheel_docs(wheel)
 
 
 def test_read_wheel_docs_without_spec_raises(tmp_path: Path):
-    wheel = _write_docs_wheel(tmp_path, {"tai42_toolbox/docs/index.mdx": _INDEX_MDX})
+    wheel = _write_wheel(tmp_path, {"tai42_toolbox/docs/index.mdx": _INDEX_MDX})
     with pytest.raises(PluginDocsError, match="contains no"):
         read_wheel_docs(wheel)
 
 
 def test_read_wheel_docs_traversing_member_raises(tmp_path: Path):
-    wheel = _write_docs_wheel(
+    wheel = _write_wheel(
         tmp_path,
         {
             f"tai42_toolbox/{PLUGIN_SPEC_FILENAME}": _VALID_SPEC,
@@ -456,7 +448,7 @@ def test_read_wheel_docs_backslash_traversing_member_raises(tmp_path: Path):
     # A backslash-separated ``..`` is a single forward-slash segment, so a member
     # like ``docs/sub\..\..\evil.mdx`` would escape a ``/``-only split; the guard
     # splits on both separators and rejects it.
-    wheel = _write_docs_wheel(
+    wheel = _write_wheel(
         tmp_path,
         {
             f"tai42_toolbox/{PLUGIN_SPEC_FILENAME}": _VALID_SPEC,
@@ -469,7 +461,7 @@ def test_read_wheel_docs_backslash_traversing_member_raises(tmp_path: Path):
 
 
 def test_read_wheel_docs_per_file_ceiling_raises(tmp_path: Path):
-    wheel = _write_docs_wheel(
+    wheel = _write_wheel(
         tmp_path,
         {
             f"tai42_toolbox/{PLUGIN_SPEC_FILENAME}": _VALID_SPEC,
@@ -487,7 +479,7 @@ def test_read_wheel_docs_total_ceiling_raises(tmp_path: Path):
     entries: dict[str, str | bytes] = {f"tai42_toolbox/{PLUGIN_SPEC_FILENAME}": _VALID_SPEC}
     for i in range(MAX_DOCS_TOTAL_BYTES // MAX_DOCS_FILE_BYTES + 1):
         entries[f"tai42_toolbox/docs/page{i}.mdx"] = page
-    wheel = _write_docs_wheel(tmp_path, entries)
+    wheel = _write_wheel(tmp_path, entries)
     with pytest.raises(PluginDocsError, match="total limit"):
         read_wheel_docs(wheel)
 

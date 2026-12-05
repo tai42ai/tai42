@@ -36,16 +36,22 @@ def _sync_view(retry: Any = None) -> Any:
     return sync_kit_connection(UNDIALLED, retry=retry or sync_retry()).retry
 
 
+class _RefusedDo:
+    """An async ``do`` whose every call is refused, counting its calls."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def __call__(self) -> None:
+        self.calls += 1
+        raise ConnectionRefusedError("refused")
+
+
 async def test_async_a_call_from_inside_do_runs_once_under_the_outer_budget(caplog: pytest.LogCaptureFixture) -> None:
     retry = _async_view()
     assert isinstance(retry, connections_mod._AsyncConnectionRetry)
-    inner_calls = 0
+    inner_do = _RefusedDo()
     inner_fails = 0
-
-    async def inner_do() -> None:
-        nonlocal inner_calls
-        inner_calls += 1
-        raise ConnectionRefusedError("refused")
 
     async def inner_fail(error: BaseException) -> None:
         nonlocal inner_fails
@@ -62,7 +68,7 @@ async def test_async_a_call_from_inside_do_runs_once_under_the_outer_budget(capl
 
     with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(RedisConnectionError):
         await retry.call_with_retry(outer_do, outer_fail)
-    assert inner_calls == 3
+    assert inner_do.calls == 3
     assert inner_fails == 0
     assert len(kit_warnings(caplog)) == 2
 
@@ -94,12 +100,7 @@ def test_sync_a_call_from_inside_do_runs_once_under_the_outer_budget(caplog: pyt
 async def test_async_a_call_from_fail_has_a_budget_of_its_own(caplog: pytest.LogCaptureFixture) -> None:
     retry = _async_view()
     retry.update_supported_errors([OSError])
-    inner_calls = 0
-
-    async def inner_do() -> None:
-        nonlocal inner_calls
-        inner_calls += 1
-        raise ConnectionRefusedError("refused")
+    inner_do = _RefusedDo()
 
     async def inner_fail(error: BaseException) -> None:
         pass
@@ -112,7 +113,7 @@ async def test_async_a_call_from_fail_has_a_budget_of_its_own(caplog: pytest.Log
 
     with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(ConnectionRefusedError):
         await retry.call_with_retry(outer_do, outer_fail)
-    assert inner_calls == 3
+    assert inner_do.calls == 3
     assert len(kit_warnings(caplog)) == 2
 
 

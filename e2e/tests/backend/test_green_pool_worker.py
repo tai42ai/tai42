@@ -16,7 +16,6 @@ refusal, and the harness's stop ends it with exit status 0.
 from __future__ import annotations
 
 import itertools
-import json
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -29,10 +28,14 @@ from fastmcp.exceptions import ToolError
 from tai42_e2e import Infra, wait_for_async
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.manifests import MANAGED_SERVER_RELOAD_PROBE_ENV, build_queue_choice_stack
+from tai42_e2e.probe_records import decoded_records, first_record
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import result_map
 from tai42_e2e.topology import StackConfig, StackResources
 from tai42_e2e.variants import Variants
 from tai42_e2e.variants.backends import GreenPoolWorker
+
+from ._backend_support import RESULT_TIMEOUT, queue_async_task, task_result
 
 pytestmark = pytest.mark.needs(
     "kind:backend", "probe-tools", "process", "topology", "store:redis", "setting:same-host-pids"
@@ -54,8 +57,6 @@ _START_SEEN_LATE = 1.0
 # The stack's job budget: a slow job runs within it, the overrunning job runs past it.
 _BUDGET_SECONDS = 15
 _OVERRUN_SECONDS = 30
-# A finished job's result is read within this.
-_RESULT_TIMEOUT = 60
 # The worker exits within this of its SIGTERM.
 _EXIT_DEADLINE = 60.0
 
@@ -86,37 +87,14 @@ def green_pool_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
     yield from boot_stack(infra, tmp_path_factory.mktemp("green_pool"), _build)
 
 
-def _tool_map(result: Any) -> dict[str, Any]:
-    """The map a tool call returned, from the deserialized ``data`` or the ``{"result": …}`` envelope."""
-    if isinstance(result.data, dict):
-        return result.data
-    content = result.structured_content
-    if isinstance(content, dict) and isinstance(content.get("result"), dict):
-        return content["result"]
-    if isinstance(content, dict):
-        return content
-    raise AssertionError(f"the tool call returned no map: {result!r}")
-
-
-async def _call(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> Any:
-    async with stack.mcp() as mcp:
-        return await mcp.call_tool(tool, arguments)
-
-
-async def _send(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> str:
-    """Queue ``tool``'s ``async_task`` branch and return the job id."""
-    queued = _tool_map(await _call(stack, f"{tool}_async_task", arguments))
-    assert queued["status"] == "submitted", queued
-    return str(queued["task_id"])
-
-
-async def _result(stack: TaiStack, task_id: str) -> Any:
-    return await _call(stack, "backend_task_result", {"task_id": task_id, "timeout": _RESULT_TIMEOUT})
-
-
 async def _worker_info(stack: TaiStack, pool: str, **dispatch: Any) -> dict[str, Any]:
     """The identity of the process that ran an ``e2e_worker_info`` job sent to ``pool``'s queue with ``dispatch``."""
-    return _tool_map(await _result(stack, await _send(stack, "e2e_worker_info", {"queue": pool, **dispatch})))
+    return result_map(
+        await task_result(
+            stack,
+            await queue_async_task(stack, "e2e_worker_info", {"queue": pool, **dispatch}),
+        )
+    )
 
 
 async def _reload_fleet(stack: TaiStack) -> dict[str, str]:
@@ -126,7 +104,7 @@ async def _reload_fleet(stack: TaiStack) -> dict[str, str]:
         # follow-up tools/list after the call would find it terminated.
         await mcp.list_tools()
         result = await mcp.call_tool("reload_config", {})
-    report = _tool_map(result)
+    report = result_map(result)
     assert report["op"] == "reload_config", report
     assert report["reachable"] is True, report
     return {row["name"]: row["outcome"] for row in report["results"]}
@@ -136,17 +114,13 @@ async def _jq_callback_record(stack: TaiStack, pool: str, key: str) -> dict[str,
     """Send an ``e2e_worker_info`` job to ``pool``'s queue with a callback whose jq ``expr`` maps the
     job's result into an ``e2e_record`` call under ``key``; return the record the callback left."""
     callback = {"tool": "e2e_record", "expr": {"content": f'{{key: "{key}", value: (.pid | tostring)}}'}}
-    await _result(stack, await _send(stack, "e2e_worker_info", {"queue": pool, "callback_kwargs": callback}))
+    await task_result(
+        stack,
+        await queue_async_task(stack, "e2e_worker_info", {"queue": pool, "callback_kwargs": callback}),
+    )
 
-    async def recorded() -> dict[str, Any] | None:
-        records = stack.records(key)
-        return json.loads(records[0]) if records else None
-
-    return await wait_for_async(
-        recorded,
-        deadline=_RESULT_TIMEOUT,
-        interval=0.2,
-        message=f"the {pool} worker's jq callback left no record",
+    return await first_record(
+        stack, key, deadline=RESULT_TIMEOUT, interval=0.2, message=f"the {pool} worker's jq callback left no record"
     )
 
 
@@ -156,7 +130,8 @@ async def _start_slow_jobs(stack: TaiStack, pool: str, green: GreenPoolWorker, k
     starting no earlier than ``_SLOW_JOB_SECONDS`` after the one before. Returns the job ids and asserts
     the worker ran them."""
     task_ids = [
-        await _send(stack, "e2e_slow_task", {"key": key, "seconds": _SLOW_JOB_SECONDS, "queue": pool}) for key in keys
+        await queue_async_task(stack, "e2e_slow_task", {"key": key, "seconds": _SLOW_JOB_SECONDS, "queue": pool})
+        for key in keys
     ]
     seen_at: dict[str, float] = {}
 
@@ -165,7 +140,7 @@ async def _start_slow_jobs(stack: TaiStack, pool: str, green: GreenPoolWorker, k
         for key in keys:
             if key not in seen_at and stack.records(key):
                 seen_at[key] = now
-        return [json.loads(stack.records(key)[0]) for key in keys] if len(seen_at) == len(keys) else None
+        return [decoded_records(stack, key)[0] for key in keys] if len(seen_at) == len(keys) else None
 
     side_by_side = green.jobs_at_once >= len(keys)
     started = await wait_for_async(
@@ -187,9 +162,9 @@ async def _start_slow_jobs(stack: TaiStack, pool: str, green: GreenPoolWorker, k
 async def _overrun_the_budget(stack: TaiStack, pool: str, past_budget_error: str, uniq: Callable[[str], str]) -> None:
     """A job that runs past the job budget fails with ``past_budget_error`` in its failure."""
     key = uniq(f"{pool}-overrun")
-    task_id = await _send(stack, "e2e_slow_task", {"key": key, "seconds": _OVERRUN_SECONDS, "queue": pool})
+    task_id = await queue_async_task(stack, "e2e_slow_task", {"key": key, "seconds": _OVERRUN_SECONDS, "queue": pool})
     with pytest.raises(ToolError, match=past_budget_error):
-        await _result(stack, task_id)
+        await task_result(stack, task_id)
     assert stack.records(key), "the overrunning job never started"
 
 
@@ -222,7 +197,7 @@ async def test_a_green_pool_worker_runs_its_jobs_reloads_and_stops_clean(
 
     task_ids = await _start_slow_jobs(stack, pool, green, [uniq(f"{pool}-slow") for _ in range(2)])
     for task_id in task_ids:
-        await _result(stack, task_id)
+        await task_result(stack, task_id)
 
     if green.past_budget_error is not None:
         await _overrun_the_budget(stack, pool, green.past_budget_error, uniq)

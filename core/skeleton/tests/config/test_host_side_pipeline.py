@@ -8,7 +8,6 @@ in the process reloads it.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,19 +23,7 @@ from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideComboCheck
 
-
-@pytest.fixture(autouse=True)
-def _restore_process_env() -> Iterator[None]:
-    """The boot read writes the real process env; restore it and the settings caches."""
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env._loaded_env_keys)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
+pytestmark = pytest.mark.usefixtures("process_env_restored")
 
 
 async def test_the_host_side_admin_refuses_a_reload() -> None:

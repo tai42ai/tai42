@@ -16,6 +16,7 @@ import pytest
 from tai42_contract.sandbox import SandboxSessionInfo, SandboxSessionNotFoundError
 
 from tai42_kit.sandbox import KitSandboxSession, LabelledObject, ManagedSandboxSession
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_ledger import (
     check_durable_ledger,
     check_recovery_destroys_a_compute_with_no_row,
@@ -26,7 +27,7 @@ from tai42_kit.sandbox.conformance_ledger import (
     end_listed_objects,
 )
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, CauseDroppingSandbox, FakeSandbox, fake_config, with_permissive_policy
+from .fakes import FAKE_CONFORMANCE_CONFIG, CauseDroppingSandbox, FakeSandbox, fake_config
 
 
 class _DiskDroppingSandbox(FakeSandbox):

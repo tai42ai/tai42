@@ -19,28 +19,22 @@ import asyncio
 from typing import Any
 
 import pytest
-from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.tools import holder_kinds
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.caller_reach import bound_caller, level_route
-from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
-from ..versioning.conftest import FakeVersioningPg
+from .._fakes.mcp_surface import presets_and_tools_removed_after
+from .._fakes.preset_ownership import store_preset_body
 
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's own principal owns every preset this module writes, as with access control off."""
-    set_ownership_gate(monkeypatch, enable=False)
+pytestmark = [
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
 
 
 _MANIFEST = {
@@ -61,34 +55,6 @@ def _manifest() -> Manifest:
 
 
 # -- fixtures ----------------------------------------------------------------
-
-
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    """Tear down every runtime-registered / quarantined preset after each test — the
-    singleton ``PresetManager`` outlives one ``app_context``."""
-    yield
-    mgr = instance.app.preset_manager
-
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
 
 
 @pytest.fixture(autouse=True)
@@ -113,11 +79,6 @@ async def _create(name: str, base_tool: str = "echo", **over: Any) -> None:
     )
 
 
-async def _seed_body(name: str, base_tool: str, fixed_kwargs: dict[str, Any]) -> None:
-    body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
-
-
 _SCHEDULE_HOLDER = ReferenceHolder(kind="schedule", tag="schedules", name="echo", summary="schedule 'echo' fires it")
 
 
@@ -136,7 +97,7 @@ async def _boom_referee(_names: frozenset[str]) -> dict[str, list[ReferenceHolde
 # -- facet seam (through a live app) ------------------------------------------
 
 
-def test_facet_registers_lists_and_rejects_duplicate(pg) -> None:
+def test_facet_registers_lists_and_rejects_duplicate(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
@@ -155,7 +116,7 @@ def test_facet_registers_lists_and_rejects_duplicate(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_registered_referee_nonempty_blocks_rename_and_names_holder(pg) -> None:
+def test_registered_referee_nonempty_blocks_rename_and_names_holder(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
@@ -179,7 +140,7 @@ def test_registered_referee_nonempty_blocks_rename_and_names_holder(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_referee_holding_a_branch_of_the_preset_blocks_rename(pg) -> None:
+def test_referee_holding_a_branch_of_the_preset_blocks_rename(versioning_pg) -> None:
     asked: list[frozenset[str]] = []
 
     relay = ReferenceHolder(kind="hook", tag="hooks", name="relay", summary="hook 'relay' targets it")
@@ -209,7 +170,7 @@ def test_referee_holding_a_branch_of_the_preset_blocks_rename(pg) -> None:
     asyncio.run(run())
 
 
-def test_empty_referee_answers_let_rename_proceed(pg) -> None:
+def test_empty_referee_answers_let_rename_proceed(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
@@ -225,7 +186,7 @@ def test_empty_referee_answers_let_rename_proceed(pg) -> None:
     asyncio.run(run())
 
 
-def test_referee_that_raises_fails_rename_loudly(pg) -> None:
+def test_referee_that_raises_fails_rename_loudly(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
@@ -247,14 +208,14 @@ def test_referee_that_raises_fails_rename_loudly(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_preview_door_returns_union_of_presets_and_referees(pg) -> None:
+def test_preview_door_returns_union_of_presets_and_referees(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
             instance.app.tools.register_rename_referee(_echo_holder)
             # The preset-body leg: another preset whose active body composes ``leaf``.
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
 
             holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
             # The full union: the referencing preset (preset-body leg) PLUS the registered
@@ -268,7 +229,7 @@ def test_preview_door_returns_union_of_presets_and_referees(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_the_rename_preview_consults_no_cascade(pg) -> None:
+def test_the_rename_preview_consults_no_cascade(versioning_pg) -> None:
     async def _boom_cascade(_old: str, _new: str) -> None:
         raise RuntimeError("a preview must not re-key")
 
@@ -285,13 +246,13 @@ def test_the_rename_preview_consults_no_cascade(pg) -> None:
     asyncio.run(run())
 
 
-def test_the_preview_reports_exactly_the_holders_the_rename_gate_refuses_on(pg) -> None:
+def test_the_preview_reports_exactly_the_holders_the_rename_gate_refuses_on(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
             instance.app.tools.register_rename_referee(_echo_holder)
-            await _seed_body("leaf", "weather", {"units": "v"})
-            await _seed_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("leaf", "weather", {"units": "v"})
+            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
 
             preview = await preset_ops.preset_referees(name="leaf", action="rename")
             with pytest.raises(ConflictError) as ei:
@@ -301,7 +262,7 @@ def test_the_preview_reports_exactly_the_holders_the_rename_gate_refuses_on(pg) 
     asyncio.run(run())
 
 
-def test_a_referee_answering_anything_but_holders_fails_the_rename_naming_it(pg) -> None:
+def test_a_referee_answering_anything_but_holders_fails_the_rename_naming_it(versioning_pg) -> None:
     async def _strings(names: frozenset[str]) -> dict[str, list[str]]:
         return {name: ["a plain line"] for name in names}
 
@@ -331,7 +292,7 @@ async def _non_string_key(_names: frozenset[str]) -> dict[Any, list[ReferenceHol
 
 @pytest.mark.parametrize(("referee", "answered"), [(_unasked_key, "'never-asked'"), (_non_string_key, "7")])
 def test_a_referee_answering_a_name_it_was_not_asked_fails_the_rename_naming_it(
-    pg, referee: Any, answered: str
+    versioning_pg, referee: Any, answered: str
 ) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -381,7 +342,7 @@ def _rename_and_preview(
 
 
 def test_a_holder_under_a_tag_the_role_cannot_read_is_a_count_in_the_rename_refusal_and_preview(
-    pg, monkeypatch
+    versioning_pg, monkeypatch
 ) -> None:
     refused, preview = _rename_and_preview(monkeypatch, {"presets": "write"})
     assert str(refused) == (
@@ -394,7 +355,9 @@ def test_a_holder_under_a_tag_the_role_cannot_read_is_a_count_in_the_rename_refu
     assert "secret-widget" not in str(refused) + repr(preview)
 
 
-def test_a_holder_under_a_tag_the_role_reads_is_named_in_the_rename_refusal_and_preview(pg, monkeypatch) -> None:
+def test_a_holder_under_a_tag_the_role_reads_is_named_in_the_rename_refusal_and_preview(
+    versioning_pg, monkeypatch
+) -> None:
     refused, preview = _rename_and_preview(monkeypatch, {"presets": "write", "widgets": "read"})
     assert str(refused) == (
         "preset 'alerts' cannot be renamed — held by:\n"
@@ -407,7 +370,7 @@ def test_a_holder_under_a_tag_the_role_reads_is_named_in_the_rename_refusal_and_
 # -- tool_meta moves on a successful rename ----------------------------------
 
 
-def test_tool_meta_moves_on_successful_rename(pg) -> None:
+def test_tool_meta_moves_on_successful_rename(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # No referees object, so the rename proceeds and re-keys the overlay.
@@ -429,7 +392,7 @@ def test_tool_meta_moves_on_successful_rename(pg) -> None:
     asyncio.run(run())
 
 
-def test_tool_meta_of_each_branch_moves_on_successful_rename(pg) -> None:
+def test_tool_meta_of_each_branch_moves_on_successful_rename(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()

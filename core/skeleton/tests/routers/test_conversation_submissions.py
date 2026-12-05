@@ -3,8 +3,6 @@ the exception-type -> HTTP-status table, the mapping helper, and the ack shaper.
 
 from __future__ import annotations
 
-import json
-
 from tai42_contract.conversations import ConversationAnswer, ThreadQueueOverflowError
 
 from tai42_skeleton.conversations.caps import AddressRateLimitedError
@@ -24,9 +22,7 @@ from tai42_skeleton.routers.conversations.submissions import (
     _turn_submission_error,
 )
 
-
-def _body(resp) -> dict:
-    return json.loads(bytes(resp.body))
+from .._http_responses import response_json
 
 
 def test_turn_status_table_maps_each_failure_to_its_status():
@@ -53,7 +49,7 @@ def test_turn_submission_error_maps_a_known_failure():
     resp = _turn_submission_error(AddressRateLimitedError("slow down"), _TURN_SUBMISSION_STATUS)
     assert resp is not None
     assert resp.status_code == 429
-    assert _body(resp) == {"error": "slow down"}
+    assert response_json(resp) == {"error": "slow down"}
 
 
 def test_turn_submission_error_maps_an_event_only_failure():
@@ -71,7 +67,7 @@ def test_turn_ack_response_202_when_no_answer_yet():
     result = ApiSubmitResult(message_id="m1", thread_id="t1", answer=None)
     resp = _turn_ack_response(result)
     assert resp.status_code == 202
-    assert _body(resp) == {"data": {"message_id": "m1", "thread_id": "t1"}}
+    assert response_json(resp) == {"data": {"message_id": "m1", "thread_id": "t1"}}
 
 
 def test_turn_ack_response_200_with_the_answer_when_present():
@@ -80,7 +76,7 @@ def test_turn_ack_response_200_with_the_answer_when_present():
     resp = _turn_ack_response(result)
     assert resp.status_code == 200
     # ``exclude_none`` drops the answer's own null fields (``parts``), never the outer key.
-    assert _body(resp) == {
+    assert response_json(resp) == {
         "data": {
             "message_id": "m2",
             "thread_id": "t2",

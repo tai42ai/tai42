@@ -28,6 +28,7 @@ from .conftest import (
     SCHEDULE_OWNERSHIP_ROW,
     SETTINGS_QUEUE,
     DeleteOnLockRedis,
+    HangingJob,
     backend_tools,
     handle_of,
     submit_job,
@@ -574,22 +575,10 @@ async def test_cancel_task_own_cancellation_propagates_never_reads_as_aborted(mo
     """A stored abort and a cancellation of the task CALLING the cancel both
     surface from the wait as ``CancelledError``. A cancelled cancel call must
     propagate its cancellation, never read it as a false "aborted" success."""
-    entered = asyncio.Event()
-
-    class _WaitingJob:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
-        async def status(self) -> JobStatus:
-            return JobStatus.in_progress
-
-        async def result(self, timeout: float | None = None, *, poll_delay: float = 0.5) -> Any:
-            entered.set()
-            await asyncio.Event().wait()
-
-    monkeypatch.setattr(inspection, "job_handle", handle_of(_WaitingJob))
+    job = HangingJob(JobStatus.in_progress)
+    monkeypatch.setattr(inspection, "job_handle", handle_of(lambda *_: job))
     task = asyncio.get_running_loop().create_task(backend_tools().backend_cancel_task("j1", terminate=True))
-    await entered.wait()
+    await job.entered.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -21,7 +21,7 @@ from tai42_kit.settings import bind_respawn_class_env
 from tai42_kit.utils.run_bound import bounded_run
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerRow
+from tai42_skeleton.app.bus import WorkerBus, WorkerRow
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS
 from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
 from tai42_skeleton.app.writer_exit import WriterExitScope
@@ -29,15 +29,14 @@ from tai42_skeleton.config.recycle_policy import REFUSED_BUILD, RecycleReason
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
-from .._fakes.bus import FakeBus
+from .._fakes.bus import FakeBus, UnreachableBus
+from .._worker_bus import enable_bus
 from .fake_pipeline import (
     ComboChecks,
     FakeConfigStore,
     FakeReloadAdmin,
     _orchestrate_spy,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
     _service,
-    _with_bus,
     discarded_build_failure,
 )
 
@@ -57,7 +56,7 @@ def _fleet(**payloads: dict[str, Any]) -> FakeBus:
 async def test_a_whole_fleet_reload_restarts_the_drifted_and_leaves_the_clean_running(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy()
     service, admin, _bus = _service(
         FakeConfigStore(),
@@ -77,7 +76,7 @@ async def test_a_whole_fleet_reload_restarts_the_drifted_and_leaves_the_clean_ru
 
 
 async def test_a_whole_fleet_reload_whose_writer_drifted_arms_the_writer_exit(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(RecycleReport())
     service, _admin, _bus = _service(
         FakeConfigStore(),
@@ -97,7 +96,7 @@ async def test_a_whole_fleet_reload_whose_writer_drifted_arms_the_writer_exit(mo
 async def test_a_targeted_reload_leaves_the_workers_it_did_not_address_running(monkeypatch: pytest.MonkeyPatch) -> None:
     # serve-c is drifted but the reload names only serve-b: serve-c is not addressed, so it is
     # left running, and the writer, not addressed either, is not judged and reloads nothing.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(
         RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
     )
@@ -120,7 +119,7 @@ async def test_a_targeted_reload_leaves_the_workers_it_did_not_address_running(m
 
 
 async def test_a_targeted_reload_of_clean_workers_rolls_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy()
     service, _admin, _bus = _service(
         FakeConfigStore(), bus=_fleet(**{"serve-b": _CLEAN, "serve-c": _MOVED}), orchestrate=orch
@@ -156,7 +155,7 @@ async def test_a_reload_whose_op_start_census_fails_says_what_it_goes_on_without
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, targets: list[str] | None, without: str
 ) -> None:
     # A reload naming its targets takes no op-start membership, so a failed read costs it only the pin.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     bus = _CensusDownBus(origin="serve-writer", remotes=["serve-b"])
     bus.remote_payloads["serve-b"] = dict(_CLEAN)
     orch, _seen = _orchestrate_spy()
@@ -177,7 +176,7 @@ async def test_a_reload_whose_own_reload_failed_still_restarts_the_drifted_and_r
 ) -> None:
     # The writer's own reload failed, so its state is unknown and its own restart follows the
     # roll; serve-b reports a key and is restarted, serve-c confirmed clean and is left running.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(
         RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
     )
@@ -207,7 +206,7 @@ async def test_a_reload_refused_at_the_writers_epoch_build_raises_and_leaves_the
     # The writer's build was discarded before its swap and measured no drift after the discard: no
     # restart of its own follows; serve-b reports a key and is restarted, serve-c confirmed clean and
     # is left running; the refusal still raises.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy(
         RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
     )
@@ -241,7 +240,7 @@ async def test_a_writer_refused_at_its_epoch_build_still_owing_a_respawn_is_name
     # the writer with the key.
     import tai42_skeleton.app.bus_settings  # noqa: F401  — registers the recycle-class bus group
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TAI_BUS_HEARTBEAT_TTL", "15")
     bind_respawn_class_env()
     monkeypatch.setenv("TAI_BUS_HEARTBEAT_TTL", "9")
@@ -269,14 +268,6 @@ async def test_a_writer_refused_at_its_epoch_build_still_owing_a_respawn_is_name
     ]
 
 
-class _UnreachableFleet(FakeBus):
-    """A bus whose reload broadcast hits a transport fault: the report holds no worker row."""
-
-    async def publish(self, op: Any, targets: Any, local: Any, *, expected_at_start: Any = None) -> FleetResult:
-        await super().publish(op, targets, local, expected_at_start=expected_at_start)
-        return FleetResult(op=op.op, reachable=False, error="ConnectionError: bus down")
-
-
 async def _writer_owing_a_respawn(monkeypatch: pytest.MonkeyPatch) -> Exception:
     """The writer bound under one heartbeat TTL and the env now naming another; its reload refused."""
     import tai42_skeleton.app.bus_settings  # noqa: F401  — registers the recycle-class bus group
@@ -293,13 +284,13 @@ async def test_a_writer_refused_at_its_epoch_build_is_withheld_when_its_broadcas
     # The broadcast's report lost the writer's own row, yet the writer knows its build was refused:
     # the roll that follows in the request (its orchestration a spy here) withholds the writer's
     # restart and arms no exit.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     refusal = await _writer_owing_a_respawn(monkeypatch)
     orch, seen = _orchestrate_spy(RecycleReport())
     service, _admin, _bus = _service(
         FakeConfigStore(),
         admin=FakeReloadAdmin(raise_reload=refusal),
-        bus=_UnreachableFleet(origin="serve-writer", remotes=["serve-b"]),
+        bus=UnreachableBus(origin="serve-writer", remotes=["serve-b"]),
         orchestrate=orch,
     )
 
@@ -324,12 +315,12 @@ async def test_a_writer_whose_reload_built_clean_keeps_running_when_its_broadcas
     # The report holds no row for the writer, yet its own applied reload stated no drift: the roll
     # that follows in the request (its orchestration a spy here) asks the siblings and leaves the
     # writer running.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(RecycleReport())
     service, _admin, _bus = _service(
         FakeConfigStore(),
         admin=FakeReloadAdmin(result=dict(_CLEAN)),
-        bus=_UnreachableFleet(origin="serve-writer", remotes=["serve-b"]),
+        bus=UnreachableBus(origin="serve-writer", remotes=["serve-b"]),
         orchestrate=orch,
     )
 
@@ -345,12 +336,12 @@ async def test_a_writer_whose_reload_built_clean_keeps_running_when_its_broadcas
 async def test_a_writer_whose_reload_built_and_drifted_is_restarted_when_its_broadcast_misses_the_bus(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(RecycleReport())
     service, _admin, _bus = _service(
         FakeConfigStore(),
         admin=FakeReloadAdmin(result=dict(_MOVED)),
-        bus=_UnreachableFleet(origin="serve-writer", remotes=["serve-b"]),
+        bus=UnreachableBus(origin="serve-writer", remotes=["serve-b"]),
         orchestrate=orch,
     )
 
@@ -365,12 +356,12 @@ async def test_a_writer_whose_reload_failed_otherwise_is_restarted_when_its_broa
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A failure that states nothing of the writer's env leaves its state unknown: the roll restarts it.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(RecycleReport())
     service, _admin, _bus = _service(
         FakeConfigStore(),
         admin=FakeReloadAdmin(raise_reload=RuntimeError("reload handler crashed")),
-        bus=_UnreachableFleet(origin="serve-writer", remotes=["serve-b"]),
+        bus=UnreachableBus(origin="serve-writer", remotes=["serve-b"]),
         orchestrate=orch,
     )
 
@@ -390,7 +381,7 @@ async def test_a_soft_restart_whose_roll_hand_off_fails_raises_what_the_roll_lay
 ) -> None:
     # The soft restart writes nothing: its failed hand-off says only whether the roll started
     # and whether the reload reached the bus, never that a change persisted.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     service, _admin, _bus = _service(
         FakeConfigStore(), admin=FakeReloadAdmin(result=dict(_CLEAN)), bus=_fleet(**{"serve-b": _MOVED})
     )
@@ -413,7 +404,7 @@ async def test_a_soft_restart_whose_reload_and_roll_hand_off_both_fail_raises_th
     # The writer's own reload fails, then the roll's hand-off is refused: the raised error stays
     # the reload's failure with the fleet report, the roll's failure named on that report, and
     # its roll lists serve-b, which no roll restarted, as awaiting its respawn.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     service, _admin, _bus = _service(
         FakeConfigStore(),
         admin=FakeReloadAdmin(raise_reload=RuntimeError("reload boom")),
@@ -456,7 +447,7 @@ class _CensusCountingBus(FakeBus):
 
 def _counted_reload(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, FakeReloadAdmin, _CensusCountingBus, dict[str, Any]]:
     """A config service over a census-counting bus, built with no stand-in edge admitting its change."""
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy()
     bus = _CensusCountingBus()
     admin = FakeReloadAdmin(result=dict(_CLEAN))

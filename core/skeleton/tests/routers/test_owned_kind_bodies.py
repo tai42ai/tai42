@@ -13,6 +13,8 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.app.instance import app as skeleton_app
 from tai42_skeleton.operations import BadRequestError
 
+from .._http_requests import http_request
+
 with tai42_app.bound(skeleton_app):
     from tai42_skeleton.routers import hooks, presets, schedules, storage
     from tai42_skeleton.routers.conversations import extractors as conversation_extractors
@@ -72,23 +74,9 @@ _DOORS: list[tuple[str, _Extractor, dict[str, Any], str, tuple[str, ...]]] = [
 
 def _request(body: dict[str, Any]) -> Request:
     payload = json.dumps(body).encode()
-    sent = False
-
-    async def receive() -> dict[str, Any]:
-        nonlocal sent
-        if sent:
-            return {"type": "http.disconnect"}
-        sent = True
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "headers": [],
-        "path_params": {"route_name": "chat", "name": "p"},
-        "query_string": b"",
-    }
-    return Request(scope, receive)
+    return http_request(
+        "POST", "/", body=payload, path_params={"route_name": "chat", "name": "p"}, after_body="disconnect"
+    )
 
 
 @pytest.mark.parametrize(("extract", "body"), [(door[1], door[2]) for door in _DOORS], ids=[d[0] for d in _DOORS])

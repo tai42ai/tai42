@@ -6,20 +6,18 @@ and every log record."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations import connector_vendor_app as vendor_ops
 from tai42_skeleton.operations import marketplace_address as address_ops
 
 from ..client_store_fake import FakeClientStore
 from ..conftest import ACME_ISSUER, form_way, make_discovered_descriptor, make_form_stdio_descriptor
-from ..oauth_fakes import FakeOAuthServer, Reply, serve
+from ..oauth_fakes import FakeOAuthServer, Reply
 from .conftest import install_in_place
 
 ORIGIN = "https://app.example.com"
@@ -27,20 +25,14 @@ CALLBACK = "https://app.example.com/oauth-bridge.html"
 SECRET = "s3cr3t-client-value"
 
 
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache")
+
+
 @pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONNECTORS_REDIRECT_URI_ALLOWLIST", ORIGIN)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "x")
     reset_all_settings()
-    discovery.reset_discovery_cache()
-    yield
-    discovery.reset_discovery_cache()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
 
 
 @pytest.fixture

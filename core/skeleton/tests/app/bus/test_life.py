@@ -4,7 +4,6 @@ writes, the departure announce, and the life's end (``leave_census``) after the 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import threading
@@ -26,6 +25,7 @@ from tai42_skeleton.app.bus.life import _Heartbeat
 from tai42_skeleton.app.bus.models import heartbeat_interval
 from tai42_skeleton.app.bus.ops import ReloadConfig
 from tai42_skeleton.config.deployment_env import published_env_readers
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.kit_redis import KitFakeRedis
 from .conftest import (
@@ -37,6 +37,7 @@ from .conftest import (
     _stop,
     _until,
     make_bus,
+    record_client_opens,
 )
 
 _RELOAD = ReloadConfig(op="reload_config")
@@ -44,13 +45,6 @@ _RELOAD = ReloadConfig(op="reload_config")
 
 def _live_heartbeat_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name.startswith("tai-worker-bus-heartbeat-")]
-
-
-async def _end_subscription(task: asyncio.Task[None]) -> None:
-    """The subscription's deliberate end alone: cancel its task and await it."""
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
 
 
 # -- slot claim / generation / ownership (compare-token) ----------------------
@@ -193,16 +187,7 @@ async def test_heartbeat_beats_off_the_subscription_loop(
     monkeypatch.delenv(PROCESS_PRELUDE_ENV, raising=False)
     opened: list[tuple[str, bool]] = []
 
-    @asynccontextmanager
-    async def spy(client_cls, settings=None, *, fresh: bool = False, **kw) -> AsyncIterator[KitFakeRedis]:
-        opened.append((threading.current_thread().name, fresh))
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", spy)
+    record_client_opens(monkeypatch, server, lambda fresh: opened.append((threading.current_thread().name, fresh)))
     worker = make_bus(heartbeat_ttl=0.3)
     beats: list[tuple[asyncio.AbstractEventLoop, str]] = []
     real_heartbeat = worker._heartbeat_loop
@@ -231,16 +216,7 @@ async def test_under_a_process_prelude_the_heartbeat_beats_as_a_task_of_the_subs
     monkeypatch.setenv(PROCESS_PRELUDE_ENV, "gevent")
     opened: list[bool] = []
 
-    @asynccontextmanager
-    async def spy(client_cls, settings=None, *, fresh: bool = False, **kw) -> AsyncIterator[KitFakeRedis]:
-        opened.append(fresh)
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", spy)
+    record_client_opens(monkeypatch, server, opened.append)
     worker = make_bus(heartbeat_ttl=0.3)
     beats: list[tuple[asyncio.AbstractEventLoop, threading.Thread]] = []
     real_heartbeat = worker._heartbeat_loop
@@ -598,7 +574,7 @@ async def test_the_life_outlives_the_subscription_until_it_leaves_the_census(
     monkeypatch.setattr(bus, "_release_claim", recording_release)
     probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
 
         # The subscription's deliberate end leaves the life in place: the claim, the row, its
         # index member, and one heartbeat still beating.
@@ -640,7 +616,7 @@ async def test_a_heartbeat_that_ends_after_the_subscription_is_logged_when_it_en
     assert heartbeat is not None
     caplog.set_level(logging.ERROR, logger="tai42_skeleton.app.bus.life")
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         # The slot is lost: the next beat's renew misses and the heartbeat ends with SlotLostError.
         probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
         await probe.delete(bus._settings.slot_key(ident.name))
@@ -669,7 +645,7 @@ async def test_leaving_the_census_leaves_a_reclaimed_slot_and_its_row_untouched(
     presence_key = settings.presence_key(ident.name)
     probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         # A later life already holds the slot and wrote its own row.
         await probe.set(settings.slot_key(ident.name), "foreign-token", px=15000)
         await probe.set(presence_key, '{"new":"holder"}', px=15000)
@@ -701,7 +677,7 @@ async def test_leaving_the_census_leaves_the_keys_to_their_ttl_on_a_transport_er
         raise RedisConnectionError("claim release lost its connection")
 
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         monkeypatch.setattr(bus, "_release_claim", blip)
     finally:
         with caplog.at_level(logging.WARNING):
@@ -762,7 +738,7 @@ async def test_leaving_the_census_leaves_the_row_to_its_ttl_on_a_presence_delete
     task, ident = await _spawn_subscriber(bus, _noop_op)
     settings = bus._settings
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         _wire_a_presence_delete_raising(
             monkeypatch, server, RedisConnectionError("presence delete lost its connection")
         )
@@ -783,7 +759,7 @@ async def test_leaving_the_census_raises_a_presence_delete_error_that_is_not_a_t
     # Only a transport blip is left to the TTL; any other failure of a leave step is the stop's to raise.
     bus = make_bus(heartbeat_ttl=5.0)
     task, _ident = await _spawn_subscriber(bus, _noop_op)
-    await _end_subscription(task)
+    await cancel_and_wait(task)
     _wire_a_presence_delete_raising(monkeypatch, server, ResponseError("a server-side error on the delete"))
 
     with pytest.raises(ResponseError, match="a server-side error on the delete"):
@@ -802,7 +778,7 @@ async def test_leaving_the_census_raises_a_claim_release_error_that_is_not_a_tra
     async def a_release_the_replica_refuses(*_a: object, **_k: object) -> bool:
         raise ReadOnlyError("You can't write against a read only replica.")
 
-    await _end_subscription(task)
+    await cancel_and_wait(task)
     monkeypatch.setattr(bus, "_release_claim", a_release_the_replica_refuses)
 
     with pytest.raises(ReadOnlyError):

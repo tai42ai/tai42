@@ -8,11 +8,11 @@ bytes for the byte-equality pin."""
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from tai42_e2e import wait_for
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.stack import TaiStack
 
 # The single uniform door miss the resolver answers for EVERY cause (unknown /
@@ -73,11 +73,6 @@ async def mint_link(
     return await admin.post("/api/hooks/trigger-links", json=body)
 
 
-def record_values(stack: TaiStack, key: str) -> list[str]:
-    """The ``value`` field each ``e2e_record`` call RPUSH'd under ``key``."""
-    return [json.loads(raw)["value"] for raw in stack.records(key)]
-
-
 def wait_records(stack: TaiStack, key: str, *, count: int, deadline: float = 10.0) -> list[str]:
     """Poll the ``e2e_record`` channel until at least ``count`` values are present,
     then return them — the no-sleep way to observe a background trigger fire."""
@@ -87,23 +82,3 @@ def wait_records(stack: TaiStack, key: str, *, count: int, deadline: float = 10.
         return values if len(values) >= count else None
 
     return wait_for(enough, deadline=deadline, message=f"expected >= {count} record(s) under {key!r}")
-
-
-async def wait_serves_async(stack: TaiStack, name: str, port: int, *, deadline: float = 10.0) -> None:
-    """Await until ``name`` is a served MCP tool on ``port`` (the b_serves rebind-wait
-    pattern) — fired before minting/firing so a trigger fire (a background dispatch
-    with no retry channel) never lands on a not-yet-bound preset."""
-    from fastmcp.exceptions import ToolError
-
-    from tai42_e2e import wait_for_async
-
-    async def serves() -> bool:
-        try:
-            async with stack.mcp(port=port) as mcp:
-                return name in await mcp.tool_names()
-        except ToolError as exc:
-            if "reloading" in str(exc):
-                return False
-            raise
-
-    await wait_for_async(serves, deadline=deadline, message=f"{name!r} never served on port {port}")

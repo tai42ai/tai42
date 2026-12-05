@@ -24,13 +24,8 @@ from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
 from .._fakes.bus import FakeBus
-from .fake_pipeline import (
-    ComboChecks,
-    FakeConfigStore,
-    FakeReloadAdmin,
-    _no_bus,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-)
+from .._worker_bus import disable_bus
+from .fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
 
 _LABELLED = {"name": "labelled", "config": {"label": "y"}}
 
@@ -55,7 +50,7 @@ class _World:
     """A store, a service over it, and a hook run while the held-unpick check awaits."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, combo_check: Any = None) -> None:
-        _no_bus(monkeypatch)
+        disable_bus(monkeypatch)
         monkeypatch.setenv("M_PICK", "m_a")
         monkeypatch.setenv("M_SYSTEM", "m_c")
         monkeypatch.setenv("M_GONE", "1")

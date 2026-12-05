@@ -18,6 +18,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
 from ...connectors.credential_path import bind_as_serving, job_loop, on_loop, owner_loop
+from ..conftest import record_reload_gate_at_apply
 from ._doubles import _cfg, _failed_row
 from ._late_starts import (
     _CountingListing,
@@ -96,14 +97,7 @@ def test_a_start_that_completes_after_the_reload_wait_binds_through_the_apply_se
 def test_a_late_start_outcome_is_applied_as_a_reload_body(short_reload_wait, monkeypatch):
     server = _SlowListing(0.4)
     m = _slow_mixin(monkeypatch, server)
-    reloading: list[bool] = []
-    apply = m._apply_probe_outcome
-
-    async def recording_apply(title, config, outcome, *, awaited):
-        reloading.append(reload_gate.reloading)
-        return await apply(title, config, outcome, awaited=awaited)
-
-    monkeypatch.setattr(m, "_apply_probe_outcome", recording_apply)
+    reloading = record_reload_gate_at_apply(monkeypatch, m)
     with owner_loop() as loop:
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)

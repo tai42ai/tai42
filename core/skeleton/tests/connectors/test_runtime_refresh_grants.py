@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import time
 import types
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -18,12 +17,10 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor, OAuthEndpoints, OAuthSignIn
-from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import crypto, discovery
-from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorErroredError,
     ConnectorRefreshFailingError,
@@ -34,10 +31,13 @@ from tai42_skeleton.connectors.store import client_store
 from .client_store_fake import FakeClientStore
 from .conftest import CID, install, make_discovered_descriptor, oauth_way
 from .credential_path import job_loop
-from .oauth_fakes import FakeOAuthServer, Reply, serve
+from .oauth_fakes import FakeOAuthServer, Reply
 
 APP = "app-1"
 SECRET = "remote-app-secret"
+
+
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache", "fresh_refresh_owner")
 
 
 class _Store:
@@ -69,22 +69,6 @@ class _Store:
             await asyncio.sleep(self.write_delay)
         self.cache.append(blob)
         return True
-
-
-@pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    reset_all_settings()
-    discovery.reset_discovery_cache()
-    refresh_owner.reset()
-    yield
-    discovery.reset_discovery_cache()
-    refresh_owner.reset()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
 
 
 class _Wiring:

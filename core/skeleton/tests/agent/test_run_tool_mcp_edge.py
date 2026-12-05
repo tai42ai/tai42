@@ -23,6 +23,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.manifest import Manifest
 
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from .conftest import _budget_flag, _LogCapture, _ManualClock, _plain_tools_manifest
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
@@ -85,49 +86,11 @@ def test_mcp_call_of_a_registered_preset_registers_a_run_row_and_trace_root(monk
     # the opened trace root's id — the same runs-index deep link the in-process door
     # produces — because the edge enters the shared ``dispatch_scope`` rather than
     # dispatching straight to ``Tool.run`` past the run-index chokepoint.
-    import tai42_skeleton.runs.chokepoint as chokepoint
     from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 
     from .._fakes.recording_monitoring import RecordingMonitoring
 
-    starts: list[dict[str, Any]] = []
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyStore:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            starts.append({"preset_name": preset_name, "trace_id": trace_id})
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            terminals.append({"outcome": outcome})
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyStore())
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -148,9 +111,9 @@ def test_mcp_call_of_a_registered_preset_registers_a_run_row_and_trace_root(monk
             assert result.structured_content == {"value": "x"}
 
     asyncio.run(run())
-    assert [s["preset_name"] for s in starts] == ["echo_preset"]
-    assert starts[0]["trace_id"] == "trace-root"
-    assert [t["outcome"] for t in terminals] == ["success"]
+    assert [s["preset_name"] for s in runs.starts] == ["echo_preset"]
+    assert runs.starts[0]["trace_id"] == "trace-root"
+    assert [t["outcome"] for t in runs.terminals] == ["success"]
 
 
 def test_mcp_call_of_a_parking_preset_records_parked_not_success(monkeypatch):
@@ -160,45 +123,8 @@ def test_mcp_call_of_a_parking_preset_records_parked_not_success(monkeypatch):
     # the in-process door records. The edge reads the park off the reserved marker the
     # serialized tool result carries; a park whose sentinel fields were flattened onto
     # the wire would default to ``success``, silently losing the park.
-    import tai42_skeleton.runs.chokepoint as chokepoint
 
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyStore:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            pass
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            terminals.append({"outcome": outcome, "interaction_id": interaction_id})
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyStore())
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     expiry = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -224,14 +150,13 @@ def test_mcp_call_of_a_parking_preset_records_parked_not_success(monkeypatch):
             assert marker["interaction_id"] == "park-42"
 
     asyncio.run(run())
-    assert [t["outcome"] for t in terminals] == ["parked"]
-    assert terminals[0]["interaction_id"] == "park-42"
+    assert [t["outcome"] for t in runs.terminals] == ["parked"]
+    assert runs.terminals[0]["interaction_id"] == "park-42"
 
 
 def test_mcp_call_run_row_is_born_with_the_callers_principal_and_key(monkeypatch):
     # An MCP-edge run row is born carrying the principal and key the bound identity acts as
     # (never NULL), under the ``mcp`` door. The bound key's authorization is not what this proves.
-    import tai42_skeleton.runs.chokepoint as chokepoint
     from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 
     async def authorized(*_args: Any) -> None:
@@ -239,43 +164,7 @@ def test_mcp_call_run_row_is_born_with_the_callers_principal_and_key(monkeypatch
 
     monkeypatch.setattr(_ResolutionMixin, "_authorize_execution_dispatch", authorized)
 
-    starts: list[dict[str, Any]] = []
-
-    class _SpyStore:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            starts.append({"door": door, "principal": principal, "key": key})
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            pass
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyStore())
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -295,7 +184,7 @@ def test_mcp_call_run_row_is_born_with_the_callers_principal_and_key(monkeypatch
                 await app.preset_manager.remove("echo_preset")
 
     asyncio.run(run())
-    assert starts == [{"door": "mcp", "principal": "caller-9", "key": "key-9"}]
+    assert [(s["door"], s["principal"], s["key"]) for s in runs.starts] == [("mcp", "caller-9", "key-9")]
 
 
 def test_mcp_edge_secret_preset_schema_violation_redacts_the_secret_from_logs_and_client():
@@ -438,46 +327,9 @@ def test_mcp_edge_failed_terminal_delivers_the_outcome_whole_and_records_error(m
     # unwinds the chokepoint (OUTSIDE which the edge catches it) before it is turned into a result.
     from tai42_contract.interactions import RunTerminalFailed
 
-    import tai42_skeleton.runs.chokepoint as chokepoint
     from tai42_skeleton.interactions.terminal_failure import FAILED_OUTCOME_DETAIL_LIMIT, failed_outcome_detail
 
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyStore:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            pass
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            terminals.append({"outcome": outcome})
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyStore())
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     outcome = {
         "status": "error",
@@ -511,7 +363,7 @@ def test_mcp_edge_failed_terminal_delivers_the_outcome_whole_and_records_error(m
 
     asyncio.run(run())
     # The chokepoint recorded the terminal as ``error`` (the except sits OUTSIDE the scope).
-    assert [t["outcome"] for t in terminals] == ["error"]
+    assert [t["outcome"] for t in runs.terminals] == ["error"]
 
 
 def test_mcp_edge_failed_terminal_unencodable_outcome_is_a_named_tool_error():

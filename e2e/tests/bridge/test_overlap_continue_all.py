@@ -14,16 +14,10 @@ from collections.abc import Callable
 
 import pytest
 
-from ._bridge_support import BridgeHarness, wait_probe_entries, wait_probe_record
-from ._overlap_support import (
-    create_web_tool_route,
-    entry_texts,
-    joined,
-    open_visitor,
-    probe_start_expr,
-    reply_matching,
-    send_web,
-)
+from tai42_e2e.probe_records import wait_decoded_records
+
+from ._bridge_support import BridgeHarness, create_web_tool_route, open_visitor, wait_probe_entries
+from ._overlap_support import entry_texts, joined, probe_start_expr, reply_matching, send_web
 
 # The web channel has no vendor, so it is always real — no mock-leg skip. The tool target runs
 # directly under the route's runs_as key (no scripted LLM), so no 'llm' leg is involved either.
@@ -59,7 +53,7 @@ async def test_continue_all_carries_the_burst_into_one_later_turn(
 
     # 1. Message 1's turn starts and holds (its probe entry is the turn-entered barrier).
     id1 = await send_web(web, t1)
-    await wait_probe_record(bridge, marker)
+    await wait_decoded_records(bridge.stack, marker)
 
     # 2. Messages 2 and 3 are accepted while turn 1 still holds, so they fall behind it in the
     #    FIFO and 3 is a follower of 2's turn.

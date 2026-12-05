@@ -25,10 +25,18 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import ERROR_ANSWER_TEXT, BridgeHarness, outbound_message, wait_record_status
+from ._bridge_support import (
+    ERROR_ANSWER_TEXT,
+    BridgeHarness,
+    open_visitor,
+    outbound_message,
+    route_thread_id,
+    wait_record_status,
+)
 
 _AGENT = "tools_agent"
 
@@ -48,10 +56,6 @@ _ECHO_EXPR = (
     " event_ref: (.event.payload.ref // null)}"
     " | tojson)}"
 )
-
-
-def _base_url(bridge: BridgeHarness) -> str:
-    return bridge.stack.origin(bridge.stack.port_b)
 
 
 def _reply_matching(**expect: object) -> Callable[[str, dict], bool]:
@@ -140,16 +144,10 @@ async def _turn_failed_events(bridge: BridgeHarness, probe: str, count: int) -> 
     """The ``"<inbound_kind> <message_id>"`` rows the turn-failed hook recorded, once ``count`` landed."""
 
     async def _landed() -> list[str] | None:
-        rows = [json.loads(raw)["value"] for raw in bridge.stack.records(probe)]
+        rows = record_values(bridge.stack, probe)
         return rows if len(rows) >= count else None
 
     return await wait_for_async(_landed, deadline=20.0, message="the turn-failed event never fired the hook")
-
-
-async def _open_visitor(bridge: BridgeHarness, identity: str) -> WebChatClient:
-    web, page = await WebChatClient.open_page(_base_url(bridge), identity, store_url=bridge.stack.resources.redis_url)
-    assert page.status_code == 200, page.text
-    return web
 
 
 async def _out_replies(web: WebChatClient) -> list[dict]:
@@ -169,14 +167,6 @@ async def _out_texts(web: WebChatClient) -> list[str]:
     return [data["text"] for event, data in replayed if event == "chat.message" and data.get("direction") == "out"]
 
 
-async def _listed_thread(bridge: BridgeHarness, route_name: str, expect_address: str) -> str:
-    """The route's single thread id, checked to be the visitor's own route-keyed thread."""
-    listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
-    (thread,) = listing["items"]
-    assert thread["client_address"] == expect_address, thread
-    return thread["thread_id"]
-
-
 pytestmark = pytest.mark.needs("kind:channels:web", "kind:identity", "probe-tools", "setting:conversations")
 
 
@@ -185,7 +175,7 @@ async def test_event_runs_as_a_turn_and_surfaces_its_inbound_id_on_the_participa
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     route_name, identity = await _web_tool_route(bridge, uniq, "evt")
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     # 1. The participant composes the thread with an ordinary message; its turn is a ``message``
     #    inbound, so the tool sees ``turn.inbound.kind == "message"`` and no ``event``.
@@ -196,7 +186,7 @@ async def test_event_runs_as_a_turn_and_surfaces_its_inbound_id_on_the_participa
     assert message_reply["inbound_source"] == "web"
     assert message_reply["event_kind"] is None
 
-    thread_id = await _listed_thread(bridge, route_name, web.visitor_id)
+    thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
 
     # 2. An event addressed by the participant's address runs a TOOL turn on that same thread; its
     #    reply reaches the participant's stream carrying the event kind and the event's OWN inbound
@@ -298,7 +288,7 @@ async def test_a_failed_event_turn_without_a_reply_delivers_nothing_while_a_mess
     reason = uniq("evtfail-internal-detail")
     route_name, identity = await _web_failing_route(bridge, uniq, "evtfail", reason=reason)
     probe = await _record_turn_failed(bridge, uniq, route_name)
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     # The participant's own message fails with no target reply: the visitor reads the error line.
     sent = await web.send(uniq("evtfail-in"))
@@ -336,7 +326,7 @@ async def test_a_failed_event_turn_with_a_reply_delivers_the_reply(
     reason = uniq("evtreply-internal-detail")
     prefix = f"That update could not be applied ({uniq('evtreply')})."
     route_name, identity = await _web_failing_route(bridge, uniq, "evtreply", reason=reason, reply_prefix=prefix)
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     sent = await web.send(uniq("evtreply-in"))
     assert sent.status_code == 200, sent.text

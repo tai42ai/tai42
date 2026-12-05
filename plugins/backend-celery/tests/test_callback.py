@@ -64,21 +64,21 @@ async def test_condition_failure_returns_none(stub_app) -> None:
     )
     result = await callback_execution({"k": 1}, callback, settings=celery_settings())
     assert result is None
-    assert stub_app.tools.run_tool_calls == []
+    assert stub_app.tools.run_calls == []
 
 
 async def test_empty_condition_passes_and_runs_tool(stub_app) -> None:
-    stub_app.tools.run_tool_result = {"ran": True}
+    stub_app.tools.run_result = {"ran": True}
     callback = CallbackSchema(expr=TemplatedText(content="{payload: .}"), tool="follow_up")
     result = await callback_execution(7, callback, settings=celery_settings())
     assert result == {"ran": True}
-    assert stub_app.tools.run_tool_calls == [("follow_up", {"payload": 7})]
+    assert stub_app.tools.run_calls == [("follow_up", {"payload": 7})]
 
 
 async def test_callback_runs_tool_detached(stub_app) -> None:
     # A worker execution has no live caller, so the callback's tool observes the
     # detached flag set; the flag never leaks past the callback.
-    stub_app.tools.run_tool_result = {"ran": True}
+    stub_app.tools.run_result = {"ran": True}
     callback = CallbackSchema(expr=TemplatedText(content="{payload: .}"), tool="follow_up")
 
     await callback_execution(7, callback, settings=celery_settings())
@@ -92,15 +92,15 @@ async def test_no_tool_returns_expression_output(stub_app) -> None:
     callback = CallbackSchema(condition=TemplatedText(content=". > 1"), expr=TemplatedText(content=". * 2"))
     result = await callback_execution(3, callback, settings=celery_settings())
     assert result == 6
-    assert stub_app.tools.run_tool_calls == []
+    assert stub_app.tools.run_calls == []
 
 
 async def test_empty_expr_yields_empty_mapping(stub_app) -> None:
-    stub_app.tools.run_tool_result = "done"
+    stub_app.tools.run_result = "done"
     callback = CallbackSchema(tool="follow_up")
     result = await callback_execution(3, callback, settings=celery_settings())
     assert result == "done"
-    assert stub_app.tools.run_tool_calls == [("follow_up", {})]
+    assert stub_app.tools.run_calls == [("follow_up", {})]
 
 
 async def test_callback_jq_eval_is_timeout_bounded(stub_app, monkeypatch) -> None:

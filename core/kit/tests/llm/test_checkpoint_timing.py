@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
-from types import SimpleNamespace
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -27,17 +26,17 @@ from langgraph.checkpoint.base import (
 )
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import (
     STEP_ROLE_METADATA_KEY,
-    MonitoringObservation,
     SpanKind,
     StepRole,
 )
 
 from tai42_kit.llm.checkpoint.timing import TimedSaver
 from tai42_kit.monitoring.otel import OtelWriter
-from tai42_kit.monitoring.testing import span_to_observation
+
+from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from .conftest import finished_observations
 
 PROVIDER = "probe"
 CHECKPOINT = empty_checkpoint()
@@ -122,21 +121,6 @@ class FakeSaver(BaseCheckpointSaver):
 
 
 @pytest.fixture
-def exporter() -> InMemorySpanExporter:
-    return InMemorySpanExporter()
-
-
-@pytest.fixture
-def writer(monkeypatch: pytest.MonkeyPatch, exporter: InMemorySpanExporter) -> Iterator[OtelWriter]:
-    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
-    w = OtelWriter(exporter=exporter)
-    app = SimpleNamespace(monitoring=SimpleNamespace(active=SimpleNamespace(writer=w)))
-    with tai42_app.bound(app):
-        yield w
-    w.shutdown()
-
-
-@pytest.fixture
 def inner() -> FakeSaver:
     return FakeSaver()
 
@@ -144,15 +128,6 @@ def inner() -> FakeSaver:
 @pytest.fixture
 def saver(inner: FakeSaver) -> TimedSaver:
     return TimedSaver(inner, provider=PROVIDER)
-
-
-def _observations(writer: OtelWriter, exporter: InMemorySpanExporter) -> list[MonitoringObservation]:
-    writer.flush()
-    return [span_to_observation(s) for s in exporter.get_finished_spans()]
-
-
-async def _drain(items: AsyncIterator[CheckpointTuple]) -> list[CheckpointTuple]:
-    return [item async for item in items]
 
 
 # Each async door, the call that drives it, the span it records and the thread it names.
@@ -170,7 +145,7 @@ DOORS: list[tuple[str, Any, str, str | None]] = [
         "checkpoint:delta_history",
         "t1",
     ),
-    ("alist", lambda s: _drain(s.alist(_config())), "checkpoint:list", "t1"),
+    ("alist", lambda s: drain(s.alist(_config())), "checkpoint:list", "t1"),
 ]
 
 
@@ -188,7 +163,7 @@ async def test_each_door_records_one_internal_span_under_the_current_span(
     with writer.start_span(name="graph", kind=SpanKind.CHAIN) as parent:
         await call(saver)
     assert inner.calls == [method]
-    by_name = {o.name: o for o in _observations(writer, exporter)}
+    by_name = {o.name: o for o in finished_observations(writer, exporter)}
     assert set(by_name) == {"graph", span_name}
     span = by_name[span_name]
     assert span.parent_id == parent.id
@@ -207,7 +182,7 @@ async def test_aget_records_one_span(writer: OtelWriter, exporter: InMemorySpanE
     with writer.start_span(name="graph", kind=SpanKind.CHAIN):
         checkpoint = await saver.aget(_config())
     assert checkpoint == CHECKPOINT
-    assert sorted(o.name or "" for o in _observations(writer, exporter)) == ["checkpoint:get_tuple", "graph"]
+    assert sorted(o.name or "" for o in finished_observations(writer, exporter)) == ["checkpoint:get_tuple", "graph"]
 
 
 @pytest.mark.parametrize(("method", "call", "span_name", "thread_id"), DOORS, ids=[d[0] for d in DOORS])
@@ -223,7 +198,7 @@ async def test_with_no_live_trace_a_door_calls_the_inner_and_records_nothing(
 ) -> None:
     await call(saver)
     assert inner.calls == [method]
-    assert _observations(writer, exporter) == []
+    assert finished_observations(writer, exporter) == []
 
 
 @pytest.mark.parametrize(("method", "call", "span_name", "thread_id"), DOORS, ids=[d[0] for d in DOORS])
@@ -240,7 +215,7 @@ async def test_an_inner_failure_ends_the_span_at_error_and_propagates(
     inner.fail = RuntimeError("store down")
     with writer.start_span(name="graph", kind=SpanKind.CHAIN), pytest.raises(RuntimeError, match="store down"):
         await call(saver)
-    span = {o.name: o for o in _observations(writer, exporter)}[span_name]
+    span = {o.name: o for o in finished_observations(writer, exporter)}[span_name]
     assert span.level == "ERROR"
     assert span.status_message == "store down"
 
@@ -249,9 +224,9 @@ async def test_alist_yields_the_inner_items_unchanged_under_one_span(
     writer: OtelWriter, exporter: InMemorySpanExporter, saver: TimedSaver
 ) -> None:
     with writer.start_span(name="graph", kind=SpanKind.CHAIN):
-        items = await _drain(saver.alist(_config()))
+        items = await drain(saver.alist(_config()))
     assert items == [_tuple("t1"), _tuple("t2")]
-    assert [o.name for o in _observations(writer, exporter)].count("checkpoint:list") == 1
+    assert [o.name for o in finished_observations(writer, exporter)].count("checkpoint:list") == 1
 
 
 async def test_alist_left_early_still_ends_its_span(
@@ -262,7 +237,7 @@ async def test_alist_left_early_still_ends_its_span(
         first = await anext(items)
         await items.aclose()  # pyright: ignore[reportAttributeAccessIssue]
     assert first == _tuple("t1")
-    assert [o.name for o in _observations(writer, exporter)].count("checkpoint:list") == 1
+    assert [o.name for o in finished_observations(writer, exporter)].count("checkpoint:list") == 1
 
 
 async def test_a_put_submitted_from_a_copied_context_parents_to_the_span_current_at_submit(
@@ -274,7 +249,7 @@ async def test_a_put_submitted_from_a_copied_context_parents_to_the_span_current
         )
         with writer.start_span(name="next", kind=SpanKind.CHAIN):
             await task
-    span = {o.name: o for o in _observations(writer, exporter)}["checkpoint:put"]
+    span = {o.name: o for o in finished_observations(writer, exporter)}["checkpoint:put"]
     assert span.parent_id == parent.id
 
 
@@ -291,4 +266,4 @@ def test_a_synchronous_door_is_the_inner_saver_own(
 ) -> None:
     assert saver.get_tuple(_config()) == _tuple()
     assert inner.calls == ["get_tuple"]
-    assert _observations(writer, exporter) == []
+    assert finished_observations(writer, exporter) == []

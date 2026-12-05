@@ -32,6 +32,7 @@ from ._door_fixtures import (
     install_declaring_provider,
 )
 from ._served_app import (
+    IGNORE_UNCLOSED_SSE_READER,
     INITIALIZE_BODY,
     MCP_POST_HEADERS,
     REQUEST_TIMEOUT_S,
@@ -46,10 +47,7 @@ from ._served_app import (
     studio_bundle,
 )
 
-pytestmark = [
-    # See ``test_transport_sessions``: the SDK's streamable-HTTP POST leaves its SSE reader unclosed.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
-]
+pytestmark = [IGNORE_UNCLOSED_SSE_READER]
 
 DOC = "/.well-known/oauth-protected-resource"
 

@@ -10,7 +10,6 @@ land, and so does a directory delete over as many owners. It is OPT-IN: set ``TA
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
@@ -31,10 +30,10 @@ from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, Stored
 from tai42_skeleton.storage.stored_files import delete_stored_files
 
 from .._fakes.stored_file_ownership import install_stored_file_ownership
+from .._real_pg_opt_in import require_real_pg
 
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
 # Long enough that a lock wait is told apart from scheduling noise.
 HOLD_SECONDS = 0.5
@@ -52,11 +51,7 @@ def small_pool(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 async def principal(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres owned-write lock test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs advisory locks — no fake)"
-        )
+    require_real_pg("advisory locks")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=True))

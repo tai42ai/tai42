@@ -7,7 +7,7 @@ from tai42_contract.channels import SendOutcome
 
 from tai42_skeleton.channels.registry import ChannelRegistry, declared_identity_hint
 
-from .._helpers import DeliverOnlyChannel
+from .._fakes.addressing_channels import DeliverOnlyChannel
 
 
 class _Chan(DeliverOnlyChannel):

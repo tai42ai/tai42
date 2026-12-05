@@ -1,7 +1,9 @@
 """Shared wiring for the async-park continuation suites: the store/settings/fake
-harness, the detached-fire capture, the wait for the detached continuation tasks,
-the async-request builder, and the durable due-record seeder the
-outbox/redelivery/dispatch tests build on."""
+harness, the detached-fire capture, the async-request builder, the durable
+due-record seeder the outbox/redelivery/dispatch tests build on, the drive of a resumed run
+through the delivery chokepoint, the wait for the detached continuation tasks, and
+the app serving the resume tool under a conversation turn's state context that the visit
+suites resume parks in."""
 
 from __future__ import annotations
 
@@ -10,15 +12,22 @@ import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
+from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
     AnswerFormat,
+    DeliveryAddress,
     InteractionRequest,
     SuspendedInteraction,
     current_caller_ask_landing,
 )
-from tai42_contract.states import StateContext
+from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
+from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.app import instance
+from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
@@ -27,15 +36,16 @@ from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.runs.chokepoint import get_resume_lineage
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.interactions_redis import FakeRedis
+from .._fakes.mcp_surface import remove_every_surface_tool
 
-
-def configure_interactions_store(monkeypatch) -> None:
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+# The door a conversation turn that parked entered through; its thread is the park's thread.
+PARK_DOOR = channel_door("web")
 
 
 def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
@@ -58,6 +68,27 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)
+
+
+@asynccontextmanager
+async def bind_no_identity(identity, *, bound_fingerprint="", door, owner=None):
+    """Stand in for the continuation frame's execution-identity bind, binding nothing."""
+    yield
+
+
+def bind_identity_without_authentication(monkeypatch) -> None:
+    """Stand in for the continuation frame's execution-identity bind: bind the stored identity and fingerprint as
+    the execution identity, never authenticating the key."""
+
+    @asynccontextmanager
+    async def _bind(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
+        token = set_execution_identity(CallerIdentity(user_id=identity, key_fingerprint=bound_fingerprint))
+        try:
+            yield
+        finally:
+            reset_execution_identity(token)
+
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
 
 
 def record_frame_binds(monkeypatch) -> list[tuple[str, str]]:
@@ -168,7 +199,7 @@ async def await_continuation_tasks() -> None:
                 raise outcome
 
 
-async def seed_due(store, fake, iid, *, answer, first_attempt_at_ms, answered_by="alice") -> None:
+async def seed_due(store, fake, iid, *, answer=None, first_attempt_at_ms=0, answered_by="alice") -> None:
     # Seed a durable continuation-due record + its index member directly (the shape the
     # atomic claim writes), for redelivery tests that drive the reaper machinery without
     # a full answer round trip.
@@ -186,14 +217,48 @@ async def seed_due(store, fake, iid, *, answer, first_attempt_at_ms, answered_by
     await fake.zadd(store.continuation_due_index_key, {iid: first_attempt_at_ms})
 
 
-class RecordingHooks:
-    """Captures every ``on_event`` the reaper emits."""
-
-    def __init__(self) -> None:
-        self.events: list[SimpleNamespace] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None) -> None:
-        self.events.append(SimpleNamespace(topic=topic, payload=payload))
+async def drive_resumed_run(
+    wired,
+    *,
+    tool: str,
+    interaction_id: str = "iid-1",
+    delivery: DeliveryAddress | None,
+    run_delivery_id: str | None = "rd-1",
+    candidates: SubjectCandidates | None = None,
+    receives_outcome: bool = False,
+    ticket: bool = True,
+    park_thread: str | None = "t1",
+    park_context: StateContext | None = None,
+    deferred_binding: StateBinding | None = None,
+    session: str | None = None,
+) -> Any:
+    """Drive the resumed run of park ``interaction_id`` through ``drive_and_deliver`` and answer its result."""
+    # A receiver-less drive runs under the continuation-due ticket the answer claim wrote with it;
+    # ``ticket=False`` models a ticket the kill seam revoked while the resume drove.
+    if ticket and not receives_outcome:
+        await seed_due(wired.store, wired.fake, interaction_id)
+    return await continuation_module.drive_and_deliver(
+        wired.store,
+        identity="svc-key",
+        fingerprint="fp-1",
+        tool=tool,
+        interaction_id=interaction_id,
+        answer={"a": 1},
+        answered_by="alice",
+        reply_to_medium_message_id=None,
+        medium_message_id=None,
+        params=None,
+        park_context=park_context or StateContext(door=PARK_DOOR, candidates=None, thread=park_thread),
+        park_asked_by=("main",),
+        delivery=delivery,
+        run_delivery_id=run_delivery_id,
+        candidates=candidates,
+        receives_outcome=receives_outcome,
+        deferred_binding=deferred_binding,
+        run_input={} if deferred_binding is not None else None,
+        door_id="door-1" if deferred_binding is not None else None,
+        session=session,
+    )
 
 
 class EvalBarrierRedis(FakeRedis):
@@ -216,3 +281,25 @@ class EvalBarrierRedis(FakeRedis):
         else:
             await self._both_in.wait()
         return await super().eval(script, numkeys, *keys_and_args)
+
+
+def visit_candidates() -> SubjectCandidates:
+    """The subject candidates of a turn addressed to agent ``a``, its person ``pA``."""
+    return SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"})
+
+
+def visit_state_context() -> StateContext:
+    """The state context of a conversation turn addressed to agent ``a``."""
+    return StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-1", turn_id="t-1"
+    )
+
+
+@asynccontextmanager
+async def resume_tool_app(ctx: StateContext | None = None):
+    """Serve the resume tool fixture under the state context ``ctx``, the visit state context when none is given."""
+    await remove_every_surface_tool()
+    manifest = Manifest.model_validate({"tools": [{"title": "resume", "module": "tests.app._fixtures.resume_tool"}]})
+    async with instance.app.app_context(manifest):
+        with state_context(ctx if ctx is not None else visit_state_context()):
+            yield

@@ -3,7 +3,6 @@ records, newest-first, inside the ``{"data": ...}`` envelope."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -17,6 +16,9 @@ from tai42_skeleton.operations.response_models.notifications import Notification
 from tai42_skeleton.routers import notifications as router
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._http_requests import http_request
+from .._http_responses import response_data, response_error, response_json
+from .._interactions_store import configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +26,7 @@ def _interactions_store_configured(monkeypatch):
     # the interactions surface is OFF with no Redis. These tests exercise the ON
     # feature, so configure its store — the fake connection still stands in; only the
     # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 ALICE = Addressee(principal="alice", kind="human")
@@ -39,15 +41,14 @@ def _identity(*, user_id: str, owner: str | None = None, admin: bool = False) ->
 
 
 def _get_request() -> Request:
-    scope = {"type": "http", "method": "GET", "path": "/api/notifications", "query_string": b"", "headers": []}
-    return Request(scope)
+    return http_request("GET", "/api/notifications")
 
 
 async def test_list_notifications_empty(sink_redis) -> None:
     with _identity(user_id="op1", admin=True):
         resp = await router.list_notifications(_get_request())
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body)) == {"data": {"notifications": []}}
+    assert response_json(resp) == {"data": {"notifications": []}}
 
 
 async def test_list_notifications_returns_the_caller_s_records_newest_first(sink_redis) -> None:
@@ -57,7 +58,7 @@ async def test_list_notifications_returns_the_caller_s_records_newest_first(sink
     with _identity(user_id="alice"):
         resp = await router.list_notifications(_get_request())
 
-    assert json.loads(bytes(resp.body)) == {"data": {"notifications": [second, first]}}
+    assert response_json(resp) == {"data": {"notifications": [second, first]}}
 
 
 async def test_list_notifications_record_keys_equal_the_response_model_fields(sink_redis) -> None:
@@ -66,21 +67,12 @@ async def test_list_notifications_record_keys_equal_the_response_model_fields(si
     with _identity(user_id="alice"):
         resp = await router.list_notifications(_get_request())
 
-    (served,) = json.loads(bytes(resp.body))["data"]["notifications"]
+    (served,) = response_data(resp)["notifications"]
     assert set(served) == set(NotificationRecord.model_fields)
 
 
 def _post_request(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/notifications", "query_string": b"", "headers": []}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request("POST", "/api/notifications", body=body, after_body="disconnect")
 
 
 async def test_notify_user_route_sends_and_wraps_in_envelope(monkeypatch) -> None:
@@ -110,7 +102,7 @@ async def test_notify_user_route_sends_and_wraps_in_envelope(monkeypatch) -> Non
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "channel": "telegram"}'))
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body)) == {"data": "notification sent via 'telegram'"}
+    assert response_json(resp) == {"data": "notification sent via 'telegram'"}
     assert sent == [("hi", "telegram", None, None)]
 
 
@@ -172,7 +164,7 @@ async def test_notify_user_route_maps_valueerror_to_400(monkeypatch) -> None:
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "channel": ""}'))
     assert resp.status_code == 400
-    assert "channel" in json.loads(bytes(resp.body))["error"]
+    assert "channel" in response_error(resp)
 
 
 async def test_notify_user_route_refuses_an_unknown_top_level_key_with_422(monkeypatch) -> None:
@@ -184,7 +176,7 @@ async def test_notify_user_route_refuses_an_unknown_top_level_key_with_422(monke
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "recipent": "+15550000000"}'))
     assert resp.status_code == 422
-    assert json.loads(bytes(resp.body))["error"] == [{"loc": ["recipent"], "type": "extra_forbidden"}]
+    assert response_error(resp) == [{"loc": ["recipent"], "type": "extra_forbidden"}]
     assert sent == []
 
 
@@ -194,14 +186,14 @@ async def test_notify_user_route_refuses_an_unknown_key_inside_a_rich_field_with
         _post_request(b'{"message": "hi", "location": {"latitude": 1, "longitude": 2, "lable": "x"}}')
     )
     assert resp.status_code == 422
-    assert json.loads(bytes(resp.body))["error"] == [{"loc": ["location", "lable"], "type": "extra_forbidden"}]
+    assert response_error(resp) == [{"loc": ["location", "lable"], "type": "extra_forbidden"}]
 
 
 # -- the read per principal on the read door -----------------------------------
 
 
 def _ids(resp) -> list[str]:
-    return [n["message"] for n in json.loads(bytes(resp.body))["data"]["notifications"]]
+    return [n["message"] for n in response_data(resp)["notifications"]]
 
 
 async def test_a_restricted_key_reads_only_the_records_of_its_own_acts(sink_redis) -> None:

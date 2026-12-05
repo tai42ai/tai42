@@ -23,10 +23,10 @@ from tai42_contract.access_control import (
     OWNER_USER_ID_CLAIM,
 )
 from tai42_contract.app import tai42_app
+from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version, projection
 from tai42_skeleton.access_control import claim_links as claim_links_module
-from tai42_skeleton.access_control import policy as policy_module
+from tai42_skeleton.access_control import projection
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.claim_links import ClaimLinkError, create_claim_link
@@ -49,8 +49,12 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
-from .conftest import _FakeApp
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    _FakeApp,
+    install_access_control_stores,
+)
 
 _TRUE = {"content": "true"}
 
@@ -77,15 +81,10 @@ def _fingerprint(principal: str) -> str:
 def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
     """The principals' standing table over a faked policy store, under access control on."""
     set_access_control(monkeypatch, enable=True)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    rctx = make_client_ctx(redis)
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", rctx)
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", rctx)
-    monkeypatch.setattr(policy_version, "client_ctx", rctx)
-    monkeypatch.setattr(claim_links_module, "client_ctx", rctx)
+    install_access_control_stores(monkeypatch, pg, redis)
+    monkeypatch.setattr(claim_links_module, "client_ctx", client_ctx_yielding(redis))
     monkeypatch.setattr(projection, "_registry_routes", list)
     monkeypatch.setattr(projection, "_all_agent_names", list)
     monkeypatch.setattr(projection, "_mintable", lambda: False)

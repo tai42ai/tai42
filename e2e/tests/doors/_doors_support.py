@@ -9,12 +9,10 @@ principal).
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
 
@@ -201,13 +199,3 @@ async def send_stub_inbound(stack: TaiStack, uniq: Callable[[str], str], our_ide
         )
     assert not result.is_error, result
     return result.data["message_id"]
-
-
-async def wait_probe_records(stack: TaiStack, key: str, *, deadline: float = 30.0) -> list[dict[str, Any]]:
-    """The JSON entries a probe tool RPUSHed onto ``e2e:rec:{key}``, once at least one landed."""
-
-    async def landed() -> list[dict[str, Any]] | None:
-        entries = [json.loads(raw) for raw in stack.records(key)]
-        return entries or None
-
-    return await wait_for_async(landed, deadline=deadline, message=f"no probe record landed under {key!r}")

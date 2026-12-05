@@ -20,7 +20,7 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,28 +31,18 @@ from click.testing import CliRunner
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, ProgressLiveness
 from tai42_kit.backend import ManagedBackend, future_chaining_bound
-from tai42_kit.logging import redaction as kit_redaction
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
 
 import tai42_skeleton.cli.backend as backend
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 
+from .conftest import record_handler
+
 _LOGGING_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
 
-@pytest.fixture(autouse=True)
-def _restore_log_record_factory():
-    """Save/restore the process-global record factory and its monotonic redaction
-    scope around every test: ``run_backend`` installs the connector-secret redactor
-    at process scope, so this keeps one test's install from leaking onward."""
-    saved_factory = logging.getLogRecordFactory()
-    saved_scope = kit_redaction._SCOPE
-    try:
-        yield
-    finally:
-        logging.setLogRecordFactory(saved_factory)
-        kit_redaction._SCOPE = saved_scope
+pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
 
 
 class _FakeConfigManager:
@@ -76,8 +66,7 @@ class _FakeLifecycle:
         self.reload_handlers: dict[str, object] = {}
 
     def on_reload(self, func):
-        self.reload_handlers[f"{func.__module__}.{func.__qualname__}"] = func
-        return func
+        return record_handler(self.reload_handlers, func)
 
     # The worker kind the boot manifest read built the bus for.
     kind = None
@@ -124,8 +113,7 @@ class _FakeApp(_StopObservingApp):
         self.kind_at_entry = None
 
     def _on_boot_env_applied(self, func):
-        self.boot_env_handlers[f"{func.__module__}.{func.__qualname__}"] = func
-        return func
+        return record_handler(self.boot_env_handlers, func)
 
     @asynccontextmanager
     async def app_context(self, manifest):
@@ -487,23 +475,7 @@ def test_main_restarts_through_the_prelude_the_launch_requires_once_the_run_has_
     ]
 
 
-@pytest.fixture
-def _process_env_restored() -> Iterator[None]:
-    """Restore ``os.environ``, the applied-key tracker and the settings caches after a run of the boot bridge."""
-    from tai42_kit.settings import reset_all_settings
-
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env._loaded_env_keys)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
-
-
-@pytest.mark.usefixtures("_process_env_restored")
+@pytest.mark.usefixtures("process_env_restored")
 def test_main_restarts_with_the_deployment_env_not_the_env_the_boot_built(monkeypatch: pytest.MonkeyPatch) -> None:
     """The restarted image starts with the env the deployment started the process with, no key the boot applied."""
     from tai42_skeleton.app.instance import app

@@ -26,6 +26,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
+    EMPTY_TAR,
     SandboxConformanceConfig,
     conformance_spec,
     expect_file_as_put,
@@ -104,9 +105,7 @@ async def check_list_dir_and_directory_transfer(sandbox: ManagedSandbox, config:
                 raise AssertionError("list_dir did not report the directory's file")
         if "directory_transfer" in config.refused_verbs:
             await expect_refused(sandbox, "directory_transfer", session.get_file("dir", directory=True))
-            # A tar of no entry: its two end-of-archive blocks.
-            no_entry = bytes(1024)
-            await expect_refused(sandbox, "directory_transfer", session.put_file("copy", no_entry, directory=True))
+            await expect_refused(sandbox, "directory_transfer", session.put_file("copy", EMPTY_TAR, directory=True))
             return
         stream = await session.get_file("dir", directory=True)
         with tarfile.open(fileobj=io.BytesIO(stream)) as archive:

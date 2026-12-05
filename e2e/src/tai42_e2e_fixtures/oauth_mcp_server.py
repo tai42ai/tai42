@@ -27,7 +27,6 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 import httpx
-import uvicorn
 from fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -35,8 +34,9 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.ports import allocate_port
-from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e.waiting import wait_for_async
 
 _MCP_PATH = "/mcp"
 _PRM_PATH = "/.well-known/oauth-protected-resource/mcp"
@@ -145,29 +145,6 @@ def _s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-class _ThreadedLifespanServer:
-    """A uvicorn server on a thread of the pytest process, running the app's lifespan."""
-
-    def __init__(self, app: ASGIApp, host: str, port: int) -> None:
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning", lifespan="on")
-        self._server = uvicorn.Server(config)
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-        wait_for(
-            lambda: self._server.started or not self._thread.is_alive(),
-            deadline=15.0,
-            message="the OAuth MCP fixture server never started",
-        )
-        if not self._server.started:
-            raise RuntimeError("the OAuth MCP fixture server exited before it started")
-
-    def stop(self) -> None:
-        self._server.should_exit = True
-        self._thread.join(timeout=10.0)
-
-
 class OAuthMcpServer:
     """A protected MCP server and its own authorization server on a loopback port."""
 
@@ -185,7 +162,7 @@ class OAuthMcpServer:
         self._document_hosts: dict[str, tuple[str, str]] = {}
         self._registered = 0
         self._releases = 0
-        self._server = _ThreadedLifespanServer(self._build_app(), host, self.port)
+        self._server = ThreadedServer(self._build_app(), host, self.port, lifespan="on", start_deadline=15.0)
 
     # -- addresses -------------------------------------------------------------------------------
 

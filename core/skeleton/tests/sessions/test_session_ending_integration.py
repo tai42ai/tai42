@@ -425,11 +425,7 @@ async def test_a_start_that_raises_once_the_deadline_passed_drops_the_input_expi
     world: SessionWorld, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING)
-    session_id = await world.opened()
-    await world.released(session_id)
-    world.kind.hold_start.clear()
-    sending = asyncio.create_task(world.send(session_id, "hi"))
-    await world.until_kind_called("start held")
+    session_id, sending = await world.input_held_in_its_start("hi")
     await moment_past(session_id, "expires_at")
     world.kind.start_raises = "engine down"
     world.kind.hold_start.set()

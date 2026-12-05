@@ -23,7 +23,8 @@ from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
 from tai42_skeleton.routers import interactions as router
 
-from ._harness import _identity, _json, _seed_reacting_form, make_request
+from ..._http_responses import response_data, response_error, response_json
+from ._harness import _identity, _seed_reacting_form, make_request
 
 # The callback door reads ``fire_continuation_after_claim`` as its OWN module global; resolve the
 # submodule through ``sys.modules`` (the package attribute ``callback`` is the route function, not
@@ -87,7 +88,7 @@ async def test_callback_react_runs_the_chokepoint(wired, fake_client_ctx):
     body = _body({"kind": "field_changed", "field": "name"}, {"name": "x"})
     resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["update"] == {"values": {"name": "Al"}}
+    assert response_data(resp)["update"] == {"values": {"name": "Al"}}
 
 
 async def test_callback_react_unknown_ticket_is_404(wired, fake_client_ctx):
@@ -122,7 +123,7 @@ async def test_callback_react_handler_error_is_502(wired, fake_client_ctx):
     body = _body({"kind": "field_changed", "field": "name"}, {"name": "x"})
     resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 502
-    assert _json(resp)["error"] == "boom"
+    assert response_error(resp) == "boom"
 
 
 async def test_callback_react_an_event_outside_the_contract_vocabulary_is_400(wired, fake_client_ctx):
@@ -133,7 +134,7 @@ async def test_callback_react_an_event_outside_the_contract_vocabulary_is_400(wi
             make_request("POST", path_params={"ticket": "TKT"}, body=_body(event, {"name": "x"}))
         )
         assert resp.status_code == 400
-        assert "invalid reaction event" in _json(resp)["error"]
+        assert "invalid reaction event" in response_error(resp)
 
 
 # === the authenticated in-app reaction operation ============================
@@ -200,7 +201,7 @@ async def test_callback_answer_submitted_rejection_refuses_and_keeps_pending(wir
     body = json.dumps({"answer": {"slot": "9am"}}).encode()
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 400
-    payload = _json(resp)
+    payload = response_json(resp)
     assert payload["errors"] == {"slot": "taken"}  # the handler's per-field errors ride the refusal
     assert payload["retry_in_place"] is True
     assert captured["event"] == {"kind": "submitted"}  # the server RAN the submit check with the answer
@@ -226,7 +227,7 @@ async def test_callback_answer_submitted_clean_records_the_answer(wired, fake_cl
     body = json.dumps({"answer": {"slot": "9am"}}).encode()
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "answered"
+    assert response_data(resp)["status"] == "answered"
     assert captured["event"] == {"kind": "submitted"}  # the server RAN the submit check here too
     state = await wired.store.get_state(wired.fake, "i1")
     assert state is not None
@@ -271,7 +272,7 @@ async def test_callback_answer_whose_form_was_answered_before_its_submit_check_i
 
     # The reply a channel's answer door settles its card from: someone else's answer won.
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"status": "already_answered"}}
+    assert response_json(resp) == {"data": {"status": "already_answered"}}
 
 
 async def test_callback_answer_whose_form_was_withdrawn_before_its_submit_check_is_the_withdrawn_refusal(
@@ -290,4 +291,4 @@ async def test_callback_answer_whose_form_was_withdrawn_before_its_submit_check_
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
 
     assert resp.status_code == 409
-    assert _json(resp) == {"error": ask_withdrawn_text("i1", "cancelled")}
+    assert response_json(resp) == {"error": ask_withdrawn_text("i1", "cancelled")}

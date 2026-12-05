@@ -1,15 +1,16 @@
-"""Plugin-spec I/O: loading ``tai-plugin.yml``, its docs tree, and its env requirements.
+"""Plugin-spec I/O and the stand-in app a plugin's tests import a plugin under.
 
 Every installable TAI plugin ships a ``tai-plugin.yml`` — at its repo root and
 as package-data inside the built wheel. The schema is
 :class:`tai42_contract.plugins.PluginSpec`; this package does the YAML reading the
-pure contract cannot (the contract has no YAML dependency) and validates loudly:
+pure contract cannot (the contract has no YAML dependency) and validates loudly. Its modules:
 
 - :mod:`tai42_kit.plugins.spec` — the hardened spec loader (:func:`parse_plugin_spec`
   and the file/wheel loaders routed through it).
 - :mod:`tai42_kit.plugins.docs` — reading and validating the ``docs/`` tree.
 - :mod:`tai42_kit.plugins.env_requirements` — the env vars a spec requires at install.
 - :mod:`tai42_kit.plugins.value_homes` — one key, one home: a connector field or a setting.
+- :mod:`tai42_kit.plugins.testing` — a recording stand-in app a plugin's tests import it under.
 """
 
 from __future__ import annotations

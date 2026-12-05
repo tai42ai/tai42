@@ -29,6 +29,8 @@ from typing import cast
 import httpx
 import redis as redis_lib
 
+from tai42_e2e.sse import sse_frames
+
 SESSION_COOKIE = "tai_web_session"
 
 # The plugin's own key shapes in its store: a session registration holds the visitor id a
@@ -335,21 +337,17 @@ class WebChatClient:
             if response.status_code != 200:
                 await response.aread()
                 raise AssertionError(f"web stream door refused: HTTP {response.status_code}: {response.text[:500]}")
-            buffer = ""
-            async for chunk in response.aiter_text():
-                buffer += chunk
-                while "\n\n" in buffer:
-                    raw, buffer = buffer.split("\n\n", 1)
-                    event, data = _parse_frame(raw)
-                    if event is None:
-                        continue  # a keepalive comment carries no event line
-                    if event == _BACKLOG_DONE:
-                        if until is None:
-                            return collected
-                        continue
-                    collected.append((event, data))
-                    if until is not None and until(event, data):
+            async for raw in sse_frames(response):
+                event, data = _parse_frame(raw)
+                if event is None:
+                    continue  # a keepalive comment carries no event line
+                if event == _BACKLOG_DONE:
+                    if until is None:
                         return collected
+                    continue
+                collected.append((event, data))
+                if until is not None and until(event, data):
+                    return collected
         raise AssertionError(f"web stream closed before {_BACKLOG_DONE if until is None else 'the awaited frame'}")
 
 

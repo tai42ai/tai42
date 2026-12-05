@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -27,18 +26,17 @@ from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
 from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.detached_util import in_detached_run
 
 from tai42_skeleton.authz.execution import bind_execution_identity
-from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.caller_identity import gate_on_with_built_keys
+from .._fakes.template_renderer import FakeTemplateRenderer
 from .._fakes.tool_runs_redis import FakeRedis
-from .._helpers import inline_templated_text
 
 
 class _Tools:
@@ -74,13 +72,6 @@ class _Tools:
         if name in self._raise_for:
             raise RuntimeError("boom")
         return {"ok": True}
-
-
-class _ResourceManager:
-    """Renders a hook's inline condition/expr to itself; it resolves no stored resource."""
-
-    async def render_templated_text(self, text, locale=None):
-        return inline_templated_text(text)
 
 
 class _Interactions:
@@ -119,7 +110,7 @@ class _Interactions:
 class _App:
     def __init__(self, raise_for: set[str] | None = None, gate: asyncio.Event | None = None) -> None:
         self.tools = _Tools(raise_for, gate)
-        self.storage = SimpleNamespace(resource_manager=_ResourceManager())
+        self.storage = SimpleNamespace(resource_manager=FakeTemplateRenderer())
         self.interactions = _Interactions()
 
 
@@ -141,11 +132,7 @@ def wired(monkeypatch):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
 
@@ -169,8 +156,7 @@ async def test_hook_fire_records_run_listable_and_gettable(hook_runs, wired, mon
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     gate_on_with_built_keys(monkeypatch)
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})
@@ -198,8 +184,7 @@ async def test_store_off_runs_hook_unrecorded_without_error(hook_runs, wired, mo
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     with caplog.at_level(logging.WARNING):
@@ -224,8 +209,7 @@ async def test_hook_fire_runs_the_tool_detached_store_on(hook_runs, wired, monke
     # itself is pinned by the direct-call tests below.
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})
@@ -241,8 +225,7 @@ async def test_hook_fire_runs_the_tool_detached_store_off(hook_runs, wired, monk
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})
@@ -320,8 +303,7 @@ async def test_failing_hook_tool_is_recorded_failed_and_still_surfaces(hook_runs
     # with its ERROR log (the run record's failure state is additive to that surfacing).
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     wired.bind(raise_for={"echo_tool"})
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     with caplog.at_level(logging.ERROR):
@@ -392,8 +374,7 @@ async def test_a_hook_fire_of_a_crash_resume_tool_stores_an_unflagged_record(hoo
     app.tools.flagged = {"echo_tool"}
     spawned: list[str] = []
     monkeypatch.setattr(wired.ops, "_spawn_crash_resume", lambda run_id, record: spawned.append(run_id))
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})

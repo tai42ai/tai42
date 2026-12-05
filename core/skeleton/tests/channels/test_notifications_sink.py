@@ -6,15 +6,17 @@ pooled redis. Every stored record is self-contained JSON; a malformed one raises
 from __future__ import annotations
 
 import json
-from contextlib import asynccontextmanager
 
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notifications_sink import NotificationSink, NotificationSubject, notification_id
 from tai42_skeleton.channels.settings import ChannelsSettings
 from tai42_skeleton.interactions.settings import InteractionsSettings
+
+from .._interactions_store import configure_interactions_store
 
 # The default interactions key prefix, the namespace the sink shares with the
 # interactions keys; the direct-sink tests build a sink under it explicitly.
@@ -34,7 +36,7 @@ def _interactions_store_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     # ``record_notification`` refuses when the interactions store is OFF; these tests
     # exercise the ON sink, so configure its store — the fake connection still stands
     # in, only the presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 _DEPLOYMENT_FEED = f"{_DEFAULT_PREFIX}notifications:feed"
@@ -266,11 +268,7 @@ async def test_record_notification_stores_form_data_and_pages(sink_redis) -> Non
 async def test_module_writer_sets_the_identity_feed_ttl(monkeypatch, fake_redis) -> None:
     settings = InteractionsSettings()
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
+    monkeypatch.setattr(notifications_sink, "client_ctx", client_ctx_yielding(fake_redis))
     monkeypatch.setattr(notifications_sink, "interactions_settings", lambda: settings)
     monkeypatch.setattr(
         notifications_sink, "channels_settings", lambda: ChannelsSettings(notifications_feed_ttl_seconds=123)
@@ -286,11 +284,7 @@ async def test_feed_keys_are_scoped_by_the_interactions_key_prefix(monkeypatch, 
     # values never collide on a feed key.
     settings = InteractionsSettings(key_prefix="tenant-b:")
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
+    monkeypatch.setattr(notifications_sink, "client_ctx", client_ctx_yielding(fake_redis))
     monkeypatch.setattr(notifications_sink, "interactions_settings", lambda: settings)
 
     await notifications_sink.record_notification("scoped", owner="root")

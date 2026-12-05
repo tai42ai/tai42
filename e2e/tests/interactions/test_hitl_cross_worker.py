@@ -14,10 +14,11 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e import wait_for_async
+from tai42_e2e.asks import ask_over
 from tai42_e2e.interaction_records import callback_ticket
 from tai42_e2e.pending_asks import find_pending
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_status, submit
 
 pytestmark = pytest.mark.needs("kind:interactions", "topology:replicas")
 
@@ -30,12 +31,7 @@ async def test_ask_blocked_on_a_answered_via_b(replicas_stack: TaiStack, uniq: C
     # Raise the ask INSIDE a background tool run on A: the supervisor binds the run id
     # as the interaction origin, so the question the run parks on carries it. The submit
     # can race the ~2s boot-time self-resync gate, so poll past a retriable ``reloading``.
-    submitted = await api_a.post(
-        "/api/tool-runs",
-        json={"tool_name": "ask", "arguments": {"question": question}},
-        expect=202,
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api_a, "ask", {"question": question})
 
     add = await find_pending(replicas_stack, replicas_stack.port_b, None, question)
     # Attribution rides the add frame: ``origin`` IS the submitting run; no recipient or
@@ -48,11 +44,7 @@ async def test_ask_blocked_on_a_answered_via_b(replicas_stack: TaiStack, uniq: C
 
     # The parked run woke across workers: its terminal record — carrying the answer —
     # is readable on B.
-    async def terminal_on_b() -> dict | None:
-        view = await api_b.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(terminal_on_b, deadline=10.0, message="the background ask never reached succeeded on B")
+    view = await await_status(api_b, run_id, "succeeded", deadline=10.0)
     assert view is not None
     assert "yes-from-b" in json.dumps(view["result"])
 
@@ -61,22 +53,19 @@ async def test_ask_blocked_on_a_answered_via_b(replicas_stack: TaiStack, uniq: C
 async def test_external_callback_answer_is_single_use(replicas_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     question = uniq("question")
 
-    async def ask() -> object:
-        # An EXTERNAL-format question mints the callback ticket the public route
-        # claims against; the caller blocks on the callback exactly as a text ask
-        # blocks on POST /answer.
-        async with replicas_stack.mcp(port=replicas_stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "answer_format": "external",
-                    "link": "https://ext.example/act?cb={callback_url}",
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    # An EXTERNAL-format question mints the callback ticket the public route
+    # claims against; the caller blocks on the callback exactly as a text ask
+    # blocks on POST /answer.
+    ask_task = asyncio.create_task(
+        ask_over(
+            replicas_stack.mcp(port=replicas_stack.port_a),
+            {
+                "question": question,
+                "answer_format": "external",
+                "link": "https://ext.example/act?cb={callback_url}",
+            },
+        )
+    )
     try:
         add = await find_pending(replicas_stack, replicas_stack.port_b, None, question)
         interaction_id = add["interaction_id"]

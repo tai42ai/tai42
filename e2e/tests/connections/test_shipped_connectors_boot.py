@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from tai42_e2e.connections import set_vendor_app
+from tai42_e2e.connections import connector_directory, set_vendor_app
 from tai42_e2e.manifests import (
     ATLASSIAN_CLIENT_ID,
     GITHUB_CLIENT_ID,
@@ -58,8 +58,7 @@ _GITHUB_SUB_SERVICES = {
 
 async def test_shipped_connectors_are_listed(shipped_connectors_stack: TaiStack) -> None:
     api = shipped_connectors_stack.api(port=shipped_connectors_stack.port_a)
-    directory = await api.get("/api/connections/connectors")
-    connectors = {connector["id"]: connector for connector in directory["connectors"]}
+    connectors = await connector_directory(api)
 
     for connector_id in ("google", "atlassian", "slack", "github"):
         assert connector_id in connectors, f"{connector_id} not listed: {sorted(connectors)}"

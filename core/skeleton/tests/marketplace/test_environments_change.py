@@ -19,17 +19,14 @@ from tai42_skeleton.marketplace.environments.swap import current_build
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, PluginPin, targets_of
 from tai42_skeleton.marketplace.errors import PipFailedError
 
+from ._environment_builds import build_ids
+
 _SUBJECT = "cannot install tai42/toolbox 1.0.0"
 
 
 def _placed(package: str, version: str = "1.0.0", *, server: bool = False) -> PlacedPin:
     item = BuildInput(ref="tai42/toolbox", package=package, version=version, source="pypi", sha256=None)
     return PlacedPin(pin=PluginPin(input=item, artifact_ref=None), runs_as_server=server)
-
-
-def _builds(root: Path) -> list[str]:
-    builds = root / "builds"
-    return sorted(entry.name for entry in builds.iterdir()) if builds.is_dir() else []
 
 
 async def _change(plugins_dir: Path, old: PlacedPin | None, new: PlacedPin | None, pip: LayingPip | None = None):
@@ -123,7 +120,7 @@ async def test_a_server_update_in_place_builds_beside_the_build_in_use(tmp_path:
     assert [item.environment for item in change.changes] == [environment]
     assert current_build(environment) != first
     assert change.finish() == []
-    assert _builds(environment.root) == [current_build(environment)]
+    assert build_ids(environment.root) == [current_build(environment)]
 
 
 async def test_uninstalling_a_server_package_withdraws_its_build_and_deletes_its_directory_once_finished(
@@ -157,7 +154,7 @@ async def test_swapping_back_a_server_uninstall_restores_its_build(tmp_path: Pat
     assert change.restores_builds is True
     assert before is not None
     assert current_build(environment) == before
-    assert _builds(environment.root) == [before]
+    assert build_ids(environment.root) == [before]
 
 
 async def test_every_operation_withdraws_and_then_deletes_a_server_directory_the_store_does_not_name(
@@ -232,7 +229,7 @@ async def test_swapping_back_restores_the_build_in_use_before_and_deletes_the_ne
 
     assert change.restores_builds is True
     assert current_build(layer_dir(tmp_path)) == before
-    assert _builds(layer_dir(tmp_path).root) == [before]
+    assert build_ids(layer_dir(tmp_path).root) == [before]
 
 
 async def test_a_failed_server_build_deletes_the_layer_build_the_operation_made(tmp_path: Path) -> None:
@@ -249,8 +246,8 @@ async def test_a_failed_server_build_deletes_the_layer_build_the_operation_made(
             LayingPip(fail="ERROR: no index"),
         )
 
-    assert _builds(layer_dir(tmp_path).root) == [before]
-    assert _builds(server_dir(tmp_path, "tai42-fixture-pkg").root) == []
+    assert build_ids(layer_dir(tmp_path).root) == [before]
+    assert build_ids(server_dir(tmp_path, "tai42-fixture-pkg").root) == []
 
 
 # -- compiled modules a running process keeps ------------------------------------------------

@@ -90,6 +90,8 @@ ignore = ["N815", "TRY003"]
 # helper imports are relative (``from .conftest``), resolving the same under the
 # scoped rootdir here and the repo-root rootdir of a whole-repo run.
 addopts = ["--import-mode=importlib"]
+# The root check scripts, which the import-graph test imports.
+pythonpath = ["../../scripts"]
 testpaths = ["tests"]
 xfail_strict = true
 filterwarnings = ["error"]
@@ -107,6 +109,9 @@ precision = 2
 
 [tool.pyright]
 include = ["src", "tests"]
+# The member's own src, which pyright stops adding by itself once extraPaths is set, and
+# the root check scripts, which the import-graph test imports.
+extraPaths = ["src", "../../scripts"]
 pythonVersion = "3.13"
 typeCheckingMode = "basic"
 

@@ -20,15 +20,10 @@ from urllib.parse import urlencode
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    script_reply,
-    wait_twilio_send,
-)
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, script_reply, transcript_path
 
 pytestmark = [
     pytest.mark.needs(
@@ -45,11 +40,6 @@ pytestmark = [
         reason="scripted-LLM + FakeTwilio are the 'llm'/'twilio' mock leg; real under TAI_E2E_REAL",
     ),
 ]
-
-
-def _transcript_path(route_name: str, thread_id: str, **query: object) -> str:
-    q = urlencode({"thread_id": thread_id, **{key: str(value) for key, value in query.items()}})
-    return f"/api/conversations/{route_name}/transcript?{q}"
 
 
 async def _channel_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
@@ -70,7 +60,7 @@ async def _two_exchanges(bridge: BridgeHarness, uniq: Callable[[str], str], iden
     for text, answer in exchanges:
         inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)
         assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-        await wait_twilio_send(bridge.fake_twilio, answer)
+        await wait_one_send(bridge.fake_twilio, answer)
     return exchanges
 
 
@@ -112,10 +102,10 @@ async def test_thread_filters_narrow_the_listing_and_the_search(
     # (d) transcript ``q``: a word from the FIRST inbound keeps only that record; a word in no
     # record is an empty page (never a 404, because the thread itself exists).
     needle = exchanges[0][0]
-    filtered = await bridge.api().get(_transcript_path(route_name, thread_id, q=needle))
+    filtered = await bridge.api().get(transcript_path(route_name, thread_id, q=needle))
     assert [item["inbound_text"] for item in filtered["items"]] == [exchanges[0][0]]
     assert filtered["truncated"] is False
-    empty = await bridge.api().get(_transcript_path(route_name, thread_id, q="zzz-nowhere"))
+    empty = await bridge.api().get(transcript_path(route_name, thread_id, q="zzz-nowhere"))
     assert empty["items"] == []
 
     # (e) the route-scoped message search spans the thread's records; a matching word finds the

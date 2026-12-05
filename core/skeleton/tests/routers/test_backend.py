@@ -10,9 +10,7 @@ cannot read fails loudly). The reload door applies locally then broadcasts.
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from starlette.requests import Request
@@ -22,6 +20,8 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.routers import backend as router
 
 from .._fakes.bus import FakeBus
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_error, response_json
 
 # These tests call the route handlers below the HTTP edge a request runs under.
 pytestmark = pytest.mark.usefixtures("http_edge")
@@ -64,25 +64,8 @@ def install(monkeypatch):
     return _install
 
 
-def _req(**path_params) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
 def _body_req(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/fleet/reload-config", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+    return http_request("POST", "/api/fleet/reload-config", body=body, after_body="disconnect")
 
 
 # -- identity ----------------------------------------------------------------
@@ -91,9 +74,9 @@ def _json(resp) -> dict:
 async def test_info_present(install):
     fake = _FakeBackend()
     install(backend=fake)
-    resp = await router.backend_info(_req())
+    resp = await router.backend_info(path_params_request())
     assert resp.status_code == 200
-    data = _json(resp)["data"]
+    data = response_data(resp)
     assert data["present"] is True
     assert data["backend"] == "_FakeBackend"
     assert data["module"] == type(fake).__module__
@@ -101,9 +84,9 @@ async def test_info_present(install):
 
 async def test_info_absent_is_200_present_false(install):
     install(backend=None)
-    resp = await router.backend_info(_req())
+    resp = await router.backend_info(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"present": False, "backend": None, "module": None}}
+    assert response_json(resp) == {"data": {"present": False, "backend": None, "module": None}}
 
 
 # -- workers (bus census) ----------------------------------------------------
@@ -111,18 +94,18 @@ async def test_info_absent_is_200_present_false(install):
 
 async def test_workers_lists_census(install):
     install(bus=FakeBus(origin="serve-a", remotes=["backend-b"]))
-    resp = await router.list_workers(_req())
+    resp = await router.list_workers(path_params_request())
     assert resp.status_code == 200
-    origins = {w["name"] for w in _json(resp)["data"]["workers"]}
+    origins = {w["name"] for w in response_data(resp)["workers"]}
     assert origins == {"serve-a", "backend-b"}
 
 
 async def test_workers_no_backend_still_lists(install):
     # The census is bus-backed, so it lists this worker even with no task backend.
     install(backend=None, bus=FakeBus(origin="serve-solo"))
-    resp = await router.list_workers(_req())
+    resp = await router.list_workers(path_params_request())
     assert resp.status_code == 200
-    assert [w["name"] for w in _json(resp)["data"]["workers"]] == ["serve-solo"]
+    assert [w["name"] for w in response_data(resp)["workers"]] == ["serve-solo"]
 
 
 async def test_workers_reports_server_computed_stale_flag(install):
@@ -132,9 +115,9 @@ async def test_workers_reports_server_computed_stale_flag(install):
     bus = install(bus=FakeBus(origin="serve-a", remotes=["backend-b"]))
     # Decay the remote row's captured PTTL below the freshness bound (ttl=15 → bound=5s).
     bus.rows[1].pttl_ms = 1000
-    resp = await router.list_workers(_req())
+    resp = await router.list_workers(path_params_request())
     assert resp.status_code == 200
-    by_name = {w["name"]: w for w in _json(resp)["data"]["workers"]}
+    by_name = {w["name"]: w for w in response_data(resp)["workers"]}
     assert by_name["serve-a"]["stale"] is False
     assert by_name["backend-b"]["stale"] is True
     # The row carries the full identity/timestamp fields plus generation and state.
@@ -152,9 +135,9 @@ async def test_busless_worker_reports_not_stale(install, monkeypatch):
 
     install()
     monkeypatch.setattr(instance.app, "_bus", WorkerBus.local())
-    resp = await router.list_workers(_req())
+    resp = await router.list_workers(path_params_request())
     assert resp.status_code == 200
-    workers = _json(resp)["data"]["workers"]
+    workers = response_data(resp)["workers"]
     assert len(workers) == 1
     assert workers[0]["stale"] is False
 
@@ -166,7 +149,7 @@ async def test_workers_census_failure_propagates(install):
 
     install(bus=_BrokenBus())
     with pytest.raises(RuntimeError, match="presence store down"):
-        await router.list_workers(_req())
+        await router.list_workers(path_params_request())
 
 
 # -- reload-config (fleet soft-restart) --------------------------------------
@@ -177,7 +160,7 @@ async def test_reload_happy_all_workers(install):
     install(admin=admin, bus=FakeBus(origin="serve-a"))
     resp = await router.reload_config(_body_req(b'{"targets": null}'))
     assert resp.status_code == 200
-    data = _json(resp)["data"]
+    data = response_data(resp)
     assert data["op"] == "reload_config"
     # The serving worker applied its own reload first (its self entry).
     assert admin.reload_calls == 1
@@ -193,7 +176,7 @@ async def test_reload_targets_a_named_worker(install):
     install(admin=admin, bus=FakeBus(origin="serve-a", remotes=["backend-b"]))
     resp = await router.reload_config(_body_req(b'{"targets": ["backend-b"]}'))
     assert resp.status_code == 200
-    data = _json(resp)["data"]
+    data = response_data(resp)
     # Targets exclude the serving worker → it does not reload itself.
     assert admin.reload_calls == 0
     assert {r["name"] for r in data["results"]} == {"backend-b"}
@@ -234,7 +217,7 @@ async def test_reload_bad_targets_400(install):
     install()
     resp = await router.reload_config(_body_req(b'{"targets": [1, 2]}'))
     assert resp.status_code == 400
-    assert "targets" in _json(resp)["error"]
+    assert "targets" in response_error(resp)
 
 
 async def test_reload_unknown_target_400_names_target(install):
@@ -245,7 +228,7 @@ async def test_reload_unknown_target_400_names_target(install):
     install(admin=admin, bus=FakeBus(origin="serve-a"))
     resp = await router.reload_config(_body_req(b'{"targets": ["ghost"]}'))
     assert resp.status_code == 400
-    assert "ghost" in _json(resp)["error"]
+    assert "ghost" in response_error(resp)
     # Validation precedes side effects: nothing reloaded locally.
     assert admin.reload_calls == 0
 

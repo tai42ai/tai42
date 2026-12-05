@@ -16,6 +16,7 @@ application drives the staging lifecycle; this module stays epoch-free.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 
 from tai42_contract.access_control.identity import IdentityProvider
 
@@ -62,6 +63,16 @@ def reset_registry() -> None:
     _PROVIDERS.reset()
 
 
+def registrations_kept() -> AbstractContextManager[None]:
+    """Run the block; on exit the committed identity providers are again those registered on entry."""
+    return _PROVIDERS.registrations_kept()
+
+
+def registrations_fresh() -> AbstractContextManager[None]:
+    """Run the block on no identity providers and no staging; on exit those of entry are back."""
+    return _PROVIDERS.registrations_fresh()
+
+
 def begin_staging() -> None:
     """Open a fresh staged generation an epoch build registers into; the committed one keeps serving."""
     _PROVIDERS.begin_staging()
@@ -85,5 +96,7 @@ __all__ = [
     "get_identity_provider_factory_staged",
     "iter_identity_provider_names_staged",
     "register_identity_provider",
+    "registrations_fresh",
+    "registrations_kept",
     "reset_registry",
 ]

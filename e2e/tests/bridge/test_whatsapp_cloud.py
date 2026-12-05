@@ -37,8 +37,10 @@ from urllib.parse import urlencode
 
 import pytest
 import redis as redis_lib
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e import wait_absent_async
+from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import (
@@ -48,6 +50,8 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID_B,
     BRIDGE_WHATSAPP_PHONE_ID_C,
 )
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
 from tai42_e2e.settings import HarnessSettings
 
@@ -55,15 +59,12 @@ from ._bridge_support import (
     ERROR_ANSWER_TEXT,
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
-    cancel_and_join,
     flow_components_of_type,
     post_inbound,
     request_mentions,
     script_reply,
     tool_text,
     wait_channel_send_count,
-    wait_probe_record,
-    wait_whatsapp_send,
     whatsapp_flow_action_request,
     whatsapp_get_verify,
 )
@@ -258,7 +259,7 @@ async def test_signed_inbound_runs_turn_and_bad_signature_is_denied(
     good = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=BRIDGE_WHATSAPP_CLIENT, text="hello whatsapp")
     good_resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, good, port=port)
     assert good_resp.status_code == 200
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, answer)
+    send = await wait_one_send(bridge.fake_whatsapp, answer)
     assert send["phone_number_id"] == identity
     assert send["to"] == BRIDGE_WHATSAPP_CLIENT
 
@@ -300,14 +301,14 @@ async def test_two_phone_number_ids_two_agents(bridge: BridgeHarness, uniq: Call
         phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text="to pid A"
     )
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_a, port=port)).status_code == 200
-    send_a = await wait_whatsapp_send(bridge.fake_whatsapp, answer_a)
+    send_a = await wait_one_send(bridge.fake_whatsapp, answer_a)
     assert send_a["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID
 
     inbound_b = bridge.whatsapp_inbound(
         phone_number_id=BRIDGE_WHATSAPP_PHONE_ID_B, wa_id=BRIDGE_WHATSAPP_CLIENT, text="to pid B"
     )
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_b, port=port)).status_code == 200
-    send_b = await wait_whatsapp_send(bridge.fake_whatsapp, answer_b)
+    send_b = await wait_one_send(bridge.fake_whatsapp, answer_b)
     assert send_b["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID_B
 
 
@@ -322,18 +323,16 @@ async def test_ask_round_trip_over_whatsapp(bridge: BridgeHarness, uniq: Callabl
     question = uniq("l7-ask-q")
     ask_answer = uniq("l7-ask-a")
 
-    async def ask() -> object:
-        # ask over whatsapp delivers FROM the default phone_number_id to the
-        # allowlisted wa_id and stores a Tier-2 pending correlation on that pair.
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask", {"question": question, "channel": "whatsapp", "recipient": BRIDGE_WHATSAPP_CLIENT}
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    # ask over whatsapp delivers FROM the default phone_number_id to the
+    # allowlisted wa_id and stores a Tier-2 pending correlation on that pair.
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {"question": question, "channel": "whatsapp", "recipient": BRIDGE_WHATSAPP_CLIENT},
+        )
+    )
     try:
-        await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        await wait_one_send(bridge.fake_whatsapp, question)
         # The signed reply on the same pair correlates and forwards to the callback door.
         reply = bridge.whatsapp_inbound(
             phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=ask_answer
@@ -342,7 +341,7 @@ async def test_ask_round_trip_over_whatsapp(bridge: BridgeHarness, uniq: Callabl
         assert resp.status_code == 200, resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == ask_answer
 
@@ -351,21 +350,18 @@ async def _ask_select(bridge: BridgeHarness, *, question: str, recipient: str, o
     """Open a select ask over whatsapp (delivered FROM the default phone_number_id) and
     return the still-running task; the caller drives the reply and awaits the answer."""
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": recipient,
-                    "answer_format": "select",
-                    "options": options,
-                },
-            )
-        return result.data.answer
-
-    return asyncio.create_task(ask())
+    return asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": recipient,
+                "answer_format": "select",
+                "options": options,
+            },
+        )
+    )
 
 
 @pytest.mark.needs(
@@ -384,7 +380,7 @@ async def test_select_renders_buttons_and_tap_answers_option_text(
 
     ask_task = await _ask_select(bridge, question=question, recipient=wa_id, options=options)
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         # Rendered as an interactive reply-buttons message, one button per option.
         assert send["type"] == "interactive"
         interactive = send["payload"]["interactive"]
@@ -405,7 +401,7 @@ async def test_select_renders_buttons_and_tap_answers_option_text(
         assert resp.status_code == 200, resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     # The tap answers with the exact option text bound to that button's index.
     assert resolved == options[1]
@@ -428,7 +424,7 @@ async def test_select_renders_list_and_pick_answers_option_text(
 
     ask_task = await _ask_select(bridge, question=question, recipient=wa_id, options=options)
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         assert send["type"] == "interactive"
         interactive = send["payload"]["interactive"]
         assert interactive["type"] == "list"
@@ -447,7 +443,7 @@ async def test_select_renders_list_and_pick_answers_option_text(
         assert resp.status_code == 200, resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == options[3]
 
@@ -469,7 +465,7 @@ async def test_over_cap_select_falls_back_to_numbered_text_answered_by_typed_rep
 
     ask_task = await _ask_select(bridge, question=question, recipient=wa_id, options=options)
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         assert send["type"] == "text"
         assert "Reply with the text of one option." in send["body"]
         # The human types an option verbatim; the correlated text reply answers the ask.
@@ -478,7 +474,7 @@ async def test_over_cap_select_falls_back_to_numbered_text_answered_by_typed_rep
         assert resp.status_code == 200, resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == options[4]
 
@@ -521,7 +517,7 @@ async def test_button_reply_without_pending_bridges_the_title(
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
 
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, answer)
+    send = await wait_one_send(bridge.fake_whatsapp, answer)
     assert send["phone_number_id"] == identity
     # The bridged turn saw the reply TITLE, not the wire id.
     assert any(request_mentions(bridge.llm_stub, index, title) for index in range(len(bridge.llm_stub.requests)))
@@ -572,7 +568,7 @@ async def test_button_tap_carries_reply_id_onto_the_tool_payload_params(
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
 
-    recorded = await wait_probe_record(bridge, probe)
+    recorded = await wait_decoded_records(bridge.stack, probe)
     # The tool saw the tapped wire id under .params.reply_id — not the "none" fallback.
     assert [entry["value"] for entry in recorded] == [reply_id]
 
@@ -623,7 +619,7 @@ async def test_completed_form_without_a_pending_ask_bridges_its_values_and_flow_
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
 
-    recorded = await wait_probe_record(bridge, probe)
+    recorded = await wait_decoded_records(bridge.stack, probe)
     [value] = [entry["value"] for entry in recorded]
     token, form, text = value.split("|", 2)
     assert token == stale_token
@@ -648,7 +644,7 @@ async def test_stale_button_tap_restores_pending_ask(bridge: BridgeHarness, uniq
 
     ask_task = await _ask_select(bridge, question=question, recipient=wa_id, options=options)
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         correct = send["payload"]["interactive"]["action"]["buttons"][1]["reply"]  # bound to "No"
         # A STALE tap (an id whose interaction part is not this ask's) is NOT an answer:
         # the pending question is restored untouched and the tap's title is bridged.
@@ -675,7 +671,7 @@ async def test_stale_button_tap_restores_pending_ask(bridge: BridgeHarness, uniq
         assert good_resp.status_code == 200, good_resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == options[1]
 
@@ -701,30 +697,27 @@ async def test_form_over_whatsapp_flow_and_nfm_reply_answers_with_a_typed_dict(
     }
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": _FORM_SCHEMA,
-                    "pages": [
-                        {
-                            "title": "Form",
-                            "fields": ["label", "amount", "when", "contact"],
-                            "display": [{"kind": "image", "src": picture_link, "alt": "A picture"}],
-                        }
-                    ],
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": _FORM_SCHEMA,
+                "pages": [
+                    {
+                        "title": "Form",
+                        "fields": ["label", "amount", "when", "contact"],
+                        "display": [{"kind": "image", "src": picture_link, "alt": "A picture"}],
+                    }
+                ],
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         # The form ask is an interactive Flow send; its schema was created + published once
         # (uncached), and the send opens exactly that published flow.
         assert send["type"] == "interactive"
@@ -771,7 +764,7 @@ async def test_form_over_whatsapp_flow_and_nfm_reply_answers_with_a_typed_dict(
         assert resp.status_code == 200, resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     # The Flow response is coerced to the schema's types (``"4"`` -> ``4``) and the
     # ``flow_token`` dropped — the caller gets the validated dict.
@@ -801,18 +794,16 @@ async def test_form_asks_differing_only_in_a_date_bound_share_one_flow_and_each_
         }
 
     async def ask(question: str, wa_id: str, min_date: str) -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": schema(min_date),
-                },
-            )
-        return result.data.answer
+        return await ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": schema(min_date),
+            },
+        )
 
     async def answer(send: dict[str, Any], wa_id: str, when: str) -> None:
         flow_token = send["payload"]["interactive"]["action"]["parameters"]["flow_token"]
@@ -828,7 +819,7 @@ async def test_form_asks_differing_only_in_a_date_bound_share_one_flow_and_each_
     first_wa_id, second_wa_id = _fresh_wa_id(), _fresh_wa_id()
     first_task = asyncio.create_task(ask(first_question, first_wa_id, "2026-09-01"))
     try:
-        first = await wait_whatsapp_send(bridge.fake_whatsapp, first_question)
+        first = await wait_one_send(bridge.fake_whatsapp, first_question)
         # The published Flow binds the picker's lower bound to a screen-data carrier; the send
         # carries the bound's value.
         assert len(bridge.fake_whatsapp.flows) == 1
@@ -840,11 +831,11 @@ async def test_form_asks_differing_only_in_a_date_bound_share_one_flow_and_each_
         await answer(first, first_wa_id, "2026-09-27")
         assert await asyncio.wait_for(first_task, timeout=15.0) == {"when": "2026-09-27"}
     finally:
-        await cancel_and_join(first_task)
+        await cancel_and_wait(first_task)
 
     second_task = asyncio.create_task(ask(second_question, second_wa_id, "2026-10-01"))
     try:
-        second = await wait_whatsapp_send(bridge.fake_whatsapp, second_question)
+        second = await wait_one_send(bridge.fake_whatsapp, second_question)
         # The second ask differs only in the bound's value: it opens the same published Flow,
         # nothing new is created or published, and its send carries its own bound.
         assert len(bridge.fake_whatsapp.flows) == 1
@@ -864,7 +855,7 @@ async def test_form_asks_differing_only_in_a_date_bound_share_one_flow_and_each_
         await answer(resend, second_wa_id, "2026-10-02")
         assert await asyncio.wait_for(second_task, timeout=15.0) == {"when": "2026-10-02"}
     finally:
-        await cancel_and_join(second_task)
+        await cancel_and_wait(second_task)
 
 
 @pytest.mark.needs(
@@ -895,23 +886,20 @@ async def test_form_with_odd_property_names_maps_to_identifier_safe_flow_and_ans
     good_answer = {odd_key: label_value, "amount": 5}
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": schema,
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": schema,
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         assert send["type"] == "interactive"
         assert send["payload"]["interactive"]["type"] == "flow"
         # The created Flow JSON carries ONLY identifier-safe wire names — the odd key never
@@ -933,7 +921,7 @@ async def test_form_with_odd_property_names_maps_to_identifier_safe_flow_and_ans
         assert resp.status_code == 200, resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     # The label-keyed reply mapped back to the schema keys and coerced ("5" -> 5).
     assert resolved == good_answer
@@ -955,25 +943,22 @@ async def test_form_controls_render_native_flow_components_and_answer_resolves(
     question = uniq("l7-ctrl-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": _CONTROLS_SCHEMA,
-                    "pages": _CONTROLS_PAGES,
-                    "wording": {"form": {"open": "Open the form"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": _CONTROLS_SCHEMA,
+                "pages": _CONTROLS_PAGES,
+                "wording": {"form": {"open": "Open the form"}},
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         interactive = send["payload"]["interactive"]
         assert interactive["type"] == "flow"
         # The caller's open-button label rides the chat message as the Flow CTA (not Flow JSON).
@@ -1023,7 +1008,7 @@ async def test_form_controls_render_native_flow_components_and_answer_resolves(
         assert resp.status_code == 200, resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     # The chips list unwrapped to the enum string, and the range object split onto the two date keys.
     assert resolved == {"colour": "green", "start": "2026-02-01", "end": "2026-02-04"}
@@ -1042,23 +1027,20 @@ async def test_form_range_pair_degrades_to_two_controls_when_a_sibling_depends_o
     question = uniq("l7-rangedep-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": _RANGE_WITH_DEPENDENT_SIBLING_SCHEMA,
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": _RANGE_WITH_DEPENDENT_SIBLING_SCHEMA,
+            },
+        )
+    )
     try:
-        await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        await wait_one_send(bridge.fake_whatsapp, question)
         flow_json = json.loads(bridge.fake_whatsapp.flows[0]["flow_json"])
         # A sibling's visibleWhen names the end, so the pair is NOT merged: no range-mode control,
         # and the two date fields draw as their own single-mode calendars, so ${form.end} resolves;
@@ -1068,7 +1050,7 @@ async def test_form_range_pair_degrades_to_two_controls_when_a_sibling_depends_o
         assert _component_by_name(flow_json, "CalendarPicker", "end")["mode"] == "single"
         assert flow_json["data_api_version"] == "3.0"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 # A range with a time on each end, the times declared LAST in the schema: the merged range picker
@@ -1091,12 +1073,12 @@ _TIMED_DAY = "2026-05-01"
 async def _ask_timed_form(bridge: BridgeHarness, arguments: dict) -> asyncio.Task:
     """Start a WhatsApp form ask on replica A; the task resolves with the answer."""
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool("ask", {"channel": "whatsapp", "answer_format": "form", **arguments})
-        return result.data.answer
-
-    return asyncio.create_task(ask())
+    return asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {"channel": "whatsapp", "answer_format": "form", **arguments},
+        )
+    )
 
 
 def _timed_entries(start_time: str, end_time: str) -> dict:
@@ -1122,7 +1104,7 @@ async def test_timed_range_draws_each_time_after_the_picker_and_refuses_an_earli
     wa_id = _fresh_wa_id()
     ask_task = await _ask_timed_form(bridge, {"question": question, "recipient": wa_id, "schema": _TIMED_RANGE_SCHEMA})
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
         # The merged range picker, then the start's time, then the end's time.
         assert _flow_control_names(flow_json) == ["start", "start_time", "end_time"]
@@ -1162,7 +1144,7 @@ async def test_timed_range_draws_each_time_after_the_picker_and_refuses_an_earli
         assert list(params) == ["flow_token", "From", "From time", "To", "To time"]
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == {"start": _TIMED_DAY, "end": _TIMED_DAY, "start_time": "10:00", "end_time": "10:30"}
 
@@ -1190,7 +1172,7 @@ async def test_timed_range_refusal_reads_the_caller_words_on_the_end_time(
         },
     )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
         refused = await bridge.whatsapp_flow_exchange(
             whatsapp_flow_action_request(
@@ -1204,7 +1186,7 @@ async def test_timed_range_refusal_reads_the_caller_words_on_the_end_time(
         assert refused["data"]["end_time__err"] == words
         assert refused["data"]["error_message"] == f"To time: {words}"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -1230,7 +1212,7 @@ async def test_range_with_a_start_time_only_completes_with_the_time_after_its_da
     }
     ask_task = await _ask_timed_form(bridge, {"question": question, "recipient": wa_id, "schema": schema})
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
         assert _flow_control_names(flow_json) == ["start", "start_time"]
         params = await _complete_flow(
@@ -1248,7 +1230,7 @@ async def test_range_with_a_start_time_only_completes_with_the_time_after_its_da
         assert list(params) == ["flow_token", "From", "From time", "To"]
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == {"start": _TIMED_DAY, "end": "2026-05-03", "start_time": "09:00"}
 
@@ -1273,7 +1255,7 @@ async def test_timed_range_with_a_review_page_draws_and_reads_back_each_time_aft
         bridge, {"question": question, "recipient": wa_id, "schema": _TIMED_RANGE_SCHEMA, "pages": pages}
     )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, _, _ = _sent_flow(bridge, send)
         # A form with a review page merges no pair: two date pickers, each followed by its time.
         assert _flow_control_names(flow_json) == ["start", "start_time", "end", "end_time"]
@@ -1290,7 +1272,7 @@ async def test_timed_range_with_a_review_page_draws_and_reads_back_each_time_aft
             "To time: ${data.end_time__val}",
         ]
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 # A yes/no field read back on a review page: the readback line is an ``If`` on the field's
@@ -1352,7 +1334,7 @@ async def test_boolean_review_readback_reads_the_callers_words_or_yes_and_no(
         arguments["wording"] = wording
     ask_task = await _ask_timed_form(bridge, arguments)
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_id = send["payload"]["interactive"]["action"]["parameters"]["flow_id"]
         created = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == flow_id)
         readbacks = _boolean_readbacks(json.loads(created["flow_json"]))
@@ -1362,7 +1344,7 @@ async def test_boolean_review_readback_reads_the_callers_words_or_yes_and_no(
         assert readback["then"] == [{"type": "TextBody", "text": true_line}]
         assert readback["else"] == [{"type": "TextBody", "text": false_line}]
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 # A form carrying a shape no Meta control checks natively: ``email`` declares ``format: email``,
@@ -1471,24 +1453,21 @@ async def test_shape_checked_form_refuses_a_bad_email_inside_the_form_then_compl
     label = uniq("l7-shape-label")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": _SHAPED_FORM_SCHEMA,
-                    "wording": {"form": {"fields": {"email": {"invalid": "Enter your full address"}}}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": _SHAPED_FORM_SCHEMA,
+                "wording": {"form": {"fields": {"email": {"invalid": "Enter your full address"}}}},
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
         assert _text_input_by_name(flow_json, "email")["error-message"] == "${data.email__err}"
 
@@ -1533,7 +1512,7 @@ async def test_shape_checked_form_refuses_a_bad_email_inside_the_form_then_compl
         )
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == {"label": label, "email": "alice@example.org"}
 
@@ -1553,24 +1532,21 @@ async def test_shape_checked_step_refuses_its_own_bad_email_and_advances_on_a_go
     note = uniq("l7-shape-step-note")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": _SHAPED_PAGED_SCHEMA,
-                    "pages": _SHAPED_PAGES,
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": _SHAPED_PAGED_SCHEMA,
+                "pages": _SHAPED_PAGES,
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
 
         # The first step's published Footer advances the step: a bad email there is refused on the
@@ -1626,7 +1602,7 @@ async def test_shape_checked_step_refuses_its_own_bad_email_and_advances_on_a_go
         )
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == {"label": label, "email": "alice@example.org", "note": note}
 
@@ -1699,13 +1675,11 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
         }
         if wording is not None:
             arguments["wording"] = wording
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool("ask", arguments)
-        return result.data.answer
+        return await ask_over(bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token), arguments)
 
     ask_task = asyncio.create_task(ask())
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
         children = flow_json["screens"][0]["layout"]["children"]
         # Each field is one control per case, each under its own ``If`` on one value.
@@ -1757,7 +1731,7 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
         )
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == {"kind": "b", "target": "t2"}
 
@@ -1790,7 +1764,7 @@ async def test_reacting_form_runs_its_field_reaction_over_a_bad_email_and_its_su
             },
         )
     interaction_id = parked.data["interaction_id"]
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+    send = await wait_one_send(bridge.fake_whatsapp, question)
     flow_json, flow_token, screen_data = _sent_flow(bridge, send)
     assert flow_token == interaction_id
 
@@ -1813,7 +1787,7 @@ async def test_reacting_form_runs_its_field_reaction_over_a_bad_email_and_its_su
             "label__init": f"{_REACTION_LABEL_PREFIX}gold",
         },
     }
-    reactions = await wait_probe_record(bridge, f"form_reaction:{interaction_id}")
+    reactions = await wait_decoded_records(bridge.stack, f"form_reaction:{interaction_id}")
     assert [(entry["event"], entry["values"]) for entry in reactions] == [
         ({"kind": "field_changed", "field": "tier"}, typed)
     ]
@@ -1849,7 +1823,7 @@ async def test_reacting_form_runs_its_field_reaction_over_a_bad_email_and_its_su
         wa_id,
         expected={"Label": f"{_REACTION_LABEL_PREFIX}gold", "Tier": "gold", "Email address": "alice@example.org"},
     )
-    resumed = await wait_probe_record(bridge, f"async_resume:{interaction_id}", deadline=20.0)
+    resumed = await wait_decoded_records(bridge.stack, f"async_resume:{interaction_id}", deadline=20.0)
     assert [entry["branch"] for entry in resumed] == ["answer"]
     assert json.loads(resumed[0]["value"]) == {
         "label": f"{_REACTION_LABEL_PREFIX}gold",
@@ -1885,7 +1859,7 @@ async def test_reacting_form_field_reaction_clears_a_field_it_had_set(
                 "expiry_seconds": 120.0,
             },
         )
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+    send = await wait_one_send(bridge.fake_whatsapp, question)
     flow_json, flow_token, screen_data = _sent_flow(bridge, send)
 
     # A gold pick re-fills the label on the same screen.
@@ -1962,7 +1936,7 @@ async def test_data_endpoint_answers_in_the_callers_error_line_and_could_not_upd
                 "wording": {"form": {"error_line": error_line, "update_failed": "No update ({reason})"}},
             },
         )
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+    send = await wait_one_send(bridge.fake_whatsapp, question)
     flow_json, flow_token, screen_data = _sent_flow(bridge, send)
 
     # A reaction that raises keeps the screen and shows the caller's could-not-update line, its
@@ -2023,29 +1997,26 @@ async def test_form_wording_title_sets_the_single_screen_title(
     question = uniq("l7-title-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": {"type": "object", "properties": {"label": {"type": "string"}}},
-                    "wording": {"form": {"title": "Form details"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": {"type": "object", "properties": {"label": {"type": "string"}}},
+                "wording": {"form": {"title": "Form details"}},
+            },
+        )
+    )
     try:
-        await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        await wait_one_send(bridge.fake_whatsapp, question)
         flow_json = json.loads(bridge.fake_whatsapp.flows[0]["flow_json"])
         # A page-less form's single screen takes the caller's wording.form.title as its top-bar title.
         assert flow_json["screens"][0]["title"] == "Form details"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2061,28 +2032,25 @@ async def test_form_open_label_is_reused_on_the_door_rejection_resend(
     question = uniq("l7-resend-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": {
-                        "type": "object",
-                        "properties": {"amount": {"type": "integer"}},
-                        "required": ["amount"],
-                    },
-                    "wording": {"form": {"open": "Start now"}},
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": {
+                    "type": "object",
+                    "properties": {"amount": {"type": "integer"}},
+                    "required": ["amount"],
                 },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+                "wording": {"form": {"open": "Start now"}},
+            },
+        )
+    )
     try:
-        first = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        first = await wait_one_send(bridge.fake_whatsapp, question)
         assert first["payload"]["interactive"]["action"]["parameters"]["flow_cta"] == "Start now"
         flow_token = first["payload"]["interactive"]["action"]["parameters"]["flow_token"]
 
@@ -2103,7 +2071,7 @@ async def test_form_open_label_is_reused_on_the_door_rejection_resend(
             "Your last answer could not be accepted: amount: Enter a whole number"
         )
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2121,30 +2089,27 @@ async def test_select_list_button_reads_the_caller_choice_wording_label(
     options = ["North", "South", "East", "West", "Central"]
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "select",
-                    "options": options,
-                    "wording": {"choice": {"label": "Pick a region"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "select",
+                "options": options,
+                "wording": {"choice": {"label": "Pick a region"}},
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         interactive = send["payload"]["interactive"]
         assert interactive["type"] == "list"
         # The list-opening button carries the caller's wording.choice.label, not the default "Choose an option".
         assert interactive["action"]["button"] == "Pick a region"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2160,30 +2125,27 @@ async def test_page_less_form_footer_reads_the_caller_submit_label(
     question = uniq("l7-submit-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": {"type": "object", "properties": {"label": {"type": "string"}}},
-                    "wording": {"form": {"submit": "Send answers"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": {"type": "object", "properties": {"label": {"type": "string"}}},
+                "wording": {"form": {"submit": "Send answers"}},
+            },
+        )
+    )
     try:
-        await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        await wait_one_send(bridge.fake_whatsapp, question)
         flow_json = json.loads(bridge.fake_whatsapp.flows[0]["flow_json"])
         # A page-less form's single screen draws the caller's wording.form.submit as the terminal
         # footer (the submit button), not the generic "Submit".
         assert _terminal_footer_label(flow_json) == "Send answers"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2202,29 +2164,26 @@ async def test_numbered_text_select_reads_the_caller_reply_hint(
     options = [f"Choice {index}" for index in range(1, 12)]
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "select",
-                    "options": options,
-                    "wording": {"choice": {"reply_hint": "Type an option exactly."}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "select",
+                "options": options,
+                "wording": {"choice": {"reply_hint": "Type an option exactly."}},
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         assert send["type"] == "text"
         assert "Type an option exactly." in send["body"]
         assert "Reply with the text of one option." not in send["body"]
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2240,23 +2199,20 @@ async def test_confirm_tier1_link_line_reads_the_caller_template(
     question = uniq("l7-link-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "confirm",
-                    "wording": {"lines": {"answer_link": "Tap to reply: {url}"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "confirm",
+                "wording": {"lines": {"answer_link": "Tap to reply: {url}"}},
+            },
+        )
+    )
     try:
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        send = await wait_one_send(bridge.fake_whatsapp, question)
         assert send["type"] == "text"
         body = send["body"]
         # A Tier-1 confirm ask draws the caller's wording.lines.answer_link with its {url} token
@@ -2266,7 +2222,7 @@ async def test_confirm_tier1_link_line_reads_the_caller_template(
         assert "{url}" not in body
         assert "Answer here:" not in body
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2282,28 +2238,25 @@ async def test_door_rejection_resend_carries_the_caller_rejected_sentence(
     question = uniq("l7-reject-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": {
-                        "type": "object",
-                        "properties": {"amount": {"type": "integer"}},
-                        "required": ["amount"],
-                    },
-                    "wording": {"answer": {"rejected": "Not accepted — {reason} — try again."}},
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": {
+                    "type": "object",
+                    "properties": {"amount": {"type": "integer"}},
+                    "required": ["amount"],
                 },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+                "wording": {"answer": {"rejected": "Not accepted — {reason} — try again."}},
+            },
+        )
+    )
     try:
-        first = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        first = await wait_one_send(bridge.fake_whatsapp, question)
         flow_token = first["payload"]["interactive"]["action"]["parameters"]["flow_token"]
 
         # A mismatched answer (a non-integer) is door-rejected; the channel recovers by re-sending a
@@ -2324,7 +2277,7 @@ async def test_door_rejection_resend_carries_the_caller_rejected_sentence(
         assert "{reason}" not in body
         assert "Your last answer could not be accepted:" not in body
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2340,31 +2293,28 @@ async def test_door_rejection_resend_carries_the_callers_error_line_in_place_of_
     question = uniq("l7-reject-line-q")
     wa_id = _fresh_wa_id()
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": {
-                        "type": "object",
-                        "properties": {"amount": {"type": "integer"}},
-                        "required": ["amount"],
-                    },
-                    "wording": {
-                        "form": {"error_line": "Check the amount"},
-                        "answer": {"rejected": "Not accepted — {reason}."},
-                    },
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {
+                "question": question,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "answer_format": "form",
+                "schema": {
+                    "type": "object",
+                    "properties": {"amount": {"type": "integer"}},
+                    "required": ["amount"],
                 },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+                "wording": {
+                    "form": {"error_line": "Check the amount"},
+                    "answer": {"rejected": "Not accepted — {reason}."},
+                },
+            },
+        )
+    )
     try:
-        first = await wait_whatsapp_send(bridge.fake_whatsapp, question)
+        first = await wait_one_send(bridge.fake_whatsapp, question)
         flow_token = first["payload"]["interactive"]["action"]["parameters"]["flow_token"]
 
         # The door refuses the non-integer; the re-sent Flow's body fills the caller's refusal
@@ -2381,7 +2331,7 @@ async def test_door_rejection_resend_carries_the_callers_error_line_in_place_of_
         assert "Not accepted — Check the amount." in body
         assert "Enter a whole number" not in body
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2755,7 +2705,7 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
     task_a = asyncio.create_task(ask(question_a))
     task_b: asyncio.Task | None = None
     try:
-        send_a = await wait_whatsapp_send(bridge.fake_whatsapp, question_a)
+        send_a = await wait_one_send(bridge.fake_whatsapp, question_a)
         interaction_a = send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"]
         assert _pending_holder(bridge, wa_id) == interaction_a
 
@@ -2767,7 +2717,7 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
 
         # The next form to the same person goes out at once: a second Flow send, not a refusal.
         task_b = asyncio.create_task(ask(question_b))
-        send_b = await wait_whatsapp_send(bridge.fake_whatsapp, question_b, deadline=20.0)
+        send_b = await wait_one_send(bridge.fake_whatsapp, question_b, deadline=20.0)
         assert send_b["to"] == wa_id
         assert send_b["payload"]["interactive"]["type"] == "flow"
         interaction_b = send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"]
@@ -2775,9 +2725,9 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
         assert _pending_holder(bridge, wa_id) == interaction_b
         await _assert_no_notice_to(bridge, wa_id)
     finally:
-        await cancel_and_join(task_a)
+        await cancel_and_wait(task_a)
         if task_b is not None:
-            await cancel_and_join(task_b)
+            await cancel_and_wait(task_b)
 
 
 @pytest.mark.needs(
@@ -2825,17 +2775,17 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     # Turn 1 parks form A to the person.
     first = uniq("wd-route-a")
     await write(first)
-    parked_a = await wait_probe_record(bridge, f"tool_target_park:{first}", deadline=20.0)
+    parked_a = await wait_decoded_records(bridge.stack, f"tool_target_park:{first}", deadline=20.0)
     interaction_a = parked_a[0]["interaction_id"]
-    send_a = await wait_whatsapp_send(bridge.fake_whatsapp, first)
+    send_a = await wait_one_send(bridge.fake_whatsapp, first)
     assert send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_a
 
     # Turn 2: the person writes again instead of submitting. The route closes form A and starts form B.
     second = uniq("wd-route-b")
     await write(second)
-    parked_b = await wait_probe_record(bridge, f"tool_target_park:{second}", deadline=20.0)
+    parked_b = await wait_decoded_records(bridge.stack, f"tool_target_park:{second}", deadline=20.0)
     interaction_b = parked_b[0]["interaction_id"]
-    send_b = await wait_whatsapp_send(bridge.fake_whatsapp, second, deadline=20.0)
+    send_b = await wait_one_send(bridge.fake_whatsapp, second, deadline=20.0)
     assert send_b["to"] == wa_id
     assert send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_b
     # Form A's reservation is gone; the pair now holds form B.

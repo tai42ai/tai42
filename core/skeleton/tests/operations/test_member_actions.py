@@ -18,7 +18,6 @@ from typing import Any, cast
 import pytest
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity
-from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts import (
     AccountsProvider,
     InviteEntry,
@@ -46,13 +45,17 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations import member_actions as member_actions_ops
 from tai42_skeleton.operations import members as members_ops
-from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.member_actions import (
     _decode_action_key,
     _decode_handle,
     _encode_action_key,
     _encode_handle,
 )
+
+from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
+from .._process_app import record_active_auth_provider
+
+pytestmark = pytest.mark.usefixtures("active_auth_providers")
 
 
 class _PingInput(BaseModel):
@@ -152,20 +155,6 @@ def _invite(id_: str) -> InviteEntry:
     return InviteEntry(id=id_, email=f"{id_}@x.test", role="viewer", created_at=now, expires_at=now, actions=[])
 
 
-@pytest.fixture(autouse=True)
-def _clean_active_providers():
-    from tai42_skeleton.app.instance import app
-
-    core = app._serving_core
-    saved = dict(core.active_auth_providers)
-    core.active_auth_providers.clear()
-    try:
-        yield
-    finally:
-        core.active_auth_providers.clear()
-        core.active_auth_providers.update(saved)
-
-
 @pytest.fixture
 def principal_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     """A ``{user_id: disabled}`` stand-in for the platform principal records; each holds ``editor``."""
@@ -182,35 +171,13 @@ def principal_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     return store
 
 
-def _as_admin(monkeypatch: pytest.MonkeyPatch, *modules: object) -> None:
-    async def _admin() -> Caller:
-        return Caller(caller_id="admin1", policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
-
-    for module in modules:
-        monkeypatch.setattr(module, "resolve_caller", _admin)
-
-
-def _as_non_admin(monkeypatch: pytest.MonkeyPatch, *modules: object) -> None:
-    async def _editor() -> Caller:
-        return Caller(caller_id="editor1", policy=AccessPolicy(scopes=["read"]), is_admin=False, owner_claim=None)
-
-    for module in modules:
-        monkeypatch.setattr(module, "resolve_caller", _editor)
-
-
-def _register(name: str, provider: AccountsProvider) -> None:
-    from tai42_skeleton.app.instance import app
-
-    app._serving_core.active_auth_providers[name] = provider
-
-
 def _empty() -> MemberListing:
     return MemberListing(members=[], invites=[])
 
 
 async def test_catalog_lists_declared_actions_with_opaque_keys_and_schemas(monkeypatch: pytest.MonkeyPatch) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
-    _register("neutral", _NeutralActionsProvider(_empty()))
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    record_active_auth_provider("neutral", _NeutralActionsProvider(_empty()))
 
     catalog = await member_actions_ops.list_member_actions()
 
@@ -237,9 +204,9 @@ async def test_catalog_lists_declared_actions_with_opaque_keys_and_schemas(monke
 async def test_catalog_tells_apart_same_labelled_actions_by_each_providers_declared_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
-    _register("first-registry-name", _NeutralActionsProvider(_empty(), display_name="Alpha"))
-    _register("second-registry-name", _NeutralActionsProvider(_empty(), display_name="Beta"))
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    record_active_auth_provider("first-registry-name", _NeutralActionsProvider(_empty(), display_name="Alpha"))
+    record_active_auth_provider("second-registry-name", _NeutralActionsProvider(_empty(), display_name="Beta"))
 
     catalog = await member_actions_ops.list_member_actions()
 
@@ -259,9 +226,11 @@ async def test_catalog_tells_apart_same_labelled_actions_by_each_providers_decla
 async def test_directory_rows_carry_handle_and_matching_action_keys(
     monkeypatch: pytest.MonkeyPatch, principal_store: dict[str, bool]
 ) -> None:
-    _as_admin(monkeypatch, member_actions_ops, members_ops)
+    resolve_caller_as_admin(monkeypatch, member_actions_ops, members_ops)
     principal_store["usr-1"] = False
-    _register("neutral", _NeutralActionsProvider(MemberListing(members=[_member("usr-1")], invites=[])))
+    record_active_auth_provider(
+        "neutral", _NeutralActionsProvider(MemberListing(members=[_member("usr-1")], invites=[]))
+    )
 
     directory = await members_ops.list_members()
     catalog = await member_actions_ops.list_member_actions()
@@ -277,9 +246,9 @@ async def test_directory_rows_carry_handle_and_matching_action_keys(
 async def test_invoke_happy_path_routes_validates_and_returns_opaque_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
     provider = _NeutralActionsProvider(_empty())
-    _register("neutral", provider)
+    record_active_auth_provider("neutral", provider)
 
     result = await member_actions_ops.invoke_member_action(
         action_key=_encode_action_key("neutral", "poke"),
@@ -296,9 +265,9 @@ async def test_invoke_happy_path_routes_validates_and_returns_opaque_result(
 
 
 async def test_invoke_page_action_has_no_target(monkeypatch: pytest.MonkeyPatch) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
     provider = _NeutralActionsProvider(_empty())
-    _register("neutral", provider)
+    record_active_auth_provider("neutral", provider)
 
     result = await member_actions_ops.invoke_member_action(
         action_key=_encode_action_key("neutral", "ping"),
@@ -311,8 +280,8 @@ async def test_invoke_page_action_has_no_target(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_invoke_input_type_error_is_422_with_field_paths(monkeypatch: pytest.MonkeyPatch) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
-    _register("neutral", _NeutralActionsProvider(_empty()))
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    record_active_auth_provider("neutral", _NeutralActionsProvider(_empty()))
 
     with pytest.raises(ValidationRejectedError) as excinfo:
         await member_actions_ops.invoke_member_action(
@@ -328,9 +297,9 @@ async def test_invoke_input_type_error_is_422_with_field_paths(monkeypatch: pyte
 async def test_invoke_ignores_unknown_input_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     # The per-action input model uses pydantic's default extra behaviour, so an unknown
     # key is accepted and dropped (never refused).
-    _as_admin(monkeypatch, member_actions_ops)
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
     provider = _NeutralActionsProvider(_empty())
-    _register("neutral", provider)
+    record_active_auth_provider("neutral", provider)
 
     result = await member_actions_ops.invoke_member_action(
         action_key=_encode_action_key("neutral", "ping"),
@@ -357,8 +326,8 @@ async def test_invoke_maps_the_providers_contract_error_to_status_never_500(
         (MemberActionBadRequestError("malformed"), BadRequestError, 400),
     ]
     for raised, expected_type, expected_status in cases:
-        _as_admin(monkeypatch, member_actions_ops)
-        _register("neutral", _NeutralActionsProvider(_empty(), invoke_error=raised))
+        resolve_caller_as_admin(monkeypatch, member_actions_ops)
+        record_active_auth_provider("neutral", _NeutralActionsProvider(_empty(), invoke_error=raised))
 
         with pytest.raises(expected_type) as excinfo:
             await member_actions_ops.invoke_member_action(
@@ -375,8 +344,8 @@ async def test_invoke_maps_the_providers_contract_error_to_status_never_500(
 async def test_invoke_unknown_action_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.operations import NotFoundError
 
-    _as_admin(monkeypatch, member_actions_ops)
-    _register("neutral", _NeutralActionsProvider(_empty()))
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    record_active_auth_provider("neutral", _NeutralActionsProvider(_empty()))
 
     with pytest.raises(NotFoundError):
         await member_actions_ops.invoke_member_action(
@@ -387,8 +356,8 @@ async def test_invoke_unknown_action_is_not_found(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_catalog_and_invoke_refuse_a_non_admin(monkeypatch: pytest.MonkeyPatch) -> None:
-    _as_non_admin(monkeypatch, member_actions_ops)
-    _register("neutral", _NeutralActionsProvider(_empty()))
+    resolve_caller_as_editor(monkeypatch, member_actions_ops)
+    record_active_auth_provider("neutral", _NeutralActionsProvider(_empty()))
 
     with pytest.raises(ForbiddenError):
         await member_actions_ops.list_member_actions()
@@ -399,8 +368,8 @@ async def test_catalog_and_invoke_refuse_a_non_admin(monkeypatch: pytest.MonkeyP
 
 
 async def test_invoke_rejects_a_malformed_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
-    _register("neutral", _NeutralActionsProvider(_empty()))
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    record_active_auth_provider("neutral", _NeutralActionsProvider(_empty()))
 
     with pytest.raises(BadRequestError):
         await member_actions_ops.invoke_member_action(action_key="not-base64!!", target_handle=None, input={})
@@ -411,8 +380,8 @@ async def test_invoke_rejects_a_malformed_token(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_invoke_rejects_key_and_handle_naming_different_providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    _as_admin(monkeypatch, member_actions_ops)
-    _register("neutral", _NeutralActionsProvider(_empty()))
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    record_active_auth_provider("neutral", _NeutralActionsProvider(_empty()))
 
     with pytest.raises(BadRequestError):
         await member_actions_ops.invoke_member_action(
@@ -425,9 +394,9 @@ async def test_invoke_rejects_key_and_handle_naming_different_providers(monkeypa
 async def test_join_derives_disabled_only_when_every_principal_is_disabled(
     monkeypatch: pytest.MonkeyPatch, principal_store: dict[str, bool]
 ) -> None:
-    _as_admin(monkeypatch, members_ops)
+    resolve_caller_as_admin(monkeypatch, members_ops)
     principal_store.update({"p-all-a": True, "p-all-b": True, "p-mixed-a": True, "p-mixed-b": False})
-    _register(
+    record_active_auth_provider(
         "neutral",
         _NeutralActionsProvider(
             MemberListing(
@@ -457,9 +426,9 @@ async def test_join_raises_loud_on_a_dangling_principal_id(
 ) -> None:
     from tai42_skeleton.operations import OperationFailedError
 
-    _as_admin(monkeypatch, members_ops)
+    resolve_caller_as_admin(monkeypatch, members_ops)
     # The store holds no principal for the id the provider names.
-    _register(
+    record_active_auth_provider(
         "neutral",
         _NeutralActionsProvider(MemberListing(members=[_member("ghost", principal_ids=["missing-pid"])], invites=[])),
     )

@@ -11,7 +11,6 @@ Without the opt-in it SKIPS VISIBLY with a clear reason (never a silent skip).""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -33,11 +32,10 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.states.backup import export_states, import_states
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
+from .._real_pg_opt_in import require_real_pg
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
-
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 _BASE_SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}}}
 _MODULE_SCHEMA = {"type": "object", "properties": {"m": {"type": "string"}}}
@@ -76,11 +74,7 @@ async def _wipe(token: str) -> None:
 
 @pytest.fixture
 async def run_token() -> AsyncIterator[str]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres states backup round-trip is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the facet + jsonb — no fake)"
-        )
+    require_real_pg("the facet + jsonb")
     reset_all_settings()
     await apply_migrations([states_entry()])
     token = uuid.uuid4().hex[:12]
@@ -242,8 +236,6 @@ async def test_a_hook_binding_a_state_and_attachment_the_same_document_restores_
     # ``states`` replays before ``webhooks``, so a hook whose binding names a state and a template
     # attached on it by the SAME document restores, finding the attachment the states section wrote.
     import tai42_skeleton.hooks.cache as hooks_cache
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
     from tai42_skeleton.hooks.settings import HooksSettings
     from tai42_skeleton.operations.backup import import_backup
@@ -252,8 +244,7 @@ async def test_a_hook_binding_a_state_and_attachment_the_same_document_restores_
     state, module = _state(token), _module(token)
     manager = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     states_payload: dict[str, Any] = {
         "version": 2,
         "templates": [{"kind": "state-template", "name": module, "schema": _MODULE_SCHEMA}],

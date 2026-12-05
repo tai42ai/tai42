@@ -16,9 +16,10 @@ from typing import Any
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
 
-from ._doors_support import slug, state_record_path, wait_probe_records
+from ._doors_support import slug, state_record_path
 
 pytestmark = pytest.mark.needs(
     "kind:interactions",
@@ -69,7 +70,7 @@ async def test_a_receiverless_resume_lands_the_deferred_binding_updates(
     fired = await api.request_raw("POST", f"/universal_webhook/{topic}", json={})
     assert fired.status_code == 200, fired.text
 
-    (park,) = await wait_probe_records(doors_stack, f"door_context_park:{key}")
+    (park,) = await wait_decoded_records(doors_stack, f"door_context_park:{key}")
     assert (park["door"], park["thread"]) == ("hook", None), park
     # Parked: the binding's update waits for the run's terminal.
     assert await api.get(state_record_path(state, subject)) is None
@@ -78,7 +79,7 @@ async def test_a_receiverless_resume_lands_the_deferred_binding_updates(
     answered = await api.post(f"/api/interactions/{park['interaction_id']}/answer", json={"answer": answer})
     assert answered["status"] == "answered", answered
 
-    (resumed,) = await wait_probe_records(doors_stack, f"door_context_resume:{park['interaction_id']}")
+    (resumed,) = await wait_decoded_records(doors_stack, f"door_context_resume:{park['interaction_id']}")
     assert (resumed["door"], resumed["thread"]) == ("continuation", None), resumed
 
     async def landed() -> dict[str, Any] | None:

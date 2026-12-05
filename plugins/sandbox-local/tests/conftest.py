@@ -1,5 +1,5 @@
 """Bind a recording stub app to the ``tai42_app`` handle before the plugin is
-imported, and build a REAL ``LocalSandbox`` over a temp workspace root.
+imported, and build a REAL ``LocalSandbox`` over a temp workspace root and the specs it runs.
 
 The plugin registers its provider through ``tai42_app`` at import time; binding the
 stub here (at collection time, before any test imports the plugin) captures that
@@ -9,13 +9,15 @@ host subprocess is always available, so this is a real engine, not a fake.
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import fakeredis
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.sandbox import SandboxSessionSpec
+from tai42_kit.sandbox.conformance_harness import ledger_on, with_permissive_policy
 
 
 class StubSandboxes:
@@ -40,19 +42,11 @@ import tai42_sandbox_local  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def ledger_redis(monkeypatch: pytest.MonkeyPatch) -> Any:
+def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
     """Every sandbox the test builds keeps its ledger on one in-process Redis with Lua, as two workers share one."""
-    import fakeredis
-    from tai42_kit.sandbox import ledger
-
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
-
-    @contextlib.asynccontextmanager
-    async def _client(_settings: Any) -> AsyncIterator[Any]:
+    with ledger_on(redis):
         yield redis
-
-    monkeypatch.setattr(ledger, "default_ledger_client", _client)
-    return redis
 
 
 @pytest.fixture
@@ -74,12 +68,28 @@ def local_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
     reset_all_settings()
 
 
+def local_sandbox() -> tai42_sandbox_local.LocalSandbox:
+    """A ``LocalSandbox`` with a permissive policy bound, so only a provider inability, never the policy chokepoint,
+    rejects a spec."""
+    return with_permissive_policy(tai42_sandbox_local.LocalSandbox())
+
+
 @pytest.fixture
 def sandbox(local_root: Path) -> tai42_sandbox_local.LocalSandbox:
-    """A live ``LocalSandbox`` with a permissive policy bound (so only a PROVIDER
-    inability, never the policy chokepoint, rejects a spec)."""
-    from tai42_kit.sandbox import permissive_policy
+    """A live :func:`local_sandbox` over the test's workspace root."""
+    return local_sandbox()
 
-    sb = tai42_sandbox_local.LocalSandbox()
-    sb.bind_policy(permissive_policy())
-    return sb
+
+def session_spec(**fields: Any) -> SandboxSessionSpec:
+    """An ephemeral ``egress`` spec the host provider runs, on ``host`` under the key ``ws`` with no isolation,
+    ``fields`` set over it."""
+    spec: dict[str, Any] = {
+        "image": "host",
+        "workspace_key": "ws",
+        "durability": "ephemeral",
+        "network": "egress",
+        "isolation": "none",
+        "ttl_seconds": 300,
+    }
+    spec.update(fields)
+    return SandboxSessionSpec(**spec)

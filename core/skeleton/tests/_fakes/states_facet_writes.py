@@ -1,0 +1,79 @@
+"""A states facet stand-in patched onto the process app's facet: it records the binding runtime's writes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from tai42_contract.states import (
+    ApplyResult,
+    StateRecord,
+    StateSubject,
+    TemplateJqApplyResult,
+    TemplateJqResult,
+    UnitCommitResult,
+)
+
+
+class RecordingStatesFacet:
+    """Reads answer ``record``; every write is recorded in ``applies``. With ``evaluates``, each
+    template-jq evaluation is recorded in ``evals`` and answers ``{"from": <name>}``."""
+
+    def __init__(self, record: dict[str, Any] | None = None, *, evaluates: bool = False) -> None:
+        self._record = record or {}
+        self._evaluates = evaluates
+        self.evals: list[str] = []
+        self.applies: list[tuple[str, Any]] = []
+
+    def patch_onto(self, facet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The facet is the process app's single, long-lived ``_states_facet`` instance, so the
+        # fakes go on through monkeypatch and are lifted at teardown — a raw assignment would
+        # leave them on the shared facet and answer an unrelated later test's states door.
+        monkeypatch.setattr(facet, "context", self.context)
+        monkeypatch.setattr(facet, "resolve_subject", self.resolve_subject)
+        monkeypatch.setattr(facet, "read", self.read)
+        if self._evaluates:
+            monkeypatch.setattr(facet, "eval_template_jq", self.eval_template_jq)
+        monkeypatch.setattr(facet, "apply_template_jq", self.apply_template_jq)
+        monkeypatch.setattr(facet, "apply", self.apply)
+        monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
+
+    def context(self):
+        return None
+
+    async def resolve_subject(self, state, ref) -> StateSubject:
+        # The bindings here yield full subject objects, which the platform resolver validates as is.
+        return StateSubject.model_validate(ref)
+
+    async def read(self, state, subject):
+        return StateRecord(state=state, subject=subject, data=self._record, seq=1.0, canonical_subject=subject)
+
+    async def eval_template_jq(self, state, subject, name, params) -> TemplateJqResult:
+        self.evals.append(name)
+        return TemplateJqResult(name=name, value={"from": name})
+
+    async def apply_template_jq(self, state, subject, name, input_, *, op_id, origin) -> TemplateJqApplyResult:
+        self.applies.append((name, input_))
+        return TemplateJqApplyResult(name=name, applied=True, data={}, seq=1.0, skipped=[])
+
+    async def apply(self, state, subject, ops, *, op_id, origin) -> ApplyResult:
+        self.applies.append(("__custom__", ops))
+        return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
+
+    async def enqueue_batch(self, writes) -> UnitCommitResult:
+        # The ONE seam the door enqueues its write set through — dispatch each item to
+        # ``apply`` / ``apply_template_jq`` so the recorded ``applies`` reflect the batch.
+        results: list[ApplyResult] = []
+        for item in writes:
+            if item.ops is not None:
+                results.append(
+                    await self.apply(item.state, item.subject, item.ops, op_id=item.op_id, origin=item.origin)
+                )
+                continue
+            outcome = await self.apply_template_jq(
+                item.state, item.subject, item.template_jq, item.input, op_id=item.op_id, origin=item.origin
+            )
+            results.append(
+                ApplyResult(applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped)
+            )
+        return UnitCommitResult(results=results)

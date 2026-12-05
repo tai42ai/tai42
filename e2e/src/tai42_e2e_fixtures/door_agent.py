@@ -13,15 +13,16 @@ The park machinery is the production one: the agent delegates every run to the r
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing
 from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel, Field
-from tai42_contract.agent import AddressedMemory, Agent
 from tai42_contract.agent.events import StreamEvent
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
+
+from tai42_e2e_fixtures.tools_agent_delegate import ToolsAgentDelegate
 
 AGENT_NAME = "e2e_door_agent"
 
@@ -41,7 +42,7 @@ class _DoorAgentInput(BaseModel):
 
 
 @tai42_app.agents.agent(AGENT_NAME, tags={"e2e"})
-class E2eDoorAgent(Agent):
+class E2eDoorAgent(ToolsAgentDelegate):
     """A ``tools_agent`` carrying :data:`BAKED_TOOL_NAMES`, registered under its own name so a
     conversation route can target it and reach the caller-ask tool."""
 
@@ -53,30 +54,11 @@ class E2eDoorAgent(Agent):
     ToolInput: ClassVar[type[BaseModel]] = _DoorAgentInput
     parks: ClassVar[bool] = True
 
-    @classmethod
-    def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        """The memory the delegate ``tools_agent`` reports for the same run kwargs."""
-        return type(tai42_app.agents.get_agent("tools_agent")).addressed_memory(run_kwargs)
-
-    async def run(self, **kwargs: Any) -> Any:
-        return await self._delegate().run(tool_names=list(BAKED_TOOL_NAMES), **kwargs)
-
-    async def astream(self, **kwargs: Any) -> AsyncIterator[StreamEvent]:
-        delegate = cast(
-            "AsyncGenerator[StreamEvent]", self._delegate().astream(tool_names=list(BAKED_TOOL_NAMES), **kwargs)
-        )
-        async with aclosing(delegate) as events:
-            async for event in events:
-                yield event
-
-    @staticmethod
-    def _delegate() -> Agent:
-        """The real ``tools_agent`` instance, resolved per call so a reload is picked up."""
-        return tai42_app.agents.get_agent("tools_agent")
+    baked_tool_names: ClassVar[Sequence[str]] = BAKED_TOOL_NAMES
 
 
 @tai42_app.agents.agent("e2e_extras_agent", tags={"e2e"})
-class E2eExtrasAgent(Agent):
+class E2eExtrasAgent(ToolsAgentDelegate):
     """A ``tools_agent`` that DECLARES the door extras it reads (``extras_keys``) and records them.
 
     A door's ``extras_expr`` builds the extras a route/hook/schedule hands the started run; the visit
@@ -91,18 +73,13 @@ class E2eExtrasAgent(Agent):
     ToolInput: ClassVar[type[BaseModel]] = _DoorAgentInput
     extras_keys: ClassVar[frozenset[str]] = frozenset({"tag"})
 
-    @classmethod
-    def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        """The memory the delegate ``tools_agent`` reports for the same run kwargs."""
-        return type(tai42_app.agents.get_agent("tools_agent")).addressed_memory(run_kwargs)
-
     async def run(self, **kwargs: Any) -> Any:
         await self._record_extras()
-        return await self._delegate().run(**kwargs)
+        return await super().run(**kwargs)
 
     async def astream(self, **kwargs: Any) -> AsyncIterator[StreamEvent]:
         await self._record_extras()
-        delegate = cast("AsyncGenerator[StreamEvent]", self._delegate().astream(**kwargs))
+        delegate = cast("AsyncGenerator[StreamEvent]", super().astream(**kwargs))
         async with aclosing(delegate) as events:
             async for event in events:
                 yield event
@@ -125,8 +102,3 @@ class E2eExtrasAgent(Agent):
             return
         async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
             await cast(Awaitable[int], client.rpush(f"e2e:rec:agent_extras:{tag}", json.dumps(extras)))
-
-    @staticmethod
-    def _delegate() -> Agent:
-        """The real ``tools_agent`` instance, resolved per call so a reload is picked up."""
-        return tai42_app.agents.get_agent("tools_agent")

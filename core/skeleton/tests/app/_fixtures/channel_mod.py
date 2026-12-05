@@ -23,7 +23,7 @@ from tai42_contract.channels import ChannelDelivery, SendOutcome
 from tai42_kit.doors import register_door
 from tests._route_door import TEST_ROUTES_DOOR
 
-from ..._helpers import DeliverOnlyChannel
+from ..._fakes.addressing_channels import DeliverOnlyChannel
 
 register_door(TEST_ROUTES_DOOR)
 

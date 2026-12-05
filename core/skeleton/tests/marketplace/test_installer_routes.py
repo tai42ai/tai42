@@ -5,9 +5,8 @@ override), collision-checks every declared route against an injected live-regist
 ownership set, enforces the reserved-prefix rule on public rows, and gates public
 routes behind explicit acceptance — an install requires acceptance of every public
 row, an update only of rows not already approved. The preview reports the same
-picture with no side effects. Every seam is a recording fake (see
-``test_installer.Harness``); the ownership set and reserved prefixes are injected so
-each case is deterministic.
+picture with no side effects. Every seam is a recording fake; the ownership set and
+reserved prefixes are injected so each case is deterministic.
 """
 
 from __future__ import annotations
@@ -26,8 +25,8 @@ from tai42_skeleton.marketplace.errors import (
 )
 from tai42_skeleton.marketplace.routes import OwnedRoute
 
+from ._installer_fakes import Harness
 from ._specs import make_resolved, make_spec, router_item
-from .test_installer import Harness
 
 
 def _owned(path: str, methods: list[str], *, label: str = "core", ref: str | None = None) -> OwnedRoute:

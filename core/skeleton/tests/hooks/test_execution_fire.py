@@ -16,26 +16,15 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.hooks.settings import HooksSettings
 
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import gate_on_with_built_keys
 from .._fakes.hook_runs import MarkRecorder
-from .._fakes.ownership_check import set_ownership_gate
-from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_stores
 from ..access_control.conftest import FakeRedis as AcFakeRedis
-from ..access_control.conftest import make_client_ctx as make_ac_client_ctx
-
-
-def _manager(hook_runs) -> InMemoryHooksManager:
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
-    return manager
 
 
 def _record_bound_keys(app) -> list[tuple[str, str | None]]:
@@ -57,18 +46,13 @@ def _record_bound_keys(app) -> list[tuple[str, str | None]]:
 # -- a record with no key ---------------------------------------------------------
 
 
-def _gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
-
-
 async def test_a_keyless_hook_fires_as_the_deployment_with_access_control_off(
     hook_runs, make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # No refusal of the hook's own stands ahead of the bind: the bind binds the deployment.
-    _gate_off(monkeypatch)
+    set_execution_gate(monkeypatch, enable=False)
     app = make_app()
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(HookParams(owner="deployment", name="h", topic="t", tool="ok"))
     seen = _record_bound_keys(app)
 
@@ -99,7 +83,7 @@ async def test_a_keyless_hook_in_a_fan_out_fails_only_its_own_run(
     # failure is logged rather than swallowed.
     gate_on_with_built_keys(monkeypatch)
     app = make_app()
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(owner="k-fire", name="good", topic="t", tool="ok", runs_as="k-fire", runs_as_fingerprint="fp-k-fire")
     )
@@ -123,7 +107,7 @@ async def test_a_keyless_hook_in_a_fan_out_fails_only_its_own_run(
 async def test_each_fired_hook_runs_under_its_own_key(hook_runs, make_app, monkeypatch: pytest.MonkeyPatch) -> None:
     gate_on_with_built_keys(monkeypatch)
     app = make_app()
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(owner="k-a", name="a", topic="t", tool="tool_a", runs_as="k-a", runs_as_fingerprint="fp-k-a")
     )
@@ -148,7 +132,7 @@ async def test_a_hooks_key_is_bound_only_for_its_own_dispatch(
 ) -> None:
     gate_on_with_built_keys(monkeypatch)
     app = make_app()
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(owner="k-a", name="a", topic="t", tool="tool_a", runs_as="k-a", runs_as_fingerprint="fp-k-a")
     )
@@ -164,7 +148,7 @@ async def test_a_hooks_key_is_bound_only_for_its_own_dispatch(
 
 async def test_the_binding_is_released_after_a_failing_fire(hook_runs, make_app) -> None:
     app = make_app(raise_tools={"boom"})
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(owner="k-a", name="bad", topic="t", tool="boom", runs_as="k-a", runs_as_fingerprint="fp-k-a")
     )
@@ -183,7 +167,7 @@ async def test_an_outer_binding_does_not_reach_the_hooks(hook_runs, make_app, mo
 
     gate_on_with_built_keys(monkeypatch)
     app = make_app()
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(
             owner="k-hook", name="a", topic="t", tool="tool_a", runs_as="k-hook", runs_as_fingerprint="fp-k-hook"
@@ -213,14 +197,10 @@ async def test_a_fire_whose_key_no_longer_exists_is_refused_and_isolated(
     app = make_app()
     pg = FakeAccessControlPg()
     pg.add_policy("k-live", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-live"})
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_ac_client_ctx(AcFakeRedis()))
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    set_ownership_gate(monkeypatch, enable=True)
+    install_access_control_stores(monkeypatch, pg, AcFakeRedis())
+    set_execution_gate(monkeypatch, enable=True)
 
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(
             owner="k-live",
@@ -260,14 +240,10 @@ async def test_a_revoke_remint_of_the_runs_as_key_is_denied_not_run_as_admin(
     app = make_app()
     pg = FakeAccessControlPg()
     pg.add_policy("svc", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "F1"})
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_ac_client_ctx(AcFakeRedis()))
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    set_ownership_gate(monkeypatch, enable=True)
+    install_access_control_stores(monkeypatch, pg, AcFakeRedis())
+    set_execution_gate(monkeypatch, enable=True)
 
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(owner="svc", name="h", topic="t", tool="tool_svc", runs_as="svc", runs_as_fingerprint="F1")
     )
@@ -318,7 +294,7 @@ async def test_a_hook_s_private_stored_condition_renders_as_its_key_on_an_event_
     app = make_app()
     records, put = _real_renderer(app, monkeypatch)
     put(records, "jq/gate", ".ready", owner="k-x")
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     with bound_caller_identity("k-x"):
         await manager.register(
             HookParams(
@@ -348,7 +324,7 @@ async def test_a_stored_condition_out_of_the_hook_key_s_reach_fails_the_fire(
     app = make_app()
     records, put = _real_renderer(app, monkeypatch)
     put(records, "jq/gate", ".ready", owner="k-x", visibility="shared", shared_with=["k-y"])
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     with bound_caller_identity("k-y"):
         await manager.register(
             HookParams(
@@ -379,7 +355,7 @@ async def test_an_inline_condition_written_as_a_template_registers_and_fires_as_
     gate_on_with_built_keys(monkeypatch)
     app = make_app()
     _real_renderer(app, monkeypatch)
-    manager = _manager(hook_runs)
+    manager = hook_runs.use_in_memory_manager()
     with bound_caller_identity("k-x"):
         await manager.register(
             HookParams(

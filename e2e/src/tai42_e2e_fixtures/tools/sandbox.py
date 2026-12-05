@@ -4,7 +4,6 @@ import via ``@tai42_app.tools.tool``."""
 
 from __future__ import annotations
 
-import json
 import os
 
 from tai42_contract.app import tai42_app
@@ -19,7 +18,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ManagedSandbox
 from tai42_kit.sandbox.conformance_ledger import end_listed_objects
 
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
+from tai42_e2e_fixtures.tools.basic import _push_marker
 
 # The default digest-pinned image reference the probe requests (inert under the fake/local
 # providers, but the model demands a digest, never a bare tag).
@@ -101,7 +100,7 @@ async def e2e_sandbox_probe(
         outcome = await _run_session_op(session, op, argv=argv, path=path, data=data, timeout_seconds=timeout_seconds)
 
     if record_key is not None:
-        await _record_probe(record_key, outcome)
+        await _push_marker(record_key, outcome)
     return {"op": op, "pid": os.getpid(), **outcome}
 
 
@@ -182,15 +181,3 @@ def _require(value: str | None, name: str) -> str:
     if value is None:
         raise ValueError(f"this sandbox probe op requires {name!r}")
     return value
-
-
-async def _record_probe(key: str, outcome: dict) -> None:
-    from collections.abc import Awaitable
-    from typing import cast
-
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
-
-    record = json.dumps({"value": outcome, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", record))

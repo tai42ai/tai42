@@ -25,7 +25,6 @@ silent skip).
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -41,9 +40,9 @@ import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 _AUDIT_KIND = "role_audit"
 
@@ -67,11 +66,7 @@ async def _cleanup(tag: str) -> None:
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres role_audit trigger test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (DB-side triggers have no fake)"
-        )
+    require_real_pg("the DB-side triggers")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory
     # versioning fake so the offline suite never opens Postgres; this test needs the REAL
     # thing (the fake cannot exhibit the DB-side append-only audit triggers), so restore the

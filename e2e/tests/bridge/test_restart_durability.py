@@ -14,6 +14,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
@@ -23,7 +24,6 @@ from ._bridge_support import (
     post_inbound,
     script_reply,
     wait_record_status,
-    wait_twilio_send,
 )
 
 # The scripted-LLM + FakeTwilio round-trips are the mock leg for BOTH the 'twilio' channel seam
@@ -66,7 +66,7 @@ async def test_provider_replay_starts_no_second_turn(bridge: BridgeHarness, uniq
     # Fire 1 — one turn, one send.
     inbound = bridge.twilio_inbound(our_identity=identity, client=client, text="first question", port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-    await wait_twilio_send(bridge.fake_twilio, answer1)
+    await wait_one_send(bridge.fake_twilio, answer1)
     assert len(bridge.llm_stub.requests) == 1
 
     # Replay the IDENTICAL webhook (same MessageSid) — the door dedupes it before any accept,
@@ -78,7 +78,7 @@ async def test_provider_replay_starts_no_second_turn(bridge: BridgeHarness, uniq
     # A genuinely new message on the same pair (a fresh MessageSid) DOES start a turn.
     fresh = bridge.twilio_inbound(our_identity=identity, client=client, text="second question", port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, fresh, port=port)).status_code == 204
-    await wait_twilio_send(bridge.fake_twilio, answer2)
+    await wait_one_send(bridge.fake_twilio, answer2)
     assert len(bridge.llm_stub.requests) == 2
 
 

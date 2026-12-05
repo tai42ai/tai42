@@ -70,10 +70,10 @@ _READS: dict[str, Callable[[PostgresStatesStore], Awaitable[Any]]] = {
 
 @pytest.mark.parametrize("method", sorted(_READS))
 async def test_a_standalone_read_opens_one_autocommit_read_connection(
-    method: str, pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
+    method: str, states_pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
     opened.clear()
 
     await _READS[method](store)
@@ -82,9 +82,9 @@ async def test_a_standalone_read_opens_one_autocommit_read_connection(
 
 
 async def test_a_read_joining_a_callers_transaction_opens_none(
-    pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
+    states_pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     async with store.begin() as conn:
         await store.read_record_view("alerts", _SUBJECT, conn=conn)
 
@@ -92,7 +92,7 @@ async def test_a_read_joining_a_callers_transaction_opens_none(
 
 
 async def test_a_write_opens_no_read_connection(
-    pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
+    states_pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
 ) -> None:
     await store.upsert_template("tpl", {"type": "object"}, None)
 
@@ -100,11 +100,11 @@ async def test_a_write_opens_no_read_connection(
 
 
 async def test_a_folded_key_reads_the_surviving_record(
-    pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
+    states_pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "new", {"n": 9})
-    pg.aliases[("alerts", "agent", "a", "thread", "old")] = {
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "new", {"n": 9})
+    states_pg.aliases[("alerts", "agent", "a", "thread", "old")] = {
         "state": "alerts",
         "target_kind": "agent",
         "target_name": "a",

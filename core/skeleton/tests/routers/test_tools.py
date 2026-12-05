@@ -7,10 +7,8 @@ facet is faked by swapping the bound app impl for a stand-in exposing ``tools``.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from starlette.requests import Request
@@ -21,31 +19,18 @@ from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tools as router
 from tai42_skeleton.tools.binding import UnknownToolError
 
+from .._fakes.projected_tools import projected_operation_tools
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_error, response_json
+
 
 @pytest.fixture(autouse=True)
 def _entered_through_the_tools_door(door_context: StateContext, as_the_platform: None) -> None:
     """The run-tool door reads the door its request entered through, as the route's entry deposited it."""
 
 
-def _req(**path_params) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
 def _body_req(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/run-tool", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+    return http_request("POST", "/api/run-tool", body=body, after_body="disconnect")
 
 
 _IMPL = object()
@@ -121,15 +106,15 @@ def install(monkeypatch):
 
 async def test_list_tools_sorted(install):
     install(_FakeTools({"beta": _tool("beta"), "alpha": _tool("alpha")}))
-    resp = await router.list_tools(_req())
+    resp = await router.list_tools(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {"data": ["alpha", "beta"]}
+    assert response_json(resp) == {"data": ["alpha", "beta"]}
 
 
 async def test_list_tools_empty(install):
     install(_FakeTools({}))
-    resp = await router.list_tools(_req())
-    assert _json(resp) == {"data": []}
+    resp = await router.list_tools(path_params_request())
+    assert response_json(resp) == {"data": []}
 
 
 # -- GET /api/tools/tags -----------------------------------------------------
@@ -137,11 +122,11 @@ async def test_list_tools_empty(install):
 
 async def test_tool_tags_map(install):
     install(_FakeTools({"beta": _tool("beta", tags=("z", "a")), "alpha": _tool("alpha")}))
-    resp = await router.tool_tags(_req())
+    resp = await router.tool_tags(path_params_request())
     assert resp.status_code == 200
     # One entry per tool, tools sorted by name, each tool's tags sorted; a tool that
     # declares no visibility meta is not hidden.
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "data": [
             {
                 "name": "alpha",
@@ -169,8 +154,8 @@ async def test_tool_tags_description_null_when_undeclared(install):
     bare = _tool("bare")
     bare.description = None
     install(_FakeTools({"bare": bare, "described": _tool("described")}))
-    resp = await router.tool_tags(_req())
-    by_name = {entry["name"]: entry["description"] for entry in _json(resp)["data"]}
+    resp = await router.tool_tags(path_params_request())
+    by_name = {entry["name"]: entry["description"] for entry in response_data(resp)}
     assert by_name == {"bare": None, "described": "described desc"}
 
 
@@ -186,8 +171,8 @@ async def test_tool_tags_exposes_plugin_declared_badges(install):
             }
         )
     )
-    resp = await router.tool_tags(_req())
-    by_name = {entry["name"]: entry["badges"] for entry in _json(resp)["data"]}
+    resp = await router.tool_tags(path_params_request())
+    by_name = {entry["name"]: entry["badges"] for entry in response_data(resp)}
     assert by_name == {"reader": ["network", "storage-read"], "plain": []}
 
 
@@ -202,8 +187,8 @@ async def test_tool_tags_exposes_plugin_declared_hidden(install):
             }
         )
     )
-    resp = await router.tool_tags(_req())
-    by_name = {entry["name"]: entry["hidden"] for entry in _json(resp)["data"]}
+    resp = await router.tool_tags(path_params_request())
+    by_name = {entry["name"]: entry["hidden"] for entry in response_data(resp)}
     assert by_name == {"secret": True, "shown": False}
 
 
@@ -217,15 +202,15 @@ async def test_tool_tags_marks_a_tool_schedulable_when_its_vehicle_is_registered
             }
         )
     )
-    resp = await router.tool_tags(_req())
-    by_name = {entry["name"]: entry["schedulable"] for entry in _json(resp)["data"]}
+    resp = await router.tool_tags(path_params_request())
+    by_name = {entry["name"]: entry["schedulable"] for entry in response_data(resp)}
     assert by_name == {"plain": False, "report": True, "report_schedule_task": False}
 
 
 async def test_tool_tags_empty(install):
     install(_FakeTools({}))
-    resp = await router.tool_tags(_req())
-    assert _json(resp) == {"data": []}
+    resp = await router.tool_tags(path_params_request())
+    assert response_json(resp) == {"data": []}
 
 
 # -- GET /api/tools/{tool_name}/schema ---------------------------------------
@@ -233,9 +218,9 @@ async def test_tool_tags_empty(install):
 
 async def test_tool_schema_happy(install):
     install(_FakeTools({"alpha": _tool("alpha")}))
-    resp = await router.tool_schema(_req(tool_name="alpha"))
+    resp = await router.tool_schema(path_params_request(tool_name="alpha"))
     assert resp.status_code == 200
-    assert _json(resp)["data"] == {
+    assert response_data(resp) == {
         "input": {"type": "object", "properties": {}},
         "output": {"type": "string"},
         "description": "alpha desc",
@@ -244,9 +229,9 @@ async def test_tool_schema_happy(install):
 
 async def test_tool_schema_unknown_404(install):
     install(_FakeTools({"alpha": _tool("alpha")}))
-    resp = await router.tool_schema(_req(tool_name="nope"))
+    resp = await router.tool_schema(path_params_request(tool_name="nope"))
     assert resp.status_code == 404
-    assert "not registered" in _json(resp)["error"]
+    assert "not registered" in response_error(resp)
 
 
 async def test_tool_schema_serves_fn_less_tool(install):
@@ -254,9 +239,9 @@ async def test_tool_schema_serves_fn_less_tool(install):
     # of a registered tool whose ``fn`` is ``None`` (parity with the bulk route,
     # which serves-and-logs an fn-less tool) rather than 404-ing it.
     install(_FakeTools({"broken": _tool("broken", fn=None)}))
-    resp = await router.tool_schema(_req(tool_name="broken"))
+    resp = await router.tool_schema(path_params_request(tool_name="broken"))
     assert resp.status_code == 200
-    assert _json(resp)["data"] == {
+    assert response_data(resp) == {
         "input": {"type": "object", "properties": {}},
         "output": {"type": "string"},
         "description": "broken desc",
@@ -268,9 +253,9 @@ async def test_tool_schema_serves_fn_less_tool(install):
 
 async def test_tools_schema_all(install):
     install(_FakeTools({"alpha": _tool("alpha"), "beta": _tool("beta")}))
-    resp = await router.tools_schema(_req())
+    resp = await router.tools_schema(path_params_request())
     assert resp.status_code == 200
-    data = _json(resp)["data"]
+    data = response_data(resp)
     assert set(data) == {"alpha", "beta"}
     assert data["alpha"]["description"] == "alpha desc"
 
@@ -281,8 +266,8 @@ async def test_tools_schema_serves_all_and_logs_none_impl(install, caplog):
     # logged once as a registry-health signal, never silently dropped.
     install(_FakeTools({"alpha": _tool("alpha"), "broken": _tool("broken", fn=None)}))
     with caplog.at_level("WARNING"):
-        resp = await router.tools_schema(_req())
-    data = _json(resp)["data"]
+        resp = await router.tools_schema(path_params_request())
+    data = response_data(resp)
     assert set(data) == {"alpha", "broken"}
     assert "broken" in caplog.text
     assert "no implementation" in caplog.text
@@ -290,8 +275,8 @@ async def test_tools_schema_serves_all_and_logs_none_impl(install, caplog):
 
 async def test_tools_schema_empty(install):
     install(_FakeTools({}))
-    resp = await router.tools_schema(_req())
-    assert _json(resp) == {"data": {}}
+    resp = await router.tools_schema(path_params_request())
+    assert response_json(resp) == {"data": {}}
 
 
 # -- POST /api/run-tool ------------------------------------------------------
@@ -301,7 +286,7 @@ async def test_run_tool_happy(install):
     fake = install(_FakeTools({"alpha": _tool("alpha")}, run_result={"ok": 1}))
     resp = await router.run_tool(_body_req(b'{"tool_name": "alpha", "arguments": {"x": 2}}'))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"kind": "result", "result": {"ok": 1}}}
+    assert response_json(resp) == {"data": {"kind": "result", "result": {"ok": 1}}}
     # The sync door offloads a sync tool body onto a worker thread.
     assert fake.run_calls == [("alpha", {"x": 2}, True)]
 
@@ -313,7 +298,7 @@ async def test_run_tool_a_tool_value_shaped_like_a_park_is_a_result(install):
     install(_FakeTools({"alpha": _tool("alpha")}, run_result=value))
     resp = await router.run_tool(_body_req(b'{"tool_name": "alpha"}'))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"kind": "result", "result": value}}
+    assert response_json(resp) == {"data": {"kind": "result", "result": value}}
 
 
 class _CallerAskInteractions:
@@ -342,7 +327,7 @@ async def test_run_tool_caller_ask_entries_carry_no_null_keys(monkeypatch):
     )
     resp = await router.run_tool(_body_req(b'{"tool_name": "alpha"}'))
     assert resp.status_code == 200
-    body = _json(resp)["data"]
+    body = response_data(resp)
     assert body["kind"] == "asks"
     assert body["asks"] == [
         {"id": "c1", "status": "asking", "to": "caller", "question": "proceed?", "answer_format": "confirm"}
@@ -359,14 +344,14 @@ async def test_run_tool_missing_tool_name_400(install):
     install(_FakeTools({}))
     resp = await router.run_tool(_body_req(b'{"arguments": {}}'))
     assert resp.status_code == 400
-    assert "tool_name" in _json(resp)["error"]
+    assert "tool_name" in response_error(resp)
 
 
 async def test_run_tool_bad_json_400(install):
     install(_FakeTools({}))
     resp = await router.run_tool(_body_req(b"not json"))
     assert resp.status_code == 400
-    assert "invalid JSON" in _json(resp)["error"]
+    assert "invalid JSON" in response_error(resp)
 
 
 async def test_run_tool_unknown_tool_404(install):
@@ -375,7 +360,7 @@ async def test_run_tool_unknown_tool_404(install):
     install(_FakeTools({}))
     resp = await router.run_tool(_body_req(b'{"tool_name": "nope"}'))
     assert resp.status_code == 404
-    assert "unknown tool" in _json(resp)["error"]
+    assert "unknown tool" in response_error(resp)
 
 
 async def test_run_tool_raised_error_is_structured_500(install):
@@ -384,21 +369,7 @@ async def test_run_tool_raised_error_is_structured_500(install):
     install(_FakeTools({"alpha": _tool("alpha")}, run_exc=RuntimeError("kaboom")))
     resp = await router.run_tool(_body_req(b'{"tool_name": "alpha"}'))
     assert resp.status_code == 500
-    assert _json(resp)["error"] == "kaboom"
-
-
-class _ToolCollector:
-    """The tool registry ``project_operations`` registers into, keeping each projected function."""
-
-    def __init__(self) -> None:
-        self.registered: dict = {}
-
-    def tool(self, *, force, name, tags, annotations, meta):
-        def decorator(func):
-            self.registered[name] = func
-            return func
-
-        return decorator
+    assert response_error(resp) == "kaboom"
 
 
 class _ProjectedTools(_FakeTools):
@@ -419,7 +390,6 @@ async def test_run_tool_of_a_projected_change_on_a_leaving_worker_answers_the_le
 
     from tai42_skeleton.app import instance
     from tai42_skeleton.operations import OperationRegistry, operation
-    from tai42_skeleton.operations.projection import project_operations
 
     from .._fakes.bus import FakeBus
 
@@ -431,15 +401,13 @@ async def test_run_tool_of_a_projected_change_on_a_leaving_worker_answers_the_le
     async def change_op() -> dict[str, str]:
         return {"status": "ok"}
 
-    collector = _ToolCollector()
-    project_operations(SimpleNamespace(tools=collector), ApiToolsConfig(include=["change_op"]), registry=registry)
-    install(_ProjectedTools(collector.registered))
+    install(_ProjectedTools(projected_operation_tools(registry, ApiToolsConfig(include=["change_op"]))))
     assert bus.decide_departure("a fleet recycle op") is None
 
     resp = await router.run_tool(_body_req(b'{"tool_name": "change_op"}'))
 
     assert resp.status_code == 503
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "error": "leaving — this worker is leaving (a fleet recycle op) and begins no change; retry shortly",
         "leaving": "a fleet recycle op",
     }
@@ -472,7 +440,7 @@ async def test_run_tool_sync_body_does_not_stall_the_loop(install):
     tick_task = asyncio.ensure_future(ticker())
     resp = await router.run_tool(_body_req(b'{"tool_name": "slow"}'))
     await tick_task
-    assert _json(resp) == {"data": {"kind": "result", "result": {"done": True}}}
+    assert response_json(resp) == {"data": {"kind": "result", "result": {"done": True}}}
     # The loop kept ticking while the sync body blocked its thread.
     assert len(ticks) == 30
 
@@ -534,11 +502,11 @@ async def test_run_tool_malformed_subject_is_400(install):
     body = ('{"tool_name": "alpha", "subject": ' + bad + "}").encode()
     resp = await router.run_tool(_body_req(body))
     assert resp.status_code == 400
-    assert "subject" in _json(resp)["error"]
+    assert "subject" in response_error(resp)
 
 
 async def test_run_tool_non_object_subject_is_400(install):
     install(_FakeTools({"alpha": _tool("alpha")}))
     resp = await router.run_tool(_body_req(b'{"tool_name": "alpha", "subject": 5}'))
     assert resp.status_code == 400
-    assert "subject" in _json(resp)["error"]
+    assert "subject" in response_error(resp)

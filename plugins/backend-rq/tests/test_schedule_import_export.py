@@ -20,11 +20,12 @@ from tai42_backend_rq.settings import rq_settings
 from .conftest import (
     SCHEDULE_OWNERSHIP,
     SCHEDULE_OWNERSHIP_JSON,
+    FakeScheduledJob,
     FakeSyncRedis,
     _make_stateful_scheduler,
     _patch_redis,
-    _StatefulScheduledJob,
     backend_tools,
+    bind_stored_schedules,
     scheduler_factory,
 )
 
@@ -80,20 +81,13 @@ def _record(name: str, *, tool: str = "do_thing", **overrides: Any) -> dict[str,
     }
 
 
-def _bind(monkeypatch: pytest.MonkeyPatch, store: dict[str, _StatefulScheduledJob]) -> None:
-    """A stateful scheduler over ``store`` and a sync Redis sharing its scheduled-jobs zset."""
-    zset: dict[str, float] = dict.fromkeys(store, 1.0)
-    monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(store, zset)))
-    _patch_redis(monkeypatch, FakeSyncRedis(zsets={rq_settings().rq_scheduler_zset: zset}))
-
-
 _CLEAN = {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
 
 
 async def test_import_export_round_trip_interval(monkeypatch):
     """An interval schedule survives import then export unchanged, id == name."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
     entry = _record("sched-interval")
 
     assert await tools.backend_import_schedules([entry]) == _CLEAN
@@ -109,8 +103,8 @@ async def test_import_export_round_trip_interval(monkeypatch):
 
 async def test_import_export_round_trip_cron(monkeypatch):
     """A crontab schedule survives import then export unchanged, id == name."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
     entry = _record("sched-cron", tool="report", cadence=_CRON)
 
     assert await tools.backend_import_schedules([entry]) == _CLEAN
@@ -122,8 +116,8 @@ async def test_import_export_round_trip_cron(monkeypatch):
 
 async def test_import_upsert_overwrites_existing(monkeypatch):
     """Re-importing an existing name under overwrite replaces it in place, reported as updated."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
     await tools.backend_import_schedules([_record("sched-1")])
 
     result = await tools.backend_import_schedules(
@@ -139,8 +133,8 @@ async def test_import_upsert_overwrites_existing(monkeypatch):
 async def test_import_skip_leaves_existing_schedule(monkeypatch):
     """Under skip (the default) an existing name is left in place — not re-applied —
     and counted as a clean skip."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
     await tools.backend_import_schedules([_record("sched-1")])
 
     result = await tools.backend_import_schedules([_record("sched-1", cadence={"kind": "interval", "every": 300})])
@@ -154,8 +148,8 @@ async def test_import_skip_leaves_existing_schedule(monkeypatch):
 async def test_import_an_old_format_record_is_reported_not_silent(monkeypatch):
     """A row in the old ``schedule``/no-``tool`` shape fails ``ScheduleRecord``, lands in errors,
     and does not abort the batch."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
     old = {
         "name": "sched-bad",
         "args": [],
@@ -179,9 +173,9 @@ async def test_import_an_old_format_record_is_reported_not_silent(monkeypatch):
 async def test_export_raises_when_meta_lacks_schedule(monkeypatch):
     """A stored job with no interval or cron string in meta raises loudly on export."""
     store = {
-        "sched-broken": _StatefulScheduledJob("sched-broken", "tool_execution", [], {_TOOL_ARG: "x"}, meta={}),
+        "sched-broken": FakeScheduledJob("sched-broken", kwargs={_TOOL_ARG: "x"}, meta={}),
     }
-    _bind(monkeypatch, store)
+    bind_stored_schedules(monkeypatch, store)
 
     with pytest.raises(ValueError, match="cannot reconstruct its schedule"):
         await tools.backend_export_schedules()
@@ -189,11 +183,9 @@ async def test_export_raises_when_meta_lacks_schedule(monkeypatch):
 
 async def test_export_raises_when_the_job_carries_no_tool_key(monkeypatch):
     store = {
-        "sched-orphan": _StatefulScheduledJob(
-            "sched-orphan", "tool_execution", [], {}, meta={"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
-        ),
+        "sched-orphan": FakeScheduledJob("sched-orphan", meta={"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}),
     }
-    _bind(monkeypatch, store)
+    bind_stored_schedules(monkeypatch, store)
 
     with pytest.raises(ValueError, match="schedule 'sched-orphan' carries no 'custom_target'"):
         await tools.backend_export_schedules()
@@ -201,8 +193,8 @@ async def test_export_raises_when_the_job_carries_no_tool_key(monkeypatch):
 
 async def test_import_paused_schedule_is_skipped_and_reported(monkeypatch):
     """A ``paused=True`` record is skipped and surfaced, never enqueued as a live job."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
 
     result = await tools.backend_import_schedules([_record("sched-paused", paused=True)])
     assert result["created"] == 0
@@ -219,8 +211,8 @@ async def test_import_paused_schedule_is_skipped_and_reported(monkeypatch):
 async def test_import_fractional_interval_is_reported_not_silent(monkeypatch):
     """A sub-second interval would silently become a one-shot in the RQ
     scheduler; the record lands in errors instead of being applied."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
 
     result = await tools.backend_import_schedules(
         [_record("sched-fractional", cadence={"kind": "interval", "every": 0.5})]
@@ -234,8 +226,8 @@ async def test_import_fractional_interval_is_reported_not_silent(monkeypatch):
 
 async def test_import_relative_interval_is_refused_per_row(monkeypatch):
     """A ``relative=True`` interval cannot be honoured: it is a per-row error and nothing is created."""
-    store: dict[str, _StatefulScheduledJob] = {}
-    _bind(monkeypatch, store)
+    store: dict[str, FakeScheduledJob] = {}
+    bind_stored_schedules(monkeypatch, store)
 
     result = await tools.backend_import_schedules(
         [_record("sched-rel", cadence={"kind": "interval", "every": 60, "relative": True})]
@@ -253,29 +245,13 @@ async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
     """A failure mid-apply on an existing name (under overwrite) records the error and
     leaves the prior schedule intact — no pre-cancel destroys it."""
     store = {
-        "sched-1": _StatefulScheduledJob(
-            "sched-1",
-            "tool_execution",
-            [],
-            {_TOOL_ARG: "orig"},
-            {"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON},
+        "sched-1": FakeScheduledJob(
+            "sched-1", kwargs={_TOOL_ARG: "orig"}, meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON}
         ),
     }
 
-    class FailingScheduler:
+    class FailingScheduler(_make_stateful_scheduler(store)):
         """Applies fail, but existence/cancel behave normally, so we can prove the old survives."""
-
-        def __init__(self, queue_name=None, connection=None):
-            self.connection = connection
-
-        def __contains__(self, name):
-            return name in store
-
-        def cancel(self, name):
-            store.pop(name, None)
-
-        def get_jobs(self, with_times=False):
-            return list(store.values())
 
         def schedule(self, **kwargs):
             raise RuntimeError("apply boom")

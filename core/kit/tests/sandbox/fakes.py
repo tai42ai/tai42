@@ -6,7 +6,7 @@ subclass — so the ledger, TTL, reap, orphan recovery, policy chokepoint, and t
 conformance suite all exercise the SHIPPED base, not a reimplementation. Its
 clock is settable so TTL and reap are driven without wall-clock waits, and a few
 knobs (``reject_caps``, ``supports_persistent``, ``orphans``) let a test steer the
-provider-specific rejection and recovery paths.
+provider-specific rejection and recovery paths. :func:`session_spec` is the spec a test creates a session of.
 """
 
 from __future__ import annotations
@@ -52,8 +52,8 @@ from tai42_kit.sandbox import (
     conformance_exec,
     conformance_group_stop,
     conformance_ledger,
-    permissive_policy,
 )
+from tai42_kit.sandbox.conformance_harness import tar_of, with_permissive_policy
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.path_walk import walk_workspace_path
@@ -432,14 +432,13 @@ class FakeSandboxSession(ManagedSandboxSession):
 
     async def get_directory(self, path: str) -> bytes:
         prefix = path.rstrip("/") + "/"
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w") as archive:
-            for name, data in sorted(self._files.items()):
-                if name.startswith(prefix):
-                    info = tarfile.TarInfo(name[len(prefix) :])
-                    info.size = len(data)
-                    archive.addfile(info, io.BytesIO(data))
-        return buffer.getvalue()
+        return tar_of(
+            *(
+                ("file", name[len(prefix) :], data)
+                for name, data in sorted(self._files.items())
+                if name.startswith(prefix)
+            )
+        )
 
 
 class FakeSandbox(ManagedSandbox):
@@ -664,10 +663,7 @@ class EmptyDirectorySession(FakeSandboxSession):
     """A session whose directory get answers a tar stream with no member."""
 
     async def get_directory(self, path: str) -> bytes:
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w"):
-            pass
-        return buffer.getvalue()
+        return tar_of()
 
 
 class EmptyDirectorySandbox(FakeSandbox):
@@ -760,10 +756,17 @@ FAKE_CONFORMANCE_CONFIG = SandboxConformanceConfig(
 )
 
 
-def with_permissive_policy(sandbox: FakeSandbox) -> FakeSandbox:
-    """``sandbox`` with the permissive policy bound, as a conformance check drives a provider."""
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
+def session_spec(**fields: Any) -> SandboxSessionSpec:
+    """An ephemeral ``egress`` spec on the fake's image under the key ``ws``, ``fields`` set over it."""
+    spec: dict[str, Any] = {
+        "image": "fake:image",
+        "workspace_key": "ws",
+        "durability": "ephemeral",
+        "network": "egress",
+        "ttl_seconds": 300,
+    }
+    spec.update(fields)
+    return SandboxSessionSpec(**spec)
 
 
 def permissive_sandbox_of(session_cls: type[FakeSandboxSession]) -> FakeSandbox:

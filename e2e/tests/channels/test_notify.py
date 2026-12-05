@@ -13,20 +13,15 @@ import asyncio
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import (
-    ChannelCase,
-    await_true,
-    cancel_and_join,
-    count_correlation_keys,
-    post_inbound,
-    tool_content_text,
-)
+from ._support import ChannelCase, await_true, count_correlation_keys, post_inbound, tool_content_text
 
 pytestmark = pytest.mark.backendless
 
@@ -52,12 +47,9 @@ async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase,
     probe_q = uniq(f"{case.name}_probe")
     baseline = count_correlation_keys(stack, case.correlation_prefix)
 
-    async def ask_probe() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool("ask", {"question": probe_q, "channel": case.name})
-        return result.data.answer
-
-    probe_task = asyncio.create_task(ask_probe())
+    probe_task = asyncio.create_task(
+        ask_over(stack.mcp(port=stack.port_a), {"question": probe_q, "channel": case.name})
+    )
     try:
         probe_record = await await_true(
             lambda: case.sends_matching(probe_q), deadline=8.0, message=f"{case.name}: Tier-2 probe not delivered"
@@ -71,7 +63,7 @@ async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase,
         case.assert_inbound_forwarded(await post_inbound(stack, case.inbound_path, good))
         await asyncio.wait_for(probe_task, timeout=15.0)
     finally:
-        await cancel_and_join(probe_task)
+        await cancel_and_wait(probe_task)
 
     # notify_user completes without blocking (no interaction, no reply wait).
     message = uniq(f"{case.name}_notify")

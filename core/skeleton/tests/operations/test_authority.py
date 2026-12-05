@@ -7,9 +7,6 @@ on one principal while the dispatch runs as another.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
@@ -17,16 +14,13 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import management
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import RunsAsWriteError, bind_internal_identity
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
 
-from .._fakes.access_control_gate import set_access_control
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_access_control, set_caller_resolution_gate, set_execution_gate
+from .._fakes.caller_identity import executing_as
 
 
 def _gate_on(monkeypatch: pytest.MonkeyPatch, *, policies: dict[str, AccessPolicy]) -> None:
@@ -50,17 +44,6 @@ def _gate_on(monkeypatch: pytest.MonkeyPatch, *, policies: dict[str, AccessPolic
     monkeypatch.setattr(authority, "policy_enforcer", _Enforcer)
 
 
-@asynccontextmanager
-async def _fire_as(runs_as: str) -> AsyncIterator[None]:
-    """Run the body under ``runs_as`` as the bound execution identity, released in
-    a ``finally`` so the binding cannot outlive the block."""
-    token = set_execution_identity(CallerIdentity(user_id=runs_as, claims={}))
-    try:
-        yield
-    finally:
-        reset_execution_identity(token)
-
-
 async def test_execution_identity_is_the_acting_principal(monkeypatch: pytest.MonkeyPatch) -> None:
     # A run acts as its bound identity even while an unrelated request-scope caller is still
     # bound — and that caller being an ADMIN must not leak its authority in.
@@ -70,7 +53,7 @@ async def test_execution_identity_is_the_acting_principal(monkeypatch: pytest.Mo
     )
     token = set_request_user_id("root")
     try:
-        async with _fire_as("k-exec"):
+        with executing_as(CallerIdentity(user_id="k-exec", claims={})):
             caller = await authority.resolve_caller()
     finally:
         reset_request_user_id(token)
@@ -83,7 +66,7 @@ async def test_execution_identity_admin_classification_reads_its_own_policy(monk
     # An ownerless condition-free ``"*"`` key IS the admin discriminator, read
     # from the key's own stored policy — the same rule the request path applies.
     _gate_on(monkeypatch, policies={"k-root": AccessPolicy(scopes=["*"])})
-    async with _fire_as("k-root"):
+    with executing_as(CallerIdentity(user_id="k-root", claims={})):
         caller = await authority.resolve_caller()
     assert caller.is_admin is True
     assert caller.owner_claim is None
@@ -99,7 +82,7 @@ async def test_execution_identity_owned_key_is_never_admin(monkeypatch: pytest.M
             "alice": AccessPolicy(scopes=["*"], condition=TemplatedText(content="true")),
         },
     )
-    async with _fire_as("k-exec"):
+    with executing_as(CallerIdentity(user_id="k-exec", claims={})):
         caller = await authority.resolve_caller()
     assert caller.is_admin is False
     assert caller.owner_claim == "alice"
@@ -112,16 +95,15 @@ async def test_execution_identity_condition_bearing_key_is_never_admin(monkeypat
         monkeypatch,
         policies={"k-editor": AccessPolicy(scopes=["*"], condition=TemplatedText(content=".sub != null"))},
     )
-    async with _fire_as("k-editor"):
+    with executing_as(CallerIdentity(user_id="k-editor", claims={})):
         assert (await authority.resolve_caller()).is_admin is False
 
 
 async def test_gate_off_is_the_deployment_principal_whatever_identity_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     # With access control OFF the one principal is the deployment's own, an administrator; no
     # policy store is read.
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
-    async with _fire_as("k-exec"):
+    set_caller_resolution_gate(monkeypatch, enable=False)
+    with executing_as(CallerIdentity(user_id="k-exec", claims={})):
         caller = await authority.resolve_caller()
     assert caller.caller_id == "deployment"
     assert caller.is_admin is True
@@ -133,8 +115,7 @@ async def test_a_bound_internal_identity_resolves_as_the_platform_under_gate_on(
 ) -> None:
     # The platform acting for itself: no caller id, the universal scope, an administrator — the
     # policy store is never read for it.
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    set_ownership_gate(monkeypatch, enable=True)
+    set_caller_resolution_gate(monkeypatch, enable=True)
 
     def _no_store(_settings: object) -> object:
         raise AssertionError("the internal principal reads no policy")
@@ -279,8 +260,7 @@ async def test_the_write_rule_requires_a_key_with_access_control_on(
 
 
 async def test_the_write_rule_refuses_a_key_with_access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     with pytest.raises(RunsAsWriteError) as refused:
         await authority.assert_runs_as_bindable(
@@ -290,8 +270,7 @@ async def test_the_write_rule_refuses_a_key_with_access_control_off(monkeypatch:
 
 
 async def test_a_keyless_write_with_access_control_off_stores_no_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     def _never(_settings: object) -> None:
         raise AssertionError("no key is read with access control off")

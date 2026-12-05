@@ -14,19 +14,14 @@ not-found 404s and the admin fence on every door.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 
 import pytest
-from starlette.requests import Request
-from tai42_contract.access_control.identity import ApiKeyIdentityProvider
-from tai42_contract.access_control.models import AccessPolicy
-from tai42_kit.access_control import registry
 from tests._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
+from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control.roles import seed_default_roles
 from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.operations import (
@@ -37,33 +32,14 @@ from tai42_skeleton.operations import (
     register_operation_route,
 )
 from tai42_skeleton.operations import principals as principals_ops
-from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
-from .test_policy_store import _MemStore
-
-
-class _SpyProvider(ApiKeyIdentityProvider):
-    def __init__(self) -> None:
-        self.identities: dict[str, str] = {}
-
-    async def validate_token(self, token: str):  # pragma: no cover - unused
-        return None
-
-    async def provision(self, user_id: str, description: str, *, owner_user_id: str) -> str:
-        self.identities[user_id] = description
-        return f"sk-{user_id}"
-
-    async def revoke(self, user_id: str) -> bool:
-        return self.identities.pop(user_id, None) is not None
-
-    async def update_description(self, user_id: str, description: str) -> bool:  # pragma: no cover - unused
-        return user_id in self.identities
-
-    async def list_identities(self) -> list[tuple[str, str]]:
-        return list(self.identities.items())
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
+from .._http_requests import json_request
+from .._http_responses import response_data
+from .conftest import FakeAccessControlPg, FakeRedis, SpyApiKeyProvider
 
 
 class _FakeLoginProvider:
@@ -83,12 +59,12 @@ class _FakeLoginProvider:
 
 
 @pytest.fixture
-def mem() -> _MemStore:
-    return _MemStore()
+def mem() -> MemoryVersionedStore:
+    return MemoryVersionedStore()
 
 
 @pytest.fixture(autouse=True)
-def _wire_versioned_store(monkeypatch, mem: _MemStore) -> None:
+def _wire_versioned_store(monkeypatch, mem: MemoryVersionedStore) -> None:
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
 
 
@@ -126,34 +102,13 @@ def record_owner(_claiming_providers: tuple[set[str], set[str]]) -> set[str]:
 
 
 @pytest.fixture
-def redis_mgmt(monkeypatch) -> FakeRedis:
-    fake = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(fake))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(fake))
-    return fake
-
-
-@pytest.fixture
-def provider() -> _SpyProvider:
-    spy = _SpyProvider()
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: spy
-    return spy
-
-
-@pytest.fixture
 def admin_caller(monkeypatch) -> None:
-    async def _admin() -> Caller:
-        return Caller(caller_id="admin1", policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
-
-    monkeypatch.setattr(principals_ops, "resolve_caller", _admin)
+    resolve_caller_as_admin(monkeypatch, principals_ops)
 
 
 @pytest.fixture
 def non_admin_caller(monkeypatch) -> None:
-    async def _editor() -> Caller:
-        return Caller(caller_id="editor1", policy=AccessPolicy(scopes=["read"]), is_admin=False, owner_claim=None)
-
-    monkeypatch.setattr(principals_ops, "resolve_caller", _editor)
+    resolve_caller_as_editor(monkeypatch, principals_ops)
 
 
 async def _seed_roles(pg: FakeAccessControlPg) -> None:
@@ -161,7 +116,7 @@ async def _seed_roles(pg: FakeAccessControlPg) -> None:
 
 
 async def test_create_principal_creates_row_and_applies_role(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     await _seed_roles(pg)
     row = await principals_ops.create_principal(user_id="svc", kind="service", display_name="A Service", role="editor")
@@ -175,7 +130,7 @@ async def test_create_principal_creates_row_and_applies_role(
 
 
 async def test_create_principal_mints_an_id_when_absent(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     await _seed_roles(pg)
     row = await principals_ops.create_principal(user_id=None, kind="human", display_name="H", role="viewer")
@@ -184,7 +139,7 @@ async def test_create_principal_mints_an_id_when_absent(
 
 
 async def test_create_duplicate_principal_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     await _seed_roles(pg)
     pg.add_principal("svc", kind="service", display_name="X")
@@ -193,7 +148,7 @@ async def test_create_duplicate_principal_is_409(
 
 
 async def test_create_principal_over_a_minted_key_id_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # The id is already in use by an api key: the door answers the 409 its docstring
     # promises for a duplicate id, and the key's policy is left as minted.
@@ -210,7 +165,7 @@ async def test_create_principal_over_a_minted_key_id_is_409(
 
 
 async def test_create_principal_with_the_deployment_id_is_refused(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # The deployment's id names the principal every access-control-off act binds and every seeded
     # record's owner: a principal created under it would own those records.
@@ -224,7 +179,7 @@ async def test_create_principal_with_the_deployment_id_is_refused(
 
 @pytest.mark.parametrize("user_id", ["system:cancel", "system:expiry", "system:"])
 async def test_create_principal_in_the_platform_s_provenance_namespace_is_refused(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, user_id: str
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, user_id: str
 ) -> None:
     # An answer's provenance names the platform where it names no principal: a principal under such an id would have
     # its own answers read as the platform's expiry or cancel.
@@ -237,7 +192,7 @@ async def test_create_principal_in_the_platform_s_provenance_namespace_is_refuse
 
 
 async def test_create_unknown_role_is_400_and_writes_nothing(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     await _seed_roles(pg)
     with pytest.raises(BadRequestError, match="unknown role"):
@@ -247,7 +202,7 @@ async def test_create_unknown_role_is_400_and_writes_nothing(
 
 
 async def test_list_principals(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     pg.add_principal("a", display_name="A")
     pg.add_principal("b", display_name="B")
@@ -256,7 +211,7 @@ async def test_list_principals(
 
 
 async def test_update_display_name(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     pg.add_principal("a", display_name="Old")
     pg.add_policy("a", scopes=["read"])
@@ -265,7 +220,7 @@ async def test_update_display_name(
 
 
 async def test_update_disabled_flips_both_homes(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # An admin principal with a co-admin present, so the last-admin guard does not fire and
     # the disabled flip's both-home mechanics are what is under test.
@@ -282,7 +237,7 @@ async def test_update_disabled_flips_both_homes(
 
 
 async def test_update_nothing_is_400(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     pg.add_principal("a", display_name="A")
     with pytest.raises(BadRequestError, match="nothing to change"):
@@ -290,14 +245,14 @@ async def test_update_nothing_is_400(
 
 
 async def test_update_missing_principal_is_404(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     with pytest.raises(NotFoundError, match="not found"):
         await principals_ops.update_principal(user_id="ghost", display_name="X")
 
 
 async def test_update_disabled_on_a_login_owned_principal_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, login_provider: set[str]
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, login_provider: set[str]
 ) -> None:
     # A provider holds this principal's credential, so its disabled state lives with that
     # provider and changes through its member actions.
@@ -316,7 +271,7 @@ async def test_update_disabled_on_a_login_owned_principal_is_409(
 
 
 async def test_update_disabled_on_an_oidc_human_flips_both_homes(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # An OIDC-provisioned human: a human principal no attaching provider claims (login lives
     # at the issuer). The principals door disables it directly, both homes updated. A
@@ -332,7 +287,7 @@ async def test_update_disabled_on_an_oidc_human_flips_both_homes(
 
 
 async def test_update_human_display_name_is_allowed(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, login_provider: set[str]
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, login_provider: set[str]
 ) -> None:
     # A display-name edit is accepted for any kind, even a login-owned human — no ownership
     # or last-admin fence guards a rename.
@@ -344,7 +299,7 @@ async def test_update_human_display_name_is_allowed(
 
 
 async def test_delete_login_owned_principal_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, login_provider: set[str]
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, login_provider: set[str]
 ) -> None:
     # A provider owns this principal's login, so it is removed through that provider's member
     # actions, not this door.
@@ -361,7 +316,7 @@ async def test_delete_login_owned_principal_is_409(
 
 
 async def test_delete_principal_whose_login_record_a_provider_keeps_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, record_owner: set[str]
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, record_owner: set[str]
 ) -> None:
     # A provider keeps a login record for this principal but holds no credential (a login
     # attached at an external issuer): the delete is refused, so the record never outlives the
@@ -382,7 +337,7 @@ async def test_delete_principal_whose_login_record_a_provider_keeps_is_409(
 
 
 async def test_update_disabled_on_a_principal_whose_login_record_a_provider_keeps_flips_both_homes(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, record_owner: set[str]
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, record_owner: set[str]
 ) -> None:
     # The provider keeps a record but no credential, so no disabled state of its own: the
     # principals door disables the principal directly, both homes updated, and re-enables it.
@@ -400,7 +355,7 @@ async def test_update_disabled_on_a_principal_whose_login_record_a_provider_keep
 
 
 async def test_delete_oidc_human_is_allowed(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # An OIDC-provisioned human with a co-admin present is deleted through the principals
     # door: both the policy row and the principal row go.
@@ -416,8 +371,8 @@ async def test_delete_oidc_human_is_allowed(
 
 async def test_delete_principal_removes_its_person_limits_row(
     pg: FakeAccessControlPg,
-    provider: _SpyProvider,
-    redis_mgmt: FakeRedis,
+    provider: SpyApiKeyProvider,
+    redis: FakeRedis,
     admin_caller,
     person_limits: MemoryPersonLimits,
 ) -> None:
@@ -446,7 +401,7 @@ class _FailingRemoval(MemoryPersonLimits):
 
 
 async def test_a_failed_override_removal_keeps_the_principal_and_a_retry_removes_both(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller, monkeypatch
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
 ) -> None:
     person_limits = _FailingRemoval()
     install_person_limits(monkeypatch, person_limits)
@@ -470,8 +425,8 @@ async def test_a_failed_override_removal_keeps_the_principal_and_a_retry_removes
 
 async def test_a_refused_delete_keeps_the_person_limits_row(
     pg: FakeAccessControlPg,
-    provider: _SpyProvider,
-    redis_mgmt: FakeRedis,
+    provider: SpyApiKeyProvider,
+    redis: FakeRedis,
     admin_caller,
     login_provider: set[str],
     person_limits: MemoryPersonLimits,
@@ -487,7 +442,7 @@ async def test_a_refused_delete_keeps_the_person_limits_row(
 
 
 async def test_delete_service_principal_revokes_owned_keys(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     pg.add_principal("a", kind="service", display_name="A")
     await management.access_control_store().create_policy("a", [])
@@ -500,14 +455,14 @@ async def test_delete_service_principal_revokes_owned_keys(
 
 
 async def test_delete_missing_principal_is_404(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     with pytest.raises(NotFoundError, match="not found"):
         await principals_ops.delete_principal(user_id="ghost")
 
 
 async def test_disable_last_enabled_admin_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # The only enabled admin principal (a service principal here): disabling it would strand
     # the deployment with no admin.
@@ -519,7 +474,7 @@ async def test_disable_last_enabled_admin_is_409(
 
 
 async def test_delete_last_enabled_admin_service_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     pg.add_principal("a", kind="service", display_name="A")
     pg.add_policy("a", scopes=["*"])
@@ -529,7 +484,7 @@ async def test_delete_last_enabled_admin_service_is_409(
 
 
 async def test_delete_last_enabled_admin_human_is_409(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # An OIDC human that is the last enabled admin: the same guard fires, whatever the kind.
     pg.add_principal("oidc:idp:sub", kind="human", display_name="H")
@@ -540,7 +495,7 @@ async def test_delete_last_enabled_admin_human_is_409(
 
 
 async def test_delete_non_admin_only_principal_is_allowed(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # The last-admin guard concerns ADMINS only: a non-admin principal is deletable even as
     # the only remaining principal.
@@ -552,7 +507,7 @@ async def test_delete_non_admin_only_principal_is_allowed(
 
 
 async def test_double_delete_second_is_404(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # Sequential proof of the double-delete outcome the ROW-LEVEL delete rowcount decides
     # over real Postgres: the first delete wins, the second re-reads under the guard, finds
@@ -568,7 +523,7 @@ async def test_double_delete_second_is_404(
 
 
 async def test_last_admin_refusal_is_atomic_no_partial_write(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     # The last enabled admin: the refusal must fire INSIDE the advisory-locked guard
     # transaction, BEFORE any row is touched, so no partial write escapes. The fake records
@@ -596,32 +551,14 @@ async def test_last_admin_refusal_is_atomic_no_partial_write(
     ],
 )
 async def test_principals_doors_are_admin_only(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, non_admin_caller, call
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, non_admin_caller, call
 ) -> None:
     with pytest.raises(ForbiddenError, match="administrators"):
         await call()
 
 
-def _http_request(method: str, path: str, *, body: dict | None = None, path_params: dict | None = None) -> Request:
-    """A minimal ASGI request carrying an optional JSON body, for driving a route handler."""
-    payload = json.dumps(body or {}).encode()
-
-    async def receive() -> dict:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
-        "path_params": path_params or {},
-    }
-    return Request(scope, receive)
-
-
 async def test_principals_routes_serialize_created_at_over_http(
-    pg: FakeAccessControlPg, provider: _SpyProvider, redis_mgmt: FakeRedis, admin_caller
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
     """The list/create/update routes answer 200 with a JSON-native ISO ``created_at``.
 
@@ -658,24 +595,22 @@ async def test_principals_routes_serialize_created_at_over_http(
         door=TEST_ROUTES_DOOR.name,
     )
 
-    list_resp = await list_handler(_http_request("GET", "/api/auth/principals"))
+    list_resp = await list_handler(json_request("GET", "/api/auth/principals", body={}))
     assert list_resp.status_code == 200
-    listed = json.loads(bytes(list_resp.body))["data"]
+    listed = response_data(list_resp)
     assert datetime.fromisoformat(listed[0]["created_at"]).tzinfo is not None
 
     create_resp = await create_handler(
-        _http_request("POST", "/api/auth/principals", body={"kind": "service", "display_name": "Svc", "role": "editor"})
+        json_request("POST", "/api/auth/principals", body={"kind": "service", "display_name": "Svc", "role": "editor"})
     )
     assert create_resp.status_code == 200
-    created = json.loads(bytes(create_resp.body))["data"]
+    created = response_data(create_resp)
     assert datetime.fromisoformat(created["created_at"]).tzinfo is not None
 
     update_resp = await update_handler(
-        _http_request(
-            "PUT", "/api/auth/principals/seed", body={"display_name": "Renamed"}, path_params={"user_id": "seed"}
-        )
+        json_request("PUT", "/api/auth/principals/seed", body={"display_name": "Renamed"}, user_id="seed")
     )
     assert update_resp.status_code == 200
-    updated = json.loads(bytes(update_resp.body))["data"]
+    updated = response_data(update_resp)
     assert updated["display_name"] == "Renamed"
     assert datetime.fromisoformat(updated["created_at"]).tzinfo is not None

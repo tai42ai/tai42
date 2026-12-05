@@ -8,7 +8,6 @@ holds what it waited for, and a job stopped while its span counts again is left 
 from __future__ import annotations
 
 import asyncio
-import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
@@ -18,6 +17,7 @@ from tai42_kit.process_lock import ProcessLock
 
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded, hold_recorded_blocking
 
+from .._fakes.fork_gate_exclusive import ExclusiveForkGateHolder
 from .fake_pipeline import FakeConfigStore
 
 
@@ -72,44 +72,6 @@ class _HeldElsewhere:
         await asyncio.wait_for(self._holder, _ARRIVES)
 
 
-class _Rebuild:
-    """A rebuild held on a helper thread from :meth:`hold` until :meth:`release`."""
-
-    def __init__(self) -> None:
-        self._start = threading.Event()
-        self._held = threading.Event()
-        self._release = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    def _run(self) -> None:
-        if not self._start.wait(_ARRIVES):
-            return
-        with fork_gate.exclusive(timeout=_ARRIVES):
-            self._held.set()
-            self._release.wait(_ARRIVES)
-
-    async def hold(self) -> None:
-        self._start.set()
-        assert await asyncio.to_thread(self._held.wait, _ARRIVES)
-
-    def release(self) -> None:
-        self._release.set()
-
-    def end(self) -> None:
-        self._start.set()
-        self._release.set()
-        self._thread.join(_ARRIVES)
-        assert not self._thread.is_alive()
-
-
-@pytest.fixture
-def rebuild() -> Iterator[_Rebuild]:
-    held = _Rebuild()
-    yield held
-    held.end()
-
-
 async def _until(condition: Callable[[], bool]) -> None:
     async with asyncio.timeout(_ARRIVES):
         while not condition():
@@ -134,7 +96,9 @@ async def test_a_job_waiting_for_a_recorded_lock_does_not_count_until_it_holds_i
     assert inside == [1]
 
 
-async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_recorded_lock(rebuild: _Rebuild) -> None:
+async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_recorded_lock(
+    exclusive_fork_gate: ExclusiveForkGateHolder,
+) -> None:
     lock = ProcessLock()
     elsewhere = _HeldElsewhere(lock)
     await elsewhere.take()
@@ -147,13 +111,13 @@ async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_rec
     task = asyncio.create_task(job())
     await asyncio.sleep(_STAYS_CLEAR)
     assert fork_gate.live_spans == 0
-    await rebuild.hold()
+    await exclusive_fork_gate.hold()
     await elsewhere.let_go()
     await _until(lambda: lock.locked)
     task.cancel()
     await asyncio.sleep(_STAYS_CLEAR)
     assert not task.done()
-    rebuild.release()
+    exclusive_fork_gate.release()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, _ARRIVES)
     assert ran == []
@@ -182,7 +146,9 @@ async def test_a_job_blocked_entering_a_recorded_span_does_not_count_until_it_is
     assert store.events == ["exclusive_write:enter", "exclusive_write:exit"]
 
 
-async def test_a_job_cancelled_while_its_span_counts_again_leaves_the_recorded_span(rebuild: _Rebuild) -> None:
+async def test_a_job_cancelled_while_its_span_counts_again_leaves_the_recorded_span(
+    exclusive_fork_gate: ExclusiveForkGateHolder,
+) -> None:
     store = FakeConfigStore()
     ran: list[bool] = []
 
@@ -197,13 +163,13 @@ async def test_a_job_cancelled_while_its_span_counts_again_leaves_the_recorded_s
         task = asyncio.create_task(job())
         await asyncio.sleep(_STAYS_CLEAR)
         assert fork_gate.live_spans == 0
-        await rebuild.hold()
+        await exclusive_fork_gate.hold()
         let_go()
         await _until(lambda: store.events == ["exclusive_write:enter"])
         task.cancel()
         await asyncio.sleep(_STAYS_CLEAR)
         assert not task.done()
-        rebuild.release()
+        exclusive_fork_gate.release()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, _ARRIVES)
     assert ran == []

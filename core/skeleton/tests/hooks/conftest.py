@@ -21,20 +21,19 @@ from __future__ import annotations
 import fnmatch
 import json
 from collections.abc import AsyncIterator
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fakeredis import aioredis
 from tai42_contract.app import tai42_app
-from tai42_contract.template import TemplateNotFoundError
+from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
+from tai42_skeleton.hooks.runs.models import ReplayClaim
 
-from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
+from .._fakes.template_renderer import FakeTemplateRenderer
 
 
 def _bind_app_and_load_tool_runs() -> None:
@@ -54,12 +53,10 @@ _bind_app_and_load_tool_runs()
 
 
 @pytest.fixture(autouse=True)
-def execution_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def _every_test_with_execution_gate_off(execution_gate_off: None) -> None:
     """Access control OFF, so the fire's identity bind and the restore's evaluability
     assertion short-circuit and these oracles stay on hook/link behavior. A test needing
     the gate ON re-patches the same seam."""
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
 
 
 class _FakePipeline:
@@ -274,14 +271,6 @@ class FakeRedis:
         return _FakePipeline(self)
 
 
-def make_client_ctx(fake: FakeRedis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
-
-
 @pytest.fixture
 def fake_redis() -> FakeRedis:
     return FakeRedis()
@@ -298,40 +287,11 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
 
     client = aioredis.FakeRedis(decode_responses=True)
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield client
-
-    monkeypatch.setattr(redis_module, "client_ctx", _ctx)
+    monkeypatch.setattr(redis_module, "client_ctx", client_ctx_yielding(client))
     try:
         yield client
     finally:
         await client.aclose()
-
-
-@pytest.fixture
-def make_ctx():
-    return make_client_ctx
-
-
-class _FakeResourceManager:
-    """Renders by returning inline ``content`` (or a per-id mapping), recording
-    every call so a test can assert the firing path rendered condition + expr. An
-    unmapped id is the loud not-found the real manager raises."""
-
-    def __init__(self, by_id: dict | None = None) -> None:
-        self._by_id = by_id or {}
-        self.calls: list = []
-
-    async def render_templated_text(self, text, locale=None):
-        self.calls.append((text.content, text.id, text.kwargs))
-        if text.id is not None:
-            if text.id not in self._by_id:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return self._by_id[text.id]
-        return text.content
 
 
 class _FakeTools:
@@ -409,13 +369,13 @@ class _FakeInteractions:
 
 
 class _FakeStorage:
-    def __init__(self, resource_manager: _FakeResourceManager) -> None:
+    def __init__(self, resource_manager: FakeTemplateRenderer) -> None:
         self.resource_manager = resource_manager
 
 
 class _FakeApp:
     def __init__(self, *, by_id: dict | None = None, raise_tools: set[str] | None = None) -> None:
-        self.resource_manager = _FakeResourceManager(by_id)
+        self.resource_manager = FakeTemplateRenderer(by_id or {})
         self.storage = _FakeStorage(self.resource_manager)
         self.tools = _FakeTools(raise_tools)
         self.interactions = _FakeInteractions()
@@ -440,3 +400,9 @@ def make_app(monkeypatch: pytest.MonkeyPatch):
             return app
 
         yield _make
+
+
+async def replay_claim_status(manager: Any, topic: str, key: str, ttl: int) -> str:
+    """The status ``manager`` answers an event on ``topic`` carrying the replay claim ``key`` with."""
+    result = await manager.on_event(topic, {}, replay_claim=ReplayClaim(key, ttl))
+    return result.status

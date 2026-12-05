@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlencode
 
 import pytest
 
@@ -31,7 +30,7 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, thread_delete_path, transcript_path
 
 # The twilio signed inbound is the 'twilio' mock leg; a tool target dispatches directly, so no
 # scripted-LLM turn runs (the 'llm' seam is unused). The checkpoint provider must be configured
@@ -114,15 +113,6 @@ def _record_path(state: str, subject: dict[str, Any]) -> str:
     )
 
 
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}"
-
-
-def _thread_delete_path(route_name: str, thread_id: str) -> str:
-    """The reset door — the thread id rides ``?thread_id=``, the same as the transcript read door."""
-    return f"/api/conversations/{route_name}/thread?{urlencode({'thread_id': thread_id})}"
-
-
 async def test_resetting_a_thread_erases_its_thread_subject_state_record(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -167,11 +157,11 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
     assert record is not None, "the thread-subject state record was never written"
     assert record["data"]["last"] == marker
     await _wait_thread_listed(api, route_name, thread_id)
-    assert (await api.get(_transcript_path(route_name, thread_id)))["total"] >= 1
+    assert (await api.get(transcript_path(route_name, thread_id)))["total"] >= 1
 
     # Reset the thread: the shipped delete door forgets it AND erases its declared-state record,
     # reporting the count as ``states_erased`` alongside the thread teardown.
-    reset = await api.delete(_thread_delete_path(route_name, thread_id))
+    reset = await api.delete(thread_delete_path(route_name, thread_id))
     assert reset["thread_id"] == thread_id
     assert reset["states_erased"] >= 1, reset
 
@@ -181,6 +171,6 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
 
     # (gone) the thread is forgotten the ordinary way: the transcript is the uniform 404 and the
     # route listing no longer carries it.
-    await api.get(_transcript_path(route_name, thread_id), expect=404)
+    await api.get(transcript_path(route_name, thread_id), expect=404)
     listing = await api.get(f"/api/conversations/{route_name}/threads")
     assert thread_id not in [item["thread_id"] for item in listing["items"]]

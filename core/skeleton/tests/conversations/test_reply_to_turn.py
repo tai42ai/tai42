@@ -34,10 +34,10 @@ _ADDR = "+15550002222"
 
 
 @pytest.fixture(autouse=True)
-def _seed_routes(env):
+def _seed_routes(conversations_env):
     """Plant the routing rows the record create checks before writing a thread's indexes."""
     for name in ("tool-line", "tool-api"):
-        env.seed_route(name)
+        conversations_env.seed_route(name)
 
 
 async def _accept(text: str, pid: str, *, medium: str | None, quotes: str | None, **extra) -> str:
@@ -54,7 +54,7 @@ async def _accept(text: str, pid: str, *, medium: str | None, quotes: str | None
     )
 
 
-async def test_a_reply_quoting_an_earlier_message_carries_its_text(env, monkeypatch):
+async def test_a_reply_quoting_an_earlier_message_carries_its_text(conversations_env, monkeypatch):
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -73,7 +73,7 @@ async def test_a_reply_quoting_an_earlier_message_carries_its_text(env, monkeypa
     assert "reply_to" not in tools.calls[0]["arguments"]
 
 
-async def test_a_reply_quoting_an_unknown_message_is_not_found(env, monkeypatch):
+async def test_a_reply_quoting_an_unknown_message_is_not_found(conversations_env, monkeypatch):
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -87,7 +87,7 @@ async def test_a_reply_quoting_an_unknown_message_is_not_found(env, monkeypatch)
     assert tools.calls[0]["arguments"]["reply_to"] == {"message_id": "M-unknown", "status": "not_found", "text": None}
 
 
-async def test_a_message_quoting_nothing_has_no_quote_and_no_payload_key(env, monkeypatch):
+async def test_a_message_quoting_nothing_has_no_quote_and_no_payload_key(conversations_env, monkeypatch):
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -105,7 +105,7 @@ async def test_a_message_quoting_nothing_has_no_quote_and_no_payload_key(env, mo
     assert "reply_to" not in tools.calls[0]["arguments"]
 
 
-async def test_a_redelivery_resolves_nothing_and_returns_the_first_id(env, monkeypatch):
+async def test_a_redelivery_resolves_nothing_and_returns_the_first_id(conversations_env, monkeypatch):
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     _wire_tool(monkeypatch, lambda kw: "ok")
@@ -120,7 +120,7 @@ async def test_a_redelivery_resolves_nothing_and_returns_the_first_id(env, monke
     assert await _accept("about that", "PID1", medium="M-2", quotes="M-1") == first
 
 
-async def test_a_store_error_while_resolving_propagates_and_claims_nothing(env, monkeypatch):
+async def test_a_store_error_while_resolving_propagates_and_claims_nothing(conversations_env, monkeypatch):
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     _wire_tool(monkeypatch, lambda kw: "ok")
@@ -135,7 +135,7 @@ async def test_a_store_error_while_resolving_propagates_and_claims_nothing(env, 
     assert await _store().get_inbound_owner("twilio", "PID1") is None
 
 
-async def test_shed_records_carry_the_quote(env, monkeypatch):
+async def test_shed_records_carry_the_quote(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), FakeChannel())
@@ -159,7 +159,7 @@ async def test_shed_records_carry_the_quote(env, monkeypatch):
     assert silent.inbound_reply_to == quote
 
 
-async def test_a_batched_turn_carries_each_message_quote_in_its_entry(env, monkeypatch):
+async def test_a_batched_turn_carries_each_message_quote_in_its_entry(conversations_env, monkeypatch):
     route = ChannelConversationRoute(
         owner="svc",
         route_name="tool-line",
@@ -188,7 +188,7 @@ async def test_a_batched_turn_carries_each_message_quote_in_its_entry(env, monke
     assert "reply_to" not in entries[1]
 
 
-async def test_an_api_message_quoting_an_earlier_answer_carries_its_text(env, monkeypatch):
+async def test_an_api_message_quoting_an_earlier_answer_carries_its_text(conversations_env, monkeypatch):
     route = _tool_api_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "the earlier answer")
@@ -208,7 +208,7 @@ async def test_an_api_message_quoting_an_earlier_answer_carries_its_text(env, mo
     assert tools.calls[1]["arguments"]["reply_to"] == quote.model_dump(mode="json")
 
 
-async def test_an_api_message_quoting_another_threads_record_is_not_found(env, monkeypatch):
+async def test_an_api_message_quoting_another_threads_record_is_not_found(conversations_env, monkeypatch):
     route = _tool_api_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route))
     _wire_tool(monkeypatch, lambda kw: "the earlier answer")

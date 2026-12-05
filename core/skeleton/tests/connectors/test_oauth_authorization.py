@@ -5,7 +5,6 @@ Endpoints, the caller's issuer binding, clients, scopes, the redirect check, gra
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
@@ -16,7 +15,7 @@ from tai42_contract.errors import ErrorKind, error_kind
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.connectors.oauth import authorization, discovery
+from tai42_skeleton.connectors.oauth import authorization
 from tai42_skeleton.connectors.oauth.authorization import (
     GrantUnservableError,
     OAuthAuthorizationCancelledError,
@@ -39,25 +38,9 @@ from .conftest import (
     make_form_stdio_descriptor,
     make_oauth_descriptor,
 )
-from .oauth_fakes import FakeOAuthServer, Reply, serve
+from .oauth_fakes import FakeOAuthServer, Reply
 
-
-@pytest.fixture(autouse=True)
-def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    reset_all_settings()
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cache() -> Iterator[None]:
-    discovery.reset_discovery_cache()
-    yield
-    discovery.reset_discovery_cache()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache")
 
 
 def _two_servers(fake: FakeOAuthServer, order: tuple[str, ...] = ("/b", "/a")) -> str:

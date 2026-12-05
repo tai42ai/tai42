@@ -34,16 +34,18 @@ from tai42_skeleton.operations import templates as templates_ops
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.tools import holder_kinds
 
+from .._coroutine_running import turn_the_loop
+from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import CALLER, bound_caller, level_route
 from .._fakes.configuration_race import Pause
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+from .._fakes.hanging_call import hang_signalling
 from .._fakes.owner_share import record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.template_holders import fresh_referees, held_records_shared_with_everyone
 from .._fakes.templated_setting import PROMPT_ENV, register_prompted_settings
-from .._helpers import recapture_deployment_env
 
 NAMED = "x/named"
 PRIVATE = "x/private"
@@ -301,12 +303,7 @@ async def test_an_unshare_cancelled_while_it_reads_the_holders_writes_nothing_an
 ) -> None:
     reading = asyncio.Event()
 
-    async def _never_answers() -> list[dict[str, Any]]:
-        reading.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
-
-    monkeypatch.setattr(configurations, "list_roles", _never_answers)
+    monkeypatch.setattr(configurations, "list_roles", hang_signalling(reading))
     unshare = asyncio.ensure_future(storage_ops.unshare_resource(NAMED))
     await asyncio.wait_for(reading.wait(), timeout=10)
     unshare.cancel()
@@ -501,11 +498,6 @@ def delete_referees(monkeypatch: pytest.MonkeyPatch, configurations: _Configurat
         registry.register(referee)
 
 
-async def _spin() -> None:
-    for _ in range(50):
-        await asyncio.sleep(0)
-
-
 @_DELETE_DOORS
 @_CONFIGURATION_KINDS
 @_GATE
@@ -523,7 +515,7 @@ async def test_a_delete_racing_a_configuration_write_naming_the_file_waits_and_i
     write = _configuration_write(kind, monkeypatch, configurations)
     async with write.hold():
         deleting = asyncio.ensure_future(delete())
-        await _spin()
+        await turn_the_loop(50)
         waited = not deleting.done()
         write.land()
     (outcome,) = await asyncio.gather(deleting, return_exceptions=True)
@@ -568,7 +560,7 @@ async def test_a_configuration_write_racing_the_delete_of_the_file_it_names_wait
     deleting = asyncio.ensure_future(delete())
     await asyncio.wait_for(pause.reached.wait(), timeout=5)
     writing = asyncio.ensure_future(configuration_write())
-    await _spin()
+    await turn_the_loop(50)
     waited = not writing.done()
     pause.release()
     await deleting
@@ -651,12 +643,7 @@ async def test_a_delete_cancelled_while_it_reads_the_holders_deletes_nothing_and
 ) -> None:
     reading = asyncio.Event()
 
-    async def _never_answers() -> list[dict[str, Any]]:
-        reading.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
-
-    monkeypatch.setattr(configurations, "list_roles", _never_answers)
+    monkeypatch.setattr(configurations, "list_roles", hang_signalling(reading))
     deleting = asyncio.ensure_future(delete())
     await asyncio.wait_for(reading.wait(), timeout=10)
     deleting.cancel()
@@ -808,12 +795,7 @@ async def test_an_edit_cancelled_while_it_reads_the_holders_writes_nothing_and_r
 ) -> None:
     reading = asyncio.Event()
 
-    async def _never_answers() -> list[dict[str, Any]]:
-        reading.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
-
-    monkeypatch.setattr(configurations, "list_roles", _never_answers)
+    monkeypatch.setattr(configurations, "list_roles", hang_signalling(reading))
     events = _share_events(monkeypatch)
     record = files.records[NAMED]
     editing = asyncio.ensure_future(edit("v2"))

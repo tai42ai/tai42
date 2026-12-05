@@ -16,7 +16,6 @@ from tai42_skeleton.authz import execution
 from tai42_skeleton.authz.execution import RunsAsWriteError
 from tai42_skeleton.hooks.managers.base_hooks_manager import hook_fire_scope
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import ownership_acts
@@ -39,13 +38,6 @@ _POLICIES = {"k-alice": _key_of("alice"), "k-bob": _key_of("bob")}
 @pytest.fixture(autouse=True)
 def _hook_tools_served(serve_tools) -> None:
     serve_tools("forward")
-
-
-@pytest.fixture
-def manager(monkeypatch: pytest.MonkeyPatch) -> InMemoryHooksManager:
-    mgr = InMemoryHooksManager(HooksSettings())
-    monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: mgr)
-    return mgr
 
 
 @pytest.fixture
@@ -91,30 +83,30 @@ async def _listed_names() -> list[str]:
 
 
 async def test_gate_off_a_hook_is_the_deployment_s_private_and_enabled(
-    manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
+    hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     set_access_control(monkeypatch, enable=False)
     with bound_caller_identity("deployment"):
         await _register("h1", None)
-    hook = (await manager.list_hooks())["h1"]
+    hook = (await hooks_manager.list_hooks())["h1"]
     assert (hook.owner, hook.visibility, hook.enabled, hook.shared_with) == ("deployment", "private", True, None)
 
 
 @pytest.mark.usefixtures("gate_on")
 async def test_a_key_s_create_is_owned_by_its_principal_and_its_runs_as_must_be_the_owner_s(
-    manager: InMemoryHooksManager,
+    hooks_manager: InMemoryHooksManager,
 ) -> None:
     with bound_caller_identity("k-alice", owner="alice"):
         await _register("h1", "k-alice")
         with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
             await _register("h2", "k-bob")
-    assert (await manager.list_hooks())["h1"].owner == "alice"
-    assert "h2" not in await manager.list_hooks()
+    assert (await hooks_manager.list_hooks())["h1"].owner == "alice"
+    assert "h2" not in await hooks_manager.list_hooks()
 
 
 @pytest.mark.usefixtures("gate_on")
 async def test_another_principal_s_writes_are_refused_and_its_list_leaves_the_hook_out(
-    manager: InMemoryHooksManager,
+    hooks_manager: InMemoryHooksManager,
 ) -> None:
     with bound_caller_identity("k-alice", owner="alice"):
         await _register("h1", "k-alice")
@@ -128,12 +120,12 @@ async def test_another_principal_s_writes_are_refused_and_its_list_leaves_the_ho
         ):
             with pytest.raises(RecordOutOfReachError, match=r"^hook h1 is not yours or does not exist$"):
                 await act
-    assert (await manager.list_hooks())["h1"].owner == "alice"
+    assert (await hooks_manager.list_hooks())["h1"].owner == "alice"
 
 
 @pytest.mark.usefixtures("gate_on")
 async def test_a_share_reaches_the_principals_named_or_everyone_and_an_unshare_takes_it_back(
-    manager: InMemoryHooksManager,
+    hooks_manager: InMemoryHooksManager,
 ) -> None:
     with bound_caller_identity("k-alice", owner="alice"):
         await _register("h1", "k-alice")
@@ -153,23 +145,23 @@ async def test_a_share_reaches_the_principals_named_or_everyone_and_an_unshare_t
         await _register("h1", "k-alice")
     with bound_caller_identity("k-bob", owner="bob"):
         assert await _listed_names() == []
-    hook = (await manager.list_hooks())["h1"]
+    hook = (await hooks_manager.list_hooks())["h1"]
     assert (hook.owner, hook.visibility) == ("alice", "private")
 
 
 @pytest.mark.usefixtures("gate_on")
-async def test_an_owner_s_edit_keeps_the_hook_s_ownership(manager: InMemoryHooksManager) -> None:
+async def test_an_owner_s_edit_keeps_the_hook_s_ownership(hooks_manager: InMemoryHooksManager) -> None:
     with bound_caller_identity("k-alice", owner="alice"):
         await _register("h1", "k-alice")
         await hooks_ops.share_hook("h1", ["bob"])
         await hooks_ops.register_hook(name="h1", topic="t2", tool="forward", runs_as="k-alice")
-    hook = (await manager.list_hooks())["h1"]
+    hook = (await hooks_manager.list_hooks())["h1"]
     assert (hook.topic, hook.owner, hook.shared_with) == ("t2", "alice", ["bob"])
 
 
 @pytest.mark.usefixtures("gate_on")
 async def test_a_disabled_shared_hook_leaves_a_sharee_s_list_and_stays_in_its_owner_s(
-    manager: InMemoryHooksManager,
+    hooks_manager: InMemoryHooksManager,
 ) -> None:
     with bound_caller_identity("k-alice", owner="alice"):
         await _register("h1", "k-alice")
@@ -193,7 +185,7 @@ async def test_a_disabled_hook_s_fire_is_refused_with_the_one_text(monkeypatch: 
 
 
 @pytest.mark.usefixtures("gate_on")
-async def test_the_registration_rewrites_the_owner_and_lists_by_owner(manager: InMemoryHooksManager) -> None:
+async def test_the_registration_rewrites_the_owner_and_lists_by_owner(hooks_manager: InMemoryHooksManager) -> None:
     from datetime import UTC, datetime
 
     from tai42_contract.ownership import ExistenceQuery, OwnerRewrite
@@ -208,7 +200,7 @@ async def test_the_registration_rewrites_the_owner_and_lists_by_owner(manager: I
     await registration.rewrite_owner(
         OwnerRewrite(name="h1", owner="bob", transferred_by="root", transferred_at=moved_at)
     )
-    hook = (await manager.list_hooks())["h1"]
+    hook = (await hooks_manager.list_hooks())["h1"]
     assert (hook.owner, hook.transferred_by, hook.transferred_at, hook.runs_as) == ("bob", "root", moved_at, "k-alice")
     with pytest.raises(RecordOutOfReachError):
         await registration.write_enabled("gone", False)

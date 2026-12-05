@@ -9,14 +9,11 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.models import AttachBody, StateTemplateDocument
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _STATE, FakeStatesStore, _FakeApp, _template_doc
+from .fake_service_store import _STATE, _template_doc
 
 # ``nullable`` defaults to an explicit ``null`` and appears nowhere in the fragment; ``label``
 # defaults to ``null`` and fills the fragment's ``default``; ``cap`` has no default at all, so it
@@ -43,13 +40,6 @@ def _assert_parameters_kept(parameters: dict[str, Any]) -> None:
     assert parameters["nullable"] == {"schema": {"type": ["object", "null"]}, "default": None}
     assert parameters["label"] == {"schema": {"type": ["string", "null"]}, "default": None}
     assert parameters["cap"] == {"schema": {"type": "object"}}
-
-
-@pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 
 
 async def test_put_template_keeps_an_explicit_null_default_apart_from_no_default(svc: StatesService) -> None:

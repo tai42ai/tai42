@@ -31,7 +31,8 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
+from .._fakes.template_holders import fresh_referees
 from .conftest import media_blob, media_meta_on_fakeredis, put_media_meta
 
 tai42_app.bind(instance.build_app())
@@ -74,9 +75,7 @@ class _FakeProvider:
 
 @pytest.fixture(autouse=True)
 def referees(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegistry:
-    registry = TemplateDeleteRefereeRegistry()
-    monkeypatch.setattr(instance.app._serving_core, "_template_delete_referee_registry", registry)
-    return registry
+    return fresh_referees(monkeypatch)
 
 
 def _install_provider(monkeypatch: pytest.MonkeyPatch, provider: _FakeProvider | None) -> None:
@@ -350,14 +349,11 @@ class _IdentityProbeProvider(_FakeProvider):
 async def test_a_pass_runs_as_the_internal_principal_whose_dispatch_every_check_admits(
     store, lua_redis, monkeypatch, fixed_now, access_control, dispatch
 ):
-    from tai42_skeleton.access_control.settings import AccessControlSettings
     from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.authz.execution_identity import get_execution_identity
     from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
 
-    settings = AccessControlSettings(enable=access_control)
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: settings)
-    set_ownership_gate(monkeypatch, enable=access_control)
+    set_execution_gate(monkeypatch, enable=access_control)
     # The dispatch resolves to an operation (the full edge decision) or to a capability tool (the
     # liveness question); the internal principal is admitted on both without a store read.
     resolved = SimpleNamespace(operation=object(), call_arguments={}) if dispatch == "operation" else None

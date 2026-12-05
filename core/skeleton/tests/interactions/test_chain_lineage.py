@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -51,7 +51,6 @@ from tai42_skeleton.authz.execution_identity import (
 )
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import ask, authorization, giveup_delivery
-from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.kill import kill_park
@@ -59,7 +58,8 @@ from tai42_skeleton.interactions.store import ContinuationDue, KillDue
 from tai42_skeleton.runs.chokepoint import get_resume_lineage, get_resume_origin, resume_lineage, resume_origin
 from tai42_skeleton.tools.stage_frames import stage_frame
 
-from ._continuation_support import await_continuation_tasks, configure_interactions_store, make_wired
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import await_continuation_tasks, bind_identity_without_authentication, make_wired
 
 OUTER = "tai42:chained-park:outer"
 INNER = "tai42:chained-park:inner"
@@ -84,16 +84,7 @@ def wired(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any
     monkeypatch.setattr(authorization, "interactions_settings", lambda: w.settings)
     monkeypatch.setattr(authorization, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(authorization, "InteractionStore", lambda _prefix: w.store)
-
-    @asynccontextmanager
-    async def _bind(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
-        token = set_execution_identity(CallerIdentity(user_id=identity, key_fingerprint=bound_fingerprint))
-        try:
-            yield
-        finally:
-            reset_execution_identity(token)
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    bind_identity_without_authentication(monkeypatch)
     return w
 
 

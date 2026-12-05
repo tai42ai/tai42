@@ -24,7 +24,7 @@ def store() -> PostgresVersionedStore:
     return PostgresVersionedStore()
 
 
-async def test_create_get_round_trip(pg, store):
+async def test_create_get_round_trip(versioning_pg, store):
     rec = await store.create("preset", "alpha", {"x": 1}, tags=["rel"])
     assert (rec.kind, rec.name, rec.active_version, rec.is_active) == ("preset", "alpha", 1, True)
     got = await store.get("preset", "alpha")
@@ -36,7 +36,7 @@ async def test_create_get_round_trip(pg, store):
     assert versions[0].is_current is True
 
 
-async def test_kind_name_isolation(pg, store):
+async def test_kind_name_isolation(versioning_pg, store):
     # A preset and a policy of the SAME name coexist — identity is (kind, name).
     await store.create("preset", "shared", {"who": "preset"})
     await store.create("ac_policy", "shared", {"who": "policy"})
@@ -49,14 +49,14 @@ async def test_kind_name_isolation(pg, store):
     assert await store.get_active_body("ac_policy", "shared") == {"who": "policy"}
 
 
-async def test_duplicate_active_create_raises(pg, store):
+async def test_duplicate_active_create_raises(versioning_pg, store):
     await store.create("preset", "dup", {"a": 1})
     with pytest.raises(DocumentExistsError) as exc:
         await store.create("preset", "dup", {"a": 2})
     assert (exc.value.kind, exc.value.name) == ("preset", "dup")
 
 
-async def test_losing_create_leaves_its_transaction_usable(pg, store):
+async def test_losing_create_leaves_its_transaction_usable(versioning_pg, store):
     # The concurrent-boot seed race: two replicas apply the same declared seed, one wins
     # the active-name claim. The LOSER must be able to treat "a sibling seeded this" as
     # success and go on using its unit of work — reading the winner's body on the SAME
@@ -69,24 +69,24 @@ async def test_losing_create_leaves_its_transaction_usable(pg, store):
             await store.create("role", "editor", {"grants": "loser"}, tx=tx)
         assert await store.get_active_body("role", "editor", tx=tx) == {"grants": "winner"}
     # First writer wins: exactly one active row, one version, the winner's body.
-    assert [(d["kind"], d["name"]) for d in pg.documents] == [("role", "editor")]
-    assert [v["body"] for v in pg.versions] == [{"grants": "winner"}]
+    assert [(d["kind"], d["name"]) for d in versioning_pg.documents] == [("role", "editor")]
+    assert [v["body"] for v in versioning_pg.versions] == [{"grants": "winner"}]
 
 
-async def test_non_active_name_unique_violation_reraises(pg, store):
+async def test_non_active_name_unique_violation_reraises(versioning_pg, store):
     # A unique violation that is NOT the active-name index must propagate RAW —
     # never be mis-mapped to DocumentExistsError (which is reserved for the live
     # duplicate the partial-unique index catches).
     from psycopg.errors import UniqueViolation
 
-    pg.fault = ("INSERT INTO versioned_documents", UniqueViolation("some other constraint"))
+    versioning_pg.fault = ("INSERT INTO versioned_documents", UniqueViolation("some other constraint"))
     with pytest.raises(UniqueViolation):
         await store.create("preset", "other", {"a": 1})
     # The transaction rolled back — nothing persisted.
-    assert pg.documents == []
+    assert versioning_pg.documents == []
 
 
-async def test_partial_unique_index_both_directions(pg, store):
+async def test_partial_unique_index_both_directions(versioning_pg, store):
     # create -> soft_delete -> create the SAME (kind, name) SUCCEEDS: the partial
     # unique index only constrains ACTIVE rows, so the ghost does not block it.
     await store.create("preset", "recycle", {"v": 1})
@@ -95,10 +95,10 @@ async def test_partial_unique_index_both_directions(pg, store):
     assert rec.active_version == 1
     assert await store.get_active_body("preset", "recycle") == {"v": 2}
     # The soft-deleted ghost's version history is untouched by the recreate.
-    assert len([d for d in pg.documents if d["name"] == "recycle"]) == 2
+    assert len([d for d in versioning_pg.documents if d["name"] == "recycle"]) == 2
 
 
-async def test_save_version_monotonic(pg, store):
+async def test_save_version_monotonic(versioning_pg, store):
     await store.create("preset", "seq", {"n": 1})
     v2 = await store.save_version("preset", "seq", {"n": 2})
     v3 = await store.save_version("preset", "seq", {"n": 3})
@@ -107,22 +107,22 @@ async def test_save_version_monotonic(pg, store):
     assert v3.is_current is True
 
 
-async def test_rollback_repoints_without_copy(pg, store):
+async def test_rollback_repoints_without_copy(versioning_pg, store):
     await store.create("preset", "roll", {"n": 1})
     await store.save_version("preset", "roll", {"n": 2})
     await store.save_version("preset", "roll", {"n": 3})
-    before = pg.versions.copy()
+    before = versioning_pg.versions.copy()
     rec = await store.rollback("preset", "roll", 1)
     assert rec.active_version == 1
     assert await store.get_active_body("preset", "roll") == {"n": 1}
     # No data copy: the version rows are byte-for-byte unchanged.
-    assert pg.versions == before
+    assert versioning_pg.versions == before
     # is_current tracks the re-pointed active version.
     current = [v.version for v in await store.list_versions("preset", "roll") if v.is_current]
     assert current == [1]
 
 
-async def test_save_version_numbering_is_max_plus_one_post_rollback(pg, store):
+async def test_save_version_numbering_is_max_plus_one_post_rollback(versioning_pg, store):
     await store.create("preset", "mp", {"n": 1})
     for n in range(2, 6):  # -> versions 2,3,4,5
         await store.save_version("preset", "mp", {"n": n})
@@ -134,19 +134,19 @@ async def test_save_version_numbering_is_max_plus_one_post_rollback(pg, store):
     assert (await store.get("preset", "mp")).active_version == 6
 
 
-async def test_create_partial_failure_rolls_back(pg, store):
+async def test_create_partial_failure_rolls_back(versioning_pg, store):
     # The version-1 insert fails AFTER the document row insert; the whole create
     # rolls back — no orphan document, no version.
-    pg.fault = ("INSERT INTO versioned_document_versions", RuntimeError("boom"))
+    versioning_pg.fault = ("INSERT INTO versioned_document_versions", RuntimeError("boom"))
     with pytest.raises(RuntimeError, match="boom"):
         await store.create("preset", "half", {"x": 1})
-    assert pg.documents == []
-    assert pg.versions == []
+    assert versioning_pg.documents == []
+    assert versioning_pg.versions == []
     with pytest.raises(DocumentNotFoundError):
         await store.get("preset", "half")
 
 
-async def test_save_version_locks_active_row_for_update(pg, store):
+async def test_save_version_locks_active_row_for_update(versioning_pg, store):
     # Concurrent version writes serialize on the active document row: the id select
     # in ``save_version`` must take a ``FOR UPDATE`` row lock so a second writer
     # waits, reads the first writer's appended MAX, and numbers MAX+1 rather than
@@ -155,53 +155,59 @@ async def test_save_version_locks_active_row_for_update(pg, store):
     # emitted SQL carries the lock.)
     await store.create("preset", "lock", {"n": 1})
     await store.save_version("preset", "lock", {"n": 2})
-    id_selects = [sql for sql in pg.executed if sql.startswith("SELECT id FROM versioned_documents")]
+    id_selects = [sql for sql in versioning_pg.executed if sql.startswith("SELECT id FROM versioned_documents")]
     assert id_selects
     assert all(sql.endswith("AND is_active FOR UPDATE") for sql in id_selects)
 
 
-async def test_rollback_locks_active_row_for_update(pg, store):
+async def test_rollback_locks_active_row_for_update(versioning_pg, store):
     # A rollback re-points the active version, so it must take the same
     # ``FOR UPDATE`` lock as ``save_version`` to serialize against a concurrent save.
     await store.create("preset", "rlock", {"n": 1})
     await store.save_version("preset", "rlock", {"n": 2})
     await store.rollback("preset", "rlock", 1)
     id_selects = [
-        sql for sql in pg.executed if sql.startswith("SELECT id, created_at, ownership FROM versioned_documents")
+        sql
+        for sql in versioning_pg.executed
+        if sql.startswith("SELECT id, created_at, ownership FROM versioned_documents")
     ]
     assert id_selects
     assert all(sql.endswith("AND is_active FOR UPDATE") for sql in id_selects)
 
 
-async def test_get_active_body_for_update_uses_two_statement_non_join_lock(pg, store):
+async def test_get_active_body_for_update_uses_two_statement_non_join_lock(versioning_pg, store):
     # A read-modify-write's locking read: WITHIN a transaction, ``for_update`` locks the
     # active document row ALONE with ``FOR UPDATE`` (NO join under the lock — a JOIN under
     # READ COMMITTED has an EvalPlanQual hazard that raises a spurious 404 for a concurrent
     # editor), then reads the version body in a SEPARATE fresh statement issued after the
     # lock. This pins the two-statement non-join pattern that fixes the regression.
     await store.create("role", "ops", {"n": 1})
-    pg.executed.clear()
+    versioning_pg.executed.clear()
     async with store.transaction() as tx:
         body = await store.get_active_body("role", "ops", tx=tx, for_update=True)
     assert body == {"n": 1}
 
     # Statement (1): the parent row is locked ALONE — no join to the versions table.
-    parent_locks = [sql for sql in pg.executed if sql.startswith("SELECT id, active_version FROM versioned_documents")]
+    parent_locks = [
+        sql for sql in versioning_pg.executed if sql.startswith("SELECT id, active_version FROM versioned_documents")
+    ]
     assert parent_locks
     assert all(sql.endswith("AND is_active FOR UPDATE") for sql in parent_locks)
     assert all("JOIN" not in sql for sql in parent_locks)
     # Statement (2): a fresh, un-joined read of the active version's body, AFTER the lock.
-    body_reads = [sql for sql in pg.executed if sql.startswith("SELECT body FROM versioned_document_versions")]
+    body_reads = [
+        sql for sql in versioning_pg.executed if sql.startswith("SELECT body FROM versioned_document_versions")
+    ]
     assert body_reads
     assert all("JOIN" not in sql and "FOR UPDATE" not in sql for sql in body_reads)
     # The locked read emits NO joined ``SELECT v.body`` query at all (that path is the
     # non-locking read only).
-    assert not [sql for sql in pg.executed if sql.startswith("SELECT v.body FROM versioned_documents d")]
+    assert not [sql for sql in versioning_pg.executed if sql.startswith("SELECT v.body FROM versioned_documents d")]
     # Ordering: the parent-row lock precedes the version-body read.
-    assert pg.executed.index(parent_locks[0]) < pg.executed.index(body_reads[0])
+    assert versioning_pg.executed.index(parent_locks[0]) < versioning_pg.executed.index(body_reads[0])
 
 
-async def test_get_active_body_for_update_missing_doc_raises_not_found(pg, store):
+async def test_get_active_body_for_update_missing_doc_raises_not_found(versioning_pg, store):
     # The locked path's statement (1) finds no parent row for an absent document → a loud
     # DocumentNotFoundError, the same posture as the non-locked read (never a silent None).
     with pytest.raises(DocumentNotFoundError):
@@ -209,17 +215,17 @@ async def test_get_active_body_for_update_missing_doc_raises_not_found(pg, store
             await store.get_active_body("role", "ghost", tx=tx, for_update=True)
 
 
-async def test_get_active_body_without_for_update_takes_no_lock(pg, store):
+async def test_get_active_body_without_for_update_takes_no_lock(versioning_pg, store):
     # A plain read (no ``for_update``) never emits a lock clause — behavior unchanged.
     await store.create("role", "plain", {"n": 1})
-    pg.executed.clear()
+    versioning_pg.executed.clear()
     assert await store.get_active_body("role", "plain") == {"n": 1}
-    body_selects = [sql for sql in pg.executed if sql.startswith("SELECT v.body FROM versioned_documents d")]
+    body_selects = [sql for sql in versioning_pg.executed if sql.startswith("SELECT v.body FROM versioned_documents d")]
     assert body_selects
     assert all("FOR UPDATE" not in sql for sql in body_selects)
 
 
-async def test_get_active_body_for_update_requires_a_transaction(pg, store):
+async def test_get_active_body_for_update_requires_a_transaction(versioning_pg, store):
     # A ``FOR UPDATE`` lock outside a transaction is released immediately and locks
     # nothing, so requesting one without a ``tx`` is a loud error, never a silent no-lock.
     await store.create("role", "x", {"n": 1})
@@ -227,7 +233,7 @@ async def test_get_active_body_for_update_requires_a_transaction(pg, store):
         await store.get_active_body("role", "x", for_update=True)
 
 
-async def test_transaction_commits_all_writes_together(pg, store):
+async def test_transaction_commits_all_writes_together(versioning_pg, store):
     # Two writes in ONE unit of work commit together.
     async with store.transaction() as tx:
         await store.create("preset", "a", {"n": 1}, tx=tx)
@@ -242,49 +248,49 @@ async def _two_writes_second_fails(store, pg):
         await store.create("preset", "b", {"n": 2}, tx=tx)
 
 
-async def test_transaction_rolls_back_all_writes_on_failure(pg, store):
+async def test_transaction_rolls_back_all_writes_on_failure(versioning_pg, store):
     # A failure inside the unit of work rolls the WHOLE scope back — the earlier write in
     # the same transaction never persists either, so there is no partial commit.
     await store.create("preset", "keep", {"n": 0})
     with pytest.raises(RuntimeError, match="boom"):
-        await _two_writes_second_fails(store, pg)
-    pg.fault = None
+        await _two_writes_second_fails(store, versioning_pg)
+    versioning_pg.fault = None
     with pytest.raises(DocumentNotFoundError):
         await store.get("preset", "a")
     assert (await store.get("preset", "keep")).active_version == 1
 
 
-async def test_write_without_transaction_stays_self_contained(pg, store):
+async def test_write_without_transaction_stays_self_contained(versioning_pg, store):
     # Called WITHOUT a tx, a write is still atomic on its own: its own partial failure
     # rolls itself back, unchanged from the pre-transaction behavior.
-    pg.fault = ("INSERT INTO versioned_document_versions", RuntimeError("solo"))
+    versioning_pg.fault = ("INSERT INTO versioned_document_versions", RuntimeError("solo"))
     with pytest.raises(RuntimeError, match="solo"):
         await store.create("preset", "solo", {"x": 1}, tx=None)
-    pg.fault = None
+    versioning_pg.fault = None
     with pytest.raises(DocumentNotFoundError):
         await store.get("preset", "solo")
 
 
-async def test_save_version_partial_failure_rolls_back(pg, store):
+async def test_save_version_partial_failure_rolls_back(versioning_pg, store):
     await store.create("preset", "atomic", {"n": 1})
-    versions_before = pg.versions.copy()
+    versions_before = versioning_pg.versions.copy()
     # The pointer bump fails AFTER the new version row is inserted; the whole save
     # rolls back — no orphan version, no half-bumped active_version.
-    pg.fault = ("UPDATE versioned_documents SET active_version", RuntimeError("nope"))
+    versioning_pg.fault = ("UPDATE versioned_documents SET active_version", RuntimeError("nope"))
     with pytest.raises(RuntimeError, match="nope"):
         await store.save_version("preset", "atomic", {"n": 2})
-    assert pg.versions == versions_before
+    assert versioning_pg.versions == versions_before
     assert (await store.get("preset", "atomic")).active_version == 1
 
 
-async def test_list_returns_active_only(pg, store):
+async def test_list_returns_active_only(versioning_pg, store):
     await store.create("preset", "live", {})
     await store.create("preset", "gone", {})
     await store.soft_delete("preset", "gone")
     assert [r.name for r in await store.list("preset")] == ["live"]
 
 
-async def test_list_newest_version_and_body_reads_the_highest_version_past_a_rollback(pg, store):
+async def test_list_newest_version_and_body_reads_the_highest_version_past_a_rollback(versioning_pg, store):
     await store.create("preset", "alpha", {"n": 1})
     await store.save_version("preset", "alpha", {"n": 2})
     await store.rollback("preset", "alpha", 1)
@@ -295,7 +301,7 @@ async def test_list_newest_version_and_body_reads_the_highest_version_past_a_rol
     assert await store.list_newest_version_and_body("preset") == {"alpha": (2, {"n": 2}), "beta": (1, {"m": 1})}
 
 
-async def test_count_owned_counts_the_active_documents_of_the_owners_named(pg, store):
+async def test_count_owned_counts_the_active_documents_of_the_owners_named(versioning_pg, store):
     await store.create("preset", "a", {}, ownership={"owner": "p-1"})
     await store.save_version("preset", "a", {"n": 2})
     await store.create("preset", "b", {}, ownership={"owner": "p-2"})
@@ -307,7 +313,7 @@ async def test_count_owned_counts_the_active_documents_of_the_owners_named(pg, s
     assert await store.count_owned("preset", ["p-1", "p-2"]) == 2
 
 
-async def test_list_active_version_and_body_batched_read(pg, store):
+async def test_list_active_version_and_body_batched_read(versioning_pg, store):
     # Active versions and bodies of one kind, name-keyed, from a SINGLE JOIN read in
     # place of a per-record get_active_body round-trip. Only active rows of the
     # requested kind, at their active version.
@@ -317,21 +323,23 @@ async def test_list_active_version_and_body_batched_read(pg, store):
     await store.create("other", "gamma", {"k": 1})  # different kind — excluded
     await store.create("preset", "ghost", {"g": 1})
     await store.soft_delete("preset", "ghost")  # inactive — excluded
-    pg.executed.clear()
+    versioning_pg.executed.clear()
 
     bodies = await store.list_active_version_and_body("preset")
     assert bodies == {"alpha": (2, {"n": 2}), "beta": (1, {"m": 1})}
 
     # One batched JOIN read, never a per-row get_active_body.
     batched = [
-        s for s in pg.executed if s.startswith("SELECT d.name, d.active_version, v.body FROM versioned_documents d")
+        s
+        for s in versioning_pg.executed
+        if s.startswith("SELECT d.name, d.active_version, v.body FROM versioned_documents d")
     ]
-    per_row = [s for s in pg.executed if s.startswith("SELECT v.body FROM versioned_documents d")]
+    per_row = [s for s in versioning_pg.executed if s.startswith("SELECT v.body FROM versioned_documents d")]
     assert len(batched) == 1
     assert per_row == []
 
 
-async def test_list_every_version_body_reads_every_version_in_one_statement(pg, store):
+async def test_list_every_version_body_reads_every_version_in_one_statement(versioning_pg, store):
     # Every version of every active document of one kind, oldest first, name-keyed, in one read.
     await store.create("preset", "alpha", {"n": 1})
     await store.save_version("preset", "alpha", {"n": 2})
@@ -340,18 +348,18 @@ async def test_list_every_version_body_reads_every_version_in_one_statement(pg, 
     await store.create("other", "gamma", {"k": 1})  # different kind — excluded
     await store.create("preset", "ghost", {"g": 1})
     await store.soft_delete("preset", "ghost")  # inactive — excluded
-    pg.executed.clear()
+    versioning_pg.executed.clear()
 
     versions = await store.list_every_version_body("preset")
     assert versions == {"alpha": [(1, {"n": 1}), (2, {"n": 2})], "beta": [(1, {"m": 1})]}
-    assert pg.executed == [
+    assert versioning_pg.executed == [
         "SELECT d.name, v.version, v.body FROM versioned_documents d "
         "JOIN versioned_document_versions v ON v.document_id = d.id "
         "WHERE d.kind = %s AND d.is_active ORDER BY d.name, v.version"
     ]
 
 
-async def test_get_version_and_missing(pg, store):
+async def test_get_version_and_missing(versioning_pg, store):
     await store.create("preset", "gv", {"n": 1})
     await store.save_version("preset", "gv", {"n": 2})
     v1 = await store.get_version("preset", "gv", 1)
@@ -362,45 +370,45 @@ async def test_get_version_and_missing(pg, store):
     assert exc.value.version == 99
 
 
-async def test_soft_delete_keeps_history(pg, store):
+async def test_soft_delete_keeps_history(versioning_pg, store):
     await store.create("preset", "sd", {"n": 1})
     await store.save_version("preset", "sd", {"n": 2})
     await store.soft_delete("preset", "sd")
     with pytest.raises(DocumentNotFoundError):
         await store.get("preset", "sd")
     # History rows survive (audit).
-    assert len(pg.versions) == 2
+    assert len(versioning_pg.versions) == 2
 
 
-async def test_hard_delete_scoping(pg, store):
+async def test_hard_delete_scoping(versioning_pg, store):
     # A soft-deleted ghost of the SAME name plus a live active row, then hard
     # delete the active one: the ghost + its history survive; the active row and
     # its versions are gone.
     await store.create("preset", "scope", {"gen": 1})
     await store.save_version("preset", "scope", {"gen": 1.5})
     await store.soft_delete("preset", "scope")  # ghost with 2 versions
-    ghost_doc_id = pg.documents[0]["id"]
+    ghost_doc_id = versioning_pg.documents[0]["id"]
     await store.create("preset", "scope", {"gen": 2})  # new active row
-    active_doc_id = next(d for d in pg.documents if d["is_active"])["id"]
+    active_doc_id = next(d for d in versioning_pg.documents if d["is_active"])["id"]
 
     await store.delete("preset", "scope")
 
     # The active row and its version rows are gone...
-    assert active_doc_id not in {d["id"] for d in pg.documents}
-    assert active_doc_id not in {v["document_id"] for v in pg.versions}
+    assert active_doc_id not in {d["id"] for d in versioning_pg.documents}
+    assert active_doc_id not in {v["document_id"] for v in versioning_pg.versions}
     # ...while the soft-deleted ghost and its full history remain intact.
-    assert ghost_doc_id in {d["id"] for d in pg.documents}
-    assert len([v for v in pg.versions if v["document_id"] == ghost_doc_id]) == 2
+    assert ghost_doc_id in {d["id"] for d in versioning_pg.documents}
+    assert len([v for v in versioning_pg.versions if v["document_id"] == ghost_doc_id]) == 2
 
 
-async def test_delete_no_active_raises(pg, store):
+async def test_delete_no_active_raises(versioning_pg, store):
     await store.create("preset", "onlyghost", {})
     await store.soft_delete("preset", "onlyghost")
     with pytest.raises(DocumentNotFoundError):
         await store.delete("preset", "onlyghost")
 
 
-async def test_missing_targets_raise_typed_errors(pg, store):
+async def test_missing_targets_raise_typed_errors(versioning_pg, store):
     with pytest.raises(DocumentNotFoundError):
         await store.get("preset", "nope")
     with pytest.raises(DocumentNotFoundError):
@@ -417,7 +425,7 @@ async def test_missing_targets_raise_typed_errors(pg, store):
         await store.get_version("preset", "nope", 1)
 
 
-async def test_body_is_opaque(pg, store):
+async def test_body_is_opaque(versioning_pg, store):
     # An arbitrary nested body round-trips untouched — the store never inspects it.
     body = {"deep": {"list": [1, {"k": "v"}], "flag": True}, "n": None}
     await store.create("misc", "opaque", body)
@@ -427,7 +435,7 @@ async def test_body_is_opaque(pg, store):
 # -- rename ------------------------------------------------------------------
 
 
-async def test_rename_round_trip(pg, store):
+async def test_rename_round_trip(versioning_pg, store):
     rec = await store.create("preset", "old", {"x": 1})
     renamed = await store.rename("preset", "old", "new")
     assert (renamed.kind, renamed.name, renamed.active_version, renamed.is_active) == ("preset", "new", 1, True)
@@ -439,7 +447,7 @@ async def test_rename_round_trip(pg, store):
         await store.get("preset", "old")
 
 
-async def test_rename_preserves_history_tags_and_active_pointer(pg, store):
+async def test_rename_preserves_history_tags_and_active_pointer(versioning_pg, store):
     # Full version history, per-version tags, and a post-rollback trailing active
     # pointer all move untouched — versions key on the document, not the name.
     await store.create("preset", "h", {"n": 1}, tags=["rel"])
@@ -460,10 +468,10 @@ async def test_rename_preserves_history_tags_and_active_pointer(pg, store):
     assert [v.version for v in versions if v.is_current] == [2]
     assert (await store.get("preset", "h2")).active_version == 2
     # No version row was copied — the count is unchanged by the rename.
-    assert len([v for v in pg.versions if v["document_id"] == pg.documents[0]["id"]]) == 3
+    assert len([v for v in versioning_pg.versions if v["document_id"] == versioning_pg.documents[0]["id"]]) == 3
 
 
-async def test_rename_is_cross_kind_isolated(pg, store):
+async def test_rename_is_cross_kind_isolated(versioning_pg, store):
     # A same-named document of ANOTHER kind is untouched by the rename.
     await store.create("preset", "shared", {"who": "preset"})
     await store.create("ac_policy", "shared", {"who": "policy"})
@@ -474,13 +482,13 @@ async def test_rename_is_cross_kind_isolated(pg, store):
         await store.get("preset", "shared")
 
 
-async def test_rename_absent_raises_not_found(pg, store):
+async def test_rename_absent_raises_not_found(versioning_pg, store):
     with pytest.raises(DocumentNotFoundError) as exc:
         await store.rename("preset", "ghost", "whatever")
     assert (exc.value.kind, exc.value.name) == ("preset", "ghost")
 
 
-async def test_rename_onto_live_document_raises_exists(pg, store):
+async def test_rename_onto_live_document_raises_exists(versioning_pg, store):
     await store.create("preset", "a", {"n": 1})
     await store.create("preset", "b", {"n": 2})
     with pytest.raises(DocumentExistsError) as exc:
@@ -491,7 +499,7 @@ async def test_rename_onto_live_document_raises_exists(pg, store):
     assert await store.get_active_body("preset", "b") == {"n": 2}
 
 
-async def test_rename_onto_soft_deleted_ghost_name_succeeds(pg, store):
+async def test_rename_onto_soft_deleted_ghost_name_succeeds(versioning_pg, store):
     # The partial-unique active index only constrains ACTIVE rows, so a soft-deleted
     # ghost named ``new`` does NOT block a rename onto ``new``.
     await store.create("preset", "new", {"ghost": True})
@@ -501,26 +509,26 @@ async def test_rename_onto_soft_deleted_ghost_name_succeeds(pg, store):
     assert renamed.name == "new"
     assert await store.get_active_body("preset", "new") == {"live": True}
     # The ghost row + its history survive alongside the freshly-renamed active row.
-    assert len([d for d in pg.documents if d["name"] == "new"]) == 2
+    assert len([d for d in versioning_pg.documents if d["name"] == "new"]) == 2
 
 
-async def test_rename_leaves_soft_deleted_ghost_of_old_name_untouched(pg, store):
+async def test_rename_leaves_soft_deleted_ghost_of_old_name_untouched(versioning_pg, store):
     # A soft-deleted ghost of the OLD name is audit history — a later rename of a new
     # active row away from that name must not disturb the ghost.
     await store.create("preset", "old", {"gen": 1})
     await store.soft_delete("preset", "old")  # ghost of ``old``
     await store.create("preset", "old", {"gen": 2})  # new active row reusing the name
-    ghost_id = next(d["id"] for d in pg.documents if d["name"] == "old" and not d["is_active"])
+    ghost_id = next(d["id"] for d in versioning_pg.documents if d["name"] == "old" and not d["is_active"])
 
     await store.rename("preset", "old", "old2")
 
-    ghost = next(d for d in pg.documents if d["id"] == ghost_id)
+    ghost = next(d for d in versioning_pg.documents if d["id"] == ghost_id)
     assert ghost["name"] == "old"  # untouched
     assert ghost["is_active"] is False
     assert await store.get_active_body("preset", "old2") == {"gen": 2}
 
 
-async def test_create_old_name_succeeds_after_rename(pg, store):
+async def test_create_old_name_succeeds_after_rename(versioning_pg, store):
     # After a rename the old name is genuinely free — a fresh create claims it.
     await store.create("preset", "old", {"n": 1})
     await store.rename("preset", "old", "new")
@@ -533,7 +541,7 @@ async def test_create_old_name_succeeds_after_rename(pg, store):
 _OWNERSHIP = {"owner": "alice", "visibility": "private", "shared_with": None, "enabled": True}
 
 
-async def test_a_document_s_ownership_is_stored_at_create_and_read_back_by_every_record_read(pg, store):
+async def test_a_document_s_ownership_is_stored_at_create_and_read_back_by_every_record_read(versioning_pg, store):
     created = await store.create("preset", "owned", {"n": 1}, ownership=_OWNERSHIP)
     assert created.ownership == _OWNERSHIP
     assert (await store.get("preset", "owned")).ownership == _OWNERSHIP
@@ -543,12 +551,12 @@ async def test_a_document_s_ownership_is_stored_at_create_and_read_back_by_every
     assert (await store.rename("preset", "owned", "renamed")).ownership == _OWNERSHIP
 
 
-async def test_a_document_created_with_no_ownership_reads_none(pg, store):
+async def test_a_document_created_with_no_ownership_reads_none(versioning_pg, store):
     await store.create("role", "editor", {"n": 1})
     assert (await store.get("role", "editor")).ownership is None
 
 
-async def test_set_ownership_replaces_the_record_and_writes_no_version(pg, store):
+async def test_set_ownership_replaces_the_record_and_writes_no_version(versioning_pg, store):
     await store.create("preset", "owned", {"n": 1}, ownership=_OWNERSHIP)
     shared = {**_OWNERSHIP, "visibility": "shared", "shared_with": "*"}
     await store.set_ownership("preset", "owned", shared)
@@ -558,6 +566,6 @@ async def test_set_ownership_replaces_the_record_and_writes_no_version(pg, store
     assert [version.version for version in await store.list_versions("preset", "owned")] == [1]
 
 
-async def test_set_ownership_of_an_absent_document_raises(pg, store):
+async def test_set_ownership_of_an_absent_document_raises(versioning_pg, store):
     with pytest.raises(DocumentNotFoundError):
         await store.set_ownership("preset", "absent", _OWNERSHIP)

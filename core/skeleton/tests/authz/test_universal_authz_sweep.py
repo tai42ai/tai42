@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import pkgutil
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -47,7 +48,6 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
 import tai42_skeleton.routers as _routers_pkg
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.request_scopes import (
     reset_request_effective_scopes,
     reset_request_identity_claims,
@@ -62,7 +62,13 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
 from .._fakes.access_control_gate import set_access_control
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._fakes.sub_mcp_servers import build_sub_mcp_server
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
 
 # Infra router modules carrying no projectable op; excluded so the stack loads only
 # the operation-bearing routers (importing prometheus/metrics mutates process-global
@@ -102,10 +108,7 @@ def _seed_ac(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> FakeAccessCont
     pg.add_route("/api/manifest/replace", "admin")
     pg.add_policy("alice", scopes=["*"])
     pg.add_policy("bob", scopes=["other"])
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     # The route index is process-global; rebuild it or an earlier boot's index un-fences a route.
     reset_route_index()
     return pg
@@ -237,15 +240,9 @@ def _default_projected_names() -> list[str]:
 
     from tai42_skeleton.operations import operation_registry, project_operations
 
-    class _Recorder:
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any):
-            return lambda fn: fn
-
-    class _RecorderApp:
-        def __init__(self) -> None:
-            self.tools = _Recorder()
-
-    return project_operations(_RecorderApp(), ApiToolsConfig(enabled=True), registry=operation_registry)
+    return project_operations(
+        SimpleNamespace(tools=ProjectedToolsRecorder()), ApiToolsConfig(enabled=True), registry=operation_registry
+    )
 
 
 def test_authz_sweep_deny_covers_every_default_projected_op(monkeypatch: pytest.MonkeyPatch):
@@ -328,40 +325,20 @@ def test_authz_sweep_allow_when_access_control_disabled(monkeypatch: pytest.Monk
 # -- case (e): the sub-MCP mount ----------------------------------------------
 
 
-def _sub_dispatcher(monkeypatch: pytest.MonkeyPatch, built_instances: list) -> None:
-    """Record every sub-MCP ``FastMCP`` built so the test can reach the instance
-    (and its installed middleware), not merely its ASGI http app."""
-    import tai42_skeleton.app.sub_mcp_app as sub_mod
-
-    real = sub_mod.FastMCP
-
-    class _Recording(real):  # type: ignore[valid-type, misc]
-        def __init__(self, *a, **k) -> None:
-            super().__init__(*a, **k)
-            built_instances.append(self)
-
-    monkeypatch.setattr(sub_mod, "FastMCP", _Recording)
-
-
-def test_authz_sweep_sub_mcp_mount_deny(monkeypatch: pytest.MonkeyPatch):
+def test_authz_sweep_sub_mcp_mount_deny(monkeypatch: pytest.MonkeyPatch, built_sub_mcp_servers: list[Any]):
     """Case (e): the projected op reached through a SUB-MCP mount is denied without
     identity by the edge installed on the SUB-app's own FastMCP. Proves the main
     server's edge is not the only guard (a missing sub-app edge would let this through)."""
     _seed_ac(monkeypatch, enable=True)
-    built: list = []
-    _sub_dispatcher(monkeypatch, built)
-
-    from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 
     async def run():
         async with app.app_context(_sweep_manifest()):
-            router = cast("SubMcpAppRouter", app.sub_app.mcp_sub_app_router)
-            async with router.lifespan(cast("Any", None)):
-                await router.register_sub_mcp_app("authzsweep", [_A_PLAIN], transport="http")
-                await router._get_or_build_app("authzsweep")
+            await build_sub_mcp_server("authzsweep", [_A_PLAIN])
 
-            assert built, "no sub-MCP FastMCP was built"
-            sub_edge = next(m for inst in built for m in inst.middleware if isinstance(m, McpToolEdgeMiddleware))
+            assert built_sub_mcp_servers, "no sub-MCP FastMCP was built"
+            sub_edge = next(
+                m for inst in built_sub_mcp_servers for m in inst.middleware if isinstance(m, McpToolEdgeMiddleware)
+            )
 
             # Deny without identity — the SUB-app's edge decides.
             await _Dispatcher(sub_edge).assert_denied(_A_PLAIN)

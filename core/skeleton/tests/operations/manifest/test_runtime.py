@@ -24,6 +24,7 @@ from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations.projection import is_tier2, project_operations
 
 from ..._fakes.bus import FakeBus
+from ..._worker_bus import disable_bus
 from .conftest import _Admin, _install, _install_pipeline, _ReloadAdmin, _ReplaceStore
 
 # -- update_manifest (persist-through via the ConfigService pipeline) ----------
@@ -80,8 +81,7 @@ async def test_update_manifest_backend_without_bus_maps_to_400(monkeypatch: pyte
     # refused by ConfigService's backend-needs-bus invariant, which raises the
     # RuntimeError ``BackendNeedsBusError`` at MUTATE time. The op must map it to a loud
     # 400 naming TAI_BUS_REDIS_URL, not let it escape as an unhandled 500.
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
+    disable_bus(monkeypatch)
     try:
         store = _ReplaceStore()
         _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())

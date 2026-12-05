@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from tai42_contract.config.manager import ConfigManager
-from tai42_kit.settings import UnknownOwnedSettingError, reset_all_settings
+from tai42_kit.settings import UnknownOwnedSettingError
 
 from tai42_skeleton.settings.owned_settings import (
     OWNED_SETTINGS_MODULES,
@@ -23,7 +23,7 @@ from tai42_skeleton.settings.owned_settings import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
     from contextlib import AbstractContextManager
     from pathlib import Path
 
@@ -66,20 +66,6 @@ class _StandInManager(ConfigManager):
 def _clean_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run each test in an empty directory so no ambient ``.env`` is audited."""
     monkeypatch.chdir(tmp_path)
-
-
-@pytest.fixture
-def _restore_applied_env() -> Iterator[None]:
-    """Restore ``os.environ`` and the applied-env tracker after a test that boots or reloads."""
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env._loaded_env_keys)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
 
 
 _LINK_FAMILY = {
@@ -252,7 +238,7 @@ def test_the_channel_settings_read_their_own_prefix(monkeypatch: pytest.MonkeyPa
     ) == (5, 60, 30)
 
 
-@pytest.mark.usefixtures("_restore_applied_env")
+@pytest.mark.usefixtures("process_env_restored")
 def test_boot_refuses_an_unknown_name_in_the_stored_env_of_a_non_file_manager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -273,7 +259,7 @@ def test_boot_refuses_an_unknown_name_in_the_stored_env_of_a_non_file_manager(
         asyncio.run(boot())
 
 
-@pytest.mark.usefixtures("_restore_applied_env")
+@pytest.mark.usefixtures("process_env_restored")
 def test_a_reload_refuses_an_unknown_owned_name_in_the_env_it_applies() -> None:
     from tai42_skeleton.app import epoch as epoch_mod
     from tai42_skeleton.app.instance import app
@@ -298,7 +284,7 @@ def test_a_reload_refuses_an_unknown_owned_name_in_the_env_it_applies() -> None:
     asyncio.run(run())
 
 
-@pytest.mark.usefixtures("_restore_applied_env")
+@pytest.mark.usefixtures("process_env_restored")
 def test_a_config_reload_refuses_an_unknown_name_read_from_a_non_file_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

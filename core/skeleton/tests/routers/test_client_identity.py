@@ -5,7 +5,6 @@ mounted on every ``default_routers`` value."""
 from __future__ import annotations
 
 import asyncio
-import json
 
 import pytest
 from starlette.requests import Request
@@ -16,6 +15,7 @@ from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import client_identity
 
+from .._http_responses import response_json
 from ..app._fixtures.route_table import route_table
 
 
@@ -48,7 +48,7 @@ def allow(monkeypatch: pytest.MonkeyPatch):
 
 async def _get(host: str | None, *, scheme: str = "https"):
     response = await client_identity.client_identity_document(_request(host, scheme=scheme))
-    body = json.loads(bytes(response.body))
+    body = response_json(response)
     return response, body
 
 

@@ -46,6 +46,7 @@ from .conftest import (
     _wire,
     _wire_tool,
     create_record,
+    poll_until,
 )
 
 _OUR = "+15550001111"
@@ -95,15 +96,6 @@ async def _accept(text: str, pid: str) -> str:
     )
 
 
-async def _poll_until(predicate, *, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if await predicate():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within the timeout")
-
-
 def _gate_cancel_marker_reads(monkeypatch) -> asyncio.Event:
     """Hold the cancel watcher's marker reads until the returned event is set.
 
@@ -124,13 +116,13 @@ def _gate_cancel_marker_reads(monkeypatch) -> asyncio.Event:
 
 
 @pytest.fixture(autouse=True)
-def _seed_routes(env):
+def _seed_routes(conversations_env):
     """Plant the routing rows the record create checks before writing a thread's indexes, so the
     gather/superseded reads over the thread index see the accepted messages (a real route create
     plants the same row)."""
     for name in ("line", "tool-line", "chat"):
-        env.seed_route(name)
-    return env
+        conversations_env.seed_route(name)
+    return conversations_env
 
 
 async def _record(message_id: str) -> ConversationRecord:
@@ -142,7 +134,7 @@ async def _record(message_id: str) -> ConversationRecord:
 # -- the four combinations, one turn already running --------------------------
 
 
-async def test_continue_one_runs_each_message_as_its_own_turn(env, monkeypatch):
+async def test_continue_one_runs_each_message_as_its_own_turn(conversations_env, monkeypatch):
     # The default: three messages, three answered turns, one turn per message with the payload
     # unchanged.
     agent = EchoAgent()
@@ -157,7 +149,7 @@ async def test_continue_one_runs_each_message_as_its_own_turn(env, monkeypatch):
     assert [r.answer for r in records] == ["echo: one", "echo: two", "echo: three"]
 
 
-async def test_continue_all_carries_the_burst_after_the_running_turn(env, monkeypatch):
+async def test_continue_all_carries_the_burst_after_the_running_turn(conversations_env, monkeypatch):
     # continue + all: message 1 runs alone; 2 and 3 ride ONE later turn as its whole text.
     agent = BlockingAgent()
     _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(deliver="all"))), FakeChannel())
@@ -180,7 +172,7 @@ async def test_continue_all_carries_the_burst_after_the_running_turn(env, monkey
     assert agent.calls == ["one", "two\n\nthree"]
 
 
-async def test_cancel_one_supersedes_the_running_and_middle_messages(env, monkeypatch):
+async def test_cancel_one_supersedes_the_running_and_middle_messages(conversations_env, monkeypatch):
     # cancel + one: 1 cancelled, 2 superseded, one turn with 3.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
@@ -199,7 +191,7 @@ async def test_cancel_one_supersedes_the_running_and_middle_messages(env, monkey
         r1, r2 = await _record(id1), await _record(id2)
         return r1.delivery_status is DeliveryStatus.SUPERSEDED and r2.delivery_status is DeliveryStatus.SUPERSEDED
 
-    await _poll_until(_two_superseded)
+    await poll_until(_two_superseded)
     agent.release.set()
     await _settle(timeout=6.0)
 
@@ -211,7 +203,7 @@ async def test_cancel_one_supersedes_the_running_and_middle_messages(env, monkey
     assert r3.answer == "echo: three"
 
 
-async def test_cancel_all_carries_the_cancelled_message_in_superseded(env, monkeypatch):
+async def test_cancel_all_carries_the_cancelled_message_in_superseded(conversations_env, monkeypatch):
     # cancel + all: 1 cancelled, one turn carrying 2 and 3 with 1's text in the whole turn.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
@@ -226,7 +218,7 @@ async def test_cancel_all_carries_the_cancelled_message_in_superseded(env, monke
     id3 = await _accept("three", "P3")
     gate.set()  # the whole burst is accepted before the watcher observes the marker
 
-    await _poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
+    await poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
     agent.release.set()
     await _settle(timeout=6.0)
 
@@ -248,7 +240,7 @@ async def _record_is(message_id: str, status: DeliveryStatus) -> bool:
 # -- the settle window -------------------------------------------------------
 
 
-async def test_settle_window_rides_a_burst_into_one_turn(env, monkeypatch):
+async def test_settle_window_rides_a_burst_into_one_turn(conversations_env, monkeypatch):
     # deliver=all + settle: a turn starts after the window, gathering every message the burst
     # dropped in it, so one turn carries all three.
     tools = _wire_tool(monkeypatch, lambda kw: kw.get("message"))
@@ -271,7 +263,7 @@ async def test_settle_window_rides_a_burst_into_one_turn(env, monkeypatch):
     assert (await _record(id3)).delivery_status is DeliveryStatus.MERGED
 
 
-async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_live(env, monkeypatch):
+async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_live(conversations_env, monkeypatch):
     # A long settle window: the lead's intake lease keeps refreshing across it, so a re-drive
     # never reaps the settling turn.
     monkeypatch.setenv("CONVERSATIONS_INTAKE_CLAIM_LEASE_SECONDS", "2")
@@ -297,7 +289,7 @@ async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_l
 # -- the marker: set only for cancel message routes --------------------------
 
 
-async def test_the_cancel_marker_is_set_only_for_a_cancel_message_route(env, monkeypatch):
+async def test_the_cancel_marker_is_set_only_for_a_cancel_message_route(conversations_env, monkeypatch):
     agent = EchoAgent()
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
     settings = ConversationsSettings()
@@ -306,20 +298,20 @@ async def test_the_cancel_marker_is_set_only_for_a_cancel_message_route(env, mon
     _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy())), FakeChannel())
     await _accept("hi", "P1")
     await _settle()
-    assert env._strings.get(settings.keyspace.overlap_cancel_key(f"bridge:line:{_ADDR}")) is None
+    assert conversations_env._strings.get(settings.keyspace.overlap_cancel_key(f"bridge:line:{_ADDR}")) is None
 
     # A cancel route sets it to the accepted message.
     caps_module._CAPS_CACHE.clear()
     _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"))), FakeChannel())
     mid = await _accept("hey", "P2")
-    marker = env._strings.get(settings.keyspace.overlap_cancel_key(f"bridge:line:{_ADDR}"))
+    marker = conversations_env._strings.get(settings.keyspace.overlap_cancel_key(f"bridge:line:{_ADDR}"))
     assert marker is not None
     import json
 
     assert json.loads(marker)["message_id"] == mid
 
 
-async def test_the_watcher_ignores_a_marker_not_newer_than_the_batch(env, monkeypatch):
+async def test_the_watcher_ignores_a_marker_not_newer_than_the_batch(conversations_env, monkeypatch):
     # A cancel route with a single message: the marker names that same message, never newer
     # than the batch, so the turn runs to a normal answer.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
@@ -340,7 +332,7 @@ async def test_the_watcher_ignores_a_marker_not_newer_than_the_batch(env, monkey
 # -- superseded is never delivered; a follower gone is skipped ----------------
 
 
-async def test_a_superseded_channel_record_is_terminal_and_never_sent(env, monkeypatch):
+async def test_a_superseded_channel_record_is_terminal_and_never_sent(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
     agent = BlockingAgent()
@@ -351,7 +343,7 @@ async def test_a_superseded_channel_record_is_terminal_and_never_sent(env, monke
     id1 = await _accept("one", "P1")
     await asyncio.wait_for(agent.entered.wait(), 2)
     id2 = await _accept("two", "P2")
-    await _poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
+    await poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
     agent.release.set()
     await _settle(timeout=6.0)
 
@@ -363,7 +355,7 @@ async def test_a_superseded_channel_record_is_terminal_and_never_sent(env, monke
     assert [n.message for n in channel.sends] == ["echo: two"]
 
 
-async def test_a_follower_already_gone_is_skipped_by_the_merge(env, monkeypatch):
+async def test_a_follower_already_gone_is_skipped_by_the_merge(conversations_env, monkeypatch):
     # A follower whose record left ``accepted`` before the lead's gather is not merged and not
     # carried: the merge transition refuses it and it keeps its own outcome.
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
@@ -374,7 +366,7 @@ async def test_a_follower_already_gone_is_skipped_by_the_merge(env, monkeypatch)
     await asyncio.sleep(0.2)
     id2 = await _accept("two", "P2")
     # Move message 2 off ``accepted`` before the lead gathers it (a racing terminal).
-    await _poll_until(lambda: _record_is(id2, DeliveryStatus.ACCEPTED))
+    await poll_until(lambda: _record_is(id2, DeliveryStatus.ACCEPTED))
     two = await _record(id2)
     await _store().complete_silent(
         ConversationRecord.model_validate(
@@ -391,7 +383,7 @@ async def test_a_follower_already_gone_is_skipped_by_the_merge(env, monkeypatch)
 # -- the event door is excluded by kind --------------------------------------
 
 
-async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(env, monkeypatch):
+async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(conversations_env, monkeypatch):
     # An event record on a cancel+all route runs as its own turn: excluded by kind, so no
     # batching, and it sets no cancel marker.
     from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
@@ -403,11 +395,11 @@ async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(env, monk
 
     # Seed the thread with a message turn (which sets the cancel marker), then clear the marker
     # so the event's non-effect is isolated.
-    env.seed_route("tool-line")
+    conversations_env.seed_route("tool-line")
     _wire_tool(monkeypatch, lambda kw: "seed")
     await _accept("hello", "SEED")
     await _settle()
-    env._strings.pop(settings.keyspace.overlap_cancel_key(thread_id), None)
+    conversations_env._strings.pop(settings.keyspace.overlap_cancel_key(thread_id), None)
 
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
     submission = ConversationEventSubmission(
@@ -421,7 +413,7 @@ async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(env, monk
     assert record.delivery_status not in (DeliveryStatus.MERGED, DeliveryStatus.SUPERSEDED)
     # An event turn carries no ``messages`` key and set no cancel marker.
     assert "messages" not in tools.calls[-1]["arguments"]
-    assert env._strings.get(settings.keyspace.overlap_cancel_key(thread_id)) is None
+    assert conversations_env._strings.get(settings.keyspace.overlap_cancel_key(thread_id)) is None
 
 
 class _BlockingTools:
@@ -440,7 +432,9 @@ class _BlockingTools:
         return "ok"
 
 
-async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_newer_message(env, monkeypatch):
+async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_newer_message(
+    conversations_env, monkeypatch
+):
     # An event turn on a running="cancel" route must NOT arm the cancel watcher: an event turn is
     # never a canceller and is never superseded. A participant message accepted on the same thread
     # WHILE the event turn is in flight writes a strictly-newer cancel marker; an armed event
@@ -471,11 +465,11 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
 
     # Seed the thread with a quick message turn so the event has a thread to enter, then clear the
     # marker that seed wrote so only the later message's marker is in play.
-    env.seed_route("tool-line")
+    conversations_env.seed_route("tool-line")
     _wire_tool(monkeypatch, lambda kw: "seed")
     await _accept("hello", "SEED")
     await _settle()
-    env._strings.pop(settings.keyspace.overlap_cancel_key(thread_id), None)
+    conversations_env._strings.pop(settings.keyspace.overlap_cancel_key(thread_id), None)
     watched_leads.clear()
 
     tools = _BlockingTools()
@@ -513,7 +507,7 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
 # -- the API door delivers merged/superseded markers --------------------------
 
 
-async def test_the_api_door_sync_wait_returns_a_superseded_marker_with_successor(env, monkeypatch):
+async def test_the_api_door_sync_wait_returns_a_superseded_marker_with_successor(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
     agent = BlockingAgent()
@@ -546,7 +540,7 @@ async def test_the_api_door_sync_wait_returns_a_superseded_marker_with_successor
     assert r1.answer_status == "superseded"
 
 
-async def test_the_api_door_posts_a_merged_marker_to_the_callback(env, monkeypatch):
+async def test_the_api_door_posts_a_merged_marker_to_the_callback(conversations_env, monkeypatch):
     posted: list = []
 
     async def _post(url, body, signature, timeout_seconds):
@@ -587,7 +581,7 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(env, monkeypat
 # -- manual mode appends the whole batch --------------------------------------
 
 
-async def test_manual_mode_appends_the_whole_turn_under_cancel_all(env, monkeypatch):
+async def test_manual_mode_appends_the_whole_turn_under_cancel_all(conversations_env, monkeypatch):
     # Manual mode appends the WHOLE turn — the superseded texts then the batch texts, the exact
     # sequence overlap.turn_text computes — as ONE user message, so a cancelled/superseded message
     # is never lost to the thread's memory.
@@ -637,7 +631,7 @@ async def test_manual_mode_appends_the_whole_turn_under_cancel_all(env, monkeypa
 # -- the ambient turn ref + the yielded tool ----------------------------------
 
 
-async def test_the_ambient_turn_ref_is_set_around_the_tool_branch(env, monkeypatch):
+async def test_the_ambient_turn_ref_is_set_around_the_tool_branch(conversations_env, monkeypatch):
     seen: list[ConversationTurnRef | None] = []
 
     def _capture(kw):
@@ -654,7 +648,7 @@ async def test_the_ambient_turn_ref_is_set_around_the_tool_branch(env, monkeypat
     assert current_conversation_turn() is None
 
 
-async def test_the_ambient_turn_ref_is_set_around_the_agent_branch(env, monkeypatch):
+async def test_the_ambient_turn_ref_is_set_around_the_agent_branch(conversations_env, monkeypatch):
     seen: list[ConversationTurnRef | None] = []
 
     class _Peek(EchoAgent):
@@ -671,7 +665,7 @@ async def test_the_ambient_turn_ref_is_set_around_the_agent_branch(env, monkeypa
     assert current_conversation_turn() is None
 
 
-async def test_a_tool_that_yields_resolves_the_turn_superseded(env, monkeypatch):
+async def test_a_tool_that_yields_resolves_the_turn_superseded(conversations_env, monkeypatch):
     def _yield(kw):
         raise TurnSupersededError("newer-1")
 
@@ -770,7 +764,7 @@ def test_the_tool_payload_is_byte_identical_under_deliver_one():
 # -- cross-worker: the watcher reads the shared marker ------------------------
 
 
-async def test_a_marker_a_sibling_worker_set_cancels_the_running_turn(env, monkeypatch):
+async def test_a_marker_a_sibling_worker_set_cancels_the_running_turn(conversations_env, monkeypatch):
     # The watcher reads the marker from the shared record redis, so a marker another worker wrote
     # (here, written directly) cancels this worker's running turn — the cross-worker path.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
@@ -786,9 +780,9 @@ async def test_a_marker_a_sibling_worker_set_cancels_the_running_turn(env, monke
 
     settings = ConversationsSettings()
     key = settings.keyspace.overlap_cancel_key(f"bridge:line:{_ADDR}")
-    env._strings[key] = json.dumps({"message_id": "sibling-newer", "created_at": time.time() + 10})
+    conversations_env._strings[key] = json.dumps({"message_id": "sibling-newer", "created_at": time.time() + 10})
 
-    await _poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
+    await poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
     r1 = await _record(id1)
     assert r1.delivery_status is DeliveryStatus.SUPERSEDED
     assert r1.successor_id == "sibling-newer"
@@ -798,7 +792,7 @@ async def test_a_marker_a_sibling_worker_set_cancels_the_running_turn(env, monke
 
 
 @pytest.mark.parametrize("status", [DeliveryStatus.MERGED, DeliveryStatus.SUPERSEDED])
-async def test_a_channel_overlap_terminal_spawns_no_delivery(env, monkeypatch, status):
+async def test_a_channel_overlap_terminal_spawns_no_delivery(conversations_env, monkeypatch, status):
     spawned: list[str] = []
     monkeypatch.setattr("tai42_skeleton.conversations.turn.schedule.spawn_delivery", lambda mid: spawned.append(mid))
     from tai42_skeleton.conversations.turn import schedule as schedule_module
@@ -838,7 +832,7 @@ async def test_a_missing_conversations_backend_refuses_the_cancel_marker_loudly(
         await overlap_module.set_cancel_marker(record)
 
 
-async def test_a_cancel_route_persists_the_outcome_outside_the_cancel_watch(env, monkeypatch):
+async def test_a_cancel_route_persists_the_outcome_outside_the_cancel_watch(conversations_env, monkeypatch):
     # The outcome write happens AFTER the cancel watch has torn down, so a watcher cancel can never
     # land between the write and the teardown and orphan an answered record to the stalled-delivery
     # sweep. The ordering is the guarantee.

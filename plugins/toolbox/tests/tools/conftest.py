@@ -6,52 +6,25 @@ what each module registers when it is (re)imported, letting a test assert the to
 
 from __future__ import annotations
 
-import importlib
-import sys
 from collections.abc import Callable, Iterator
-from typing import Any, cast
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
+from tai42_kit.plugins.testing import RecordingTools, registrations_loader
 
 
-class _CaptureTools:
-    """Records every tool registered through ``tai42_app.tools.tool``."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, Callable[..., Any]] = {}
-
-    def tool(self, func: Callable[..., Any] | None = None, /, *args: Any, **kwargs: Any) -> Any:
-        def register(f: Callable[..., Any]) -> Callable[..., Any]:
-            self.registered[f.__name__] = f
-            return f
-
-        return register(func) if callable(func) else register
-
-
-class _CaptureApp:
-    def __init__(self) -> None:
-        self.tools = _CaptureTools()
+def _recording_app() -> SimpleNamespace:
+    return SimpleNamespace(tools=RecordingTools())
 
 
 @pytest.fixture
-def load_registrations() -> Iterator[Callable[[str], _CaptureApp]]:
+def load_registrations() -> Iterator[Callable[[str], Any]]:
     """Return a loader that (re)imports a module under a capturing app and hands
     back the app so the test can read ``app.tools.registered``.
 
     The previously bound app is restored afterwards so other tests are
     unaffected.
     """
-    previous = cast("Any", tai42_app)._impl
-
-    def load(module_name: str) -> _CaptureApp:
-        app = _CaptureApp()
-        tai42_app.bind(app)
-        if module_name in sys.modules:
-            importlib.reload(sys.modules[module_name])
-        else:
-            importlib.import_module(module_name)
-        return app
-
-    yield load
-    tai42_app.bind(previous)
+    with registrations_loader(_recording_app) as load:
+        yield load

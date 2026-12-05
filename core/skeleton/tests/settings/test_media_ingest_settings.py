@@ -8,13 +8,6 @@ from pydantic import ValidationError
 from tai42_skeleton.settings.media_ingest import MediaIngestSettings, media_ingest_settings
 
 
-@pytest.fixture(autouse=True)
-def _clear_cache():
-    media_ingest_settings.cache_clear()
-    yield
-    media_ingest_settings.cache_clear()
-
-
 def test_media_ingest_settings_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MEDIA_INGEST_PENDING_TTL_SECONDS", raising=False)
     media_ingest_settings.cache_clear()

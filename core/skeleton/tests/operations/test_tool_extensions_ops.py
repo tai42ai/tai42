@@ -7,8 +7,6 @@ are pinned by the route suite over the real reload path."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
-from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -23,9 +21,12 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import tool_extensions as ops
 from tai42_skeleton.operations.response_models.tool_extensions import ToolExtensionCombosModified, ToolExtensionsView
 
+from .._coroutine_running import run_within
 from .._fakes.bus import FakeBus
-from .._fakes.combo_check_app import CHECK_DOCUMENT, LiveStore, booted_check_app, clean_server, live_store
-from .._fakes.write_span import ExclusiveWriteStore
+from .._fakes.combo_check_app import CHECK_DOCUMENT, LiveStore, booted_check_app, live_store
+from .._fakes.mcp_surface import clean_server
+from .._worker_bus import disable_bus
+from .manifest.conftest import _MutateStore
 
 
 def _fake_manifest(*, tools: list, mcp: list) -> Manifest:
@@ -74,31 +75,6 @@ async def test_modify_combos_multiple_owners_is_bad_request(monkeypatch):
         await ops.modify_tool_extension_combos("shout", add=[["marka"]])
 
 
-class _MutateStore(ExclusiveWriteStore):
-    """A config manager whose ``mutate_manifest`` runs the guarded mutator on a copy of
-    the stored document and persists only if it returns without raising — the seam the
-    set_tool_extensions pipeline drives (a raise inside leaves the store untouched). The
-    stored env the manifest's markers are validated against is empty."""
-
-    def __init__(self, *, manifest: dict) -> None:
-        super().__init__()
-        self.manifest = manifest
-        self.persisted: list[dict] = []
-
-    def mutate_manifest(self, mutator: Any) -> dict:
-        document = deepcopy(self.manifest)
-        mutator(document)  # a raise here propagates before any persist
-        self.manifest = document
-        self.persisted.append(deepcopy(document))
-        return document
-
-    def read_manifest_preserved(self) -> dict:
-        return deepcopy(self.manifest)
-
-    def read_env(self) -> dict:
-        return {}
-
-
 class _ReloadAdmin:
     async def reload_config(self) -> dict:
         return {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
@@ -112,8 +88,7 @@ async def test_set_tool_extensions_backend_without_bus_maps_to_400(monkeypatch):
     # ConfigService; the persisted manifest registers a task backend with no bus, so the
     # pipeline raises the RuntimeError ``BackendNeedsBusError`` at MUTATE time. The op
     # must map it to a loud 400 naming TAI_BUS_REDIS_URL, not let it escape as a 500.
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
+    disable_bus(monkeypatch)
     try:
         monkeypatch.setattr(ops, "_live_manifest", lambda: SimpleNamespace())
         monkeypatch.setattr(ops, "_owning_configs", lambda _manifest, _name: [("tools", "mod")])
@@ -142,8 +117,7 @@ async def test_modify_combos_backend_without_bus_maps_to_400(monkeypatch):
     # reaches ConfigService; the persisted manifest registers a task backend with no
     # bus, so the pipeline raises ``BackendNeedsBusError`` at MUTATE time. The op maps
     # it to a loud 400 naming TAI_BUS_REDIS_URL, exactly as the set door does.
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
+    disable_bus(monkeypatch)
     try:
         monkeypatch.setattr(instance.app.tools, "has_tool", AsyncMock(return_value=True))
         monkeypatch.setattr(ops, "_live_manifest", lambda: SimpleNamespace())
@@ -181,14 +155,6 @@ _REQUIRED_LABEL = (
 )
 
 
-def _booted(body: Callable[[], Coroutine[Any, Any, None]]) -> None:
-    async def run() -> None:
-        async with booted_check_app():
-            await body()
-
-    asyncio.run(run())
-
-
 def _view_json(answer: dict) -> str:
     return ToolExtensionsView.model_validate(answer).model_dump_json()
 
@@ -211,7 +177,7 @@ def test_settings_breaking_the_declared_schema_are_refused_and_matching_ones_per
             "echo": [[{"name": "labelled", "config": {"label": "ok"}}]]
         }
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 @pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
@@ -230,7 +196,7 @@ def test_a_dangling_marker_is_refused_before_the_settings_are_checked(
         )
         assert live_store.manifest_writes == 0
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 @pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
@@ -258,7 +224,7 @@ def test_the_combos_are_served_as_stored_with_their_markers(
         assert cleared["combos"] == []
         assert "extensions" not in live_store.manifest["tools"][0]
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_stored_combos_of_a_base_are_answered_in_the_manifest_union_order() -> None:
@@ -281,7 +247,7 @@ def test_a_never_written_store_answers_no_combos(live_store: LiveStore, monkeypa
     async def body() -> None:
         assert (await ops.get_tool_extensions("echo"))["combos"] == []
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 @pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
@@ -298,7 +264,7 @@ def test_a_combo_edit_whose_span_fails_to_release_answers_the_store_s_error(live
         removed = await ops.modify_tool_extension_combos("echo", remove=[[_ACCEPTED]])
         assert removed["span_release_error"] is None
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 @pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
@@ -316,7 +282,7 @@ def test_two_concurrent_combo_adds_both_land(live_store: LiveStore, monkeypatch:
         assert [_MARKED_LABEL] in second["combos"]
         assert stored in (first["combos"], second["combos"])
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 @pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
@@ -334,4 +300,4 @@ def test_a_combo_edit_answers_the_combos_as_the_seal_stored_them(
         assert answer["combos"] == stored
         assert _TOKEN not in _view_json(answer)
 
-    _booted(body)
+    run_within(booted_check_app(), body)

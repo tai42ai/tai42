@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import fakeredis
@@ -23,8 +21,7 @@ from tai42_kit.settings import TaiBaseSettings
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app import applied_env
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerBus, WorkerKind, WorkerRow, WorkerState
-from tai42_skeleton.app.bus.ops import FleetOp
+from tai42_skeleton.app.bus import WorkerBus, WorkerKind, WorkerRow, WorkerState
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.config.boundary import counting_diff_keys, refuse_deployment_owned
 from tai42_skeleton.config.deployment_env import (
@@ -37,15 +34,12 @@ from tai42_skeleton.config.deployment_env import (
     resolve_deployment_ownership,
 )
 
-from .._fakes.bus import FakeBus
+from .._deployment_env import recapture_deployment_env
+from .._fakes.bus import FakeBus, OutageBus
+from .._fakes.client_ctx import client_ctx_on_server
 from .._fakes.kit_redis import KitFakeRedis
-from .._helpers import another_skeleton_major, recapture_deployment_env
-from .fake_pipeline import (
-    FakeConfigStore,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-    _with_bus,
-)
+from .._worker_bus import another_skeleton_major, enable_bus
+from .fake_pipeline import FakeConfigStore, _service
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -64,40 +58,9 @@ def _sibling_bus(keys: list[str], *, state: WorkerState = WorkerState.ready, ptt
     return bus
 
 
-class _OutageBus(FakeBus):
-    """A bus that answers until ``down`` is set, then fails every read the way a severed bus does.
-
-    ``publish`` folds the outage into the bus-unreachable report, as the real bus does.
-    """
-
-    down = False
-
-    async def census(self) -> list[WorkerRow]:
-        if self.down:
-            raise ClientDisconnectedError("bus down")
-        return await super().census()
-
-    async def expected_at_start(self) -> dict[str, int]:
-        if self.down:
-            raise ClientDisconnectedError("bus down")
-        return await super().expected_at_start()
-
-    async def publish(
-        self,
-        op: FleetOp,
-        targets: list[str] | None,
-        local: LocalApplyResult | None,
-        *,
-        expected_at_start: dict[str, int] | None = None,
-    ) -> FleetResult:
-        if self.down:
-            return FleetResult(op=op.op, reachable=False, error="ClientDisconnectedError: bus down")
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
-
-
-def _outage_bus(keys: list[str]) -> _OutageBus:
+def _outage_bus(keys: list[str]) -> OutageBus:
     """An outage bus whose one sibling row publishes ``keys`` as the names its deployment sets."""
-    bus = _OutageBus(origin="serve-writer", remotes=["backend-1"])
+    bus = OutageBus(origin="serve-writer", remotes=["backend-1"])
     bus.rows[1].deployment_keys = list(keys)
     return bus
 
@@ -192,15 +155,7 @@ async def test_the_boot_read_judges_by_the_workers_of_its_own_major_beside_a_wor
     # bridge's ownership read on this major's bus judges by this major's sibling alone.
     server = fakeredis.FakeServer()
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[KitFakeRedis]:
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
 
     def _settings() -> BusSettings:
         return BusSettings(redis=BusRedisSettings(redis_url="redis://fake"), namespace="stack")
@@ -270,7 +225,7 @@ async def test_the_own_row_carries_this_process_names(monkeypatch: pytest.Monkey
 
 
 async def test_an_env_write_of_a_key_only_a_sibling_sets_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, _bus = _service(store, bus=_sibling_bus([SIBLING_KEY]))
 
@@ -282,7 +237,7 @@ async def test_an_env_write_of_a_key_only_a_sibling_sets_is_refused(monkeypatch:
 
 
 async def test_a_profile_setting_a_key_only_a_sibling_sets_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, _bus = _service(store, bus=_sibling_bus([SIBLING_KEY]))
 
@@ -371,7 +326,7 @@ def test_a_settings_group_registered_later_is_judged_through_the_published_row(m
 async def test_an_env_write_during_an_outage_persists_reloads_and_reports_the_bus_unreachable(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     bus = _outage_bus([SIBLING_KEY])
     service, admin, _bus = _service(store, bus=bus)
@@ -391,7 +346,7 @@ async def test_an_env_write_during_an_outage_persists_reloads_and_reports_the_bu
 async def test_an_env_write_during_an_outage_still_refuses_a_key_a_sibling_was_read_to_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     bus = _outage_bus([SIBLING_KEY])
     service, admin, _bus = _service(store, bus=bus)
@@ -408,7 +363,7 @@ async def test_an_env_write_during_an_outage_still_refuses_a_key_a_sibling_was_r
 async def test_a_combined_env_and_manifest_write_during_an_outage_persists_and_reloads(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     bus = _outage_bus([SIBLING_KEY])
     service, admin, _bus = _service(store, bus=bus)
@@ -435,7 +390,7 @@ async def test_a_recycle_class_write_during_an_outage_reports_the_stopped_roll(
 ) -> None:
     import tai42_skeleton.backend.settings  # noqa: F401  — registers the recycle-class BACKEND_MANIFEST_KEY
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     bus = _outage_bus([])
     service, admin, _bus = _service(store, bus=bus)

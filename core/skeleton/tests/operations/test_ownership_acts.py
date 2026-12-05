@@ -14,7 +14,8 @@ from tai42_skeleton.operations.ownership_acts import ShareRequest, kept_ownershi
 from tai42_skeleton.ownership import standing as standing_module
 
 from .._fakes.caller_identity import bound_caller_identity
-from .._fakes.ownership_check import set_ownership_gate
+
+pytestmark = pytest.mark.usefixtures("ownership_gate_off")
 
 _TEAM = OwnedKind(level=OwnershipLevel.TEAM, key="boards", noun=KindNoun(one="board", many="boards"))
 _PERSONAL = OwnedKind(level=OwnershipLevel.PERSONAL, key="notebooks", noun=KindNoun(one="notebook", many="notebooks"))
@@ -26,11 +27,6 @@ class _Board(OwnedRecord):
 
 class _Notebook(OwnedRecord):
     ownership_kind: ClassVar[OwnedKind] = _PERSONAL
-
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_ownership_gate(monkeypatch, enable=False)
 
 
 def test_the_share_body_reads_with_as_a_list_or_everyone() -> None:

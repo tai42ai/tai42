@@ -19,6 +19,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.app import RateLimitBudget
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app.route_registry import RouteMetadata
 from tai42_skeleton.middleware import rate_limit
@@ -171,11 +172,7 @@ def _build_client(
     monkeypatch.setattr(rate_limit, "rate_limit_settings", lambda: settings)
     monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: 100.0))
 
-    @asynccontextmanager
-    async def _ctx(cls, s=None, *, fresh=False, **kw):
-        yield fake
-
-    monkeypatch.setattr(rate_limit, "client_ctx", _ctx)
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     return TestClient(
         rate_limit.RateLimitMiddleware(Starlette(routes=_ROUTES)), client=(peer, 50000), root_path=root_path
     )
@@ -544,11 +541,7 @@ def test_declared_family_overrides_path_derivation(monkeypatch):
     monkeypatch.setattr(rate_limit, "rate_limit_settings", lambda: settings)
     monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: 100.0))
 
-    @asynccontextmanager
-    async def _ctx(cls, s=None, *, fresh=False, **kw):
-        yield fake
-
-    monkeypatch.setattr(rate_limit, "client_ctx", _ctx)
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     client = TestClient(rate_limit.RateLimitMiddleware(Starlette(routes=routes)), client=("peer-uploads", 50000))
     try:
         assert client.post("/api/channels/web/uploads").status_code == 200
@@ -809,11 +802,7 @@ def test_the_downstream_call_runs_without_the_middleware_holding_its_settings(
     rate_limit_settings.cache_clear()
     fake = FakeRedis()
 
-    @asynccontextmanager
-    async def _ctx(cls, s=None, *, fresh=False, **kw):
-        yield fake
-
-    monkeypatch.setattr(rate_limit, "client_ctx", _ctx)
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     still_held: list[bool] = []
 
     async def downstream(scope, receive, send) -> None:

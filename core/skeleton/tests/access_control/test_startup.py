@@ -54,9 +54,9 @@ class _SpyProvider(IdentityProvider):
 
 def _bind_providers(monkeypatch: pytest.MonkeyPatch, providers: dict[str, IdentityProvider], names: list[str]) -> None:
     # Point the configured chain at the given spies and reset the settings cache so the
-    # probe resolves them. The autouse registry fixture restores the baseline afterwards.
+    # probe resolves them.
     for name, spy in providers.items():
-        registry._PROVIDERS._generation.committed()[name] = lambda _settings, spy=spy: spy
+        registry.register_identity_provider(name, lambda _settings, spy=spy: spy)
     import json
 
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", json.dumps(names))
@@ -99,7 +99,7 @@ async def test_provider_probe_first_failure_propagates(monkeypatch: pytest.Monke
 async def test_provider_probe_raises_when_no_identity_provider_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     # Gate enabled, chain DERIVED (no env) and the registry empty: no credential could ever
     # authenticate, so the boot fails loudly rather than minting a dead gate.
-    registry._PROVIDERS._generation.committed().clear()
+    registry.reset_registry()
     monkeypatch.delenv("ACCESS_CONTROL_AUTH_PROVIDERS", raising=False)
     reset_all_settings()
     try:
@@ -145,25 +145,23 @@ class _FakeAccountsProvider(AccountsProvider):
 async def test_registered_but_unconfigured_accounts_provider_fails_boot(monkeypatch: pytest.MonkeyPatch) -> None:
     # A registered accounts provider missing from the chain would mint sessions that
     # never authenticate — boot must fail loudly naming it.
-    accounts_registry._PROVIDERS._generation.committed()["acct"] = _FakeAccountsProvider
+    accounts_registry.register_accounts_provider("acct", _FakeAccountsProvider)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["redis"]')
     reset_all_settings()
     try:
         with pytest.raises(RuntimeError, match="acct"):
             await check_accounts_providers_configured()
     finally:
-        accounts_registry._PROVIDERS._generation.committed().pop("acct", None)
         reset_all_settings()
 
 
 async def test_configured_accounts_provider_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    accounts_registry._PROVIDERS._generation.committed()["acct"] = _FakeAccountsProvider
+    accounts_registry.register_accounts_provider("acct", _FakeAccountsProvider)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["acct"]')
     reset_all_settings()
     try:
         await check_accounts_providers_configured()  # no raise
     finally:
-        accounts_registry._PROVIDERS._generation.committed().pop("acct", None)
         reset_all_settings()
 
 

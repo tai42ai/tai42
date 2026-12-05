@@ -10,7 +10,6 @@ expiry reaper's ``on_expiry="kill"`` branch all reach it.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -25,9 +24,11 @@ from tai42_contract.interactions import (
     InteractionRequest,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.interactions import park_kill as kit_park_kill
 from tai42_kit.interactions.park_kill import register_park_kill_handler
-from tests._helpers import AddressingChannel, settle_deadline
+from tests._fakes.addressing_channels import AddressingChannel
+from tests._fakes.settling_channel import settle_deadline
 
 from tai42_skeleton.interactions import authorization
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -39,7 +40,9 @@ from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.caller_identity import bound_caller_identity
-from ._continuation_support import RecordingHooks, configure_interactions_store, make_wired
+from .._fakes.hooks_manager import RecordingHooksManager
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import bind_no_identity, drive_resumed_run, make_wired, record_frame_binds
 
 
 @pytest.fixture(autouse=True)
@@ -52,20 +55,13 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     w = make_wired(monkeypatch, fake_redis, fake_client_ctx)
     # The FAILED delivery fires the address by NAME through run_tool; point the resume-auth store
     # read at the same fake so a teardown handler's authorization check resolves against it.
-    monkeypatch.setattr(authorization, "client_ctx", _fake_ctx(w.fake))
+    monkeypatch.setattr(authorization, "client_ctx", client_ctx_yielding(w.fake))
     monkeypatch.setattr(authorization, "interactions_settings", lambda: w.settings)
     monkeypatch.setattr(authorization, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(authorization, "InteractionStore", lambda _prefix: w.store)
     # An addressed run's terminal is delivered inside the ``continuation`` frame, which rebinds the
     # park's stored identity and fingerprint: record each rebinding instead of authenticating the key.
-    w.bound_identities = []
-
-    @asynccontextmanager
-    async def _bind(identity, *, bound_fingerprint="", door, owner):
-        w.bound_identities.append((identity, bound_fingerprint))
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    w.bound_identities = record_frame_binds(monkeypatch)
     return w
 
 
@@ -75,14 +71,6 @@ def kill_handlers(monkeypatch):
     handlers: list[Any] = []
     monkeypatch.setattr(kit_park_kill, "_park_kill_handlers", handlers)
     return handlers
-
-
-def _fake_ctx(fake):
-    @asynccontextmanager
-    async def _ctx(_cls, _settings=None):
-        yield fake
-
-    return _ctx
 
 
 class _Tools:
@@ -113,10 +101,6 @@ def _wire_tools(monkeypatch, handlers: dict[str, Any], channels: Any = None) -> 
     tools = _Tools(handlers)
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, channels=channels))
     return tools
-
-
-def _cid(run_delivery_id: str) -> str:
-    return run_completion_id(run_delivery_id)
 
 
 async def _add_park(
@@ -268,8 +252,8 @@ async def test_kill_prunes_fires_the_handler_and_delivers_the_door_failed(wired,
     fires = [c for c in tools.calls if c["key"] == "deliver_tool"]
     assert len(fires) == 1
     assert fires[0]["arguments"]["status"] == PARK_COMPLETION_FAILED
-    assert fires[0]["arguments"]["completion_id"] == _cid("rd-1")
-    assert fires[0]["delivery_fire"] == _cid("rd-1")
+    assert fires[0]["arguments"]["completion_id"] == run_completion_id("rd-1")
+    assert fires[0]["delivery_fire"] == run_completion_id("rd-1")
     # The delivery runs as the park's run: its stored identity and fingerprint rebound, under the continuation door.
     assert fires[0]["door"] == CONTINUATION_DOOR.name
     assert wired.bound_identities == [("svc-key", "fp-1")]
@@ -293,7 +277,7 @@ async def test_kill_entering_a_nested_caller_ask_fires_the_runs_own_door_once(wi
     await kill_park(wired.fake, wired.store, "nested", "kg", reason="cancelled")
     fires = [c for c in tools.calls if c["key"] == "deliver_tool"]
     assert len(fires) == 1
-    assert fires[0]["arguments"]["completion_id"] == _cid("rd-9")
+    assert fires[0]["arguments"]["completion_id"] == run_completion_id("rd-9")
 
 
 async def test_receiver_less_kill_subject_tracks_a_failed_outcome(wired, monkeypatch, kill_handlers):
@@ -305,7 +289,7 @@ async def test_receiver_less_kill_subject_tracks_a_failed_outcome(wired, monkeyp
     await kill_park(wired.fake, wired.store, "rl", "kg", reason="cancelled")
 
     # No address, but a subject: a ``failed`` waiting outcome keyed by the run's completion id.
-    outcome = await wired.store.claim_outcome(wired.fake, _cid("rd-2"))
+    outcome = await wired.store.claim_outcome(wired.fake, run_completion_id("rd-2"))
     assert outcome is not None
     assert outcome.status == "failed"
 
@@ -379,7 +363,7 @@ async def test_kill_of_an_answered_park_whose_state_aged_out_tears_down_now(wire
     fires = [c for c in tools.calls if c["key"] == "deliver_tool"]
     assert len(fires) == 1
     assert fires[0]["arguments"]["status"] == PARK_COMPLETION_FAILED
-    assert fires[0]["arguments"]["completion_id"] == _cid("rd-aged")
+    assert fires[0]["arguments"]["completion_id"] == run_completion_id("rd-aged")
     # The kill-due + continuation-due records are cleared, so the reaper redelivers nothing.
     assert not await _kill_due_present(wired, "aged")
     assert not bool(await wired.fake.hgetall(wired.store.continuation_due_key("aged")))
@@ -476,7 +460,7 @@ async def test_kill_due_redelivered_after_a_simulated_crash(wired, monkeypatch, 
     assert record == [("crash", "cancelled")]
     fires = [c for c in tools.calls if c["key"] == "deliver_tool"]
     assert len(fires) == 1
-    assert fires[0]["arguments"]["completion_id"] == _cid("rd-6")
+    assert fires[0]["arguments"]["completion_id"] == run_completion_id("rd-6")
     assert not await _kill_due_present(wired, "crash")
 
 
@@ -511,7 +495,7 @@ async def test_a_kill_redelivered_off_its_record_delivers_the_terminal_as_the_pa
 async def test_kill_due_abandoned_past_the_deadline_emits_once_and_commits_no_failed(wired, monkeypatch, kill_handlers):
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_recording_handler([]))
@@ -677,7 +661,7 @@ async def test_retention_sweep_drops_an_aged_untaken_outcome_once(wired, monkeyp
 
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     caplog.set_level(logging.ERROR)
     cands = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pS"})
@@ -715,7 +699,7 @@ async def test_retention_sweep_drops_an_aged_untaken_outcome_once(wired, monkeyp
 async def test_retention_sweep_never_emits_for_a_taken_outcome(wired, monkeypatch, kill_handlers):
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     cands = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pT"})
     await wired.store.add_outcome(
@@ -740,7 +724,7 @@ async def test_retention_sweep_reconciles_an_index_member_whose_row_is_gone(wire
 
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     caplog.set_level(logging.ERROR)
     cands = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pO"})
@@ -841,7 +825,7 @@ async def test_merge_rekeys_the_index_stored_context_and_thread_index(wired, mon
 async def test_cancel_door_routes_to_kill_park(wired, monkeypatch):
     from tai42_skeleton.operations import interactions as ops
 
-    monkeypatch.setattr(ops, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(ops, "interactions_settings", lambda: wired.settings)
     calls: list[str] = []
 
@@ -859,7 +843,7 @@ async def test_cancel_door_routes_to_kill_park(wired, monkeypatch):
 async def test_the_cancel_door_delivers_an_addressed_runs_terminal_as_the_parks_run(wired, monkeypatch, kill_handlers):
     from tai42_skeleton.operations import interactions as ops
 
-    monkeypatch.setattr(ops, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(ops, "interactions_settings", lambda: wired.settings)
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_recording_handler([]))
@@ -1227,7 +1211,7 @@ async def test_cancel_delivers_the_withdrawn_terminal(wired, monkeypatch, kill_h
     fires = [c for c in tools.calls if c["key"] == "deliver_tool"]
     assert len(fires) == 1
     assert fires[0]["arguments"]["status"] == PARK_COMPLETION_WITHDRAWN
-    assert fires[0]["arguments"]["completion_id"] == _cid("rd-cw")
+    assert fires[0]["arguments"]["completion_id"] == run_completion_id("rd-cw")
 
 
 async def test_withdrawn_receiver_less_kill_writes_no_waiting_outcome_but_leaves_the_subject_index(
@@ -1255,7 +1239,7 @@ async def test_withdrawn_receiver_less_kill_writes_no_waiting_outcome_but_leaves
     await kill_park(wired.fake, wired.store, "rw", "kg", reason="person_erased", terminal=PARK_COMPLETION_WITHDRAWN)
 
     # A deliberate takedown has no outcome for anyone to take, and the run left the subject index.
-    assert await wired.store.claim_outcome(wired.fake, _cid("rd-rw")) is None
+    assert await wired.store.claim_outcome(wired.fake, run_completion_id("rd-rw")) is None
     assert await wired.fake.smembers(parks_key) == set()
 
 
@@ -1264,7 +1248,7 @@ async def test_cancel_door_passes_the_withdrawn_terminal(wired, monkeypatch):
 
     from tai42_skeleton.operations import interactions as ops
 
-    monkeypatch.setattr(ops, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(ops, "interactions_settings", lambda: wired.settings)
     terminals: list[Any] = []
 
@@ -1284,7 +1268,7 @@ async def test_visit_cancel_passes_the_withdrawn_terminal(wired, monkeypatch):
 
     from tai42_skeleton.interactions import visit as visit_module
 
-    monkeypatch.setattr(visit_module, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(visit_module, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: wired.settings)
     calls: list[tuple[str, str, Any]] = []
 
@@ -1428,7 +1412,7 @@ async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_n
     fires = [c for c in tools.calls if c["key"] == "deliver_tool"]
     assert fires
     assert {f["arguments"]["status"] for f in fires} == {PARK_COMPLETION_WITHDRAWN}
-    assert {f["arguments"]["completion_id"] for f in fires} == {_cid("rd-n")}
+    assert {f["arguments"]["completion_id"] for f in fires} == {run_completion_id("rd-n")}
     assert not await _kill_due_present(wired, "A")
     assert not await _kill_due_present(wired, "p1")
     assert await wired.store.run_killed(wired.fake, "rd-n")
@@ -1437,13 +1421,11 @@ async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_n
 async def test_every_park_of_the_run_is_revoked_before_any_driver_is_told(wired, monkeypatch, kill_handlers):
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN, RunTerminalFailed
 
-    from .test_continuation_delivery_ladder import _drive, _fake_bind
-
     def _aborted_replay(_arguments: dict[str, Any]) -> None:
         raise RunTerminalFailed({"status": "aborted", "reason": "cancelled"})
 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None, "resume_tool": _aborted_replay})
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
     observed: dict[str, Any] = {}
 
     async def _handler(node: str, reason: str) -> bool:
@@ -1452,7 +1434,7 @@ async def test_every_park_of_the_run_is_revoked_before_any_driver_is_told(wired,
             observed["b1_ticket"] = await wired.store.continuation_due_present(wired.fake, "b1")
             # The person's answer to b1 was claimed before the kill landed: its resume drives now, after
             # the driver ended the super-step, and lands on the aborted record.
-            await _drive(
+            await drive_resumed_run(
                 wired, tool="resume_tool", interaction_id="b1", delivery=_ADDRESS, run_delivery_id="rd-r", ticket=False
             )
         return True
@@ -1631,7 +1613,7 @@ async def test_the_visit_cancel_runs_start_when_a_member_is_not_ready(wired, mon
 
     from tai42_skeleton.interactions import visit as visit_module
 
-    monkeypatch.setattr(visit_module, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(visit_module, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: wired.settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
@@ -1664,7 +1646,7 @@ async def test_the_cancel_door_answers_200_then_404_when_a_member_is_not_ready(w
     from tai42_skeleton.operations import NotFoundError
     from tai42_skeleton.operations import interactions as ops
 
-    monkeypatch.setattr(ops, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
     monkeypatch.setattr(ops, "interactions_settings", lambda: wired.settings)
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_owning_handler({"p1", "A"}, [], not_ready={"A"}))
@@ -1759,10 +1741,10 @@ async def test_expiry_kill_takes_down_the_whole_run_with_the_failed_terminal(wir
     assert seen == ["a1", "b1"]
     assert tools.calls == []
     # One run, one terminal: the waiting outcome is keyed by the run's completion id and written once.
-    outcome = await wired.store.claim_outcome(wired.fake, _cid("rd-ex"))
+    outcome = await wired.store.claim_outcome(wired.fake, run_completion_id("rd-ex"))
     assert outcome is not None
     assert outcome.status == "failed"
-    assert await wired.store.claim_outcome(wired.fake, _cid("rd-ex")) is None
+    assert await wired.store.claim_outcome(wired.fake, run_completion_id("rd-ex")) is None
 
 
 async def test_lineage_keys_are_fired_once_per_kill_and_again_on_redelivery(wired, monkeypatch, kill_handlers):

@@ -29,12 +29,13 @@ from tai42_skeleton.monitoring import (
     NoOpSpan,
     NoOpWriter,
     init_monitoring,
-    reset_monitoring,
 )
 
 from ._manager_fixtures import FakeVersioningPg
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
+pytestmark = pytest.mark.usefixtures(
+    "preset_use_admitted", "door_context", "monitoring_registry_cleared", "as_the_platform"
+)
 
 _VAR = "PRESET_MONITOR_SECRET_VAR"
 _RESOLVED = "resolved-monitor-credential"
@@ -86,14 +87,9 @@ _MANIFEST = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _monitoring() -> Iterator[None]:
-    reset_monitoring()
-    yield
-    reset_monitoring()
-
-
-def test_monitor_span_masks_a_preset_baked_reference(pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_monitor_span_masks_a_preset_baked_reference(
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv(_VAR, _RESOLVED)
     backend = _RecordingMonitoring()
     init_monitoring(backend)

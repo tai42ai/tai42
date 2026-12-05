@@ -45,9 +45,9 @@ def _bus_op_applied(stub_app: Any, runtime: Any) -> Any:
     seam a bus op reaches, so the live path exercised here is the shipped one."""
     from tai42_backend_celery.core.backend import CeleryBackend
 
-    stub_app.lifecycle.fleet_op_applied.clear()
+    stub_app.lifecycle.fleet_op_applied_hooks.clear()
     CeleryBackend()._install_turnover(runtime)
-    return stub_app.lifecycle.fleet_op_applied[-1]
+    return stub_app.lifecycle.fleet_op_applied_hooks[-1]
 
 
 @contextlib.contextmanager

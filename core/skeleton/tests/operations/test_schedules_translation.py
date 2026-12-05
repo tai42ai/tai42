@@ -17,7 +17,6 @@ context rather than from a module reference bound at collection time.
 
 from __future__ import annotations
 
-import asyncio
 import importlib
 from typing import Any
 
@@ -38,11 +37,10 @@ from tai42_skeleton.operations import NotFoundError, OperationFailedError
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.tools import holder_kinds
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from .._fakes.access_control_gate import set_access_control
+from .._fakes.mcp_surface import clean_server
 
-pytestmark = pytest.mark.usefixtures("door_context")
+pytestmark = pytest.mark.usefixtures("door_context", clean_server.__name__, "access_control_off")
 
 _TOOLS_MODULE = "tests.app._fixtures.schedule_tools"
 _EXT_MODULE = "tests.app._fixtures.schedule_ext"
@@ -58,27 +56,6 @@ def _demo_calls() -> list[dict]:
 
 def _backend() -> Any:
     return importlib.import_module(_TOOLS_MODULE)
-
-
-@pytest.fixture(autouse=True)
-def _access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment runs every create and export here: the translation, not the write rule, is under test."""
-    set_access_control(monkeypatch, enable=False)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """The singleton FastMCP server outlives one ``app_context``; clear it around each
-    test so a prior bind cannot collide."""
-
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 def _manifest() -> Manifest:

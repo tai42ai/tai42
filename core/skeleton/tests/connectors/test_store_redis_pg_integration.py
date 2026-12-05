@@ -14,72 +14,32 @@ skip)."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import pytest
 from tai42_contract.connectors.errors import ConnectorError
-from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError, LiveConnection, SlotHolder
+from tai42_contract.connectors.store import ConnectionSlotTakenError, LiveConnection, SlotHolder
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql, fetch_store_value
+from tests._store_sql import fetch_store_value
 
 from tai42_skeleton.connectors.settings import connector_store_settings
-from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.db import skeleton_entry
+
+from .token_store_run import TokenStoreRun, real_token_store_run
 
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-@dataclass
-class _Fixture:
-    store: RedisPgConnectorTokenStore
-    token: str
-    cids: list[str] = field(default_factory=list)
-
-    def cid(self) -> str:
-        value = str(uuid.uuid4())
-        self.cids.append(value)
-        return value
-
-    def slot(self, owner: str = "user:alice", visibility: str = "private", *, single: bool = True) -> ConnectionSlot:
-        """A slot of this run's connector (scoped by the per-run connector id)."""
-        return ConnectionSlot(connector_id=self.token, owner=owner, visibility=visibility, single=single)  # type: ignore[arg-type]
-
 
 @pytest.fixture
-async def token_store() -> AsyncIterator[_Fixture]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres+Redis token store test is opt-in: set {_OPT_IN_ENV}=1, point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres and CONNECTOR_STORE_REDIS_URL at a live "
-            "Redis to run it (needs the durable UNIQUE constraint + CAS + a real cache — no fake)"
-        )
-    reset_all_settings()
-    await apply_migrations([skeleton_entry()])
-    fix = _Fixture(store=RedisPgConnectorTokenStore(), token=f"conn-it-{uuid.uuid4().hex[:12]}")
-    yield fix
-    # Drop this run's durable rows (scoped by the per-run connector) and every redis cache
-    # key it touched (scoped by the unique connection ids), so a shared database + shared
-    # redis stay isolated and a re-run starts clean.
-    await execute_store_sql("DELETE FROM connector_connections WHERE connector_id = %s", (fix.token,))
-    if fix.cids:
-        async with client_ctx(RedisClient, connector_store_settings().redis) as client:
-            for cid in fix.cids:
-                await client.delete(fix.store._rec_key(cid))
-    await release_loop_bound_resources()
+async def token_store() -> AsyncIterator[TokenStoreRun]:
+    async with real_token_store_run("conn-it", needs="the durable UNIQUE constraint + CAS + a real cache") as run:
+        yield run
 
 
-async def test_the_slot_indexes_surface_as_slot_taken(token_store: _Fixture) -> None:
+async def test_the_slot_indexes_surface_as_slot_taken(token_store: TokenStoreRun) -> None:
     s = token_store.store
     first, second, third = token_store.cid(), token_store.cid(), token_store.cid()
     await s.put(first, b"blob-1", create_only=True, slot=token_store.slot())
@@ -95,7 +55,7 @@ async def test_the_slot_indexes_surface_as_slot_taken(token_store: _Fixture) -> 
     await s.put(third, b"blob-3", slot=token_store.slot(single=False))
 
 
-async def test_usable_connections_reads_the_own_private_and_the_shared_rows_once(token_store: _Fixture) -> None:
+async def test_usable_connections_reads_the_own_private_and_the_shared_rows_once(token_store: TokenStoreRun) -> None:
     s = token_store.store
     own, shared, other = sorted([token_store.cid(), token_store.cid(), token_store.cid()])
     await s.put(own, b"own", create_only=True, slot=token_store.slot())
@@ -110,7 +70,7 @@ async def test_usable_connections_reads_the_own_private_and_the_shared_rows_once
     ]
 
 
-async def test_the_live_reads_carry_each_rows_slot_and_hide_a_lapsed_one(token_store: _Fixture) -> None:
+async def test_the_live_reads_carry_each_rows_slot_and_hide_a_lapsed_one(token_store: TokenStoreRun) -> None:
     s = token_store.store
     held, beside, lapsed = sorted([token_store.cid(), token_store.cid(), token_store.cid()])
     await s.put(held, b"held", create_only=True, slot=token_store.slot())
@@ -129,7 +89,7 @@ async def test_the_live_reads_carry_each_rows_slot_and_hide_a_lapsed_one(token_s
     assert await s.live_connection(lapsed) is None
 
 
-async def test_create_only_conflict_on_connection_id_is_loud(token_store: _Fixture) -> None:
+async def test_create_only_conflict_on_connection_id_is_loud(token_store: TokenStoreRun) -> None:
     s = token_store.store
     cid = token_store.cid()
     await s.put(cid, b"blob-1", create_only=True, slot=token_store.slot())
@@ -140,7 +100,7 @@ async def test_create_only_conflict_on_connection_id_is_loud(token_store: _Fixtu
     assert await s.get(cid) == b"blob-1"
 
 
-async def test_compare_and_set_on_real_bytea_bumps_cache_version(token_store: _Fixture) -> None:
+async def test_compare_and_set_on_real_bytea_bumps_cache_version(token_store: TokenStoreRun) -> None:
     s = token_store.store
     cid = token_store.cid()
     await s.put(cid, b"v1", create_only=True, slot=token_store.slot())
@@ -156,7 +116,7 @@ async def test_compare_and_set_on_real_bytea_bumps_cache_version(token_store: _F
     assert version == 2
 
 
-async def test_expired_session_hidden_by_now_filter(token_store: _Fixture) -> None:
+async def test_expired_session_hidden_by_now_filter(token_store: TokenStoreRun) -> None:
     s = token_store.store
     cid = token_store.cid()
     past = datetime.now(UTC) - timedelta(hours=1)
@@ -170,7 +130,7 @@ async def test_expired_session_hidden_by_now_filter(token_store: _Fixture) -> No
     assert await s.get(cid, include_expired=True) == b"dead"
 
 
-async def test_slot_holder_names_the_holder_lapsed_or_live(token_store: _Fixture) -> None:
+async def test_slot_holder_names_the_holder_lapsed_or_live(token_store: TokenStoreRun) -> None:
     s = token_store.store
     lapsed, live, unbound, shared_lapsed, many, beside = (token_store.cid() for _ in range(6))
     past = datetime.now(UTC) - timedelta(hours=1)
@@ -196,7 +156,7 @@ async def test_slot_holder_names_the_holder_lapsed_or_live(token_store: _Fixture
     assert await s.get(lapsed, include_expired=True) == b"dead"
 
 
-async def test_cache_miss_repopulates_from_postgres(token_store: _Fixture) -> None:
+async def test_cache_miss_repopulates_from_postgres(token_store: TokenStoreRun) -> None:
     s = token_store.store
     cid = token_store.cid()
     await s.put(cid, b"warm", create_only=True, slot=token_store.slot())
@@ -215,7 +175,7 @@ async def test_cache_miss_repopulates_from_postgres(token_store: _Fixture) -> No
     assert cached == b"warm"
 
 
-async def test_delete_removes_durable_row_and_serves_none(token_store: _Fixture) -> None:
+async def test_delete_removes_durable_row_and_serves_none(token_store: TokenStoreRun) -> None:
     s = token_store.store
     cid = token_store.cid()
     await s.put(cid, b"blob", create_only=True, slot=token_store.slot())

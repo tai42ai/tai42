@@ -16,7 +16,6 @@ from starlette.responses import PlainTextResponse
 from starlette.types import Message
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
@@ -28,8 +27,8 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from ..authz.conftest import _FakeApp, _recorded_routes
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from ..authz.conftest import _recorded_routes
+from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, install_access_control_stores
 
 _TEMPLATE = "/api/things/{thing}/inspect"
 
@@ -43,8 +42,7 @@ class _TokenVerifier:
 def parity_pg(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     with _recorded_routes((_TEMPLATE,), "write"), tai42_app.bound(_FakeApp()):
         yield pg
 

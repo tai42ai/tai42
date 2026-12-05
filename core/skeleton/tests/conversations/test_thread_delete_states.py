@@ -1,26 +1,23 @@
-"""The conversation thread/person forget now erases the subject's declared-state records.
+"""The conversation thread/person forget erases the subject's declared-state records.
 
 The REAL states service, over the in-memory fake Postgres, wired into the delete doors: a thread
-reset clears the thread-subject record a turn wrote (RED before the doors were widened — the
-record survived the forget), a person erase clears BOTH the person-subject (its cross-thread
+reset clears the thread-subject record a turn wrote, a person erase clears BOTH the person-subject (its cross-thread
 memory) and the aggregated thread-subject memory, and a record under a different subject or
 target is left untouched. The ``states_erased`` count the door returns is the records forgotten.
 """
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 import pytest
 from tai42_contract.conversations import Person, PersonAddress
 from tai42_contract.states.models import StateBatchWrite, StateSubject, WriteOrigin
 
-import tai42_skeleton.states.store as states_store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import conversations as ops
 
-from .test_thread_delete_ops import _PERSON_THREAD, _THREAD, _FakeCheckpointRegistry, _RecordingSaver, _seed_record
+from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
 
 pytestmark = pytest.mark.usefixtures("door_context")
 
@@ -28,35 +25,13 @@ _STATE = "assistant_memory"
 
 
 @pytest.fixture
-def checkpoint_saver(monkeypatch) -> _RecordingSaver:
-    """Stub the checkpoint access path so the forget's memory delete is captured, not dialled."""
-    import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
-    import tai42_kit.llm.settings as settings_mod
-
-    class _FakeProviderSettings:
-        checkpoint = "memory"
-        checkpoint_conn_string = None
-
-    saver = _RecordingSaver()
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _FakeCheckpointRegistry(saver))
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _FakeProviderSettings())
-    return saver
-
-
-@pytest.fixture
 def states_pg(monkeypatch):
     """Wire the states store to an in-memory fake Postgres and mark the feature configured, so the
     delete doors' state-erase step runs the real service SQL rather than no-opping."""
-    from ..states.conftest import FakeStatesPg, _FakePool
+    from ..states.conftest import FakeStatesPg, serve_states_store_to_any_client
 
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     fake = FakeStatesPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield _FakePool(fake)
-
-    monkeypatch.setattr(states_store_module, "client_ctx", fake_client_ctx)
+    serve_states_store_to_any_client(monkeypatch, fake)
     return fake
 
 
@@ -69,19 +44,19 @@ async def test_thread_delete_erases_the_thread_subject_state(wired, record_redis
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
     states_pg.seed_declaration(_STATE, subject_kinds=["thread"])
-    states_pg.seed_record(_STATE, "agent", "relay", "thread", _THREAD, {"turns": 3})
+    states_pg.seed_record(_STATE, "agent", "relay", "thread", THREAD, {"turns": 3})
     # A different thread's state on the same route target must survive the reset.
     states_pg.seed_record(_STATE, "agent", "relay", "thread", "bridge:chat:keep", {"turns": 9})
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
 
     assert result["states_erased"] == 1
-    assert ("assistant_memory", "agent", "relay", "thread", _THREAD) not in states_pg.records
+    assert ("assistant_memory", "agent", "relay", "thread", THREAD) not in states_pg.records
     assert ("assistant_memory", "agent", "relay", "thread", "bridge:chat:keep") in states_pg.records
     # One RTBF audit row for the forgotten thread; paths [[]] (the whole document).
-    assert [w["subject_key"] for w in states_pg.writes] == [_THREAD]
+    assert [w["subject_key"] for w in states_pg.writes] == [THREAD]
     assert states_pg.writes[0]["paths"] == [[]]
 
 
@@ -96,12 +71,12 @@ async def test_thread_delete_leaves_person_subject_state_untouched(wired, record
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
     states_pg.seed_declaration(_STATE, subject_kinds=["thread", "person"])
-    states_pg.seed_record(_STATE, "agent", "relay", "thread", _THREAD, {"turns": 3})
+    states_pg.seed_record(_STATE, "agent", "relay", "thread", THREAD, {"turns": 3})
     states_pg.seed_record(_STATE, "agent", "relay", "person", "p1", {"prefs": 1})
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
 
     assert result["states_erased"] == 1
     assert ("assistant_memory", "agent", "relay", "person", "p1") in states_pg.records
@@ -144,17 +119,17 @@ async def test_thread_delete_drains_and_erases_a_pending_only_thread_subject_sta
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_record(message_id="m0", route_name="chat", thread_id=_THREAD)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
     states_pg.seed_declaration(_STATE, subject_kinds=["thread"])
-    await _enqueue_unapplied(monkeypatch, _pending_save("relay", "thread", _THREAD))
+    await _enqueue_unapplied(monkeypatch, _pending_save("relay", "thread", THREAD))
     # Nothing has landed yet: the write lives only as a pending save.
-    assert ("assistant_memory", "agent", "relay", "thread", _THREAD) not in states_pg.records
+    assert ("assistant_memory", "agent", "relay", "thread", THREAD) not in states_pg.records
     assert any(o["status"] == "pending" for o in states_pg.outbox.values())
 
-    result = await ops.delete_conversation_thread("chat", _THREAD)
+    result = await ops.delete_conversation_thread("chat", THREAD)
 
     assert result["states_erased"] == 1  # the drained-then-forgotten record
-    assert ("assistant_memory", "agent", "relay", "thread", _THREAD) not in states_pg.records
+    assert ("assistant_memory", "agent", "relay", "thread", THREAD) not in states_pg.records
     # The pending save is settled, not left to resurface the forgotten memory.
     assert not any(o["status"] == "pending" for o in states_pg.outbox.values())
 
@@ -217,9 +192,9 @@ async def test_person_delete_erases_person_and_aggregate_thread_state(wired, rec
 
     record_redis.seed_person(person)
     record_redis.seed_route("chat")
-    await _seed_record(message_id="pa", route_name="chat", thread_id=_PERSON_THREAD)
+    await seed_delivered_record(message_id="pa", route_name="chat", thread_id=PERSON_THREAD)
     states_pg.seed_declaration(_STATE, subject_kinds=["thread", "person"])
-    states_pg.seed_record(_STATE, "agent", "relay", "thread", _PERSON_THREAD, {"turns": 2})
+    states_pg.seed_record(_STATE, "agent", "relay", "thread", PERSON_THREAD, {"turns": 2})
     states_pg.seed_record(_STATE, "agent", "relay", "person", "p1", {"prefs": 1})
     # A different person's state must survive.
     states_pg.seed_record(_STATE, "agent", "relay", "person", "p2", {"prefs": 2})
@@ -227,6 +202,6 @@ async def test_person_delete_erases_person_and_aggregate_thread_state(wired, rec
     result = await ops.delete_conversation_person("p1")
 
     assert result["states_erased"] == 2  # the person-subject AND the aggregated thread-subject
-    assert ("assistant_memory", "agent", "relay", "thread", _PERSON_THREAD) not in states_pg.records
+    assert ("assistant_memory", "agent", "relay", "thread", PERSON_THREAD) not in states_pg.records
     assert ("assistant_memory", "agent", "relay", "person", "p1") not in states_pg.records
     assert ("assistant_memory", "agent", "relay", "person", "p2") in states_pg.records

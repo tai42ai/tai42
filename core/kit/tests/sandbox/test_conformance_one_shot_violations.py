@@ -19,13 +19,13 @@ from tai42_kit.sandbox.conformance_deadline import (
     check_exec_timeout_counts_output,
     check_output_held_after_exit_read_to_end,
 )
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
     FakeSandbox,
     FakeSandboxSession,
     permissive_sandbox_of,
-    with_permissive_policy,
 )
 
 _WRITTEN = 2 * conformance_deadline._WRITTEN_CHUNK_LEN

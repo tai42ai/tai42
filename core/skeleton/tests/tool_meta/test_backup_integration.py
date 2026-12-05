@@ -13,7 +13,6 @@ Without the opt-in it SKIPS VISIBLY (never a silent skip)."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -30,18 +29,14 @@ from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres tool-metadata backup round-trip is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the FKs + composite unique — no fake)"
-        )
+    require_real_pg("the FKs + composite unique")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory fake;
     # seeding needs the REAL durable store, so restore the genuine pooled seam.
     monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)

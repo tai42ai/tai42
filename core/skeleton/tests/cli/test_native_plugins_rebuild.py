@@ -8,8 +8,6 @@ in the store reaches the rebuild.
 
 from __future__ import annotations
 
-import os
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,17 +29,9 @@ from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
 from tai42_skeleton.marketplace.errors import OperationInProgressError
 from tai42_skeleton.marketplace.store import InstallRecord
 
+from .conftest import InstalledRowsStore
+
 _ROW = install_row(make_spec(name="toolbox", package="tai42-fixture-toolbox"))
-
-
-class _Store:
-    def __init__(self, rows: list[InstallRecord], events: list[str]) -> None:
-        self._rows = rows
-        self._events = events
-
-    async def list_installed(self) -> list[InstallRecord]:
-        self._events.append("store:list")
-        return self._rows
 
 
 class _BootRead:
@@ -53,18 +43,9 @@ class _BootRead:
 
 
 @pytest.fixture(autouse=True)
-def _faked_boot_read(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The boot read of a test that does not run the real one; restores the process env it may write."""
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env._loaded_env_keys)
+def _faked_boot_read(monkeypatch: pytest.MonkeyPatch, process_env_restored: None) -> None:
+    """The boot read of a test that does not run the real one; the process env it may write is restored."""
     monkeypatch.setattr(instance, "_app", SimpleNamespace(lifecycle=_BootRead([])))
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
 
 
 def _seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path, rows: list[InstallRecord], pip: LayingPip) -> list[str]:
@@ -80,7 +61,7 @@ def _seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path, rows: list[Instal
 
     monkeypatch.setattr(plugins_rebuild, "configured_plugins_dir", lambda: plugins_dir)
     monkeypatch.setattr(plugins_rebuild, "fleet_lock", _lock)
-    monkeypatch.setattr(plugins_rebuild, "MarketplaceInstallStore", lambda: _Store(rows, events))
+    monkeypatch.setattr(plugins_rebuild, "MarketplaceInstallStore", lambda: InstalledRowsStore(rows, events))
     monkeypatch.setattr(plugins_rebuild, "run_pip", pip)
     monkeypatch.setattr(rebuild_module, "ensure_pip_available", lambda: None)
     return events

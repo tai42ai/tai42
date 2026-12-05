@@ -28,6 +28,7 @@ from tai42_kit.sandbox.conformance_disks import (
     check_sleep_and_wake_with_the_new_spec,
     check_two_disks_with_home_path,
 )
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionRow
 
 from .fakes import (
@@ -37,7 +38,6 @@ from .fakes import (
     FakeSandbox,
     FakeSandboxSession,
     ReadFailingSandbox,
-    with_permissive_policy,
 )
 
 

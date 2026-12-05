@@ -16,9 +16,11 @@ import pytest
 
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.monitoring import get_monitoring, init_monitoring, reset_monitoring
-from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.retry import ToolRetryRegistry
+
+from ..._fakes.async_returning import async_returning
+from ..._fakes.function_tool import function_tool_running
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
@@ -35,12 +37,6 @@ def recording_monitoring():
         yield writer
     finally:
         reset_monitoring()
-
-
-def _function_tool(fn):
-    tool = MagicMock(spec=binding_module.FunctionTool)
-    tool.fn = fn
-    return tool
 
 
 class TestRunToolMonitoring:
@@ -62,7 +58,7 @@ class TestRunToolMonitoring:
         # "policy" — this test proves the no-policy path opens no span.
         app_mock._tool_retry_registry = ToolRetryRegistry()
         binding = ToolBinding(app_mock)
-        binding.get_tool = _async_return(_function_tool(my_tool))
+        binding.get_tool = async_returning(function_tool_running(my_tool))
 
         result = asyncio.run(binding.run_tool("my_tool", {"x": 5}))
 
@@ -96,7 +92,7 @@ def test_run_tool_resolves_fastmcp_context_injection():
     app_mock._manifest.connector_of_module.return_value = None
     app_mock._tool_retry_registry = ToolRetryRegistry()
     binding = ToolBinding(app_mock)
-    binding.get_tool = _async_return(function_tool)
+    binding.get_tool = async_returning(function_tool)
 
     server = FastMCP("ctx-test")
 
@@ -105,10 +101,3 @@ def test_run_tool_resolves_fastmcp_context_injection():
             return await binding.run_tool("ctx_tool", {"x": 5})
 
     assert asyncio.run(run()) == "x=5|ctx=Context"
-
-
-def _async_return(value):
-    async def _coro(*_args, **_kwargs):
-        return value
-
-    return _coro

@@ -29,7 +29,8 @@ from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 
-from ._continuation_support import configure_interactions_store, make_wired, record_frame_binds
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import make_wired, record_frame_binds
 
 _THREAD = "relay:chat:+15550001111"
 

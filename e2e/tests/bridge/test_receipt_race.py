@@ -23,7 +23,6 @@ exactly once.
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import urlencode
 
 import pytest
 
@@ -37,6 +36,7 @@ from ._bridge_support import (
     BridgeHarness,
     post_inbound,
     script_reply,
+    transcript_path,
     wait_channel_send_count,
 )
 
@@ -70,17 +70,13 @@ def _long_answer(marker: str) -> str:
     return " ".join(f"{marker}-{index:04d}" for index in range(_LONG_ANSWER_TOKENS))
 
 
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}"
-
-
 async def _answer_record(bridge: BridgeHarness, route_name: str, marker: str) -> dict | None:
     """The admin transcript item for the answer carrying ``marker`` under ``route_name``, or
     ``None`` while none is written yet. Admin projection, so it carries ``delivery_status`` and
     ``pending_receipt``."""
     listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
     for thread in listing["items"]:
-        transcript = await bridge.api().get(_transcript_path(route_name, thread["thread_id"]))
+        transcript = await bridge.api().get(transcript_path(route_name, thread["thread_id"]))
         for item in transcript["items"]:
             if marker in (item.get("answer") or ""):
                 return item
@@ -193,7 +189,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     # listing) and gets the caller_view, which never carries the field.
     scoped = bridge.api(token=await bridge.mint_key(user_id=uniq("rr-scoped"), scopes=["e2e-all"]))
     thread_id = snapshot["thread_id"]
-    caller_transcript = await scoped.get(_transcript_path(route_name, thread_id))
+    caller_transcript = await scoped.get(transcript_path(route_name, thread_id))
     caller_items = [item for item in caller_transcript["items"] if marker in (item.get("answer") or "")]
     assert caller_items, caller_transcript
     assert all("pending_receipt" not in item for item in caller_items), caller_items

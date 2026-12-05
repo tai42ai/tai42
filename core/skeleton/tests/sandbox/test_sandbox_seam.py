@@ -11,21 +11,17 @@ provider registered, and ``sandbox_info()["policy"]`` reflects the same values (
 from __future__ import annotations
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     SandboxPolicy,
     SandboxSessionSpec,
     SandboxUnavailableError,
 )
 from tai42_kit.sandbox import LabelledObject, ManagedSandbox, ManagedSandboxSession, SandboxDispatchSettings
+from tests._process_app import bind_app_with_empty_manifest
 
-from tai42_skeleton.app.instance import build_app
-from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sandbox import sandbox_info
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 from tai42_skeleton.sandbox.registry import SandboxHolder
-
-from .in_memory_provider import ledger_on_fakeredis
 
 
 class _FakeSandbox(ManagedSandbox):
@@ -145,12 +141,9 @@ def test_resolved_policy_defaults_are_the_open_platform_posture(monkeypatch: pyt
 
 
 @pytest.fixture
-def bound_app(monkeypatch: pytest.MonkeyPatch):
-    app = build_app()
-    tai42_app.bind(app)
-    monkeypatch.setattr(app, "_manifest", Manifest.model_validate({}), raising=False)
+def bound_app(monkeypatch: pytest.MonkeyPatch, ledger_redis: object):
+    app = bind_app_with_empty_manifest(monkeypatch)
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", None)
-    ledger_on_fakeredis(monkeypatch)
     return app
 
 

@@ -16,17 +16,12 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import submit
 
-from ._doors_support import (
-    SCHEDULE_INTERVAL_SECONDS,
-    create_tool_route,
-    record_key_expr,
-    send_stub_inbound,
-    slug,
-    wait_probe_records,
-)
+from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
 
 pytestmark = pytest.mark.needs("probe-tools", "setting:tool:e2e_door_context_model_call")
 
@@ -36,7 +31,7 @@ _PARK_PROBE = "e2e_door_context_park_model_call"
 
 async def _observed(stack: TaiStack, record_key: str) -> dict[str, Any]:
     """The first reading ``e2e_door_context_model_call`` recorded under ``record_key``."""
-    return (await wait_probe_records(stack, f"door_context_model_call:{record_key}"))[0]
+    return (await wait_decoded_records(stack, f"door_context_model_call:{record_key}"))[0]
 
 
 async def _assert_a_model_call_under(stack: TaiStack, observed: dict[str, Any], door: str) -> dict[str, Any]:
@@ -61,9 +56,7 @@ async def test_a_model_call_submitted_for_background_execution_through_the_tools
     doors_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     record_key = uniq("mc-api-tool-runs")
-    await doors_stack.api().post(
-        "/api/tool-runs", json={"tool_name": _PROBE, "arguments": {"record_key": record_key}}, expect=202
-    )
+    await submit(doors_stack.api(), _PROBE, {"record_key": record_key})
     await _assert_a_model_call_under(doors_stack, await _observed(doors_stack, record_key), "api:tools")
 
 
@@ -214,10 +207,10 @@ async def test_a_model_call_continuation_through_a_resume(doors_stack: TaiStack,
     await _register_hook(api, topic, _PARK_PROBE, record_key)
     fired = await ApiClient(doors_stack.origin()).request_raw("POST", f"/universal_webhook/{topic}", json={})
     assert fired.status_code == 200, fired.text
-    (park,) = await wait_probe_records(doors_stack, f"door_context_park_model_call:{record_key}")
+    (park,) = await wait_decoded_records(doors_stack, f"door_context_park_model_call:{record_key}")
 
     answered = await api.post(f"/api/interactions/{park['interaction_id']}/answer", json={"answer": uniq("mc-answer")})
     assert answered["status"] == "answered", answered
 
-    (resumed,) = await wait_probe_records(doors_stack, f"door_context_resume_model_call:{park['interaction_id']}")
+    (resumed,) = await wait_decoded_records(doors_stack, f"door_context_resume_model_call:{park['interaction_id']}")
     await _assert_a_model_call_under(doors_stack, resumed, "continuation")

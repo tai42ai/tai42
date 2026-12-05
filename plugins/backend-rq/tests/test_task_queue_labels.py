@@ -16,14 +16,13 @@ import fakeredis
 import pytest
 from rq.job import Job
 from tai42_kit.backend import CallbackSchema
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_rq import task_door
 from tai42_backend_rq import worker as worker_module
 from tai42_backend_rq.queue import TaskBudgetQueue
 from tai42_backend_rq.task_door import RqTaskDoor
-
-from .conftest import make_client_ctx
 
 _SETTINGS_QUEUE = "ns-1:default"
 _GPU = f"{_SETTINGS_QUEUE}.gpu"
@@ -47,7 +46,7 @@ def settings_queue(monkeypatch) -> Iterator[str]:
 def redis(settings_queue, monkeypatch) -> fakeredis.FakeStrictRedis:
     """An in-memory Redis both the enqueue side and the worker build connect to."""
     conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
-    monkeypatch.setattr(task_door, "client_ctx", make_client_ctx(conn))
+    monkeypatch.setattr(task_door, "client_ctx", client_ctx_yielding(conn))
     monkeypatch.setattr(worker_module, "rq_redis_connection", lambda redis_url: conn)
     return conn
 

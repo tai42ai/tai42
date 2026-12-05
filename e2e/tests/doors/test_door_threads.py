@@ -22,16 +22,10 @@ import pytest
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
 
-from ._doors_support import (
-    SCHEDULE_INTERVAL_SECONDS,
-    create_tool_route,
-    record_key_expr,
-    send_stub_inbound,
-    slug,
-    wait_probe_records,
-)
+from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
 
 pytestmark = pytest.mark.needs("probe-tools", "setting:tool:e2e_door_context")
 
@@ -41,7 +35,7 @@ _PARK_PROBE = "e2e_door_context_park"
 
 async def _observed(stack: TaiStack, key: str) -> dict[str, Any]:
     """The first context ``e2e_door_context`` recorded under ``key``."""
-    return (await wait_probe_records(stack, f"door_context:{key}"))[0]
+    return (await wait_decoded_records(stack, f"door_context:{key}"))[0]
 
 
 async def _message_thread(api: ApiClient, route_name: str, message_id: str) -> str:
@@ -236,7 +230,7 @@ async def test_a_resume_deposits_continuation_with_the_thread_the_park_captured(
     )
     message_id = await send_stub_inbound(doors_stack, uniq, our_identity)
 
-    (park,) = await wait_probe_records(doors_stack, f"door_context_park:{key}")
+    (park,) = await wait_decoded_records(doors_stack, f"door_context_park:{key}")
     thread = await _message_thread(api, route_name, message_id)
     assert (park["door"], park["thread"]) == ("channel:stub", thread), park
     assert park["principal"] == DEPLOYMENT_PRINCIPAL, park
@@ -244,6 +238,6 @@ async def test_a_resume_deposits_continuation_with_the_thread_the_park_captured(
     answered = await api.post(f"/api/interactions/{park['interaction_id']}/answer", json={"answer": uniq("door-ans")})
     assert answered["status"] == "answered", answered
 
-    (resumed,) = await wait_probe_records(doors_stack, f"door_context_resume:{park['interaction_id']}")
+    (resumed,) = await wait_decoded_records(doors_stack, f"door_context_resume:{park['interaction_id']}")
     assert (resumed["door"], resumed["thread"]) == ("continuation", thread), resumed
     assert resumed["principal"] == DEPLOYMENT_PRINCIPAL, resumed

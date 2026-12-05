@@ -17,9 +17,9 @@ from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 from tai42_contract.template import TemplatedText
 from tai42_kit.access_control import registry
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
@@ -29,28 +29,21 @@ from tai42_skeleton.operations import ConflictError
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
+from .._fakes.no_identity_provider import NoIdentityProvider
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import (
     HeldMemoryRecords,
     HeldStoredFiles,
-    install_held_stored_files,
     install_stored_file_ownership,
     recorded_holds,
     stage_another_makers_private_file,
 )
-from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, make_client_ctx
+from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider
 
 S = access_control_settings()
 
 pytestmark = pytest.mark.usefixtures("seed_owner")
-
-
-class _ValidatorProvider(IdentityProvider):
-    """A non-mintable provider (validates tokens only); never provisions keys."""
-
-    async def validate_token(self, token: str) -> AuthIdentity | None:  # pragma: no cover - unused here
-        return None
 
 
 # -- first-mintable resolution -------------------------------------------------
@@ -60,8 +53,8 @@ async def test_first_mintable_provider_chosen(pg: FakeAccessControlPg, redis: Fa
     # A validator-only provider first in the chain is skipped; the second, mintable
     # provider is chosen to provision.
     spy = SpyApiKeyProvider()
-    registry._PROVIDERS._generation.committed()["validator"] = lambda _s: _ValidatorProvider()
-    registry._PROVIDERS._generation.committed()["mintable"] = lambda _s: spy
+    registry.register_identity_provider("validator", lambda _s: NoIdentityProvider())
+    registry.register_identity_provider("mintable", lambda _s: spy)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["validator", "mintable"]')
     reset_all_settings()
     try:
@@ -75,7 +68,7 @@ async def test_first_mintable_provider_chosen(pg: FakeAccessControlPg, redis: Fa
 
 
 async def test_no_mintable_provider_raises_typeerror(pg: FakeAccessControlPg, monkeypatch) -> None:
-    registry._PROVIDERS._generation.committed()["validator"] = lambda _s: _ValidatorProvider()
+    registry.register_identity_provider("validator", lambda _s: NoIdentityProvider())
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["validator"]')
     reset_all_settings()
     try:
@@ -86,8 +79,8 @@ async def test_no_mintable_provider_raises_typeerror(pg: FakeAccessControlPg, mo
 
 
 async def test_provider_capabilities_reports_mintability(monkeypatch) -> None:
-    registry._PROVIDERS._generation.committed()["validator"] = lambda _s: _ValidatorProvider()
-    registry._PROVIDERS._generation.committed()["mintable"] = lambda _s: SpyApiKeyProvider()
+    registry.register_identity_provider("validator", lambda _s: NoIdentityProvider())
+    registry.register_identity_provider("mintable", lambda _s: SpyApiKeyProvider())
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["validator", "mintable"]')
     reset_all_settings()
     try:
@@ -128,7 +121,7 @@ async def test_tokens_payload_skips_reserved_and_falsy(
 async def test_tokens_payload_empty_on_validator_only_deployment(pg: FakeAccessControlPg, monkeypatch) -> None:
     # A validator-only chain has no mint-capable provider, so there are no api-keys to
     # enumerate: the payload is empty.
-    registry._PROVIDERS._generation.committed()["validator"] = lambda _s: _ValidatorProvider()
+    registry.register_identity_provider("validator", lambda _s: NoIdentityProvider())
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["validator"]')
     reset_all_settings()
     try:
@@ -214,7 +207,7 @@ async def test_failed_version_bump_raises(pg: FakeAccessControlPg, provider: Spy
         raise RuntimeError("redis down")
 
     fake.incr = _boom  # type: ignore[method-assign]
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(policy_version, "client_ctx", client_ctx_yielding(fake))
     with pytest.raises(RuntimeError, match="redis down"):
         await policy_version.bump_policy_version()
 
@@ -361,17 +354,6 @@ async def test_restore_policy_body_refuses_a_condition_id_the_store_lacks(
 # -- a principal's condition names only a stored file shared with everyone ------
 
 _NOT_EVERYONE = "principal p1 names file jq/acl, which is not shared with everyone"
-
-
-@pytest.fixture
-def held_files(monkeypatch: pytest.MonkeyPatch) -> HeldStoredFiles:
-    """The stored files' records over an empty content store, access control on.
-
-    ``jq/acl`` is no stored file until a test records it.
-    """
-    files = install_held_stored_files(monkeypatch, MappedStorage({}))
-    set_ownership_gate(monkeypatch, enable=True)
-    return files
 
 
 def _record_acl(storage_records: HeldStoredFiles, shared_with: list[str] | str | None) -> None:

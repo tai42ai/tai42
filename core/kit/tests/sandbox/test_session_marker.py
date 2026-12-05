@@ -11,30 +11,15 @@ from pathlib import Path
 import pytest
 from tai42_contract.sandbox import SESSION_MARKER_NAME, SandboxError, SandboxPlatformPathError
 
+from tai42_kit.sandbox.conformance_harness import tar_of
 from tai42_kit.sandbox.session_marker import marker_refusing_filter, without_marker
 
 _MARKER_BYTES = b"platform"
 
 
 def _tar(*entries: tuple[str, str, str | bytes | None]) -> bytes:
-    """A tar of ``(kind, name, value)`` entries: ``file`` with its bytes, ``sym``/``hard`` with their link, ``dir``."""
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for kind, name, value in entries:
-            info = tarfile.TarInfo(name)
-            if kind == "file":
-                assert isinstance(value, bytes)
-                info.size = len(value)
-                archive.addfile(info, io.BytesIO(value))
-                continue
-            if kind == "dir":
-                info.type = tarfile.DIRTYPE
-            else:
-                assert isinstance(value, str)
-                info.type = tarfile.SYMTYPE if kind == "sym" else tarfile.LNKTYPE
-                info.linkname = value
-            archive.addfile(info)
-    stream = buffer.getvalue()
+    """A tar of ``(kind, name, value)`` entries, each read back under the name it was given."""
+    stream = tar_of(*entries)
     with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as archive:
         assert [member.name for member in archive.getmembers()] == [name for _, name, _ in entries]
     return stream

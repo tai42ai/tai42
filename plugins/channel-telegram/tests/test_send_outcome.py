@@ -133,7 +133,7 @@ async def test_a_notify_to_a_handle_reports_the_numeric_chat_the_inbound_door_na
     update = {"update_id": 3, "message": {"message_id": 7, "chat": {"id": _CHAT}, "text": "hi"}}
     await inbound(make_inbound_request(update, headers=_HEADERS))
     (call,) = conversations.accept_calls
-    assert (call.our_identity, call.client_address) == (outcome.our_identity, outcome.address)
+    assert (call["our_identity"], call["client_address"]) == (outcome.our_identity, outcome.address)
 
 
 async def test_a_multi_part_notify_reports_every_message_in_send_order(http_recorder, fake_redis):

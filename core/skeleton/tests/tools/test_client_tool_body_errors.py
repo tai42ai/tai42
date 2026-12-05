@@ -15,14 +15,19 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from tai42_contract.tools import TOOL_META_PAUSES, ClientTool, ClientToolError
+from tai42_contract.tools import TOOL_META_PAUSES, ClientToolError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding import UnknownToolError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
+from .conftest import client_tool_handle
+
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 class _PydanticOut(BaseModel):
@@ -37,23 +42,6 @@ class _SurrogateKeyModel(BaseModel):
     data: dict
 
 
-async def _handle(name: str) -> ClientTool:
-    [handle] = await app.tools.get_client_tools([name])
-    return handle
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
 def test_tool_body_exception_becomes_client_tool_error(caplog):
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -63,7 +51,7 @@ def test_tool_body_exception_becomes_client_tool_error(caplog):
                 """A tool whose body raises while doing its job."""
                 raise ValueError("kaboom")
 
-            handle = await _handle("boom")
+            handle = await client_tool_handle("boom")
 
             with (
                 caplog.at_level(logging.WARNING, logger="tai42_skeleton.tools.binding.client_tools"),
@@ -98,7 +86,7 @@ def test_machinery_failure_on_live_fire_propagates_unchanged(monkeypatch):
                 """A tool that would succeed if it still existed."""
                 return q
 
-            handle = await _handle("gone")
+            handle = await client_tool_handle("gone")
 
             # Enter the identity-bound branch, then vanish the registration so the
             # re-resolution fails as machinery before the body is ever reached.
@@ -126,7 +114,7 @@ def test_identity_gate_denial_propagates_unchanged(monkeypatch):
                 """A tool the identity gate refuses to dispatch."""
                 return q
 
-            handle = await _handle("guarded")
+            handle = await client_tool_handle("guarded")
 
             async def _deny(*args, **kwargs):
                 raise GateDeniedError("not allowed")
@@ -151,7 +139,7 @@ def test_cancelled_error_passes_through_untouched():
                 """A tool whose body is cancelled mid-run."""
                 raise asyncio.CancelledError
 
-            handle = await _handle("cancels")
+            handle = await client_tool_handle("cancels")
 
             with pytest.raises(asyncio.CancelledError):
                 await handle.invoke({"q": "x"})
@@ -187,7 +175,7 @@ def test_a_declared_park_returns_the_suspended_interaction_unadapted():
                     caller_interaction_ids=["i2"],
                 )
 
-            handle = await _handle("parks")
+            handle = await client_tool_handle("parks")
             token = set_resume_continuation_tool("agent_resume")
             try:
                 result = await handle.invoke({"q": "x"})
@@ -215,7 +203,7 @@ def test_unencodable_result_becomes_a_model_visible_client_tool_error():
                 """A tool whose dict value holds a lone surrogate."""
                 return {"token": "\ud83d"}
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             with pytest.raises(ClientToolError, match=r"emits.*cannot be JSON-encoded at \$\.token"):
                 await handle.invoke({})
@@ -234,7 +222,7 @@ def test_a_pydantic_return_with_a_surrogate_is_refused():
                 """A tool returning a pydantic model whose field holds a lone surrogate."""
                 return _PydanticOut(name="\ud83d")
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             with pytest.raises(ClientToolError, match=r"emits.*cannot be JSON-encoded at \$\.name"):
                 await handle.invoke({})
@@ -254,7 +242,7 @@ def test_an_unencodable_model_leaf_becomes_a_model_visible_client_tool_error():
                 """A tool whose payload field is a model the encoder cannot render."""
                 return {"payload": _SurrogateKeyModel(data={"\ud83d": "v"})}
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             with pytest.raises(ClientToolError, match=r"emits.*cannot be JSON-encoded at \$\.payload"):
                 await handle.invoke({})
@@ -272,7 +260,7 @@ def test_an_encodable_emoji_return_passes_through():
                 """A tool returning a real, encodable emoji."""
                 return {"emoji": "😀"}
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             assert await handle.invoke({}) == {"emoji": "😀"}
 
@@ -309,7 +297,7 @@ def test_tool_body_failed_terminal_renders_the_whole_outcome_as_text():
                 """A driver whose body raises a failed terminal carrying a whole outcome."""
                 raise RunTerminalFailed(outcome)
 
-            handle = await _handle("composed")
+            handle = await client_tool_handle("composed")
 
             with pytest.raises(ClientToolError) as caught:
                 await handle.invoke({})

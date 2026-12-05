@@ -17,15 +17,16 @@ from tai42_channel_whatsapp.correlation import (
     get_endpoint_form,
     reserve_pending,
 )
-from tai42_channel_whatsapp.flows import build_form_flow
 
 from .conftest import (
+    _FORM_SCHEMA,
     ALLOWED_A,
     PHONE_NUMBER_ID,
     FakeHttpx,
     FakeRedis,
     _accepted,
-    expected_flow_identity,
+    _seed_flow_cache,
+    form_delivery,
     make_delivery,
 )
 
@@ -33,30 +34,7 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
 # The deadline the settled questions were delivered with.
 _DEADLINE = datetime.now(UTC) + timedelta(minutes=5)
-_WABA_ID = "WABA-100"
-_FORM_SCHEMA = {
-    "type": "object",
-    "properties": {"note": {"type": "string"}, "qty": {"type": "integer"}},
-    "required": ["note"],
-}
 _PAIR_KEY = f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"
-
-
-@pytest.fixture
-def waba_env(monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis) -> None:
-    from tai42_kit.settings import reset_all_settings
-
-    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", _WABA_ID)
-    reset_all_settings()
-    # The form's Flow is already published, so each delivery is the send alone.
-    _, schema_hash = build_form_flow(_FORM_SCHEMA)
-    fake_redis.store[f"channel:whatsapp:flow:{_WABA_ID}:{expected_flow_identity(schema_hash)}"] = "flow-cached"
-
-
-def _form_delivery(interaction_id: str):
-    return make_delivery(
-        interaction_id=interaction_id, answer_format="form", schema=_FORM_SCHEMA, question="Please fill this in."
-    )
 
 
 def _held_by(fake_redis: FakeRedis) -> str | None:
@@ -75,13 +53,15 @@ async def _reserve(interaction_id: str) -> None:
 async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
     waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
 ):
+    # The form's Flow is already published, so each delivery is the send alone.
+    _seed_flow_cache(fake_redis)
     channel = WhatsAppChannel()
     fake_httpx.responses.append(_accepted("wamid.A"))
-    await channel.deliver(_form_delivery("int-A"))
+    await channel.deliver(form_delivery(_FORM_SCHEMA, interaction_id="int-A"))
     assert _held_by(fake_redis) == "int-A"
     # While A holds the pair, a second form to the same person is refused.
     with pytest.raises(PendingQuestionExistsError):
-        await channel.deliver(_form_delivery("int-B"))
+        await channel.deliver(form_delivery(_FORM_SCHEMA, interaction_id="int-B"))
 
     await channel.settle(
         ChannelSettlement(
@@ -93,7 +73,7 @@ async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
     )
 
     fake_httpx.responses.append(_accepted("wamid.B"))
-    await channel.deliver(_form_delivery("int-B"))
+    await channel.deliver(form_delivery(_FORM_SCHEMA, interaction_id="int-B"))
     assert _held_by(fake_redis) == "int-B"
     sends = [c for c in fake_httpx.calls if c["url"].endswith("/messages")]
     assert [c["json"]["interactive"]["action"]["parameters"]["flow_token"] for c in sends] == ["int-A", "int-B"]

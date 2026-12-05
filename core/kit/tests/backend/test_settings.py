@@ -14,6 +14,8 @@ from pydantic_settings import SettingsConfigDict
 from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.settings import registered_settings
 
+from ..registered_groups import registered_fields  # noqa: TID252 shared across the suite's packages
+
 
 class _HostSettings(BackendDispatchSettings):
     model_config = SettingsConfigDict(env_prefix="HOSTSIDE_")
@@ -21,11 +23,6 @@ class _HostSettings(BackendDispatchSettings):
 
 class _AdapterSettings(BackendDispatchSettings):
     model_config = SettingsConfigDict(env_prefix="ADAPTERSIDE_")
-
-
-def _fields(name: str) -> dict[str, object]:
-    group = next(info for info in registered_settings() if info.name == name)
-    return {field.name: field for field in group.fields}
 
 
 def test_defaults_are_declared_once_for_every_side() -> None:
@@ -52,7 +49,7 @@ def test_boot_pinned_fields_are_recycle_class() -> None:
     # A forked child reads the env key it was given, a queued job carries the kwarg
     # name the producer used, and a worker binds its job budget when it starts, so
     # none converges in-process.
-    fields = _fields("_HostSettings")
+    fields = registered_fields("_HostSettings")
     assert fields["manifest_key"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
     assert fields["tool_name_arg"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
     assert fields["task_timeout"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
@@ -75,6 +72,6 @@ def test_the_mixin_itself_never_registers() -> None:
 
 
 def test_each_side_registers_the_full_field_set() -> None:
-    fields = _fields("_AdapterSettings")
+    fields = registered_fields("_AdapterSettings")
     assert set(fields) == {"manifest_key", "task_timeout", "tool_name_arg"}
     assert fields["manifest_key"].env_var == "ADAPTERSIDE_MANIFEST_KEY"  # pyright: ignore[reportAttributeAccessIssue]

@@ -23,8 +23,8 @@ import multiprocessing.util
 import os
 import signal
 import threading
-from collections.abc import Callable
-from concurrent.futures import Future
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, InvalidStateError
 from concurrent.futures.process import BrokenProcessPool
 from typing import Any
 
@@ -35,6 +35,7 @@ from tai42_kit.compute.errors import ComputePoolUnavailableError, ComputeWorkerL
 from tai42_kit.compute.job import JobOutcome, job_name, outcome_value, pack, run_job
 
 _STOPPED_BEFORE_THE_JOB_FINISHED = "the compute pool stopped before the job finished"
+_BREAKAGE_CHECK_SECONDS = 0.1
 
 
 class ComputePool:
@@ -66,6 +67,8 @@ class ComputePool:
         self._in_flight: set[Future[Any]] = set()
         self._in_flight_at_stop: frozenset[Future[Any]] = frozenset()
         self._exit_stop: multiprocessing.util.Finalize | None = None
+        self._breakage_watch: threading.Thread | None = None
+        self._stopping = threading.Event()
 
     @property
     def workers(self) -> int:
@@ -119,6 +122,10 @@ class ComputePool:
             if not pool.active:
                 raise ComputePoolUnavailableError("the compute pool's workers did not start")
             self._pool = pool
+            self._breakage_watch = threading.Thread(
+                target=self._abort_jobs_once_broken, args=(pool,), name="compute-pool-breakage-watch", daemon=True
+            )
+            self._breakage_watch.start()
             # Priority 0 runs at the top of the stdlib's exit function, before it joins a
             # process's children, which include this pool's workers.
             self._exit_stop = multiprocessing.util.Finalize(self, self.stop, exitpriority=0)
@@ -131,18 +138,20 @@ class ComputePool:
         with self._lock:
             pool, self._pool = self._pool, None
             exit_stop, self._exit_stop = self._exit_stop, None
+            breakage_watch, self._breakage_watch = self._breakage_watch, None
             self._stopped = True
             self._in_flight_at_stop = frozenset(self._in_flight)
         if exit_stop is not None:
             exit_stop.cancel()
+        self._stopping.set()
+        if breakage_watch is not None:
+            breakage_watch.join()
         if pool is None:
             return
         pool.stop()
         pool.join()
         # Joined: no pool thread settles a future any more.
-        for future in self._in_flight_at_stop:
-            if not future.done():
-                future.set_exception(ComputePoolUnavailableError(_STOPPED_BEFORE_THE_JOB_FINISHED))
+        _fail_unsettled(self._in_flight_at_stop, lambda: ComputePoolUnavailableError(_STOPPED_BEFORE_THE_JOB_FINISHED))
 
     async def run[T, *Ts](self, fn: Callable[[*Ts], T], /, *args: *Ts, timeout: float | None = None) -> T:
         """Run ``fn(*args)`` in a worker process and return its result.
@@ -208,6 +217,34 @@ class ComputePool:
     def _settled(self, future: Future[Any]) -> None:
         with self._lock:
             self._in_flight.discard(future)
+
+    def _abort_jobs_once_broken(self, pool: ProcessPool) -> None:
+        """Abort, as broken, every job still in flight once the library pool breaks, until the pool stops.
+
+        The library aborts only the jobs it holds as it breaks; a job it accepted just before and
+        queues after is never settled by it.
+        """
+        while pool.active:
+            if self._stopping.wait(_BREAKAGE_CHECK_SECONDS):
+                return
+        pool.join()
+        # Joined: no library thread settles a future any more; a job scheduled from now on is refused.
+        with self._lock:
+            in_flight = tuple(self._in_flight)
+        _fail_unsettled(in_flight, lambda: BrokenProcessPool("the compute pool broke"))
+
+
+def _fail_unsettled(futures: Iterable[Future[Any]], error: Callable[[], BaseException]) -> None:
+    """Fail each unsettled future of ``futures`` with a fresh ``error()``; one its caller cancelled stays cancelled."""
+    for future in futures:
+        if future.done():
+            continue
+        try:
+            future.set_exception(error())
+        except InvalidStateError:
+            # Only the caller's cancel may settle a future meanwhile; anything else is an error.
+            if not future.cancelled():
+                raise
 
 
 def _terminate_on_sigterm() -> None:

@@ -8,7 +8,6 @@ Opt-in like its ``*_integration.py`` siblings: set ``TAI42_SKELETON_REAL_PG=1``,
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -32,21 +31,17 @@ from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 from tai42_skeleton.db import skeleton_entry
 
+from .._real_pg_opt_in import require_real_pg
 from .conftest import install, make_oauth_descriptor
 
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
 
 @pytest.fixture
 async def real_store() -> AsyncIterator[tuple[RedisPgConnectorTokenStore, str, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-store keep-alive test is opt-in: set {_OPT_IN_ENV}=1, point the TAI_DATABASE_DEFAULT_PG_* env at "
-            "a live Postgres and CONNECTOR_STORE_REDIS_URL at a live Redis (the session-expiry filter and the "
-            "cross-process marker need the real store — no fake)"
-        )
+    require_real_pg(
+        "a live Redis at CONNECTOR_STORE_REDIS_URL too: the session-expiry filter and the cross-process marker"
+    )
     reset_all_settings()
     refresh_owner.reset()
     refresh_mod.reset_keep_alive_stamps()

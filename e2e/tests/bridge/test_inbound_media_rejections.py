@@ -22,7 +22,6 @@ in-process stubs, so any real selection breaks the stubs and the module steps as
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -36,6 +35,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
+from tai42_e2e.probe_records import record_values, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.settings import HarnessSettings
 
@@ -46,7 +46,6 @@ from ._bridge_support import (
     BridgeHarness,
     post_inbound,
     wait_channel_send_count,
-    wait_probe_record,
 )
 from ._rejection_support import assert_rejected
 
@@ -322,11 +321,11 @@ async def test_telegram_transient_5xx_redelivers_then_dedupes(
     # Delivery #2 (the redelivery, same update_id): the fake is healthy now → ingest + one bridged turn.
     resp2 = await post_inbound(media_bridge.stack, TELEGRAM_INBOUND_PATH, _inbound(), port=media_bridge.stack.port_b)
     assert resp2.status_code in (200, 204), resp2.text
-    recorded = await wait_probe_record(media_bridge, probe)
+    recorded = await wait_decoded_records(media_bridge.stack, probe)
     assert [entry["value"] for entry in recorded] == [caption], recorded
     await wait_channel_send_count(media_bridge.fake_telegram, reply_marker, 1)
 
     # Delivery #3 (a further redelivery of the accepted update): deduped at accept — no second turn.
     resp3 = await post_inbound(media_bridge.stack, TELEGRAM_INBOUND_PATH, _inbound(), port=media_bridge.stack.port_b)
     assert resp3.status_code in (200, 204), resp3.text
-    assert [json.loads(raw)["value"] for raw in media_bridge.stack.records(probe)] == [caption]
+    assert record_values(media_bridge.stack, probe) == [caption]

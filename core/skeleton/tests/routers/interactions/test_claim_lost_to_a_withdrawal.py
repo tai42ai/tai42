@@ -11,7 +11,8 @@ from tai42_contract.interactions import AnswerFormat, InteractionResponse
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.routers import interactions as router
 
-from ._harness import _json, _plain_request, _seed, make_request
+from ..._http_responses import response_error
+from ._harness import _plain_request, _seed, make_request
 
 
 def _withdrawn_first(interaction_id: str, cause: str) -> Any:
@@ -45,7 +46,7 @@ async def test_an_answer_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(wi
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=b'{"answer":"hi"}'))
 
     assert resp.status_code == 409
-    assert _json(resp)["error"] == "ask p1 was withdrawn (stopped)"
+    assert response_error(resp) == "ask p1 was withdrawn (stopped)"
 
 
 async def test_a_callback_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(wired, monkeypatch):
@@ -55,7 +56,7 @@ async def test_a_callback_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(w
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
 
     assert resp.status_code == 409
-    assert _json(resp)["error"] == f"ask {iid} was withdrawn (stopped)"
+    assert response_error(resp) == f"ask {iid} was withdrawn (stopped)"
 
 
 async def test_a_cancel_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(wired, monkeypatch):
@@ -66,7 +67,7 @@ async def test_a_cancel_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(wir
     resp = await router.cancel(make_request("POST", path_params={"interaction_id": "p1"}))
 
     assert resp.status_code == 409
-    assert _json(resp)["error"] == "ask p1 was withdrawn (stopped)"
+    assert response_error(resp) == "ask p1 was withdrawn (stopped)"
 
 
 async def test_an_answer_whose_claim_found_the_state_gone_is_not_found(wired, monkeypatch):
@@ -76,7 +77,7 @@ async def test_an_answer_whose_claim_found_the_state_gone_is_not_found(wired, mo
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=b'{"answer":"hi"}'))
 
     assert resp.status_code == 404
-    assert _json(resp)["error"] == "Interaction not found"
+    assert response_error(resp) == "Interaction not found"
 
 
 async def test_a_callback_whose_claim_found_the_state_gone_is_not_found(wired, monkeypatch):
@@ -86,7 +87,7 @@ async def test_a_callback_whose_claim_found_the_state_gone_is_not_found(wired, m
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
 
     assert resp.status_code == 404
-    assert _json(resp)["error"] == "not found"
+    assert response_error(resp) == "not found"
 
 
 async def test_a_cancel_whose_claim_found_the_state_gone_is_not_found(wired, monkeypatch):
@@ -97,4 +98,4 @@ async def test_a_cancel_whose_claim_found_the_state_gone_is_not_found(wired, mon
     resp = await router.cancel(make_request("POST", path_params={"interaction_id": "p1"}))
 
     assert resp.status_code == 404
-    assert _json(resp)["error"] == "Interaction not found"
+    assert response_error(resp) == "Interaction not found"

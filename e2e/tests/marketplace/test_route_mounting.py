@@ -25,6 +25,8 @@ surface (preview + install + update) and reading the served routes back:
 
 from __future__ import annotations
 
+import functools
+
 import httpx
 import pytest
 
@@ -39,15 +41,12 @@ from tai42_e2e.fixture_catalog import (
 )
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._market_support import (
-    installed_refs,
-    persisted_manifest,
-    plugin_absent,
-)
+from ._market_support import persisted_manifest, plugin_absent, uninstall_complete
 
 pytestmark = [
     pytest.mark.backendless,
@@ -137,12 +136,11 @@ async def _uninstall_clean(stack: TaiStack, ref: str, package: str) -> None:
     environment of the stack holds the distribution."""
     await stack.api().post("/api/marketplace/uninstall", json={"ref": ref}, timeout=240.0)
 
-    async def gone() -> bool:
-        if ref in await installed_refs(stack):
-            return False
-        return plugin_absent(stack, package)
-
-    await wait_for_async(gone, deadline=30.0, message=f"{ref} never fully uninstalled (row or {package!r} lingered)")
+    await wait_for_async(
+        functools.partial(uninstall_complete, stack, ref, package),
+        deadline=30.0,
+        message=f"{ref} never fully uninstalled (row or {package!r} lingered)",
+    )
 
 
 # ---- 1. remap + persistence across restart ------------------------------
@@ -176,7 +174,7 @@ async def test_remap_serves_at_new_base_and_survives_restart(
 
         # The persisted store row carries the remapped mount base directly (the row
         # the mount map reads on the next boot).
-        row = (await installed_refs(stack))[EPSILON_REF]
+        row = (await installed_refs(stack.api()))[EPSILON_REF]
         assert row["route_mounts"] == {_EPSILON_ITEM: remapped_base}, (
             f"persisted route_mounts did not carry the remap: {row.get('route_mounts')}"
         )
@@ -194,7 +192,7 @@ async def test_remap_serves_at_new_base_and_survives_restart(
         assert (await _settled(stack.api(), "GET", _DEFAULT_PING)).status_code == 404
 
         # The persisted mount survives the restart in the store row too.
-        row = (await installed_refs(stack))[EPSILON_REF]
+        row = (await installed_refs(stack.api()))[EPSILON_REF]
         assert row["route_mounts"] == {_EPSILON_ITEM: remapped_base}, (
             f"route_mounts did not survive the restart: {row.get('route_mounts')}"
         )

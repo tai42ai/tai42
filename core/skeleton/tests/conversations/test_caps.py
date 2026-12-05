@@ -10,6 +10,7 @@ import logging
 import pytest
 from tai42_contract.conversations import ThreadQueueOverflowError
 from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 
 from tai42_skeleton.app.retired_generations import certify_retired_generation
@@ -18,8 +19,8 @@ from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import AddressAdmission, ThreadBusyError, TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import fixed_settings
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import fixed_settings, hold_thread_turn
+from .fake_record_redis import FakeRecordRedis
 
 
 @pytest.fixture
@@ -333,13 +334,7 @@ async def test_sync_door_bound_refuses_a_held_local_lock_promptly():
     held = asyncio.Event()
     release = asyncio.Event()
 
-    async def holder() -> None:
-        caps.reserve_thread_slot("T")
-        async with caps.run_reserved("T"):
-            held.set()
-            await release.wait()
-
-    holder_task = asyncio.create_task(holder())
+    holder_task = asyncio.create_task(hold_thread_turn(caps, "T", held, release))
     await held.wait()
 
     # Red half: with no bound the second caller never resolves while the lock is held.
@@ -378,7 +373,7 @@ def fake_lease(monkeypatch) -> tuple[FakeRecordRedis, ConversationsSettings]:
     under a FOREIGN token to stand in for a sibling worker holding the thread."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    monkeypatch.setattr(thread_lease_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(thread_lease_module, "client_ctx", client_ctx_yielding(fake))
     return fake, ConversationsSettings()
 
 
@@ -419,18 +414,12 @@ async def test_background_turn_waits_unbounded_behind_a_held_lock():
     release = asyncio.Event()
     done = asyncio.Event()
 
-    async def holder() -> None:
-        caps.reserve_thread_slot("T")
-        async with caps.run_reserved("T"):
-            held.set()
-            await release.wait()
-
     async def waiter() -> None:
         caps.reserve_thread_slot("T")
         async with caps.run_reserved("T"):
             done.set()
 
-    holder_task = asyncio.create_task(holder())
+    holder_task = asyncio.create_task(hold_thread_turn(caps, "T", held, release))
     await held.wait()
     waiter_task = asyncio.create_task(waiter())
     await asyncio.sleep(0.1)
@@ -643,13 +632,7 @@ async def test_hold_thread_behind_a_held_lock_refuses_at_its_bound_and_gives_its
     held = asyncio.Event()
     release = asyncio.Event()
 
-    async def holder() -> None:
-        caps.reserve_thread_slot("t")
-        async with caps.run_reserved("t"):
-            held.set()
-            await release.wait()
-
-    holder_task = asyncio.create_task(holder())
+    holder_task = asyncio.create_task(hold_thread_turn(caps, "t", held, release))
     await held.wait()
 
     with pytest.raises(ThreadBusyError, match="busy with an in-flight turn"):

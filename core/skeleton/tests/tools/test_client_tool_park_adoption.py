@@ -21,24 +21,17 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_contract.tools import TOOL_META_PAUSES, current_call_chain, tool_call_frame
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
 
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 def test_the_handle_opens_the_push_frame_of_the_tool() -> None:
@@ -145,7 +138,6 @@ def test_an_agent_run_parked_at_its_tool_face_carries_no_owner() -> None:
 def _with_interactions_store(run: Any) -> Any:
     """Drive ``run`` with the interactions store pointed at an in-memory fakeredis, so the
     real ``ask`` persists its park without a live server."""
-    import contextlib
 
     from fakeredis import aioredis
 
@@ -154,9 +146,7 @@ def _with_interactions_store(run: Any) -> Any:
 
     redis = aioredis.FakeRedis(decode_responses=True)
 
-    @contextlib.asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield redis
+    fake_client_ctx = client_ctx_yielding(redis)
 
     settings = InteractionsSettings(redis={"redis_url": "redis://fake"})  # type: ignore[arg-type]
     real_ctx, real_settings = helper_module.client_ctx, helper_module.interactions_settings

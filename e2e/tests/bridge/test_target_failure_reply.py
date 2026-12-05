@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 
 import pytest
 
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
@@ -28,7 +29,6 @@ from ._bridge_support import (
     open_tool_target_web_visitor,
     outbound_message,
     park_tool_target_message,
-    wait_probe_record,
 )
 
 # The sentinel answer and reply the ``e2e_tool_target_deliver`` fixture reads as a NON-SUCCESS
@@ -109,7 +109,7 @@ async def test_a_resumed_tool_turn_failing_with_a_reply_shows_the_visitor_the_re
         f"/api/interactions/{interaction_id}/answer", json={"answer": _ABORT_REPLY_ANSWER}
     )
     assert answered["status"] == "answered"
-    fired = await wait_probe_record(bridge, f"tool_target_deliver:{interaction_id}", deadline=20.0)
+    fired = await wait_decoded_records(bridge.stack, f"tool_target_deliver:{interaction_id}", deadline=20.0)
     assert fired[0]["status"] == "failed"
 
     out_texts = _out_texts(await web.frames(until=outbound_message(_ABORT_REPLY), deadline=40.0))

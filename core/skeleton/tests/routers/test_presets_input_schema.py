@@ -17,30 +17,25 @@ validate (dry-run) parity, and the studio's ``fixed_kwargs`` side channel regres
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.presets import PresetInputSchemaSupport
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers import presets as router
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from .._fakes.ownership_check import set_ownership_gate
-from ..versioning.conftest import FakeVersioningPg
+from .._fakes.mcp_surface import presets_and_tools_removed_after
+from .._http_requests import json_request
+from .._http_responses import response_data, response_error
 
-pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
-
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's own principal owns every preset this module writes, as with access control off."""
-    set_ownership_gate(monkeypatch, enable=False)
+pytestmark = [
+    pytest.mark.usefixtures("emit"),
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
 
 
 _MANIFEST = {
@@ -62,69 +57,7 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
 
 
-# -- request / response helpers ----------------------------------------------
-
-
-def _request(method: str, path: str, *, body: Any = None, query: str = "", **path_params: str) -> Request:
-    payload = b"" if body is None else json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": query.encode(),
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _data(resp) -> Any:
-    return json.loads(bytes(resp.body))["data"]
-
-
-def _err(resp) -> str:
-    return json.loads(bytes(resp.body))["error"]
-
-
 # -- fixtures ----------------------------------------------------------------
-
-
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
-@pytest.fixture(autouse=True)
-def _emit(monkeypatch) -> None:
-    async def spy(kind: str) -> None:
-        return None
-
-    monkeypatch.setattr(instance.app, "emit_list_changed", spy)
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    yield
-    mgr = instance.app.preset_manager
-
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
 
 
 def _declare_support() -> None:
@@ -137,24 +70,24 @@ def _declare_support() -> None:
 async def _create(name: str, base_tool: str, **over: Any):
     body: dict[str, Any] = {"name": name, "base_tool": base_tool, "description": "an input-schema preset"}
     body.update(over)
-    return await router.create_preset(_request("POST", "/api/presets", body=body))
+    return await router.create_preset(json_request("POST", "/api/presets", body=body))
 
 
 # -- create DECLARE + GET round-trip -----------------------------------------
 
 
-def test_create_input_schema_advertises_and_round_trips(pg):
+def test_create_input_schema_advertises_and_round_trips(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
             resp = await _create("wx", _SUPPORTED_BASE, input_schema=_IN_SCHEMA)
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # The create response, get, and list all surface the authored input schema
             # (the record views round-trip it symmetrically with output_schema).
-            assert _data(resp)["input_schema"] == _IN_SCHEMA
-            got = _data(await router.get_preset(_request("GET", "/api/presets/wx", name="wx")))
+            assert response_data(resp)["input_schema"] == _IN_SCHEMA
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/wx", name="wx")))
             assert got["input_schema"] == _IN_SCHEMA
-            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             assert next(r for r in rows if r["name"] == "wx")["input_schema"] == _IN_SCHEMA
             # The exposed tool advertises the authored schema and routes the validated
             # object into ``payload``.
@@ -169,7 +102,7 @@ def test_create_input_schema_advertises_and_round_trips(pg):
 # -- SAVE-VERSION door: the three carry-forward modes (parity with output_schema) --
 
 
-def test_save_version_input_schema_carry_forward_modes(pg):
+def test_save_version_input_schema_carry_forward_modes(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
@@ -177,10 +110,10 @@ def test_save_version_input_schema_carry_forward_modes(pg):
 
             # Mode 1 — omitted carries forward (a description-only save keeps the schema).
             r1 = await router.save_version(
-                _request("POST", "/api/presets/v/versions", body={"description": "edited"}, name="v")
+                json_request("POST", "/api/presets/v/versions", body={"description": "edited"}, name="v")
             )
-            assert r1.status_code == 200, _err(r1)
-            got = _data(await router.get_preset(_request("GET", "/api/presets/v", name="v")))
+            assert r1.status_code == 200, response_error(r1)
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/v", name="v")))
             assert got["input_schema"] == _IN_SCHEMA
 
             # Mode 2 — an explicit new schema wins, and re-binds on load.
@@ -191,10 +124,10 @@ def test_save_version_input_schema_carry_forward_modes(pg):
                 "additionalProperties": False,
             }
             r2 = await router.save_version(
-                _request("POST", "/api/presets/v/versions", body={"input_schema": new_schema}, name="v")
+                json_request("POST", "/api/presets/v/versions", body={"input_schema": new_schema}, name="v")
             )
-            assert r2.status_code == 200, _err(r2)
-            got = _data(await router.get_preset(_request("GET", "/api/presets/v", name="v")))
+            assert r2.status_code == 200, response_error(r2)
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/v", name="v")))
             assert got["input_schema"] == new_schema
             # The rebound tool now validates the caller against the NEW contract.
             assert await instance.app.tools.run_tool("v", {"town": "lyon"}) == {
@@ -204,14 +137,16 @@ def test_save_version_input_schema_carry_forward_modes(pg):
 
             # Mode 3 — an explicit null clears (the exposed tool reverts to the base schema).
             r3 = await router.save_version(
-                _request("POST", "/api/presets/v/versions", body={"input_schema": None}, name="v")
+                json_request("POST", "/api/presets/v/versions", body={"input_schema": None}, name="v")
             )
-            assert r3.status_code == 200, _err(r3)
-            got = _data(await router.get_preset(_request("GET", "/api/presets/v", name="v")))
+            assert r3.status_code == 200, response_error(r3)
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/v", name="v")))
             assert got["input_schema"] is None
 
             # The version history carries the field on every row (round-trip inside ``body``).
-            versions = _data(await router.list_versions(_request("GET", "/api/presets/v/versions", name="v")))
+            versions = response_data(
+                await router.list_versions(json_request("GET", "/api/presets/v/versions", name="v"))
+            )
             assert versions[0]["body"]["input_schema"] == _IN_SCHEMA
             assert versions[1]["body"]["input_schema"] == _IN_SCHEMA
             assert versions[2]["body"]["input_schema"] == new_schema
@@ -220,7 +155,7 @@ def test_save_version_input_schema_carry_forward_modes(pg):
     asyncio.run(run())
 
 
-def test_save_version_input_schema_only_body_is_accepted(pg):
+def test_save_version_input_schema_only_body_is_accepted(versioning_pg):
     # ``input_schema`` alone satisfies the "at least one of" door gate — an
     # input-schema-only save is accepted.
     async def run():
@@ -228,24 +163,24 @@ def test_save_version_input_schema_only_body_is_accepted(pg):
             _declare_support()
             assert (await _create("solo", _SUPPORTED_BASE)).status_code == 200
             resp = await router.save_version(
-                _request("POST", "/api/presets/solo/versions", body={"input_schema": _IN_SCHEMA}, name="solo")
+                json_request("POST", "/api/presets/solo/versions", body={"input_schema": _IN_SCHEMA}, name="solo")
             )
-            assert resp.status_code == 200, _err(resp)
-            got = _data(await router.get_preset(_request("GET", "/api/presets/solo", name="solo")))
+            assert resp.status_code == 200, response_error(resp)
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/solo", name="solo")))
             assert got["input_schema"] == _IN_SCHEMA
 
     asyncio.run(run())
 
 
-def test_empty_save_version_body_lists_input_schema(pg):
+def test_empty_save_version_body_lists_input_schema(versioning_pg):
     # The empty-body 400 message now names ``input_schema`` among the accepted fields.
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
             assert (await _create("e", _SUPPORTED_BASE)).status_code == 200
-            resp = await router.save_version(_request("POST", "/api/presets/e/versions", body={}, name="e"))
+            resp = await router.save_version(json_request("POST", "/api/presets/e/versions", body={}, name="e"))
             assert resp.status_code == 400
-            assert "input_schema" in _err(resp)
+            assert "input_schema" in response_error(resp)
 
     asyncio.run(run())
 
@@ -253,7 +188,7 @@ def test_empty_save_version_body_lists_input_schema(pg):
 # -- unsupported base: the loud 400 (never a silent drop) --------------------
 
 
-def test_save_version_input_schema_over_unsupported_base_400(pg):
+def test_save_version_input_schema_over_unsupported_base_400(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
@@ -261,24 +196,24 @@ def test_save_version_input_schema_over_unsupported_base_400(pg):
             # (never a silent drop).
             assert (await _create("w", "weather")).status_code == 200
             resp = await router.save_version(
-                _request("POST", "/api/presets/w/versions", body={"input_schema": _IN_SCHEMA}, name="w")
+                json_request("POST", "/api/presets/w/versions", body={"input_schema": _IN_SCHEMA}, name="w")
             )
             assert resp.status_code == 400
-            assert "does not accept a preset input_schema" in _err(resp)
+            assert "does not accept a preset input_schema" in response_error(resp)
             # And the drop-through: the preset is unchanged (no version committed the schema).
-            got = _data(await router.get_preset(_request("GET", "/api/presets/w", name="w")))
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/w", name="w")))
             assert got["input_schema"] is None
 
     asyncio.run(run())
 
 
-def test_create_input_schema_over_unsupported_base_400(pg):
+def test_create_input_schema_over_unsupported_base_400(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
             resp = await _create("cw", "weather", input_schema=_IN_SCHEMA)
             assert resp.status_code == 400
-            assert "does not accept a preset input_schema" in _err(resp)
+            assert "does not accept a preset input_schema" in response_error(resp)
 
     asyncio.run(run())
 
@@ -286,7 +221,7 @@ def test_create_input_schema_over_unsupported_base_400(pg):
 # -- ROLLBACK: symmetric restore of input_schema AND output_schema -----------
 
 
-def test_rollback_restores_input_schema_from_target_version(pg):
+def test_rollback_restores_input_schema_from_target_version(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
@@ -294,16 +229,21 @@ def test_rollback_restores_input_schema_from_target_version(pg):
             # target version's stored body wins — never a carry of the active v2 value).
             assert (await _create("rb", _SUPPORTED_BASE, input_schema=_IN_SCHEMA)).status_code == 200
             r2 = await router.save_version(
-                _request("POST", "/api/presets/rb/versions", body={"input_schema": None}, name="rb")
+                json_request("POST", "/api/presets/rb/versions", body={"input_schema": None}, name="rb")
             )
-            assert r2.status_code == 200, _err(r2)
-            assert _data(await router.get_preset(_request("GET", "/api/presets/rb", name="rb")))["input_schema"] is None
+            assert r2.status_code == 200, response_error(r2)
+            assert (
+                response_data(await router.get_preset(json_request("GET", "/api/presets/rb", name="rb")))[
+                    "input_schema"
+                ]
+                is None
+            )
 
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/rb/rollback", body={"version": 1}, name="rb")
+                json_request("POST", "/api/presets/rb/rollback", body={"version": 1}, name="rb")
             )
-            assert resp.status_code == 200, _err(resp)
-            got = _data(await router.get_preset(_request("GET", "/api/presets/rb", name="rb")))
+            assert resp.status_code == 200, response_error(resp)
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/rb", name="rb")))
             assert got["input_schema"] == _IN_SCHEMA
             # The live tool rebinds to the restored contract.
             restored = await instance.app.tools.run_tool("rb", {"city": "nice"})
@@ -315,45 +255,45 @@ def test_rollback_restores_input_schema_from_target_version(pg):
 # -- VALIDATE (dry-run) parity: mirrors the write door's verdict --------------
 
 
-def test_validate_input_schema_over_unsupported_base_is_invalid(pg):
+def test_validate_input_schema_over_unsupported_base_is_invalid(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
             # CREATE mode: a set input_schema over an unsupported base is an INVALID verdict,
             # never a false "valid" (the dry run mirrors create's authoring rejection).
             resp = await router.validate_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets/validate",
                     body={"name": "vv", "base_tool": "weather", "description": "d", "input_schema": _IN_SCHEMA},
                 )
             )
-            assert resp.status_code == 200, _err(resp)
-            verdict = _data(resp)
+            assert resp.status_code == 200, response_error(resp)
+            verdict = response_data(resp)
             assert verdict["valid"] is False
             assert "does not accept a preset input_schema" in verdict["error"]
 
     asyncio.run(run())
 
 
-def test_validate_input_schema_over_supported_base_is_valid(pg):
+def test_validate_input_schema_over_supported_base_is_valid(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
             resp = await router.validate_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets/validate",
                     body={"name": "vok", "base_tool": _SUPPORTED_BASE, "description": "d", "input_schema": _IN_SCHEMA},
                 )
             )
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["valid"] is True
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["valid"] is True
 
     asyncio.run(run())
 
 
-def test_validate_version_mode_input_schema_over_unsupported_base_is_invalid(pg):
+def test_validate_version_mode_input_schema_over_unsupported_base_is_invalid(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
@@ -361,10 +301,10 @@ def test_validate_version_mode_input_schema_over_unsupported_base_is_invalid(pg)
             # unsupported base is invalid, mirroring the save-version door.
             assert (await _create("vm", "weather")).status_code == 200
             resp = await router.validate_preset(
-                _request("POST", "/api/presets/validate", body={"name": "vm", "input_schema": _IN_SCHEMA})
+                json_request("POST", "/api/presets/validate", body={"name": "vm", "input_schema": _IN_SCHEMA})
             )
-            assert resp.status_code == 200, _err(resp)
-            verdict = _data(resp)
+            assert resp.status_code == 200, response_error(resp)
+            verdict = response_data(resp)
             assert verdict["valid"] is False
             assert "does not accept a preset input_schema" in verdict["error"]
 
@@ -374,7 +314,7 @@ def test_validate_version_mode_input_schema_over_unsupported_base_is_invalid(pg)
 # -- studio side channel regression: fixed_kwargs.input_schema is untouched ---
 
 
-def test_fixed_kwargs_input_schema_channel_unaffected(pg):
+def test_fixed_kwargs_input_schema_channel_unaffected(versioning_pg):
     async def run():
         async with instance.app.app_context(_manifest()):
             _declare_support()
@@ -388,10 +328,10 @@ def test_fixed_kwargs_input_schema_channel_unaffected(pg):
             # A description-only save carries the baked fixed_kwargs forward untouched, and the
             # top-level input_schema stays absent (None) — the two channels never cross.
             resp = await router.save_version(
-                _request("POST", "/api/presets/composed/versions", body={"description": "edited"}, name="composed")
+                json_request("POST", "/api/presets/composed/versions", body={"description": "edited"}, name="composed")
             )
-            assert resp.status_code == 200, _err(resp)
-            got = _data(await router.get_preset(_request("GET", "/api/presets/composed", name="composed")))
+            assert resp.status_code == 200, response_error(resp)
+            got = response_data(await router.get_preset(json_request("GET", "/api/presets/composed", name="composed")))
             assert got["fixed_kwargs"] == baked
             assert got["input_schema"] is None
 
@@ -401,7 +341,7 @@ def test_fixed_kwargs_input_schema_channel_unaffected(pg):
 # -- absent field never engages the gate over an unsupported base ------------
 
 
-def test_save_version_absent_input_schema_over_unsupported_base_ok(pg):
+def test_save_version_absent_input_schema_over_unsupported_base_ok(versioning_pg):
     # A save that does not mention input_schema over an unsupported base is fine (carry-forward
     # of ``None`` never trips the authoring gate) — proves the presence flag, not ``None``,
     # drives the sentinel.
@@ -410,8 +350,8 @@ def test_save_version_absent_input_schema_over_unsupported_base_ok(pg):
             _declare_support()
             assert (await _create("keep", "weather")).status_code == 200
             resp = await router.save_version(
-                _request("POST", "/api/presets/keep/versions", body={"description": "edited"}, name="keep")
+                json_request("POST", "/api/presets/keep/versions", body={"description": "edited"}, name="keep")
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
 
     asyncio.run(run())

@@ -88,17 +88,22 @@ def test_a_running_wait_is_named_with_its_last_result_until_it_ends() -> None:
     assert not _names_the_condition()
 
 
-def test_a_running_wait_whose_message_raises_is_named_with_that_error() -> None:
-    def message() -> str:
-        raise KeyError("gone")
-
-    said: list[str] = []
+def _reading_running_waits(said: list[str]) -> Callable[[], bool]:
+    """A predicate met at once that records into ``said`` the running waits it reads, its own among them."""
 
     def reads_itself() -> bool:
         said.extend(waiting.running_waits())
         return True
 
-    wait_for(reads_itself, deadline=1.0, message=message)
+    return reads_itself
+
+
+def test_a_running_wait_whose_message_raises_is_named_with_that_error() -> None:
+    def message() -> str:
+        raise KeyError("gone")
+
+    said: list[str] = []
+    wait_for(_reading_running_waits(said), deadline=1.0, message=message)
     assert "a wait whose message raised KeyError('gone')" in said[0]
 
 
@@ -140,12 +145,7 @@ def test_a_running_wait_whose_message_raises_an_error_with_a_repr_that_raises_is
         raise ReprRaisesError
 
     said: list[str] = []
-
-    def reads_itself() -> bool:
-        said.extend(waiting.running_waits())
-        return True
-
-    wait_for(reads_itself, deadline=1.0, message=message)
+    wait_for(_reading_running_waits(said), deadline=1.0, message=message)
     assert said[0].startswith("a wait whose message raised <its repr raised ValueError> (after "), said
 
 

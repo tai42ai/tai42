@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from tai42_kit.compute.wire_sockets import EndNotReceivedError, wire_sockets
+from tai42_kit.process_testing import kill_process_group
 
 from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
 from .descriptor_limit import at_descriptor_limit
@@ -238,10 +239,7 @@ def fresh_interpreter() -> Iterator[Callable[..., subprocess.CompletedProcess[st
 
     yield run
     for group in groups:
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except ProcessLookupError:
-            continue
+        kill_process_group(group)
 
 
 def test_a_close_made_by_a_fork_hook_while_the_records_fork_holds_its_lock_returns_and_the_record_stays_right(

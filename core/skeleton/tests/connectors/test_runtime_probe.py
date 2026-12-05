@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.connectors.runtime.probe as probe_mod
 from tai42_skeleton.connectors.runtime.probe import probe
@@ -149,11 +150,7 @@ async def test_a_probe_that_stops_waiting_leaves_the_start_running_to_completion
             finished.set()
             return []
 
-    @asynccontextmanager
-    async def slow_client_ctx(client_cls, **kwargs):
-        yield _SlowClient()
-
-    monkeypatch.setattr(probe_mod, "client_ctx", slow_client_ctx)
+    monkeypatch.setattr(probe_mod, "client_ctx", client_ctx_yielding(_SlowClient()))
     monkeypatch.setattr(probe_mod, "_PROBE_WAIT_SECONDS", 0.05)
     try:
         with caplog.at_level(logging.INFO, logger=probe_mod.__name__):

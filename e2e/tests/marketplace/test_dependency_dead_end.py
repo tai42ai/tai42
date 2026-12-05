@@ -37,6 +37,7 @@ from tai42_e2e.fixture_catalog import (
     ZETA_TOOLS_MODULE,
     ZETA_WIDE_CONTRACT_RANGE,
 )
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
 from tai42_e2e.plugin_layer import lay_wheel_as_current_layer, move_install_row_version
 from tai42_e2e.stack import TaiStack
@@ -44,7 +45,6 @@ from tai42_e2e.stack import TaiStack
 from ._market_support import (
     cli_env,
     host_command_env,
-    installed_refs,
     layer_holds,
     ok_json,
     persisted_manifest,
@@ -124,7 +124,7 @@ async def test_an_offline_uninstall_removes_a_plugin_whose_pin_rejects_the_image
     stack = marketplace_stack
     installed = ok_json(run_cli(cli_env(stack, tmp_path), "install", ZETA_REF))
     assert installed["version"] == ZETA_COMPAT_VERSION, installed
-    assert ZETA_REF in await installed_refs(stack)
+    assert ZETA_REF in await installed_refs(stack.api())
     assert layer_holds(stack, ZETA_PACKAGE)
     assert _manifest_names_zeta(stack)
 
@@ -154,7 +154,7 @@ async def test_an_offline_uninstall_removes_a_plugin_whose_pin_rejects_the_image
 
     # The same serve process starts and serves, with zeta gone.
     stack.restart("serve")
-    assert ZETA_REF not in await installed_refs(stack)
+    assert ZETA_REF not in await installed_refs(stack.api())
     await wait_tool_absent(stack, _ZETA_TOOL)
     async with stack.mcp() as mcp:
         echoed = await mcp.call_tool("e2e_echo", {"payload": "after-offline-uninstall"})

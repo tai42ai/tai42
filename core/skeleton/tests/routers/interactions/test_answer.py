@@ -11,7 +11,8 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.routers import interactions as router
 
-from ._harness import _identity, _json, _plain_request, _seed, _seed_addressed, make_request
+from ..._http_responses import response_error
+from ._harness import _identity, _plain_request, _seed, _seed_addressed, make_request
 
 
 async def test_answer_unknown_interaction_404(wired):
@@ -25,7 +26,7 @@ async def test_answer_external_rejected_400(wired):
     req = make_request("POST", path_params={"interaction_id": "i1"}, body=b'{"answer":"x"}')
     resp = await router.answer(req)
     assert resp.status_code == 400
-    assert "callback URL" in _json(resp)["error"]
+    assert "callback URL" in response_error(resp)
 
 
 async def test_answer_text_then_second_is_409(wired):
@@ -143,7 +144,7 @@ async def test_answer_deeply_nested_object_400_not_500(wired):
 async def test_answer_invalid_json_body_400(wired):
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=b"not json"))
     assert resp.status_code == 400
-    assert _json(resp)["error"] == "invalid JSON body"
+    assert response_error(resp) == "invalid JSON body"
 
 
 async def test_answer_missing_answer_key_400(wired):
@@ -168,7 +169,7 @@ async def test_a_sibling_key_answers_an_ask_of_another_key_403(wired):
     with _identity(user_id="keyB", owner="alice"):
         resp = await _answer("ad")
     assert resp.status_code == 403
-    assert _json(resp)["error"] == "interaction is addressed to another identity"
+    assert response_error(resp) == "interaction is addressed to another identity"
 
 
 async def test_the_addressed_account_answers_its_ask_and_is_recorded_as_the_answerer_200(wired):
@@ -190,7 +191,7 @@ async def test_another_caller_answers_an_addressed_ask_403(wired, user_id, is_ad
     with _identity(user_id=user_id, is_admin=is_admin):
         resp = await _answer("ad")
     assert resp.status_code == 403
-    assert _json(resp)["error"] == "interaction is addressed to another identity"
+    assert response_error(resp) == "interaction is addressed to another identity"
 
 
 async def test_an_administrator_answers_an_unaddressed_ask_200(wired):
@@ -208,4 +209,4 @@ async def test_a_member_answers_an_unaddressed_ask_403(wired, user_id, owner):
     with _identity(user_id=user_id, owner=owner):
         resp = await _answer("un")
     assert resp.status_code == 403
-    assert _json(resp)["error"] == "interaction is addressed to the administrators"
+    assert response_error(resp) == "interaction is addressed to the administrators"

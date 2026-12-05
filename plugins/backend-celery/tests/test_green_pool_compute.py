@@ -17,6 +17,7 @@ import textwrap
 import time
 
 import pytest
+from tai42_kit.process_testing import process_group_alive
 
 _BOUND = 60
 
@@ -43,14 +44,6 @@ print(json.dumps(asyncio.run(run_jq_first("[.[] * 2]", [1, 2, 3]))), flush=True)
 """
 
 
-def _group_alive(group: int) -> bool:
-    try:
-        os.killpg(group, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 @pytest.mark.parametrize("pool_name", ["gevent", "eventlet"])
 def test_a_green_pool_worker_process_evaluates_jq_and_leaves_nothing_running(pool_name: str) -> None:
     process = subprocess.Popen(
@@ -73,9 +66,9 @@ def test_a_green_pool_worker_process_evaluates_jq_and_leaves_nothing_running(poo
         assert process.returncode == 0, stderr
         assert json.loads(stdout.strip().splitlines()[-1]) == [2, 4, 6], stderr
         deadline = time.monotonic() + 5
-        while _group_alive(process.pid) and time.monotonic() < deadline:
+        while process_group_alive(process.pid) and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert not _group_alive(process.pid), "the process's compute pool outlived it"
+        assert not process_group_alive(process.pid), "the process's compute pool outlived it"
     finally:
-        if _group_alive(process.pid):
+        if process_group_alive(process.pid):
             os.killpg(process.pid, signal.SIGKILL)

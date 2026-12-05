@@ -15,28 +15,23 @@ from typing import Any
 import pytest
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
 import tai42_skeleton.conversations as conversations_pkg
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.caller_reach import bound_caller
+from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.owned_records import FixtureRecord, registered_records
-from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
-from ..versioning.conftest import FakeVersioningPg
 
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's own principal owns every preset this module writes, as with access control off."""
-    set_ownership_gate(monkeypatch, enable=False)
+pytestmark = [
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
 
 
 _MANIFEST = {
@@ -47,32 +42,6 @@ _MANIFEST = {
 
 def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
-
-
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    yield
-    mgr = instance.app.preset_manager
-
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
 
 
 @pytest.fixture(autouse=True)
@@ -128,7 +97,7 @@ def _bind_routes(monkeypatch, *routes: _Route) -> None:
     monkeypatch.setattr(conversations_pkg, "get_conversations_manager", lambda: manager)
 
 
-def test_facet_registers_lists_and_rejects_duplicate(pg) -> None:
+def test_facet_registers_lists_and_rejects_duplicate(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._delete_referee_registry.reset()
@@ -141,7 +110,7 @@ def test_facet_registers_lists_and_rejects_duplicate(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_a_vetoing_referee_blocks_the_delete_and_names_the_holder(pg) -> None:
+def test_a_vetoing_referee_blocks_the_delete_and_names_the_holder(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._delete_referee_registry.reset()
@@ -155,7 +124,7 @@ def test_a_vetoing_referee_blocks_the_delete_and_names_the_holder(pg) -> None:
     asyncio.run(run())
 
 
-def test_an_allowing_referee_lets_the_delete_proceed(pg) -> None:
+def test_an_allowing_referee_lets_the_delete_proceed(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._delete_referee_registry.reset()
@@ -168,7 +137,7 @@ def test_an_allowing_referee_lets_the_delete_proceed(pg) -> None:
     asyncio.run(run())
 
 
-def test_a_raising_referee_fails_the_delete_loudly(pg) -> None:
+def test_a_raising_referee_fails_the_delete_loudly(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._delete_referee_registry.reset()
@@ -182,7 +151,7 @@ def test_a_raising_referee_fails_the_delete_loudly(pg) -> None:
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_the_refusal_lists_each_holder_and_carries_them(pg) -> None:
+def test_the_refusal_lists_each_holder_and_carries_them(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p")
@@ -199,7 +168,7 @@ def test_the_refusal_lists_each_holder_and_carries_them(pg) -> None:
     asyncio.run(run())
 
 
-def test_a_role_member_refused_delete_counts_the_holders_its_role_cannot_read(pg, monkeypatch) -> None:
+def test_a_role_member_refused_delete_counts_the_holders_its_role_cannot_read(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p")
@@ -229,7 +198,7 @@ def test_a_role_member_refused_delete_counts_the_holders_its_role_cannot_read(pg
         asyncio.run(run())
 
 
-def test_a_referee_answering_anything_but_holders_fails_the_delete_naming_it(pg) -> None:
+def test_a_referee_answering_anything_but_holders_fails_the_delete_naming_it(versioning_pg) -> None:
     async def _strings(names: frozenset[str]) -> dict[str, list[str]]:
         return {name: ["a plain line"] for name in names}
 
@@ -245,7 +214,7 @@ def test_a_referee_answering_anything_but_holders_fails_the_delete_naming_it(pg)
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_refused_delete_runs_no_cleanup(pg, monkeypatch) -> None:
+def test_refused_delete_runs_no_cleanup(versioning_pg, monkeypatch) -> None:
     cleaned: list[str] = []
 
     async def _cleanup(name: str) -> None:
@@ -265,7 +234,7 @@ def test_refused_delete_runs_no_cleanup(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_an_allowed_delete_runs_each_cascade_once_before_the_record_is_removed(pg) -> None:
+def test_an_allowed_delete_runs_each_cascade_once_before_the_record_is_removed(versioning_pg) -> None:
     seen: list[tuple[str, bool]] = []
 
     async def _cleanup(name: str) -> None:
@@ -282,7 +251,7 @@ def test_an_allowed_delete_runs_each_cascade_once_before_the_record_is_removed(p
     asyncio.run(run())
 
 
-def test_a_raising_cascade_fails_the_delete_and_keeps_the_preset(pg) -> None:
+def test_a_raising_cascade_fails_the_delete_and_keeps_the_preset(versioning_pg) -> None:
     async def _cleanup_boom(_name: str) -> None:
         raise RuntimeError("cleanup store unreadable")
 
@@ -302,7 +271,7 @@ def test_a_raising_cascade_fails_the_delete_and_keeps_the_preset(pg) -> None:
     asyncio.run(run())
 
 
-def test_a_cascade_refusing_with_a_typed_error_fails_the_delete_with_that_error(pg) -> None:
+def test_a_cascade_refusing_with_a_typed_error_fails_the_delete_with_that_error(versioning_pg) -> None:
     refusal = ConflictError("the cascade's own refusal")
 
     async def _cleanup_refusing(_name: str) -> None:
@@ -321,7 +290,7 @@ def test_a_cascade_refusing_with_a_typed_error_fails_the_delete_with_that_error(
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_a_veto_holding_a_branch_of_the_preset_blocks_the_delete(pg) -> None:
+def test_a_veto_holding_a_branch_of_the_preset_blocks_the_delete(versioning_pg) -> None:
     asked: list[frozenset[str]] = []
     branch_holder = ReferenceHolder(
         kind="fixture holder", tag="tools", name="relay", summary="fixture holder 'relay' names 'alerts_exta'"
@@ -350,7 +319,7 @@ def test_a_veto_holding_a_branch_of_the_preset_blocks_the_delete(pg) -> None:
     asyncio.run(run())
 
 
-def test_every_delete_cascade_runs_for_the_preset_and_each_branch(pg) -> None:
+def test_every_delete_cascade_runs_for_the_preset_and_each_branch(versioning_pg) -> None:
     first: list[str] = []
     second: list[str] = []
 
@@ -372,7 +341,7 @@ def test_every_delete_cascade_runs_for_the_preset_and_each_branch(pg) -> None:
     asyncio.run(run())
 
 
-def test_the_delete_clears_the_overlay_row_of_the_preset_and_each_branch(pg) -> None:
+def test_the_delete_clears_the_overlay_row_of_the_preset_and_each_branch(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("alerts", extensions=[["exta"]])
@@ -386,7 +355,7 @@ def test_the_delete_clears_the_overlay_row_of_the_preset_and_each_branch(pg) -> 
     asyncio.run(run())
 
 
-def test_a_quarantined_delete_cascades_and_clears_its_own_name_only(pg) -> None:
+def test_a_quarantined_delete_cascades_and_clears_its_own_name_only(versioning_pg) -> None:
     cleaned: list[str] = []
 
     async def _cleanup(name: str) -> None:

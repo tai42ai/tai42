@@ -10,8 +10,6 @@ every case, reload or not.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthenticationError
@@ -25,6 +23,9 @@ from tai42_skeleton.access_control.backend import (
 )
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
+
+from .._http_requests import http_request
+from .._http_responses import response_json
 
 
 class _ProviderMissingVerifier:
@@ -43,8 +44,7 @@ class _RejectingVerifier:
 
 
 def _conn(headers: dict[str, str], path: str = "/x", method: str = "GET") -> Request:
-    raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
-    return Request({"type": "http", "method": method, "path": path, "query_string": b"", "headers": raw})
+    return http_request(method, path, headers=headers)
 
 
 def _backend(verifier, settings: AccessControlSettings | None = None) -> AccessControlAuthBackend:
@@ -73,7 +73,7 @@ async def test_provider_missing_during_reload_returns_retriable_reloading():
     assert response.status_code != 401
     assert response.body == expected.body
     assert response.headers["Retry-After"] == "5"
-    body = json.loads(bytes(response.body))
+    body = response_json(response)
     assert body["reloading"] is True
     assert body["error"] == REJECT_MESSAGE
 
@@ -117,11 +117,10 @@ async def test_real_adapter_empty_registry_during_reload_is_retriable(bound_app)
     # End-to-end through the REAL AuthAdapter: clearing the registry models the
     # reset->reimport window, the adapter's factory wraps the registry-miss KeyError
     # into IdentityProviderUnavailableError, the verifier propagates it, and the
-    # backend converts it to the retriable answer while a reload body holds the gate. The autouse
-    # registry-isolation fixture restores the "redis" registration afterwards.
+    # backend converts it to the retriable answer while a reload body holds the gate.
     from tai42_kit.access_control import registry
 
-    registry._PROVIDERS._generation.committed().clear()
+    registry.reset_registry()
     settings = AccessControlSettings(auth_providers=["redis"])  # name configured, registry mid-reload
     adapter = AuthAdapter(settings)
     backend = AccessControlAuthBackend(adapter._internal_verifier, settings)
@@ -136,7 +135,7 @@ async def test_real_adapter_empty_registry_outside_reload_denies_401():
     # The mirror of the integration path: no reload, empty registry -> loud 401 deny.
     from tai42_kit.access_control import registry
 
-    registry._PROVIDERS._generation.committed().clear()
+    registry.reset_registry()
     settings = AccessControlSettings(auth_providers=["redis"])
     adapter = AuthAdapter(settings)
     backend = AccessControlAuthBackend(adapter._internal_verifier, settings)

@@ -8,15 +8,23 @@ identity record goes with the principal)."""
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import SCOPE, create_service_owner, mint_key_for, mint_owned, provision_owner
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:identity", "setting:seeded-access-control")
+
+
+async def _tools_listing_answers(owned: ApiClient, status: int) -> bool:
+    """Whether the tools listing answers ``owned``'s key with ``status``."""
+    response = await owned.request_raw("GET", "/api/tools")
+    return response.status_code == status
 
 
 @pytest.mark.needs("kind:accounts")
@@ -99,11 +107,11 @@ async def test_owner_scope_shrink_attenuates_owned_key_cross_worker(
     await root_a.post("/api/auth/scopes", json={"scope_id": other_scope, "url": f"/e2e/{other_scope}"})
     await root_a.put(f"/api/auth/api-keys/{svc_id}", json={"scopes": [other_scope]})
 
-    async def denied_on_b() -> bool:
-        response = await owned_b.request_raw("GET", "/api/tools")
-        return response.status_code == 403
-
-    await wait_for_async(denied_on_b, deadline=5.0, message="owner scope shrink never attenuated the owned key on B")
+    await wait_for_async(
+        functools.partial(_tools_listing_answers, owned_b, 403),
+        deadline=5.0,
+        message="owner scope shrink never attenuated the owned key on B",
+    )
 
 
 @pytest.mark.needs("topology:replicas")
@@ -126,12 +134,11 @@ async def test_owner_disable_denies_owned_key_cross_worker(
     # Owner-disabled deny: the owner's policy still exists but is disabled, so the owned
     # key is refused (403) on every worker within the policy-version propagation deadline.
     for label, owned in (("A", owned_a), ("B", owned_b)):
-
-        async def disabled(owned=owned) -> bool:
-            response = await owned.request_raw("GET", "/api/tools")
-            return response.status_code == 403
-
-        await wait_for_async(disabled, deadline=5.0, message=f"owner disable never denied the owned key on {label}")
+        await wait_for_async(
+            functools.partial(_tools_listing_answers, owned, 403),
+            deadline=5.0,
+            message=f"owner disable never denied the owned key on {label}",
+        )
 
 
 @pytest.mark.needs("topology:replicas")
@@ -154,9 +161,8 @@ async def test_owner_delete_revokes_owned_key_on_both_workers(
     # Deleting the owner principal revokes every key it owns, so the owned key's identity
     # record is gone and it answers 401 on every worker within the propagation deadline.
     for label, owned in (("A", owned_a), ("B", owned_b)):
-
-        async def dead(owned=owned) -> bool:
-            response = await owned.request_raw("GET", "/api/tools")
-            return response.status_code == 401
-
-        await wait_for_async(dead, deadline=5.0, message=f"owner delete never revoked the owned key on {label}")
+        await wait_for_async(
+            functools.partial(_tools_listing_answers, owned, 401),
+            deadline=5.0,
+            message=f"owner delete never revoked the owned key on {label}",
+        )

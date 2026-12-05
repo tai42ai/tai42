@@ -19,6 +19,7 @@ from click.testing import CliRunner
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_cli import app as app_module
 from tai42_kit.clients import PostgresConnectionSettings
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.db import AdminIdentityIncompleteError, DatabaseNotConfiguredError
 from tests.marketplace._specs import install_row, make_spec
 
@@ -30,6 +31,9 @@ from tai42_skeleton.db import MigrationChainDiscovery
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.environments.layout import BuildInput, server_dir, write_build_record
 from tai42_skeleton.marketplace.environments.swap import point_current
+
+from .._fakes.client_ctx import client_ctx_raising
+from .conftest import InstalledRowsStore
 
 
 def test_redact_url_masks_userinfo() -> None:
@@ -86,12 +90,7 @@ def test_probe_redis_fails_and_redacts_password(monkeypatch: pytest.MonkeyPatch)
         lambda: fake_settings,
     )
 
-    @asynccontextmanager
-    async def _refusing(*args, **kwargs):
-        raise RedisConnectionError("Connection refused")
-        yield  # pragma: no cover - unreachable, marks this an async generator
-
-    monkeypatch.setattr(doctor, "client_ctx", _refusing)
+    monkeypatch.setattr(doctor, "client_ctx", client_ctx_raising(RedisConnectionError, "Connection refused"))
 
     check = asyncio.run(doctor._probe_redis())
 
@@ -105,6 +104,8 @@ def test_probe_redis_fails_and_redacts_password(monkeypatch: pytest.MonkeyPatch)
 # A stand-in for the migrator settings the probes only read for a target
 # description; the fake client makes the real connection fields irrelevant.
 _TARGET = cast("PostgresConnectionSettings", SimpleNamespace(pg_host="db", pg_port=5432, pg_db="tai"))
+# The message of the kit's malformed-connection error, raised at DSN/URL construction.
+_UNCONFIGURED = "the connection is not configured"
 
 
 class _FakeCursor:
@@ -139,52 +140,23 @@ class _FakePool:
         yield self._conn
 
 
-def _yielding(pool: _FakePool):
-    @asynccontextmanager
-    async def factory(*args: object, **kwargs: object):
-        yield pool
-
-    return factory
-
-
-def _refusing():
-    import psycopg
-
-    @asynccontextmanager
-    async def factory(*args: object, **kwargs: object):
-        raise psycopg.OperationalError("connection refused")
-        yield  # pragma: no cover - unreachable, marks this an async generator
-
-    return factory
-
-
 def test_probe_postgres_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "client_ctx", _yielding(_FakePool(_FakeConn())))
+    monkeypatch.setattr(doctor, "client_ctx", client_ctx_yielding(_FakePool(_FakeConn())))
     check = asyncio.run(doctor._probe_postgres(_TARGET))
     assert check.status == doctor._OK
     assert "db:5432/tai" in check.detail
 
 
 def test_probe_postgres_fail_reports_target(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "client_ctx", _refusing())
+    monkeypatch.setattr(doctor, "client_ctx", client_ctx_raising(psycopg.OperationalError, "connection refused"))
     check = asyncio.run(doctor._probe_postgres(_TARGET))
     assert check.status == doctor._FAIL
     assert "cannot connect to db:5432/tai" in check.detail
 
 
-def _unconfigured():
-    @asynccontextmanager
-    async def factory(*args: object, **kwargs: object):
-        # The kit's named malformed-connection error, raised at DSN/URL construction.
-        raise ValueError("the connection is not configured")
-        yield  # pragma: no cover - unreachable, marks this an async generator
-
-    return factory
-
-
 def test_probe_postgres_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
     # The kit's named not-configured error becomes a clean FAIL check line, not a traceback.
-    monkeypatch.setattr(doctor, "client_ctx", _unconfigured())
+    monkeypatch.setattr(doctor, "client_ctx", client_ctx_raising(ValueError, _UNCONFIGURED))
     check = asyncio.run(doctor._probe_postgres(_TARGET))
     assert check.status == doctor._FAIL
     assert "is not configured" in check.detail
@@ -196,7 +168,7 @@ def test_probe_redis_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> N
         "tai42_skeleton.connectors.settings.connector_store_settings",
         lambda: fake_settings,
     )
-    monkeypatch.setattr(doctor, "client_ctx", _unconfigured())
+    monkeypatch.setattr(doctor, "client_ctx", client_ctx_raising(ValueError, _UNCONFIGURED))
     check = asyncio.run(doctor._probe_redis())
     assert check.status == doctor._FAIL
     assert "is not configured" in check.detail
@@ -305,11 +277,7 @@ def test_probe_redis_ok(monkeypatch: pytest.MonkeyPatch) -> None:
         async def ping(self) -> bool:
             return True
 
-    @asynccontextmanager
-    async def _ok(*args: object, **kwargs: object):
-        yield _PingClient()
-
-    monkeypatch.setattr(doctor, "client_ctx", _ok)
+    monkeypatch.setattr(doctor, "client_ctx", client_ctx_yielding(_PingClient()))
     check = asyncio.run(doctor._probe_redis())
     assert check.status == doctor._OK
     assert "connected to redis://cache:6379/0" in check.detail
@@ -497,16 +465,6 @@ def test_broken_installed_metadata_is_a_clean_failure(
 # -- the plugin environment checks -----------------------------------------------------
 
 
-class _Store:
-    def __init__(self, rows: list[object], events: list[str]) -> None:
-        self._rows = rows
-        self._events = events
-
-    async def list_installed(self) -> list[object]:
-        self._events.append("store:list")
-        return self._rows
-
-
 def _plugin_probe_seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path | None, rows: list[object]) -> list[str]:
     """Serve ``_probe_plugins`` from ``rows`` and ``plugins_dir``; return the lock and store events."""
     events: list[str] = []
@@ -518,7 +476,9 @@ def _plugin_probe_seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path | Non
         events.append("lock:release")
 
     monkeypatch.setattr("tai42_skeleton.marketplace.locks.fleet_lock_shared", _shared)
-    monkeypatch.setattr("tai42_skeleton.marketplace.store.MarketplaceInstallStore", lambda: _Store(rows, events))
+    monkeypatch.setattr(
+        "tai42_skeleton.marketplace.store.MarketplaceInstallStore", lambda: InstalledRowsStore(rows, events)
+    )
     monkeypatch.setattr("tai42_skeleton.marketplace.environments.settings.configured_plugins_dir", lambda: plugins_dir)
     return events
 

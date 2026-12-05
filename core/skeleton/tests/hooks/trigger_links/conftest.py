@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.hooks import trigger_link_backup, trigger_links
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
@@ -14,7 +15,7 @@ from tai42_skeleton.hooks.settings import HooksSettings
 
 
 @pytest.fixture
-def store(monkeypatch, fake_redis, make_ctx):
+def store(monkeypatch, fake_redis):
     """A redis-backed trigger-link store over the fake: ``get_hooks_manager`` returns
     a ``RedisHooksManager`` (never in-memory) and the trigger-link modules' and the manager's
     ``client_ctx`` yield the SAME fake, so verifier reads and store writes share it."""
@@ -23,8 +24,8 @@ def store(monkeypatch, fake_redis, make_ctx):
     manager = RedisHooksManager(HooksSettings())
     for module in (trigger_links, trigger_link_backup):
         monkeypatch.setattr(module, "get_hooks_manager", lambda: manager)
-        monkeypatch.setattr(module, "client_ctx", make_ctx(fake_redis))
-    monkeypatch.setattr(rhm, "client_ctx", make_ctx(fake_redis))
+        monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake_redis))
+    monkeypatch.setattr(rhm, "client_ctx", client_ctx_yielding(fake_redis))
     return SimpleNamespace(manager=manager, redis=fake_redis, settings=manager.settings)
 
 

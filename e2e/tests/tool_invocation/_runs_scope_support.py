@@ -13,10 +13,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_owned, provision_owner
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_succeeded, submit
 
 #: The probe every run here dispatches, and the usage it reports.
 USAGE_PROBE = "e2e_usage_probe"
@@ -73,17 +73,9 @@ async def run_tool(api: ApiClient, tool: str = USAGE_PROBE, arguments: dict[str,
 
 async def submit_tool(api: ApiClient, tool: str = USAGE_PROBE, arguments: dict[str, Any] | None = None) -> str:
     """Submit ``tool`` for background execution; answer the run id its result names once it succeeded."""
-    submitted = await api.post(
-        "/api/tool-runs", json={"tool_name": tool, "arguments": USAGE if arguments is None else arguments}, expect=202
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, tool, USAGE if arguments is None else arguments)
 
-    async def finished() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        assert view["status"] != "failed", view
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(finished, deadline=30.0, message=f"background run {run_id!r} never succeeded")
+    view = await await_succeeded(api, run_id, deadline=30.0)
     return view["result"]["run"]
 
 

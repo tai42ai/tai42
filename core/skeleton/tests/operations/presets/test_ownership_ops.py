@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 from tai42_contract.ownership import OwnerUnboundError, RecordDisabledError, RecordOutOfReachError
-from tai42_contract.presets import PresetBody, PresetOwnership
+from tai42_contract.presets import PresetOwnership
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationFailedError
@@ -24,9 +24,11 @@ from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.tools import holder_kinds
 
+from ..._coroutine_running import run_within
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
+from ..._fakes.preset_ownership import store_preset_body
 from ..._fakes.tool_runs_redis import FakeRedis
 from .conftest import _create, _manifest
 
@@ -44,14 +46,6 @@ def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
     every_owner_live(monkeypatch)
 
 
-def _in_app(body: Callable[[], Awaitable[None]]) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            await body()
-
-    asyncio.run(run())
-
-
 async def _as(principal: str, act: Callable[[], Awaitable[Any]]) -> Any:
     with bound_caller_identity(principal):
         return await act()
@@ -65,7 +59,7 @@ async def _ownership(name: str) -> PresetOwnership:
     return await instance.app.presets.store.preset_ownership(name)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_create_is_owned_by_the_acting_principal_private_and_enabled() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
@@ -80,20 +74,20 @@ def test_a_create_is_owned_by_the_acting_principal_private_and_enabled() -> None
         assert (row["owner"], row["visibility"], row["enabled"]) == ("alice", "private", True)
         assert (await _as("alice", lambda: preset_ops.get_preset("p")))["owner"] == "alice"
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_create_with_no_acting_principal_is_refused_and_stores_nothing() -> None:
     async def body() -> None:
         with pytest.raises(OwnerUnboundError, match=r"^a record of kind preset has no owner"):
             await _create("p")
         assert await instance.app.presets.store.list_preset_ownership() == []
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_private_preset_is_out_of_another_principal_s_reach_for_every_act() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
@@ -116,10 +110,10 @@ def test_a_private_preset_is_out_of_another_principal_s_reach_for_every_act() ->
                 await _as("bob", act)
         assert (await _ownership("p")).visibility == "private"
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_share_lets_the_named_sharee_read_and_never_write_and_the_unshare_takes_it_back() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
@@ -137,20 +131,20 @@ def test_a_share_lets_the_named_sharee_read_and_never_write_and_the_unshare_take
         assert (unshared.visibility, unshared.shared_with) == ("private", None)
         assert await _listed("bob") == []
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_share_with_everyone_reaches_every_principal() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
         await _as("alice", lambda: preset_ops.share_preset("p", "*"))
         assert await _listed("carol") == ["p"]
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_the_owner_s_writes_keep_the_ownership_record() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
@@ -162,10 +156,10 @@ def test_the_owner_s_writes_keep_the_ownership_record() -> None:
         await _as("alice", lambda: preset_ops.delete_preset("q"))
         assert await _listed("alice") == []
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on", "door_context")
+@pytest.mark.usefixtures("versioning_pg", "gate_on", "door_context")
 def test_a_disabled_preset_is_read_by_its_owner_alone_and_used_by_nobody() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
@@ -182,22 +176,18 @@ def test_a_disabled_preset_is_read_by_its_owner_alone_and_used_by_nobody() -> No
             with pytest.raises(RecordDisabledError, match=r"^preset p is disabled$"):
                 await _as(principal, lambda: tool_ops.run_tool("p", {"city": "Oslo"}))
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on", "door_context")
+@pytest.mark.usefixtures("versioning_pg", "gate_on", "door_context")
 def test_a_disabled_preset_submitted_in_the_background_ends_as_a_failed_run_with_the_one_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def _redis(*_args: Any, **_kwargs: Any) -> AsyncIterator[FakeRedis]:
-        yield fake
-
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    monkeypatch.setattr(tool_runs_ops, "client_ctx", _redis)
+    monkeypatch.setattr(tool_runs_ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(tool_runs_ops, "tool_runs_settings", lambda: settings)
 
     async def body() -> None:
@@ -212,10 +202,10 @@ def test_a_disabled_preset_submitted_in_the_background_ends_as_a_failed_run_with
         assert record["status"] == "failed"
         assert "preset p is disabled" in record["error"]
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on", "door_context")
+@pytest.mark.usefixtures("versioning_pg", "gate_on", "door_context")
 def test_a_dispatch_of_a_private_preset_is_out_of_another_principal_s_reach_and_the_owner_s_use() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
@@ -230,10 +220,10 @@ def test_a_dispatch_of_a_private_preset_is_out_of_another_principal_s_reach_and_
         # A tool that is no preset is no owned record: its dispatch asks nothing of the check.
         await _as("bob", lambda: preset_ownership.assert_dispatch_usable("weather"))
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_the_registration_lists_by_owner_and_writes_enabled() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
@@ -245,7 +235,7 @@ def test_the_registration_lists_by_owner_and_writes_enabled() -> None:
         with pytest.raises(RecordOutOfReachError):
             await registration.write_enabled("absent", False)
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
 # -- the cross-references and the holders over the caller's reach -------------------------------
@@ -253,12 +243,6 @@ def test_the_registration_lists_by_owner_and_writes_enabled() -> None:
 _HIDDEN_COUNT = ReferenceHolder(
     kind="preset", tag="presets", name="presets", locator={"count": 1}, summary="preset: 1 you may not read"
 )
-
-
-async def _store_preset(name: str, owner: str, fixed_kwargs: dict[str, Any], base_tool: str) -> None:
-    body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs, extensions=[])
-    ownership = PresetOwnership(owner=owner).model_dump(mode="json")
-    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=ownership)
 
 
 async def _row(principal: str, name: str) -> dict[str, Any]:
@@ -269,10 +253,15 @@ async def _bob_shares_q_and_carol_composes_it_privately() -> None:
     """Bob's ``q`` shared with Alice and Carol; Carol's private ``carol-secret`` composes ``q``."""
     await _as("bob", lambda: _create("q"))
     await _as("bob", lambda: preset_ops.share_preset("q", ["alice", "carol"]))
-    await _store_preset("carol-secret", "carol", {"tool_names": ["q"]}, "authorable_agent")
+    await store_preset_body(
+        "carol-secret",
+        "authorable_agent",
+        {"tool_names": ["q"]},
+        ownership=PresetOwnership(owner="carol").model_dump(mode="json"),
+    )
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_row_s_cross_references_name_only_presets_in_the_caller_s_reach() -> None:
     async def body() -> None:
         await _bob_shares_q_and_carol_composes_it_privately()
@@ -289,10 +278,10 @@ def test_a_row_s_cross_references_name_only_presets_in_the_caller_s_reach() -> N
         assert (mine["uses"], mine["used_by"]) == ([], [])
         assert (await _as("carol", lambda: preset_ops.get_preset("carol-secret")))["uses"] == []
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_create_s_cross_references_name_only_presets_in_the_creator_s_reach() -> None:
     async def body() -> None:
         await _as("bob", lambda: _create("q"))
@@ -302,7 +291,7 @@ def test_a_create_s_cross_references_name_only_presets_in_the_creator_s_reach() 
         hidden = await _as("carol", lambda: _create_composing("unseen", "q"))
         assert (shared["uses"], hidden["uses"], hidden["used_by"]) == (["q"], [], [])
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
 async def _create_composing(name: str, composed: str) -> dict[str, Any]:
@@ -316,7 +305,7 @@ async def _create_composing(name: str, composed: str) -> dict[str, Any]:
     )
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_holder_outside_the_caller_s_reach_refuses_the_rename_as_a_count_that_names_nothing() -> None:
     async def body() -> None:
         await _bob_shares_q_and_carol_composes_it_privately()
@@ -338,10 +327,10 @@ def test_a_holder_outside_the_caller_s_reach_refuses_the_rename_as_a_count_that_
         await _as("bob", lambda: preset_ops.rename_preset("q", "q2"))
         assert await _listed("bob") == ["q2"]
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_holder_outside_the_caller_s_reach_refuses_the_delete_as_a_count_that_names_nothing() -> None:
     async def held_by_carol(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         holder = holder_kinds.PRESET.holder(name="carol-secret", summary="preset 'carol-secret'")
@@ -367,22 +356,27 @@ def test_a_holder_outside_the_caller_s_reach_refuses_the_delete_as_a_count_that_
         await _as("bob", lambda: preset_ops.delete_preset("q"))
         assert await _listed("bob") == []
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
 async def _stored(name: str) -> bool:
     return name in dict(await instance.app.presets.store.list_preset_ownership())
 
 
-@pytest.mark.usefixtures("pg", "gate_on")
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_body_the_walk_cannot_read_fails_its_owner_s_list_alone() -> None:
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
-        await _store_preset("broken", "carol", {"tool_names": "x"}, "authorable_agent")
+        await store_preset_body(
+            "broken",
+            "authorable_agent",
+            {"tool_names": "x"},
+            ownership=PresetOwnership(owner="carol").model_dump(mode="json"),
+        )
 
         assert await _listed("alice") == ["p"]
         with pytest.raises(OperationFailedError) as caught:
             await _as("carol", preset_ops.list_presets)
         assert caught.value.message == "stored preset 'broken': fixed_kwargs.tool_names must be a list of tool names"
 
-    _in_app(body)
+    run_within(instance.app.app_context(_manifest()), body)

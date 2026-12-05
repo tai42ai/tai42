@@ -9,35 +9,16 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from tai42_contract.sandbox import SandboxSessionNotFoundError, SandboxSessionSpec
+from tai42_contract.sandbox import SandboxSessionNotFoundError
 
-from tai42_kit.sandbox import permissive_policy
-from tai42_kit.sandbox.conformance_harness import held_runtime
+from tai42_kit.sandbox.conformance_harness import held_runtime, with_permissive_policy
 
-from .fakes import FakeSandbox
-
-
-def _spec(**overrides: object) -> SandboxSessionSpec:
-    base: dict[str, object] = {
-        "image": "fake:image",
-        "workspace_key": "ws",
-        "durability": "ephemeral",
-        "network": "egress",
-        "ttl_seconds": 300,
-    }
-    base.update(overrides)
-    return SandboxSessionSpec(**base)  # pyright: ignore[reportArgumentType]
-
-
-def _bound() -> FakeSandbox:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
+from .fakes import FakeSandbox, session_spec
 
 
 async def test_id_is_the_ledger_id_never_the_provider_s_object_id() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec())
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec())
     held = sandbox.held_sessions._held.get(session.id)
     assert held is not None
     assert held is session
@@ -46,8 +27,8 @@ async def test_id_is_the_ledger_id_never_the_provider_s_object_id() -> None:
 
 
 async def test_info_is_built_from_the_ledger_and_round_trips_workspace_path() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="alpha", labels={"k": "v"}))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="alpha", labels={"k": "v"}))
 
     info = await session.info()
     assert info.id == session.id
@@ -59,8 +40,8 @@ async def test_info_is_built_from_the_ledger_and_round_trips_workspace_path() ->
 
 
 async def test_touch_extends_expires_at_through_the_ledger() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec())
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec())
     before = (await session.info()).expires_at
     assert before is not None
 
@@ -71,8 +52,8 @@ async def test_touch_extends_expires_at_through_the_ledger() -> None:
 
 
 async def test_destroy_delegates_through_the_owning_sandbox() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec())
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec())
     runtime_id = held_runtime(session).id
 
     await session.destroy()

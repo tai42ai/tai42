@@ -21,10 +21,10 @@ import secrets
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any, cast
-from urllib.parse import urlencode
 
 import pytest
 import redis
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.channel_stubs import TINY_PNG, MediaBlob
 from tai42_e2e.manifests import (
@@ -35,6 +35,8 @@ from tai42_e2e.manifests import (
     TELEGRAM_DEFAULT_RECIPIENT,
 )
 from tai42_e2e.pending_asks import pending_ids, pending_items
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_absent_async, wait_for_async
 from tai42_e2e.webchat import WebChatClient
@@ -46,14 +48,12 @@ from ._bridge_support import (
     TWILIO_INBOUND_PATH,
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
-    cancel_and_join,
     post_inbound,
+    thread_delete_path,
     tool_text,
+    transcript_path,
     wait_channel_send_count,
     wait_probe_entries,
-    wait_probe_record,
-    wait_twilio_send,
-    wait_whatsapp_send,
 )
 
 pytestmark = [
@@ -112,12 +112,11 @@ def _quoted(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _transcript_path(route_name: str, address: str) -> str:
-    query = urlencode({"thread_id": f"bridge:{route_name}:{address}", "order": "asc"})
-    return f"/api/conversations/{route_name}/transcript?{query}"
+    return transcript_path(route_name, f"bridge:{route_name}:{address}", order="asc")
 
 
 def _thread_delete_path(route_name: str, address: str) -> str:
-    return f"/api/conversations/{route_name}/thread?{urlencode({'thread_id': f'bridge:{route_name}:{address}'})}"
+    return thread_delete_path(route_name, f"bridge:{route_name}:{address}")
 
 
 @contextlib.asynccontextmanager
@@ -188,7 +187,7 @@ async def _park(bridge: BridgeHarness, question: str, **delivery: str) -> str:
 
 async def _resumed(bridge: BridgeHarness, interaction_id: str) -> dict[str, Any]:
     """The one record the park's continuation left when the answer resumed it."""
-    (entry,) = await wait_probe_record(bridge, f"async_resume:{interaction_id}", deadline=20.0)
+    (entry,) = await wait_decoded_records(bridge.stack, f"async_resume:{interaction_id}", deadline=20.0)
     assert entry["branch"] == "answer", entry
     return entry
 
@@ -202,8 +201,8 @@ async def _asked(bridge: BridgeHarness, task: asyncio.Task[Any], key: str) -> di
     try:
         await asyncio.wait_for(task, timeout=20.0)
     finally:
-        await cancel_and_join(task)
-    (entry,) = await wait_probe_record(bridge, key)
+        await cancel_and_wait(task)
+    (entry,) = await wait_decoded_records(bridge.stack, key)
     return entry
 
 
@@ -222,9 +221,9 @@ async def test_a_whatsapp_quote_of_the_reply_and_of_the_first_message_is_found(
         bridge, uniq, channel="whatsapp", identity=identity, tool="e2e_record_and_reply", start=_quote_start(key)
     ) as route_name:
         await _whatsapp(bridge, identity, wa_id, first, wamid=first_wamid)
-        reply = await wait_whatsapp_send(bridge.fake_whatsapp, _REPLY_PREFIX + first)
+        reply = await wait_one_send(bridge.fake_whatsapp, _REPLY_PREFIX + first)
         await _whatsapp(bridge, identity, wa_id, second, context_id=reply["wamid"])
-        await wait_whatsapp_send(bridge.fake_whatsapp, _REPLY_PREFIX + second)
+        await wait_one_send(bridge.fake_whatsapp, _REPLY_PREFIX + second)
         await _whatsapp(bridge, identity, wa_id, third, context_id=first_wamid)
         entries = await wait_probe_entries(bridge, key, 3)
 
@@ -254,10 +253,10 @@ async def test_a_whatsapp_quote_of_an_unknown_or_forgotten_message_is_not_found(
         bridge, uniq, channel="whatsapp", identity=identity, tool="e2e_record_and_reply", start=_quote_start(key)
     ) as route_name:
         await _whatsapp(bridge, identity, wa_id, first)
-        reply = await wait_whatsapp_send(bridge.fake_whatsapp, _REPLY_PREFIX + first)
+        reply = await wait_one_send(bridge.fake_whatsapp, _REPLY_PREFIX + first)
         second = uniq("rt-wa-nf-2")
         await _whatsapp(bridge, identity, wa_id, second, context_id=never_sent)
-        await wait_whatsapp_send(bridge.fake_whatsapp, _REPLY_PREFIX + second)
+        await wait_one_send(bridge.fake_whatsapp, _REPLY_PREFIX + second)
 
         await bridge.api().delete(_thread_delete_path(route_name, wa_id))
         await _whatsapp(bridge, identity, wa_id, uniq("rt-wa-nf-3"), context_id=reply["wamid"])
@@ -290,11 +289,11 @@ async def test_a_whatsapp_quote_of_a_sensitive_answer_never_carries_its_text(
             _call_tool(bridge, "e2e_sensitive_ask", {"question": question, "channel": "whatsapp", "recipient": wa_id})
         )
         try:
-            await wait_whatsapp_send(bridge.fake_whatsapp, question)
+            await wait_one_send(bridge.fake_whatsapp, question)
             await _whatsapp(bridge, BRIDGE_WHATSAPP_PHONE_ID, wa_id, secret, wamid=answer_wamid)
             result = await asyncio.wait_for(task, timeout=20.0)
         finally:
-            await cancel_and_join(task)
+            await cancel_and_wait(task)
         assert result.data == secret
 
         await _whatsapp(bridge, BRIDGE_WHATSAPP_PHONE_ID, wa_id, uniq("rt-wa-sens-q2"), context_id=answer_wamid)
@@ -322,13 +321,13 @@ async def test_an_ask_answered_on_whatsapp_quoting_the_assistant_hands_the_asker
         start=_quote_start(key),
     ):
         await _whatsapp(bridge, BRIDGE_WHATSAPP_PHONE_ID, wa_id, hello)
-        reply = await wait_whatsapp_send(bridge.fake_whatsapp, _REPLY_PREFIX + hello)
+        reply = await wait_one_send(bridge.fake_whatsapp, _REPLY_PREFIX + hello)
         quote = _found(reply["wamid"], _REPLY_PREFIX + hello)
 
         # An async ask: its continuation runs with the answer and the quote.
         parked_question, parked_answer = uniq("rt-wa-ask-q1"), uniq("rt-wa-ask-a1")
         interaction_id = await _park(bridge, parked_question, channel="whatsapp", recipient=wa_id)
-        await wait_whatsapp_send(bridge.fake_whatsapp, parked_question)
+        await wait_one_send(bridge.fake_whatsapp, parked_question)
         await _whatsapp(bridge, BRIDGE_WHATSAPP_PHONE_ID, wa_id, parked_answer, context_id=reply["wamid"])
         resumed = await _resumed(bridge, interaction_id)
         assert json.loads(resumed["value"]) == parked_answer
@@ -339,7 +338,7 @@ async def test_an_ask_answered_on_whatsapp_quoting_the_assistant_hands_the_asker
         task = await _sync_ask(
             bridge, {"key": ask_key, "question": sync_question, "channel": "whatsapp", "recipient": wa_id}
         )
-        await wait_whatsapp_send(bridge.fake_whatsapp, sync_question)
+        await wait_one_send(bridge.fake_whatsapp, sync_question)
         await _whatsapp(bridge, BRIDGE_WHATSAPP_PHONE_ID, wa_id, sync_answer, context_id=reply["wamid"])
         asked = await _asked(bridge, task, ask_key)
     assert (asked["answer"], asked["reply_to"]) == (sync_answer, quote)
@@ -413,10 +412,10 @@ async def test_a_twilio_reply_naming_our_message_is_found_and_a_plain_text_quote
         bridge, uniq, channel="twilio", identity=identity, tool="e2e_record_and_reply", start=_quote_start(key)
     ):
         await message(first)
-        reply = await wait_twilio_send(bridge.fake_twilio, _REPLY_PREFIX + first)
+        reply = await wait_one_send(bridge.fake_twilio, _REPLY_PREFIX + first)
         second = uniq("rt-tw-2")
         await message(second, original_replied_sid=reply["sid"])
-        await wait_twilio_send(bridge.fake_twilio, _REPLY_PREFIX + second)
+        await wait_one_send(bridge.fake_twilio, _REPLY_PREFIX + second)
         await message(uniq("rt-tw-3"))
         entries = await wait_probe_entries(bridge, key, 3)
 
@@ -582,9 +581,9 @@ async def test_forgetting_the_thread_forgets_the_quote_and_withdraws_its_pending
         reply_expr=".result.answer",
     ) as route_name:
         await _whatsapp(bridge, identity, wa_id, first, wamid=first_wamid)
-        (first_park,) = await wait_probe_record(bridge, f"tool_target_park:{first_question}", deadline=20.0)
+        (first_park,) = await wait_decoded_records(bridge.stack, f"tool_target_park:{first_question}", deadline=20.0)
         await _whatsapp(bridge, identity, wa_id, uniq("rt-forget-2"), context_id=first_wamid)
-        (second_park,) = await wait_probe_record(bridge, f"tool_target_park:{second_question}", deadline=20.0)
+        (second_park,) = await wait_decoded_records(bridge.stack, f"tool_target_park:{second_question}", deadline=20.0)
         parks = [first_park["interaction_id"], second_park["interaction_id"]]
 
         items = (await bridge.api().get(_transcript_path(route_name, wa_id)))["items"]
@@ -720,6 +719,6 @@ async def test_an_elicitation_answered_in_the_inbox_is_typed_and_quotes_nothing(
         interaction_id = await wait_for_async(pending, deadline=20.0, message="the elicitation never reached the inbox")
         answer = {"colour": uniq("rt-elicit-colour"), "count": 3}
         await bridge.api().post(f"/api/interactions/{interaction_id}/answer", json={"answer": answer})
-        (entry,) = await wait_probe_record(bridge, key, deadline=20.0)
+        (entry,) = await wait_decoded_records(bridge.stack, key, deadline=20.0)
 
     assert (entry["data"], entry["typed"], entry["reply_to"]) == (answer, True, None)

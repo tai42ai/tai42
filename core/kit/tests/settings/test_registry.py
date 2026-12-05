@@ -33,13 +33,14 @@ from tai42_kit.settings import (
     unbind_respawn_class_env,
 )
 from tai42_kit.settings.registry import (
-    _REGISTRY,
-    _clear_registry,
     _factory_needs_validated_data,
     _register,
     _resolve_default,
     changes_only_by_respawn,
+    registered_only,
 )
+
+from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
 
 
 @pytest.fixture(autouse=True)
@@ -49,22 +50,12 @@ def _clean_registry():
     Locally-defined classes never leak into or out of a test, and the groups the
     imported modules registered are back in place for whatever runs next.
     """
-    saved = dict(_REGISTRY)
-    _clear_registry()
-    yield
-    _clear_registry()
-    _REGISTRY.update(saved)
-
-
-def _group(name: str):
-    for info in registered_settings():
-        if info.name == name:
-            return info
-    raise AssertionError(f"group {name!r} not registered")
+    with registered_only():
+        yield
 
 
 def _field(group_name: str, field_name: str):
-    for f in _group(group_name).fields:
+    for f in registered_group(group_name).fields:
         if f.name == field_name:
             return f
     raise AssertionError(f"field {field_name!r} not on group {group_name!r}")
@@ -161,7 +152,7 @@ def test_concrete_subclass_of_excluded_base_registers():
     class AppRedisSettings(RedisConnectionSettings):
         model_config = SettingsConfigDict(env_prefix="APP_REDIS_")
 
-    group = _group("AppRedisSettings")
+    group = registered_group("AppRedisSettings")
     redis_url = _field("AppRedisSettings", "redis_url")
     assert redis_url.env_var == "APP_REDIS_REDIS_URL"
     assert any(f.name == "decode_responses" for f in group.fields)
@@ -398,7 +389,7 @@ def test_path_duration_and_set_defaults_are_emitted_in_their_env_form(monkeypatc
     # Each emitted form is one the field reads back from the environment as the
     # same default (a scalar as the raw value, a collection as JSON).
     defaults = TypedDefaultSettings()
-    for info in _group("TypedDefaultSettings").fields:
+    for info in registered_group("TypedDefaultSettings").fields:
         value = info.default
         monkeypatch.setenv(info.env_var, value if isinstance(value, str) else json.dumps(value))
     assert TypedDefaultSettings() == defaults
@@ -419,7 +410,7 @@ def test_reload_class_defaults_to_hot():
 
         value: int = 1
 
-    group = _group("HotSettings")
+    group = registered_group("HotSettings")
     assert group.reload_class == "hot"  # kit default when nothing is declared
     assert _field("HotSettings", "value").reload_class == "hot"
 
@@ -431,7 +422,7 @@ def test_reload_class_class_var_declares_group_and_fields():
 
         value: int = 1
 
-    group = _group("RecycleSettings")
+    group = registered_group("RecycleSettings")
     assert group.reload_class == "recycle"
     # A field with no override takes its class's disposition.
     assert _field("RecycleSettings", "value").reload_class == "recycle"
@@ -449,7 +440,7 @@ def test_reload_class_is_inherited_by_subclass():
 
     # Inheriting getattr semantics: the subclass carries the base's declaration
     # even though it never restates it (unlike the own-attribute registry_exclude).
-    group = _group("ChildRecycleSettings")
+    group = registered_group("ChildRecycleSettings")
     assert group.reload_class == "recycle"
     assert _field("ChildRecycleSettings", "value").reload_class == "recycle"
 
@@ -466,7 +457,7 @@ def test_reload_field_override_wins_over_class():
     assert _field("MixedReloadSettings", "rebuilt").reload_class == "recycle"
     assert _field("MixedReloadSettings", "pinned").reload_class == "excluded"
     # The group-level value is unaffected by a field override.
-    assert _group("MixedReloadSettings").reload_class == "recycle"
+    assert registered_group("MixedReloadSettings").reload_class == "recycle"
 
 
 def test_nested_group_reference_inherits_class_reload_class():
@@ -1142,3 +1133,45 @@ def test_a_listener_failure_fails_the_class_definition():
 
     with pytest.raises(RuntimeError, match="listener failed"):
         _bound_group()
+
+
+def _registered_names() -> set[str]:
+    return {info.name for info in registered_settings()}
+
+
+def test_registered_only_holds_the_given_groups_alone_for_the_block_and_puts_the_earlier_ones_back():
+    _bound_group()
+
+    class HeldSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="HELD_")
+
+        name: str = ""
+
+    with registered_only(HeldSettings):
+        assert _registered_names() == {"HeldSettings"}
+
+    assert _registered_names() == {"BoundPoolSettings", "HeldSettings"}
+
+
+def test_registered_only_drops_the_bound_respawn_class_env_on_entry_and_on_exit():
+    _bound_group()
+    bind_respawn_class_env()
+
+    with registered_only():
+        assert registry._BOUND_ENV is None
+        bind_respawn_class_env()
+
+    assert registry._BOUND_ENV is None
+
+
+@pytest.mark.usefixtures("_no_registration_listeners")
+def test_registered_only_puts_the_earlier_registrations_back_without_calling_a_listener():
+    _bound_group()
+    calls: list[str] = []
+    on_settings_registered(lambda info: calls.append(info.name))
+
+    with registered_only():
+        pass
+
+    assert calls == []
+    assert _registered_names() == {"BoundPoolSettings"}

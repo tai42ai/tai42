@@ -16,6 +16,8 @@ from tai42_kit.sandbox.exec_deadline import ExecDeadline
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResult
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
 
+from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+
 _KILLED = 137
 
 
@@ -153,16 +155,12 @@ class _TakesInAtCloseHandle(_QueueExecHandle):
         await super()._end_killed(result)
 
 
-async def _drain(handle: SiblingKillExecHandle) -> list[SandboxStreamChunk | SandboxStreamExit]:
-    return [item async for item in handle.output]
-
-
 async def test_the_output_yields_each_chunk_then_the_exit_status() -> None:
     handle = _QueueExecHandle()
     for message in (("stdout", b"out"), ("stdout", b""), ("stderr", b"err"), None):
         handle.messages.put_nowait(message)
     handle.exit_code = 4
-    assert await _drain(handle) == [
+    assert await drain(handle.output) == [
         SandboxStreamChunk(stream="stdout", data=b"out"),
         SandboxStreamChunk(stream="stderr", data=b"err"),
         SandboxStreamExit(exit_code=4),
@@ -173,7 +171,7 @@ async def test_the_output_yields_each_chunk_then_the_exit_status() -> None:
 async def test_a_write_after_the_exec_ended_raises() -> None:
     handle = _QueueExecHandle()
     handle.messages.put_nowait(None)
-    await _drain(handle)
+    await drain(handle.output)
     with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec has exited$"):
         await handle.write_stdin(b"x")
 
@@ -201,7 +199,7 @@ async def test_stdin_takes_writes_until_its_end_of_input_which_is_signalled_once
 async def test_a_stop_after_the_output_ended_reports_the_exec_ended_without_a_kill() -> None:
     handle = _QueueExecHandle()
     handle.messages.put_nowait(None)
-    await _drain(handle)
+    await drain(handle.output)
     assert await handle._stop() == KillResult(KillOutcome.EXEC_ENDED)
     assert handle.kills == 0
 
@@ -217,7 +215,7 @@ async def test_a_kill_that_signalled_the_group_ends_the_output_with_the_killed_s
     handle = _QueueExecHandle()
     handle.messages.put_nowait(("stdout", b"tail"))
     await handle.kill()
-    assert await _drain(handle) == [
+    assert await drain(handle.output) == [
         SandboxStreamChunk(stream="stdout", data=b"tail"),
         SandboxStreamExit(exit_code=_KILLED),
     ]
@@ -256,14 +254,17 @@ async def test_after_a_kill_that_found_nothing_running_the_output_reads_on_for_t
     handle.messages.put_nowait(("stdout", b"last"))
     handle.messages.put_nowait(None)
     handle.exit_code = 0
-    assert await _drain(handle) == [SandboxStreamChunk(stream="stdout", data=b"last"), SandboxStreamExit(exit_code=0)]
+    assert await drain(handle.output) == [
+        SandboxStreamChunk(stream="stdout", data=b"last"),
+        SandboxStreamExit(exit_code=0),
+    ]
 
 
 async def test_a_stream_still_open_past_the_grace_raises_and_takes_stdin_with_it() -> None:
     handle = _QueueExecHandle(kill_result=KillResult(KillOutcome.NOTHING_RUNNING))
     await handle.kill()
     with pytest.raises(SandboxError, match=r"^the stream stayed open after the kill$"):
-        await _drain(handle)
+        await drain(handle.output)
     assert handle.stream_closed
     with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec stream is closed$"):
         await handle.write_stdin(b"x")
@@ -274,7 +275,7 @@ async def test_the_deadline_stops_the_exec_and_times_out_with_what_was_read() ->
     handle.messages.put_nowait(("stdout", b"abc"))
     handle.messages.put_nowait(("stderr", b"de"))
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await _drain(handle)
+        await drain(handle.output)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (3, 2)
     assert handle.kills == 1
 
@@ -285,7 +286,7 @@ async def test_the_deadline_runs_from_the_exec_start_not_from_the_first_read() -
     handle = _QueueExecHandle(deadline=ExecDeadline(timeout_seconds=10.0, at=started + 10.0))
     handle.messages.put_nowait(("stdout", b"abc"))
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert (raised.value.timeout_seconds, raised.value.stdout_len) == (10.0, 3)
     assert handle.kills == 1
 
@@ -297,7 +298,7 @@ async def test_a_stream_ended_within_the_deadline_gives_its_output_and_exit_howe
     handle.end_stream()
     # The output is first read well after the deadline.
     await asyncio.sleep(0.15)
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"done"),
         SandboxStreamExit(exit_code=3),
     ]
@@ -310,7 +311,7 @@ async def test_an_exec_running_at_the_deadline_times_out_though_its_stream_ended
     handle.messages.put_nowait(("stdout", b"late"))
     await asyncio.sleep(0.1)
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert raised.value.stdout_len == 4
     assert handle.kills == 1
 
@@ -328,7 +329,7 @@ async def test_the_deadline_stops_an_exec_nobody_reads_and_counts_the_output_its
     await handle.close_stdin()
     assert not handle.input_ended
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (3, 2)
 
 
@@ -357,7 +358,7 @@ async def test_a_deadline_stop_that_fails_is_noted_on_the_timeout_the_next_read_
     await asyncio.sleep(0.15)
     assert handle.kills == 1
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert raised.value.__notes__ == ["the kill of the sandbox exec also failed: kill refused"]
     assert handle.kills == 1
 
@@ -369,7 +370,7 @@ async def test_a_callers_kill_after_the_deadline_stop_ends_the_output_with_the_e
     await handle.kill()
     # The deadline's stop counted the stream to its end; the caller's kill wins over the
     # timeout, so the output the stream carried is still read, then the exit.
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"tail"),
         SandboxStreamExit(exit_code=_KILLED),
     ]
@@ -387,7 +388,7 @@ async def test_a_callers_kill_before_the_deadline_ends_the_deadline_timer() -> N
 async def test_a_kill_made_while_the_deadline_kill_is_in_flight_ends_the_output_with_the_exit() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.kill_gate.clear()
-    reader = asyncio.ensure_future(_drain(handle))
+    reader = asyncio.ensure_future(drain(handle.output))
     while handle.kills == 0:
         await asyncio.sleep(0.01)
     caller_kill = asyncio.ensure_future(handle.kill())
@@ -403,7 +404,7 @@ async def test_a_stream_cut_off_before_the_exit_status_leaves_the_exec_to_a_kill
     handle.status_lost = True
     handle.messages.put_nowait(None)
     with pytest.raises(SandboxError, match=r"^sandbox exec stream ended without an exit status$"):
-        await _drain(handle)
+        await drain(handle.output)
     with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec stream is closed$"):
         await handle.write_stdin(b"x")
     await handle.kill()
@@ -422,7 +423,7 @@ async def test_stdin_is_gone_once_the_stream_ends_while_the_exit_status_is_read(
 
     handle._exit_status = slow_status  # type: ignore[method-assign]
     handle.messages.put_nowait(None)
-    reader = asyncio.ensure_future(_drain(handle))
+    reader = asyncio.ensure_future(drain(handle.output))
     await status_read.wait()
     with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec stream is closed$"):
         await handle.write_stdin(b"x")
@@ -442,7 +443,7 @@ async def test_a_stream_lost_before_the_deadline_still_has_its_exec_killed_at_th
     await asyncio.sleep(0.15)
     assert handle.kills == 1
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert raised.value.stdout_len == 3
 
 
@@ -451,7 +452,7 @@ async def test_a_stream_lost_and_read_before_the_deadline_has_its_exec_killed_at
     handle.status_lost = True
     handle.end_stream()
     with pytest.raises(SandboxError, match=r"^sandbox exec stream ended without an exit status$"):
-        await _drain(handle)
+        await drain(handle.output)
     assert handle.kills == 0
     await asyncio.sleep(0.15)
     assert handle.kills == 1
@@ -469,7 +470,7 @@ async def test_a_deadline_stop_that_finds_the_exec_ended_gives_all_its_output_an
     assert handle.kills == 1
     handle.messages.put_nowait(("stdout", b"rest"))
     handle.end_stream()
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"first"),
         SandboxStreamChunk(stream="stdout", data=b"rest"),
         SandboxStreamExit(exit_code=0),
@@ -482,7 +483,7 @@ async def test_a_deadline_stop_that_finds_the_session_gone_ends_the_output_witho
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.SESSION_GONE))
     handle.messages.put_nowait(("stdout", b"tail"))
     await asyncio.sleep(0.15)
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"tail"),
         SandboxStreamExit(exit_code=_KILLED),
     ]
@@ -495,7 +496,7 @@ async def test_an_exec_its_stream_shows_ended_is_not_killed_at_the_deadline() ->
     handle.messages.put_nowait(("stdout", b"x"))
     await asyncio.sleep(0.15)
     handle.end_stream()
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"x"),
         SandboxStreamExit(exit_code=0),
     ]
@@ -509,7 +510,7 @@ async def test_the_timeout_counts_the_output_the_stream_carried_after_the_deadli
     handle.after_kill = [("stdout", b"defg"), ("stderr", b"hi")]
     await asyncio.sleep(0.15)
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (7, 2)
     assert getattr(raised.value, "__notes__", []) == []
 
@@ -519,7 +520,7 @@ async def test_a_stream_still_open_past_the_grace_after_the_deadline_kill_is_not
     handle.stream_outlives_kill = True
     handle.messages.put_nowait(("stdout", b"abc"))
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert raised.value.stdout_len == 3
     assert raised.value.__notes__ == [
         "the timeout's count may miss output: the sandbox exec stream did not end within 0.05s of the kill"
@@ -534,7 +535,7 @@ async def test_a_stream_error_met_counting_the_timeout_is_noted_on_it_and_is_its
     # Nothing reads before the deadline: the stream error is met only by the timeout's count.
     await asyncio.sleep(0.15)
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (3, 2)
     assert raised.value.__notes__ == [
         "the timeout's count skipped a sandbox exec stream message that failed: stream broke"
@@ -549,7 +550,7 @@ async def test_a_stream_read_failing_after_the_deadline_kill_is_noted_on_the_tim
     cut = SandboxError("connection lost")
     handle.after_kill = [cut]
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert raised.value.stdout_len == 3
     assert raised.value.__notes__ == [
         "the timeout's count may miss output: reading the sandbox exec stream after the kill failed: connection lost"
@@ -662,7 +663,7 @@ async def test_an_exec_its_stream_shows_ended_reads_on_past_the_grace_to_its_end
     handle.ended_in_stream = True
     handle.messages.put_nowait(("stdout", b"tail"))
     asyncio.get_running_loop().call_later(handle._status_grace_seconds * 1.5, handle.end_stream)
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"tail"),
         SandboxStreamExit(exit_code=0),
     ]
@@ -753,7 +754,7 @@ async def test_a_signalled_exec_with_a_holder_counts_what_its_stream_had_receive
     handle.messages.put_nowait(("stderr", b"de"))
     await asyncio.sleep(0.15)
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (3, 2)
     assert raised.value.__notes__ == [OUTPUT_HELD_NOTE]
 
@@ -779,7 +780,7 @@ async def test_a_signalled_exec_with_no_holder_counts_its_whole_stream_and_keeps
     handle._kill_exec = kill_then_flush  # type: ignore[method-assign]
     await asyncio.sleep(0.15)
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (100_000, 0)
     assert getattr(raised.value, "__notes__", []) == []
     gc.collect()
@@ -791,7 +792,7 @@ async def test_a_deadline_stop_that_found_the_exec_over_raises_the_grace_error_o
     loop = asyncio.get_running_loop()
     started = loop.time()
     with pytest.raises(SandboxError, match=r"^the stream stayed open after the kill$"):
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     # The deadline's stop, then one grace of the reader's waiting.
     assert loop.time() - started >= 0.05 + handle._status_grace_seconds
     assert handle.stream_closed
@@ -819,7 +820,7 @@ async def test_a_callers_kill_after_which_a_process_holds_the_output_cuts_the_st
     try:
         await asyncio.sleep(0.02)
         await handle.kill()
-        items = await asyncio.wait_for(_drain(handle), 1)
+        items = await asyncio.wait_for(drain(handle.output), 1)
     finally:
         await writer.stop()
     assert items[-1] == SandboxStreamExit(exit_code=0)
@@ -829,13 +830,13 @@ async def test_a_callers_kill_after_which_a_process_holds_the_output_cuts_the_st
 
 async def test_a_reader_waiting_when_a_callers_kill_returns_wakes_and_waits_only_the_grace() -> None:
     handle = _QueueExecHandle(kill_result=KillResult(KillOutcome.NOTHING_RUNNING))
-    drain = asyncio.ensure_future(_drain(handle))
+    reader = asyncio.ensure_future(drain(handle.output))
     await asyncio.sleep(0.02)
     loop = asyncio.get_running_loop()
     started = loop.time()
     await handle.kill()
     with pytest.raises(SandboxError, match=r"^the stream stayed open after the kill$"):
-        await asyncio.wait_for(drain, 5)
+        await asyncio.wait_for(reader, 5)
     # The deadline is ten seconds off: the kill's wake ended the wait on it.
     assert loop.time() - started < 1.0
 
@@ -844,7 +845,7 @@ async def test_a_kill_whose_provider_holds_the_status_at_once_still_yields_the_o
     handle = _StatusAtKillHandle()
     handle.messages.put_nowait(("stdout", b"before"))
     await handle.kill()
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"before"),
         SandboxStreamExit(exit_code=_KILLED),
     ]
@@ -856,7 +857,7 @@ async def test_a_callers_kill_after_which_a_process_holds_the_output_yields_the_
     handle.messages.put_nowait(("stdout", b"abc"))
     handle.messages.put_nowait(("stderr", b"de"))
     await handle.kill()
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"abc"),
         SandboxStreamChunk(stream="stderr", data=b"de"),
         SandboxStreamExit(exit_code=_KILLED),
@@ -873,7 +874,7 @@ async def test_a_callers_kill_after_the_deadline_cut_a_held_stream_yields_what_t
     handle.messages.put_nowait(("stderr", b"de"))
     await asyncio.sleep(0.15)
     await handle.kill()
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"abc"),
         SandboxStreamChunk(stream="stderr", data=b"de"),
         SandboxStreamExit(exit_code=_KILLED),
@@ -891,7 +892,7 @@ async def test_a_deadline_timeout_keeps_nothing_of_the_output_it_counted() -> No
     del message
     await asyncio.sleep(0.15)
     with pytest.raises(SandboxExecTimeoutError):
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     gc.collect()
     assert watched() is None
 
@@ -904,7 +905,7 @@ async def test_a_deadline_cut_of_a_held_stream_counts_what_its_close_took_in() -
     handle.messages.put_nowait(("stdout", b"abc"))
     await asyncio.sleep(0.15)
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(_drain(handle), 5)
+        await asyncio.wait_for(drain(handle.output), 5)
     assert raised.value.stdout_len == 7
 
 
@@ -916,7 +917,7 @@ async def test_a_callers_kill_after_the_deadline_cut_a_held_stream_yields_what_i
     handle.messages.put_nowait(("stdout", b"abc"))
     await asyncio.sleep(0.15)
     await handle.kill()
-    assert await asyncio.wait_for(_drain(handle), 5) == [
+    assert await asyncio.wait_for(drain(handle.output), 5) == [
         SandboxStreamChunk(stream="stdout", data=b"abc"),
         SandboxStreamChunk(stream="stdout", data=b"held"),
         SandboxStreamExit(exit_code=_KILLED),

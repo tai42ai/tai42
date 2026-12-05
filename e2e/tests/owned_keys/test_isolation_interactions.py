@@ -20,10 +20,14 @@ import httpx
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.asks import ask_over
 from tai42_e2e.interaction_records import callback_ticket
 from tai42_e2e.keys import create_service_owner, mint_key_for, provision_operator, two_service_identities
 from tai42_e2e.pending_asks import ask_as, find_pending, visible_pending
+from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
+
+from ._interactions_stream_support import interactions_stream_url
 
 pytestmark = pytest.mark.needs("kind:identity", "kind:interactions", "setting:seeded-access-control")
 
@@ -55,10 +59,6 @@ def _parse_frame(frame: str) -> tuple[str | None, dict]:
     return event, data
 
 
-def _stream_url(stack: TaiStack, port: int) -> str:
-    return f"{stack.origin(port)}/api/interactions/stream"
-
-
 async def _collect_frames(
     stack: TaiStack, port: int, token: str, sink: list[tuple[str, dict]], ready: asyncio.Event | None = None
 ) -> None:
@@ -67,19 +67,15 @@ async def _collect_frames(
     once the response headers are in: entering ``client.stream`` has received them, so the
     server has captured the tail cursor and every later add/answered/removed is guaranteed
     — the caller waits on it before publishing so no frame races the connect."""
-    url = _stream_url(stack, port)
+    url = interactions_stream_url(stack, port)
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(timeout=None) as client, client.stream("GET", url, headers=headers) as response:
         if ready is not None:
             ready.set()
-        buffer = ""
-        async for chunk in response.aiter_text():
-            buffer += chunk
-            while "\n\n" in buffer:
-                frame, buffer = buffer.split("\n\n", 1)
-                event, data = _parse_frame(frame)
-                if event is not None:
-                    sink.append((event, data))
+        async for frame in sse_frames(response):
+            event, data = _parse_frame(frame)
+            if event is not None:
+                sink.append((event, data))
 
 
 # -- interactions ------------------------------------------------------------
@@ -230,18 +226,12 @@ async def test_stream_add_frame_omits_ticket_though_one_exists(
     port = owned_keys_stack.port_a
     question = uniq("question")
 
-    async def ask_over_channel() -> object:
-        # A channel-delivered ask mints a callback ticket and hands it to the channel
-        # out-of-band; the reply bridges back through the public callback route, so the in-app
-        # add-frame must never carry the ticket — its silence is a real containment claim.
-        async with owned_keys_stack.mcp(port=port, auth=owned_raw) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {"question": question, "channel": _STUB_CHANNEL},
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask_over_channel())
+    # A channel-delivered ask mints a callback ticket and hands it to the channel
+    # out-of-band; the reply bridges back through the public callback route, so the in-app
+    # add-frame must never carry the ticket — its silence is a real containment claim.
+    ask_task = asyncio.create_task(
+        ask_over(owned_keys_stack.mcp(port=port, auth=owned_raw), {"question": question, "channel": _STUB_CHANNEL})
+    )
     try:
         add = await find_pending(owned_keys_stack, port, owned_raw, question)
         interaction_id = add["interaction_id"]

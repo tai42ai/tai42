@@ -16,8 +16,9 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_result, await_status, await_terminal, submit
 
-from ._caller_support import await_result, await_status, await_terminal, caller_ask_id, subject, submit
+from ._caller_support import caller_ask_id, person_subject
 
 pytestmark = [
     pytest.mark.backendless,
@@ -66,7 +67,7 @@ async def test_a_caller_ask_parked_by_the_subject_door_is_resumed_by_a_hook(
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     # Park the caller ask through the tool-runs subject door.
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
@@ -94,7 +95,7 @@ async def test_the_parked_record_carries_the_caller_ask_entries(
     # sees the question and its ``to == "caller"`` addressing and knows to answer it through the
     # resume door, not to wait on a user.
     api_a = caller_stack.api(port=caller_stack.port_a)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     view = await await_status(api_a, run_id, "parked")
@@ -113,7 +114,7 @@ async def test_a_caller_ask_parked_by_the_subject_door_is_resumed_by_a_direct_ru
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     await await_status(api_a, run_id, "parked")

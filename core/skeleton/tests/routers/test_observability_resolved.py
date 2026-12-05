@@ -1,36 +1,21 @@
 """Observability router: one span's resolved value, and the trace export with references resolved.
 
-Driven like ``test_observability.py``: the operation and the handlers run directly over a fake
-in-memory reader installed through the monitoring registry."""
+The operation and the handlers run directly over a fake in-memory reader installed through the monitoring
+registry."""
 
 from __future__ import annotations
 
-import json
+from urllib.parse import urlencode
 
 import pytest
-from tai42_contract.monitoring import MonitoringReadNotSupportedError
+from tai42_contract.monitoring import MonitoringObservation, MonitoringReadNotSupportedError, MonitoringTrace
 
-from tai42_skeleton.monitoring.registry import reset_monitoring
 from tai42_skeleton.routers import observability as router
 
-from .test_observability import _FakeReader, _install, _json, _obs, _q, _req, _trace
+from .._http_responses import response_data, response_json
+from ._observability_reader import FakeMonitoringReader, install_monitoring_reader, observability_request, reads_trace
 
-
-@pytest.fixture(autouse=True)
-def _reset_backend():
-    reset_monitoring()
-    yield
-    reset_monitoring()
-
-
-@pytest.fixture(autouse=True)
-def _every_trace_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every trace is read through a row the caller reads: the runs-index check is not what this proves."""
-
-    async def reads(_trace_id: str) -> bool:
-        return True
-
-    monkeypatch.setattr("tai42_skeleton.operations.runs.caller_reads_trace", reads)
+pytestmark = pytest.mark.usefixtures("monitoring_registry_cleared", reads_trace.__name__)
 
 
 # -- GET /api/observability/runs/{trace_id}/spans/{span_id}/resolved -----------------------
@@ -40,15 +25,17 @@ def _ref(span_id: str, field: str, pointer: str = "") -> dict:
     return {"$tai42_ref": {"span_id": span_id, "field": field, "pointer": pointer}}
 
 
-def _install_reference_trace() -> _FakeReader:
-    reader = _install(_FakeReader())
-    reader.traces_by_id["t1"] = _trace(
+def _install_reference_trace() -> FakeMonitoringReader:
+    reader = install_monitoring_reader(FakeMonitoringReader())
+    reader.traces_by_id["t1"] = MonitoringTrace(
         id="t1",
         observations=[
-            _obs(id="a", output={"value": {"deep": "origin"}, "list": [1, 2]}),
-            _obs(id="m", output={"outputs": {"n": _ref("a", "output", "/value")}}),
-            _obs(id="b", input={"from_a": _ref("a", "output", "/value/deep"), "via": _ref("m", "output")}),
-            _obs(id="lost", input={"gone": _ref("absent", "output")}),
+            MonitoringObservation(id="a", output={"value": {"deep": "origin"}, "list": [1, 2]}),
+            MonitoringObservation(id="m", output={"outputs": {"n": _ref("a", "output", "/value")}}),
+            MonitoringObservation(
+                id="b", input={"from_a": _ref("a", "output", "/value/deep"), "via": _ref("m", "output")}
+            ),
+            MonitoringObservation(id="lost", input={"gone": _ref("absent", "output")}),
         ],
     )
     return reader
@@ -100,15 +87,19 @@ def test_resolved_value_pointer_must_be_rfc6901():
 
 async def test_resolved_value_route_answers_422_on_a_bad_pointer():
     _install_reference_trace()
-    resp = await router.get_resolved_span_value(_req(_q(field="input", pointer="via"), trace_id="t1", span_id="b"))
+    resp = await router.get_resolved_span_value(
+        observability_request(urlencode({"field": "input", "pointer": "via"}), trace_id="t1", span_id="b")
+    )
     assert resp.status_code == 422
 
 
 async def test_resolved_value_route_answers_200():
     _install_reference_trace()
-    resp = await router.get_resolved_span_value(_req(_q(field="input", pointer="/from_a"), trace_id="t1", span_id="b"))
+    resp = await router.get_resolved_span_value(
+        observability_request(urlencode({"field": "input", "pointer": "/from_a"}), trace_id="t1", span_id="b")
+    )
     assert resp.status_code == 200
-    assert _json(resp)["data"]["value"] == "origin"
+    assert response_data(resp)["value"] == "origin"
 
 
 @pytest.mark.parametrize(("trace_id", "span_id"), [("t1", "nope"), ("missing", "b")])
@@ -141,50 +132,60 @@ async def test_resolved_value_read_not_supported_is_501():
 
 async def test_export_trace_resolves_references_on_request():
     _install_reference_trace()
-    resp = await router.export_run_trace(_req(_q(resolve="true"), trace_id="t1"))
+    resp = await router.export_run_trace(observability_request(urlencode({"resolve": "true"}), trace_id="t1"))
     assert resp.status_code == 502  # the "lost" span's reference cannot resolve
-    reader = _install(_FakeReader())
-    reader.traces_by_id["t1"] = _trace(
-        id="t1", observations=[_obs(id="a", output={"v": 1}), _obs(id="b", input=_ref("a", "output", "/v"))]
+    reader = install_monitoring_reader(FakeMonitoringReader())
+    reader.traces_by_id["t1"] = MonitoringTrace(
+        id="t1",
+        observations=[
+            MonitoringObservation(id="a", output={"v": 1}),
+            MonitoringObservation(id="b", input=_ref("a", "output", "/v")),
+        ],
     )
-    resp = await router.export_run_trace(_req(_q(resolve="true"), trace_id="t1"))
+    resp = await router.export_run_trace(observability_request(urlencode({"resolve": "true"}), trace_id="t1"))
     assert resp.status_code == 200
-    spans = json.loads(bytes(resp.body))["spans"]
+    spans = response_json(resp)["spans"]
     assert next(s for s in spans if s["id"] == "b")["input"] == 1
-    plain = await router.export_run_trace(_req("", trace_id="t1"))
-    assert next(s for s in json.loads(bytes(plain.body))["spans"] if s["id"] == "b")["input"] == _ref(
-        "a", "output", "/v"
-    )
+    plain = await router.export_run_trace(observability_request("", trace_id="t1"))
+    assert next(s for s in response_json(plain)["spans"] if s["id"] == "b")["input"] == _ref("a", "output", "/v")
 
 
 async def test_export_trace_refuses_a_bad_resolve_value():
     _install_reference_trace()
-    resp = await router.export_run_trace(_req(_q(resolve="maybe"), trace_id="t1"))
+    resp = await router.export_run_trace(observability_request(urlencode({"resolve": "maybe"}), trace_id="t1"))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": [{"loc": ["resolve"], "type": "bool_parsing"}]}
+    assert response_json(resp) == {"error": [{"loc": ["resolve"], "type": "bool_parsing"}]}
 
 
 @pytest.mark.parametrize("value", ["True", "1", "yes", "on"])
 async def test_export_trace_reads_resolve_as_the_boolean_the_query_model_declares(value):
     # The export's query model declares ``resolve`` a boolean, and the published OpenAPI
     # carries it as one: every spelling of true that boolean accepts resolves the export.
-    reader = _install(_FakeReader())
-    reader.traces_by_id["t1"] = _trace(
-        id="t1", observations=[_obs(id="a", output={"v": 1}), _obs(id="b", input=_ref("a", "output", "/v"))]
+    reader = install_monitoring_reader(FakeMonitoringReader())
+    reader.traces_by_id["t1"] = MonitoringTrace(
+        id="t1",
+        observations=[
+            MonitoringObservation(id="a", output={"v": 1}),
+            MonitoringObservation(id="b", input=_ref("a", "output", "/v")),
+        ],
     )
-    resp = await router.export_run_trace(_req(_q(resolve=value), trace_id="t1"))
+    resp = await router.export_run_trace(observability_request(urlencode({"resolve": value}), trace_id="t1"))
     assert resp.status_code == 200, bytes(resp.body)
-    spans = json.loads(bytes(resp.body))["spans"]
+    spans = response_json(resp)["spans"]
     assert next(s for s in spans if s["id"] == "b")["input"] == 1
 
 
 @pytest.mark.parametrize("value", ["False", "0", "no", "off"])
 async def test_export_trace_leaves_references_for_a_false_resolve(value):
-    reader = _install(_FakeReader())
-    reader.traces_by_id["t1"] = _trace(
-        id="t1", observations=[_obs(id="a", output={"v": 1}), _obs(id="b", input=_ref("a", "output", "/v"))]
+    reader = install_monitoring_reader(FakeMonitoringReader())
+    reader.traces_by_id["t1"] = MonitoringTrace(
+        id="t1",
+        observations=[
+            MonitoringObservation(id="a", output={"v": 1}),
+            MonitoringObservation(id="b", input=_ref("a", "output", "/v")),
+        ],
     )
-    resp = await router.export_run_trace(_req(_q(resolve=value), trace_id="t1"))
+    resp = await router.export_run_trace(observability_request(urlencode({"resolve": value}), trace_id="t1"))
     assert resp.status_code == 200, bytes(resp.body)
-    spans = json.loads(bytes(resp.body))["spans"]
+    spans = response_json(resp)["spans"]
     assert next(s for s in spans if s["id"] == "b")["input"] == _ref("a", "output", "/v")

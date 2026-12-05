@@ -10,6 +10,8 @@ own coverage.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy
@@ -17,7 +19,7 @@ from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.states.errors import StateNotFoundError, StatesError, StatesNotConfiguredError
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.policy import policy_is_empty
@@ -25,7 +27,6 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution
 from tai42_skeleton.authz.execution import RunsAsWriteError
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.operations import (
     BadRequestError,
     NotFoundError,
@@ -41,12 +42,12 @@ from tai42_skeleton.operations.projection import project_operations
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import caller_identity
 from .._fakes.live_principals import every_owner_live
+from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._fakes.state_binding_validation import record_binding_validation
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._fakes.webhook_verifier import RecordingVerifier
 
-
-@pytest.fixture(autouse=True)
-def bind_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control OFF by default here, so each test exercises the operation itself."""
-    set_access_control(monkeypatch, enable=False)
+pytestmark = pytest.mark.usefixtures("access_control_off")
 
 
 @pytest.fixture(autouse=True)
@@ -123,26 +124,6 @@ def _owned_by(owner: str, *, condition: str | None = None) -> AccessPolicy:
 
 
 @pytest.fixture
-def manager(monkeypatch: pytest.MonkeyPatch) -> InMemoryHooksManager:
-    """Pin the hook operations to a single real in-memory manager instance."""
-    mgr = InMemoryHooksManager(HooksSettings())
-    monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: mgr)
-    return mgr
-
-
-class _FakeVerifier:
-    post_only = False
-
-    async def verify(self, body, headers, config):
-        return None
-
-    def replay_defense(self, body, headers, config):
-        from tai42_contract.webhooks import FreshnessWindow
-
-        return FreshnessWindow()
-
-
-@pytest.fixture
 def registry():
     """The process app's webhook-verifier registry bound to ``tai42_app`` so
     ``set_topic_verifier`` resolves bind-time verifier names.
@@ -168,7 +149,7 @@ def registry():
 # -- register / list / unregister
 
 
-async def test_register_then_list_and_unregister(manager: InMemoryHooksManager) -> None:
+async def test_register_then_list_and_unregister(hooks_manager: InMemoryHooksManager) -> None:
     # Flat fields in, {"registered", "name"} out.
     assert await hooks_ops.register_hook(
         name="h1",
@@ -196,7 +177,7 @@ async def test_register_then_list_and_unregister(manager: InMemoryHooksManager) 
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
-async def test_register_rejects_invalid_jq_condition(manager: InMemoryHooksManager) -> None:
+async def test_register_rejects_invalid_jq_condition(hooks_manager: InMemoryHooksManager) -> None:
     # The manager's jq compile failure is a client-input 400, not a raw crash.
     with pytest.raises(BadRequestError, match="not valid jq"):
         await hooks_ops.register_hook(
@@ -208,74 +189,59 @@ async def test_register_rejects_invalid_jq_condition(manager: InMemoryHooksManag
         )
 
 
-async def test_register_rejects_invalid_flat_params(manager: InMemoryHooksManager) -> None:
+async def test_register_rejects_invalid_flat_params(hooks_manager: InMemoryHooksManager) -> None:
     # A flat-field validation failure reaching the op from the MCP/CLI edge (no HTTP
     # extractor) is a loud BadRequestError, never an escaped ValidationError.
     with pytest.raises(BadRequestError, match="invalid hook params"):
         await hooks_ops.register_hook(name="x", topic="t", tool="noop", runs_as=None, condition=5)  # type: ignore[arg-type]
 
 
-async def test_register_rejects_a_topic_that_is_not_a_url_segment(manager: InMemoryHooksManager) -> None:
+async def test_register_rejects_a_topic_that_is_not_a_url_segment(hooks_manager: InMemoryHooksManager) -> None:
     # The HookParams construction runs inside the door's definition mapping, so a model refusal is
     # the same 400 with the hook-params prefix and the model's own text.
     with pytest.raises(BadRequestError, match=r"(?s)^invalid hook params: .*topic 'Bad Topic' must match"):
         await hooks_ops.register_hook(name="x", topic="Bad Topic", tool="noop", runs_as=None)
-    assert await manager.list_hooks() == {}
+    assert await hooks_manager.list_hooks() == {}
 
 
 _STATE_BINDING = StateBinding(states=[StateAttach(state="ghost", subject_expr=TemplatedText(content=".id"))])
 
 
-def _patch_binding_validation(monkeypatch: pytest.MonkeyPatch, error: Exception | None) -> list[StateBinding]:
-    """Patch the binding validate-and-attach seam: record each call, then raise ``error`` (or pass)."""
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list[StateBinding] = []
-
-    async def _validate_and_attach(app: object, binding: StateBinding) -> None:
-        calls.append(binding)
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    return calls
-
-
 async def test_register_with_a_binding_naming_an_undeclared_state_is_not_found(
-    manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
+    hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
+    record_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid hook params: state 'ghost' is not declared$"):
         await hooks_ops.register_hook(
             name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
         )
-    assert await manager.list_hooks() == {}
+    assert await hooks_manager.list_hooks() == {}
 
 
 @pytest.mark.parametrize("fault", [StatesError("store down"), StatesNotConfiguredError("states database unbound")])
 async def test_register_with_a_store_fault_during_the_binding_check_propagates(
-    manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch, fault: StatesError
+    hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch, fault: StatesError
 ) -> None:
     # A store fault is never a client error: it leaves the operation unmapped (the door's 500).
-    _patch_binding_validation(monkeypatch, fault)
+    record_binding_validation(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await hooks_ops.register_hook(
             name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
         )
     assert caught.value is fault
-    assert await manager.list_hooks() == {}
+    assert await hooks_manager.list_hooks() == {}
 
 
 async def test_register_validates_and_attaches_the_binding_before_storing(
-    manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
+    hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _patch_binding_validation(monkeypatch, None)
+    calls = record_binding_validation(monkeypatch, None)
     await hooks_ops.register_hook(name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING)
     assert calls == [_STATE_BINDING]
-    assert set(await manager.list_hooks()) == {"h1"}
+    assert set(await hooks_manager.list_hooks()) == {"h1"}
 
 
-async def test_unregister_missing_is_not_found(manager: InMemoryHooksManager) -> None:
+async def test_unregister_missing_is_not_found(hooks_manager: InMemoryHooksManager) -> None:
     # A miss is a loud 404, not a False return.
     with pytest.raises(RecordOutOfReachError, match=r"^hook nope is not yours or does not exist$"):
         await hooks_ops.unregister_hook(name="nope")
@@ -284,8 +250,8 @@ async def test_unregister_missing_is_not_found(manager: InMemoryHooksManager) ->
 # -- verifier bindings --------------------------------------------------------
 
 
-async def test_set_topic_verifier_binds_and_lists(manager: InMemoryHooksManager, registry) -> None:
-    registry.register("prov", _FakeVerifier())
+async def test_set_topic_verifier_binds_and_lists(hooks_manager: InMemoryHooksManager, registry) -> None:
+    registry.register("prov", RecordingVerifier())
     assert await hooks_ops.set_topic_verifier(topic="events", verifier="prov", config={"k": "v"}) == {
         "topic": "events",
         "verifier": "prov",
@@ -296,11 +262,11 @@ async def test_set_topic_verifier_binds_and_lists(manager: InMemoryHooksManager,
 
 
 async def test_listed_trigger_auth_is_derived_from_the_live_verifier_bindings(
-    manager: InMemoryHooksManager, registry
+    hooks_manager: InMemoryHooksManager, registry
 ) -> None:
     # ``public`` until a verifier is bound, then ``verifier`` — derived at every read
     # from the bindings just fetched, never stored (the binding mutates independently).
-    registry.register("prov", _FakeVerifier())
+    registry.register("prov", RecordingVerifier())
     await hooks_ops.register_hook(name="h", topic="events", tool="forward", runs_as=None)
     assert (await hooks_ops.list_hooks())["trigger_auth"] == {"events": "public"}
 
@@ -315,13 +281,13 @@ async def test_listed_trigger_auth_is_derived_from_the_live_verifier_bindings(
     assert (await hooks_ops.list_hooks())["trigger_auth"]["events"] == "public"
 
 
-async def test_set_topic_verifier_unknown_name_is_bad_request(manager: InMemoryHooksManager, registry) -> None:
+async def test_set_topic_verifier_unknown_name_is_bad_request(hooks_manager: InMemoryHooksManager, registry) -> None:
     with pytest.raises(BadRequestError, match="unknown webhook verifier"):
         await hooks_ops.set_topic_verifier(topic="events", verifier="nope")
 
 
-async def test_delete_topic_verifier_removes_and_missing_is_404(manager: InMemoryHooksManager, registry) -> None:
-    registry.register("prov", _FakeVerifier())
+async def test_delete_topic_verifier_removes_and_missing_is_404(hooks_manager: InMemoryHooksManager, registry) -> None:
+    registry.register("prov", RecordingVerifier())
     await hooks_ops.set_topic_verifier(topic="events", verifier="prov")
     assert await hooks_ops.delete_topic_verifier(topic="events") == {"removed": True, "topic": "events"}
     with pytest.raises(NotFoundError, match="no verifier bound to topic"):
@@ -329,8 +295,8 @@ async def test_delete_topic_verifier_removes_and_missing_is_404(manager: InMemor
 
 
 async def test_list_verifiers_returns_sorted_names(registry) -> None:
-    registry.register("zebra", _FakeVerifier())
-    registry.register("alpha", _FakeVerifier())
+    registry.register("zebra", RecordingVerifier())
+    registry.register("alpha", RecordingVerifier())
     assert await hooks_ops.list_verifiers() == ["alpha", "zebra"]
 
 
@@ -346,25 +312,13 @@ def test_hook_mutations_project_with_destructive_hint() -> None:
     reg.register(operation_metadata_of(hooks_ops.set_topic_verifier))
     reg.register(operation_metadata_of(hooks_ops.list_hooks))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force, name, tags, annotations, meta):
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    class _App:
-        def __init__(self) -> None:
-            self.tools = _Rec()
-
-    app = _App()
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
     assert set(names) == {"list_hooks"}
     # list_hooks is a read — no destructiveHint annotation.
     assert app.tools.registered["list_hooks"]["annotations"] is None
 
-    included = _App()
+    included = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(
         included,
         ApiToolsConfig(expose_destructive=True, include=["register_hook", "set_topic_verifier"]),
@@ -498,19 +452,7 @@ def test_mutating_trigger_ops_are_authority_changing_and_excluded_from_projectio
     reg.register(delete_meta)
     reg.register(list_meta)
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force, name, tags, annotations, meta):
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    class _App:
-        def __init__(self) -> None:
-            self.tools = _Rec()
-
-    app = _App()
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
     assert "create_trigger_link" not in names
     assert "delete_trigger_link" not in names
@@ -524,23 +466,6 @@ def test_mutating_trigger_ops_are_authority_changing_and_excluded_from_projectio
 # must also leave the store untouched.
 
 
-class _FakeResourceManager:
-    """Condition renderer reached through ``tai42_app``: inline ``content`` renders to
-    itself; an unknown stored ``id`` raises, as an unresolvable condition does."""
-
-    def __init__(self, templates: dict[str, str]) -> None:
-        self._templates = templates
-
-    async def render_templated_text(self, text, locale=None) -> str:
-        if text.id is not None:
-            if text.id not in self._templates:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return self._templates[text.id]
-        return text.content
-
-
 @pytest.fixture
 def renderer(request: pytest.FixtureRequest):
     """Bind a minimal app carrying the condition renderer onto ``tai42_app``."""
@@ -549,13 +474,13 @@ def renderer(request: pytest.FixtureRequest):
     from tai42_contract.app import tai42_app
 
     templates = getattr(request, "param", {})
-    app = SimpleNamespace(storage=SimpleNamespace(resource_manager=_FakeResourceManager(templates)))
+    app = SimpleNamespace(storage=SimpleNamespace(resource_manager=FakeTemplateRenderer(templates)))
     with tai42_app.bound(app):
         yield app
 
 
 async def test_register_hook_non_admin_binding_an_owned_key_is_allowed(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     _gate_on(
         monkeypatch,
@@ -569,7 +494,7 @@ async def test_register_hook_non_admin_binding_an_owned_key_is_allowed(
 
 
 async def test_register_hook_non_admin_binding_a_key_it_does_not_own_is_forbidden(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     _gate_on(
         monkeypatch,
@@ -583,7 +508,7 @@ async def test_register_hook_non_admin_binding_a_key_it_does_not_own_is_forbidde
 
 
 async def test_register_hook_non_admin_binding_an_unknown_key_is_the_same_refusal(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # Absent key and someone else's key answer the SAME 403 with the SAME message: this
     # door must not be an existence oracle for api keys.
@@ -600,7 +525,7 @@ _ACCOUNT_LINE = (
 
 
 async def test_register_hook_binding_an_account_is_a_400_and_stores_nothing(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     _gate_on(
         monkeypatch,
@@ -632,7 +557,7 @@ async def test_create_trigger_link_binding_an_account_is_a_400_and_stores_nothin
 
 
 async def test_register_hook_admin_binding_a_key_it_does_not_own_is_refused(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # An administrator's hook is the administrator's: it runs as a key of its own, never another's.
     _gate_on(
@@ -646,7 +571,7 @@ async def test_register_hook_admin_binding_a_key_it_does_not_own_is_refused(
 
 
 async def test_register_hook_non_admin_binding_its_own_identity_is_allowed(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # Self-bind is a branch of its own: a top-level key carries no owner claim pointing
     # at itself, so the ownership comparison never admits it.
@@ -655,7 +580,7 @@ async def test_register_hook_non_admin_binding_its_own_identity_is_allowed(
 
 
 async def test_register_hook_binding_a_provisioned_but_empty_key_is_refused(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # An empty policy row grants nothing, so every fire under it dies in the identity
     # build; the bind door asks the same question and refuses rather than store it.
@@ -666,7 +591,7 @@ async def test_register_hook_binding_a_provisioned_but_empty_key_is_refused(
 
 
 async def test_register_hook_admin_binding_an_unknown_key_is_the_one_400(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # Refused for an admin too, the same 400 as a key of another principal.
     _gate_on(monkeypatch, caller_id="root", policies={"root": _ADMIN_POLICY})
@@ -676,7 +601,7 @@ async def test_register_hook_admin_binding_an_unknown_key_is_the_one_400(
 
 
 async def test_register_hook_binding_a_disabled_key_is_refused(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # A disabled key is neither absent nor empty, and its fires still die: the bind door
     # refuses the whole set the fire refuses, not existence alone.
@@ -694,7 +619,7 @@ async def test_register_hook_binding_a_disabled_key_is_refused(
 
 
 async def test_register_hook_withholds_a_THIRD_principals_id_from_a_non_admin(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # Pass-role admits the self-bind, but the refusal is about alice's OWNER: the defect
     # is disclosed so alice can act on it, the owner's id is not. Alice was resolved while
@@ -726,7 +651,7 @@ async def test_register_hook_withholds_a_THIRD_principals_id_from_a_non_admin(
     ],
 )
 async def test_register_hook_refuses_a_key_whose_condition_needs_absent_claims(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer, condition: str
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer, condition: str
 ) -> None:
     _gate_on(
         monkeypatch,
@@ -748,7 +673,7 @@ async def test_register_hook_refuses_a_key_whose_condition_needs_absent_claims(
     ['.identity.owner_user_id == "alice"', '.sub != "banned"', '.request.method == "POST"', '.policy.tier == "gold"'],
 )
 async def test_register_hook_accepts_a_key_evaluable_without_a_token(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer, condition: str
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer, condition: str
 ) -> None:
     _gate_on(
         monkeypatch,
@@ -764,7 +689,7 @@ async def test_register_hook_accepts_a_key_evaluable_without_a_token(
 
 
 async def test_register_hook_refuses_a_key_whose_OWNER_condition_needs_absent_claims(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
 ) -> None:
     # The owner's condition is a second pass at every fire, so it is scanned too.
     owned = AccessPolicy(scopes=["hooks"], policy_data={OWNER_USER_ID_CLAIM: "alice"})
@@ -784,7 +709,7 @@ async def test_register_hook_refuses_a_key_whose_OWNER_condition_needs_absent_cl
 
 @pytest.mark.parametrize("renderer", [{"known": ".sub"}], indirect=True)
 async def test_register_hook_refuses_a_key_whose_condition_does_not_render(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
 ) -> None:
     # An unresolvable stored condition must never be read as "no condition".
     _gate_on(
@@ -813,7 +738,7 @@ _SECRET_WORDS = ("dept", "classified")
 
 
 async def test_register_hook_pass_role_is_decided_before_the_condition_scan(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
 ) -> None:
     # ``k-bob`` is bob's and its condition is unevaluable: a caller that fails pass-role
     # gets the uniform 403 only. Scanning first would quote bob's condition in a 400.
@@ -851,7 +776,7 @@ async def test_create_trigger_link_pass_role_is_decided_before_the_condition_sca
 
 
 async def test_register_hook_withholds_a_THIRD_principals_condition_from_a_non_admin(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
 ) -> None:
     # Pass-role admits the self-bind, but the scan reads alice's OWNER's condition: the
     # refusal names the owner and the rule, and quotes no condition text.
@@ -871,7 +796,7 @@ async def test_register_hook_withholds_a_THIRD_principals_condition_from_a_non_a
 
 
 async def test_register_hook_carries_the_diagnostic_for_a_key_the_caller_owns(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager, renderer
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
 ) -> None:
     # Other side of the rule: alice already reads its own key's condition, so the full
     # scan diagnostic is answered.
@@ -924,7 +849,7 @@ async def test_create_trigger_link_forwards_the_bound_runs_as(monkeypatch: pytes
 
 
 async def test_register_hook_under_a_fire_binds_a_key_the_runs_as_key_owns(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # ``mallory`` rang the door and owns nothing here; the bind is decided against
     # ``k-exec``, which owns the bound key, so it is allowed.
@@ -943,7 +868,7 @@ async def test_register_hook_under_a_fire_binds_a_key_the_runs_as_key_owns(
 
 
 async def test_register_hook_under_a_fire_refuses_a_key_the_runs_as_key_does_not_own(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     # The triggering request's principal is an ADMIN; the fire must not inherit that
     # authority — ``k-exec`` does not own ``k-bob``, so the bind is refused.
@@ -983,25 +908,25 @@ async def test_create_trigger_link_under_a_fire_is_owned_by_the_runs_as_key_s_pr
 
 
 async def test_register_without_runs_as_with_access_control_on_is_refused(
-    monkeypatch: pytest.MonkeyPatch, manager: InMemoryHooksManager
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
     _gate_on(monkeypatch, caller_id="alice", policies={"alice": _ADMIN_POLICY})
     with pytest.raises(BadRequestError) as refused:
         await hooks_ops.register_hook(name="h", topic="events", tool="forward")
     assert str(refused.value) == "a hook needs a key to run as: set runs_as"
-    assert await manager.list_hooks() == {}
+    assert await hooks_manager.list_hooks() == {}
 
 
-async def test_register_naming_runs_as_with_access_control_off_is_refused(manager: InMemoryHooksManager) -> None:
+async def test_register_naming_runs_as_with_access_control_off_is_refused(hooks_manager: InMemoryHooksManager) -> None:
     with pytest.raises(BadRequestError) as refused:
         await hooks_ops.register_hook(name="h", topic="events", tool="forward", runs_as="k-fire")
     assert str(refused.value) == "runs_as names a key the owner does not hold"
-    assert await manager.list_hooks() == {}
+    assert await hooks_manager.list_hooks() == {}
 
 
-async def test_register_naming_no_key_with_access_control_off_stores_none(manager: InMemoryHooksManager) -> None:
+async def test_register_naming_no_key_with_access_control_off_stores_none(hooks_manager: InMemoryHooksManager) -> None:
     await hooks_ops.register_hook(name="h", topic="events", tool="forward")
-    stored = (await manager.list_hooks())["h"]
+    stored = (await hooks_manager.list_hooks())["h"]
     assert stored.runs_as is None
     assert stored.runs_as_fingerprint is None
 

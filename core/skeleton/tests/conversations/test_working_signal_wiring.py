@@ -17,7 +17,6 @@ from tai42_contract.conversations import channel_door
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance as instance_module
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations import working_signal
@@ -33,6 +32,7 @@ from .conftest import (
     EchoAgent,
     FakeChannel,
     FakeManager,
+    ThreadAppendingAgent,
     _channel_route,
     _settle,
     _store,
@@ -40,8 +40,7 @@ from .conftest import (
     create_record,
     fixed_settings,
 )
-from .test_manual_mode import ManualAgent
-from .test_manual_mode import _channel_route as _moded_channel_route
+from .delivery_harness import no_grace_timers
 
 
 class _SignalChannel:
@@ -92,7 +91,7 @@ def _answered_channel_record(message_id: str, answer: str) -> ConversationRecord
     )
 
 
-async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(env, monkeypatch):
+async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(conversations_env, monkeypatch):
     # The single target seam every door's turn runs through must start the loop with the intake
     # record — proven against the REAL turn driven by a real accept.
     started: list[ConversationRecord] = []
@@ -144,7 +143,7 @@ async def _accept_hi() -> str:
     )
 
 
-async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkeypatch):
+async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(conversations_env, monkeypatch):
     # One concurrency slot, held by another thread's turn: the accepted turn waits at the gate and
     # nothing is produced for its user, so no indicator shows until the gate admits it.
     monkeypatch.setenv("CONVERSATIONS_MAX_CONCURRENT_TURNS", "1")
@@ -191,7 +190,7 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkey
     assert agent.calls == [("hi", "bridge:line:+15550002222")]
 
 
-class _ManualAgentSeeingTheLoops(ManualAgent):
+class _ManualAgentSeeingTheLoops(ThreadAppendingAgent):
     """A memory-holding agent that records which working-signal loops run while the manual turn appends."""
 
     def __init__(self) -> None:
@@ -203,32 +202,28 @@ class _ManualAgentSeeingTheLoops(ManualAgent):
         await super().append_thread_messages(thread_id=thread_id, messages=messages, **kwargs)
 
 
-async def test_a_manual_mode_thread_shows_no_indicator(env, monkeypatch):
+async def test_a_manual_mode_thread_shows_no_indicator(conversations_env, monkeypatch):
     # A thread in manual mode runs no target and produces no reply: no loop runs and no frame is sent.
     signal_channel = _SignalChannel()
     monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
-    _wire(monkeypatch, FakeManager(_moded_channel_route("manual")), FakeChannel())
+    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), FakeChannel())
     agent = _ManualAgentSeeingTheLoops()
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
 
     message_id = await _accept_hi()
     await _settle()
 
-    assert agent.runs == []
+    assert agent.calls == []
     assert agent.appended == [("bridge:line:+15550002222", [{"role": "user", "content": "hi"}])]
     assert agent.loops_at_append == []
     assert not working_signal.has_loop(message_id)
     assert signal_channel.calls == []
 
 
-async def test_deliver_channel_stops_the_records_working_signal_loop(env, monkeypatch):
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+async def test_deliver_channel_stops_the_records_working_signal_loop(conversations_env, monkeypatch):
     # A real loop is refreshing the record's indicator; the REAL _deliver_channel must cancel it
     # before the answer sends, so the loop stops and is evicted from the registry.
-    async def _noop_grace(message_id: str, grace_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr(delivery_module, "_confirm_after_grace", _noop_grace)
-
     signal_channel = _SignalChannel()
     monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
 

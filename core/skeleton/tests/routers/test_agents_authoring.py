@@ -22,25 +22,24 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from tai42_contract.states import StateContext
-from tests._fakes.postgres_client import fake_postgres_client_ctx
 
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.routers import presets as presets_router
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.mcp_surface import presets_and_tools_removed_after
+from .._http_requests import http_request, json_request
+from .._http_responses import response_data, response_error
 from ..versioning.conftest import FakeVersioningPg
+from ._sse_stream import sse_data_payloads, stream_chunks
 
-
-@pytest.fixture(autouse=True)
-def _ownership_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The deployment's own principal owns every preset this module writes, as with access control off."""
-    set_ownership_gate(monkeypatch, enable=False)
+pytestmark = [
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
 
 
 _MANIFEST = {
@@ -63,57 +62,10 @@ def _manifest() -> Manifest:
 # -- request / response helpers ----------------------------------------------
 
 
-def _json_request(method: str, path: str, *, body: Any = None, query: str = "", **path_params: str) -> Request:
-    payload = b"" if body is None else json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": query.encode(),
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, receive)
-
-
 def _run_request(name: str, body: Any) -> Request:
     """A POST request for the authored-run door whose client never disconnects (the
     monitor's read blocks, so the run drains to completion)."""
-    payload = json.dumps(body).encode()
-    scripted = [{"type": "http.request", "body": payload, "more_body": False}]
-    idx = {"i": 0}
-
-    async def receive() -> dict[str, Any]:
-        i = idx["i"]
-        if i < len(scripted):
-            idx["i"] += 1
-            return scripted[i]
-        # Past the body the read blocks, as a real server's does until the client drops.
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable: the live connection never reports a message")
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": f"/api/agents/authored/{name}/runs",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "client": ("1.2.3.4", 1),
-        "path_params": {"name": name},
-    }
-    return Request(scope, receive)
-
-
-def _data(resp: Response) -> Any:
-    return json.loads(bytes(resp.body))["data"]
-
-
-def _err(resp: Response) -> str:
-    return json.loads(bytes(resp.body))["error"]
+    return _raw_run_request(name, json.dumps(body).encode())
 
 
 def _non_role_documents(pg: FakeVersioningPg) -> list[dict[str, Any]]:
@@ -123,55 +75,14 @@ def _non_role_documents(pg: FakeVersioningPg) -> list[dict[str, Any]]:
     return [d for d in pg.documents if d["kind"] != "role"]
 
 
-async def _collect(response: Response) -> list[str]:
-    assert isinstance(response, StreamingResponse)
-    out: list[str] = []
-    async for chunk in response.body_iterator:
-        out.append(chunk if isinstance(chunk, str) else bytes(chunk).decode())
-    return out
-
-
-def _data_frames(frames: list[str]) -> list[dict]:
-    out: list[dict] = []
-    for frame in frames:
-        if frame.startswith(":"):
-            continue
-        assert frame.startswith("data: "), frame
-        out.append(json.loads(frame[len("data: ") :].strip()))
-    return out
-
-
 async def _run_authored(name: str, body: Any) -> list[dict]:
     resp = await agents_router.run_authored_agent(_run_request(name, body))
     if not isinstance(resp, StreamingResponse):
-        return [{"__status__": resp.status_code, "__error__": _err(resp)}]
-    return _data_frames(await _collect(resp))
+        return [{"__status__": resp.status_code, "__error__": response_error(resp)}]
+    return sse_data_payloads(await stream_chunks(resp))
 
 
 # -- fixtures (mirror the presets-router harness) ----------------------------
-
-
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_postgres_client_ctx(fake))
-    # Faking the store transport models a store-configured deployment, so it must
-    # also configure the skeleton database the create/list/delete routes gate on —
-    # else a versioned author is refused.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
-@pytest.fixture
-def emit(monkeypatch) -> list[str]:
-    calls: list[str] = []
-
-    async def spy(kind: str) -> None:
-        calls.append(kind)
-
-    monkeypatch.setattr(instance.app, "emit_list_changed", spy)
-    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -179,27 +90,6 @@ def _entered_through_the_agents_door(as_the_platform: None) -> Iterator[None]:
     """The run doors read the door their request entered through, as the route's entry deposits it."""
     with state_context(StateContext(door=agents_router.API_AGENTS_DOOR.name, candidates=None, thread=None)):
         yield
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    yield
-    mgr = instance.app.preset_manager
-
-    # Clear every remaining preset and base tool: the singleton server +
-    # ``PresetManager`` outlive one ``app_context``, so a manifest-bound base or a
-    # leaked preset would collide with the next test's bind under
-    # ``on_duplicate="error"``.
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
 
 
 # -- authoring helpers -------------------------------------------------------
@@ -211,17 +101,17 @@ async def _author(name: str, *, base_tool: str = "authorable_agent", **over: Any
     # in ``over`` still wins).
     body = {"name": name, "base_tool": base_tool, "description": "an authored agent"}
     body.update(over)
-    return await presets_router.create_preset(_json_request("POST", "/api/presets", body=body))
+    return await presets_router.create_preset(json_request("POST", "/api/presets", body=body))
 
 
 # -- spec_runnable report ----------------------------------------------------
 
 
-def test_spec_runnable_route_excludes_role_agents(pg, emit):
+def test_spec_runnable_route_excludes_role_agents(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            request = _json_request("GET", "/api/agents/spec-runnable")
-            data = _data(await agents_router.list_spec_runnable_agents(request))
+            request = json_request("GET", "/api/agents/spec-runnable")
+            data = response_data(await agents_router.list_spec_runnable_agents(request))
             names = {it["name"] for it in data["items"]}
             assert names == {"authorable_agent"}
             # A declared ``preset_bakeable_fields`` never enters the spec-runnable
@@ -237,7 +127,7 @@ def test_spec_runnable_route_excludes_role_agents(pg, emit):
 # -- authoring validation (over POST /api/presets) ---------------------------
 
 
-def test_author_over_non_spec_runnable_agent_baking_undeclared_field_400(pg, emit):
+def test_author_over_non_spec_runnable_agent_baking_undeclared_field_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``role_agent`` is not spec_runnable and declares no preset_bakeable_fields,
@@ -245,29 +135,29 @@ def test_author_over_non_spec_runnable_agent_baking_undeclared_field_400(pg, emi
             # the per-field honored gate, naming the field and the declaration.
             resp = await _author("authored", base_tool="role_agent", fixed_kwargs={"text": "x"})
             assert resp.status_code == 400
-            err = _err(resp)
+            err = response_error(resp)
             assert "text" in err
             assert "preset_bakeable_fields" in err
 
     asyncio.run(run())
 
 
-def test_author_empty_fixed_kwargs_over_non_spec_runnable_succeeds(pg, emit):
+def test_author_empty_fixed_kwargs_over_non_spec_runnable_succeeds(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A rename/description wrapper over a non-spec_runnable agent bakes nothing,
             # so there is nothing to gate — it now creates successfully.
             resp = await _author("wrapper", base_tool="role_agent", fixed_kwargs={})
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_over_locked_agent_bakes_declared_field(pg, emit):
+def test_author_over_locked_agent_bakes_declared_field(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await _author("locked", base_tool="locked_agent", fixed_kwargs={"secret_config": {"key": "v"}})
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
 
             # The baked field is HIDDEN in the exposed tool schema.
             tools = await instance.app.tools.get_tools()
@@ -287,20 +177,20 @@ def test_author_over_locked_agent_bakes_declared_field(pg, emit):
     asyncio.run(run())
 
 
-def test_author_over_locked_agent_baking_undeclared_field_400(pg, emit):
+def test_author_over_locked_agent_baking_undeclared_field_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``user_message`` is an existing ToolInput field but NOT declared bakeable.
             resp = await _author("locked", base_tool="locked_agent", fixed_kwargs={"user_message": "x"})
             assert resp.status_code == 400
-            err = _err(resp)
+            err = response_error(resp)
             assert "user_message" in err
             assert "preset_bakeable_fields" in err
 
     asyncio.run(run())
 
 
-def test_authored_run_over_locked_agent_streams_and_rejects_baked_override(pg, emit):
+def test_authored_run_over_locked_agent_streams_and_rejects_baked_override(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("locked", base_tool="locked_agent", fixed_kwargs={"secret_config": {"key": "v"}})
@@ -317,27 +207,27 @@ def test_authored_run_over_locked_agent_streams_and_rejects_baked_override(pg, e
     asyncio.run(run())
 
 
-def test_author_unknown_fixed_kwargs_field_400(pg, emit):
+def test_author_unknown_fixed_kwargs_field_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await _author("authored", fixed_kwargs={"bogus": 1})
             assert resp.status_code == 400
-            assert "bogus" in _err(resp)
+            assert "bogus" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_type_invalid_fixed_kwargs_400(pg, emit):
+def test_author_type_invalid_fixed_kwargs_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await _author("authored", fixed_kwargs={"count": "not-an-int"})
             assert resp.status_code == 400
-            assert "count" in _err(resp)
+            assert "count" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_constraint_violated_fixed_kwargs_400(pg, emit):
+def test_author_constraint_violated_fixed_kwargs_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``bounded`` is typed ``int`` with a ``ge=0`` constraint that lives in the
@@ -345,22 +235,22 @@ def test_author_constraint_violated_fixed_kwargs_400(pg, emit):
             # constraint, so authoring must reject it (not just type-check the value).
             resp = await _author("authored", fixed_kwargs={"bounded": -1})
             assert resp.status_code == 400
-            assert "bounded" in _err(resp)
+            assert "bounded" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_unknown_tool_name_reference_400(pg, emit):
+def test_author_unknown_tool_name_reference_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await _author("authored", fixed_kwargs={"tool_names": ["echo", "ghost"]})
             assert resp.status_code == 400
-            assert "ghost" in _err(resp)
+            assert "ghost" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_unknown_preset_base_reference_400(pg, emit):
+def test_author_unknown_preset_base_reference_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await _author(
@@ -368,18 +258,18 @@ def test_author_unknown_preset_base_reference_400(pg, emit):
                 fixed_kwargs={"presets": [{"name": "p", "base_tool": "nope", "fixed_kwargs": {}, "description": "p"}]},
             )
             assert resp.status_code == 400
-            assert "nope" in _err(resp)
+            assert "nope" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_preset_typed_base_reference_400(pg, emit):
+def test_author_preset_typed_base_reference_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A stored preset over ``weather`` — an inline presets entry may NOT point
             # its base_tool at another preset (the flat-preset rule).
             resp0 = await presets_router.create_preset(
-                _json_request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body={
@@ -390,24 +280,24 @@ def test_author_preset_typed_base_reference_400(pg, emit):
                     },
                 )
             )
-            assert resp0.status_code == 200, _err(resp0)
+            assert resp0.status_code == 200, response_error(resp0)
             resp = await _author(
                 "authored",
                 fixed_kwargs={"presets": [{"name": "p", "base_tool": "basep", "fixed_kwargs": {}, "description": "p"}]},
             )
             assert resp.status_code == 400
-            assert "itself a preset" in _err(resp)
+            assert "itself a preset" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_preset_branch_base_reference_400(pg, emit):
+def test_author_preset_branch_base_reference_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A stored preset with an extension combo binds the ``basep_exta`` branch. An inline
             # presets entry may NOT point its base_tool at a tool derived from a preset either.
             resp0 = await presets_router.create_preset(
-                _json_request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body={
@@ -419,7 +309,7 @@ def test_author_preset_branch_base_reference_400(pg, emit):
                     },
                 )
             )
-            assert resp0.status_code == 200, _err(resp0)
+            assert resp0.status_code == 200, response_error(resp0)
             resp = await _author(
                 "authored",
                 fixed_kwargs={
@@ -427,12 +317,14 @@ def test_author_preset_branch_base_reference_400(pg, emit):
                 },
             )
             assert resp.status_code == 400
-            assert _err(resp) == "fixed_kwargs.presets[0] base tool 'basep_exta' is derived from preset 'basep'"
+            assert (
+                response_error(resp) == "fixed_kwargs.presets[0] base tool 'basep_exta' is derived from preset 'basep'"
+            )
 
     asyncio.run(run())
 
 
-def test_author_nested_subagent_unknown_reference_400(pg, emit):
+def test_author_nested_subagent_unknown_reference_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A bad reference nested two levels deep must still be caught.
@@ -449,12 +341,12 @@ def test_author_nested_subagent_unknown_reference_400(pg, emit):
                 },
             )
             assert resp.status_code == 400
-            assert "ghost" in _err(resp)
+            assert "ghost" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_valid_spec_registers_and_runs_as_tool(pg, emit):
+def test_author_valid_spec_registers_and_runs_as_tool(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await _author(
@@ -466,7 +358,7 @@ def test_author_valid_spec_registers_and_runs_as_tool(pg, emit):
                     "subagents": [{"name": "sub", "tool_names": ["echo"]}],
                 },
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # The authored agent is a registered tool — runnable via the tool face,
             # with the baked system_prompt mapped to system_message through run.
             result = await instance.app.tools.run_tool("authored", {"user_message": "hi"})
@@ -478,7 +370,7 @@ def test_author_valid_spec_registers_and_runs_as_tool(pg, emit):
 # -- name-collision guard union ----------------------------------------------
 
 
-def test_author_name_collides_with_registration_name_409(pg, emit):
+def test_author_name_collides_with_registration_name_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``role_agent`` is a registered agent whose run tool binds under that
@@ -489,7 +381,7 @@ def test_author_name_collides_with_registration_name_409(pg, emit):
     asyncio.run(run())
 
 
-def test_author_name_collides_with_differing_tool_name_400(pg, emit):
+def test_author_name_collides_with_differing_tool_name_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``aliased_tool_name`` is NOT a bound tool (the run tool binds under the
@@ -498,7 +390,7 @@ def test_author_name_collides_with_differing_tool_name_400(pg, emit):
             assert "aliased_tool_name" not in await instance.app.tools.get_tools()
             resp = await _author("aliased_tool_name")
             assert resp.status_code == 400
-            assert "agent tool name" in _err(resp)
+            assert "agent tool name" in response_error(resp)
 
     asyncio.run(run())
 
@@ -506,7 +398,7 @@ def test_author_name_collides_with_differing_tool_name_400(pg, emit):
 # -- authored streaming run --------------------------------------------------
 
 
-def test_authored_run_combines_baked_and_request_and_maps(pg, emit):
+def test_authored_run_combines_baked_and_request_and_maps(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "baked-sys"})
@@ -526,7 +418,7 @@ def test_authored_run_combines_baked_and_request_and_maps(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_rejects_baked_field_override_400(pg, emit):
+def test_authored_run_rejects_baked_field_override_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "baked-sys"})
@@ -537,7 +429,7 @@ def test_authored_run_rejects_baked_field_override_400(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_rejects_unknown_input_field_400(pg, emit):
+def test_authored_run_rejects_unknown_input_field_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "baked-sys"})
@@ -551,7 +443,7 @@ def test_authored_run_rejects_unknown_input_field_400(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_invalid_input_omits_input_values(pg, emit):
+def test_authored_run_invalid_input_omits_input_values(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # The baked spec can carry credentials; the runner is not necessarily the
@@ -577,7 +469,7 @@ def test_authored_run_invalid_input_omits_input_values(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_request_field_mapping_to_baked_kwarg_400(pg, emit):
+def test_authored_run_request_field_mapping_to_baked_kwarg_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # The fake agent maps system_prompt -> system_message. Baking system_prompt
@@ -593,14 +485,14 @@ def test_authored_run_request_field_mapping_to_baked_kwarg_400(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_streamable_from_live_registry(pg, emit):
+def test_authored_run_streamable_from_live_registry(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # The authored agent is resolved from the PresetManager map (the live
             # registry), so the authored-run door streams it.
             resp = await _author("authored", fixed_kwargs={"system_prompt": "eph-sys"})
-            assert resp.status_code == 200, _err(resp)
-            assert [d["name"] for d in _non_role_documents(pg)] == ["authored"]
+            assert resp.status_code == 200, response_error(resp)
+            assert [d["name"] for d in _non_role_documents(versioning_pg)] == ["authored"]
             frames = await _run_authored("authored", {"user_message": "q"})
             assert frames[0]["text"] == "system=eph-sys"
             assert frames[-1] == {"type": "stream.end"}
@@ -617,7 +509,7 @@ def test_authored_run_streamable_from_live_registry(pg, emit):
         ("role_options", "checkpoint", "checkpoint_id"),
     ],
 )
-def test_authored_run_rejects_caller_supplied_bridge_namespace(pg, emit, config_field, key, named):
+def test_authored_run_rejects_caller_supplied_bridge_namespace(versioning_pg, emit, config_field, key, named):
     async def run():
         async with instance.app.app_context(_manifest()):
             # An empty-bake wrapper over a non-spec-runnable agent authors fine; the run
@@ -631,7 +523,7 @@ def test_authored_run_rejects_caller_supplied_bridge_namespace(pg, emit, config_
     asyncio.run(run())
 
 
-def test_authored_run_allows_a_normal_thread_id(pg, emit):
+def test_authored_run_allows_a_normal_thread_id(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("cfg", base_tool="config_agent", fixed_kwargs={})
@@ -641,7 +533,7 @@ def test_authored_run_allows_a_normal_thread_id(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_unknown_name_404(pg, emit):
+def test_authored_run_unknown_name_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             frames = await _run_authored("ghost", {"user_message": "q"})
@@ -650,12 +542,12 @@ def test_authored_run_unknown_name_404(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_over_tool_preset_400(pg, emit):
+def test_authored_run_over_tool_preset_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A preset over a plain (non-agent) tool is not an authored agent.
             resp = await presets_router.create_preset(
-                _json_request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body={
@@ -666,7 +558,7 @@ def test_authored_run_over_tool_preset_400(pg, emit):
                     },
                 )
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             frames = await _run_authored("toolp", {"city": "x"})
             assert frames[0]["__status__"] == 400
             assert "not an authored agent" in frames[0]["__error__"]
@@ -674,12 +566,12 @@ def test_authored_run_over_tool_preset_400(pg, emit):
     asyncio.run(run())
 
 
-def test_authored_run_versioning_rollback_reflected(pg, emit):
+def test_authored_run_versioning_rollback_reflected(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "v1-sys"})
             await presets_router.save_version(
-                _json_request(
+                json_request(
                     "POST",
                     "/api/presets/authored/versions",
                     name="authored",
@@ -690,7 +582,7 @@ def test_authored_run_versioning_rollback_reflected(pg, emit):
             assert (await _run_authored("authored", {"user_message": "q"}))[0]["text"] == "system=v2-sys"
 
             await presets_router.rollback_preset(
-                _json_request("POST", "/api/presets/authored/rollback", name="authored", body={"version": 1})
+                json_request("POST", "/api/presets/authored/rollback", name="authored", body={"version": 1})
             )
             assert (await _run_authored("authored", {"user_message": "q"}))[0]["text"] == "system=v1-sys"
 
@@ -700,35 +592,35 @@ def test_authored_run_versioning_rollback_reflected(pg, emit):
 # -- emit reuse (the shared preset create/delete routes, no second emit) -----
 
 
-def test_author_create_and_delete_emit_exactly_once_each(pg, emit):
+def test_author_create_and_delete_emit_exactly_once_each(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "s"})
             assert emit == ["tool"]  # create fires exactly one
             emit.clear()
-            resp = await presets_router.delete_preset(_json_request("DELETE", "/api/presets/authored", name="authored"))
+            resp = await presets_router.delete_preset(json_request("DELETE", "/api/presets/authored", name="authored"))
             assert resp.status_code == 200
             assert emit == ["tool"]  # delete fires exactly one — no second emit anywhere
 
     asyncio.run(run())
 
 
-def test_author_bad_extension_rejected_before_write_emits_nothing(pg, emit):
+def test_author_bad_extension_rejected_before_write_emits_nothing(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A valid spec but an unknown extension combo is rejected BEFORE any
             # store write (validate-then-commit): a 400, nothing persisted, no emit.
             resp = await _author("authored", fixed_kwargs={"system_prompt": "s"}, extensions=[["ghost_ext"]])
             assert resp.status_code == 400
-            assert "ghost_ext" in _err(resp)
-            assert _non_role_documents(pg) == []
+            assert "ghost_ext" in response_error(resp)
+            assert _non_role_documents(versioning_pg) == []
             assert "authored" not in await instance.app.tools.get_tools()
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_author_save_version_runs_authoring_validation_400(pg, emit):
+def test_author_save_version_runs_authoring_validation_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "v1"})
@@ -737,15 +629,15 @@ def test_author_save_version_runs_authoring_validation_400(pg, emit):
             # validation create runs (over the carried-forward base tool): an unknown
             # ``fixed_kwargs`` field is a 400 that commits no new version.
             resp = await presets_router.save_version(
-                _json_request(
+                json_request(
                     "POST", "/api/presets/authored/versions", name="authored", body={"fixed_kwargs": {"bogus": 1}}
                 )
             )
             assert resp.status_code == 400
-            assert "bogus" in _err(resp)
-            versions = _data(
+            assert "bogus" in response_error(resp)
+            versions = response_data(
                 await presets_router.list_versions(
-                    _json_request("GET", "/api/presets/authored/versions", name="authored")
+                    json_request("GET", "/api/presets/authored/versions", name="authored")
                 )
             )
             assert [v["version"] for v in versions] == [1]  # nothing committed
@@ -755,10 +647,10 @@ def test_author_save_version_runs_authoring_validation_400(pg, emit):
 
 
 def _save_locked_version(body: dict[str, Any]) -> Request:
-    return _json_request("POST", "/api/presets/locked/versions", name="locked", body=body)
+    return json_request("POST", "/api/presets/locked/versions", name="locked", body=body)
 
 
-def test_locked_agent_save_version_gate_rejects_bad_edits(pg, emit):
+def test_locked_agent_save_version_gate_rejects_bad_edits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("locked", base_tool="locked_agent", fixed_kwargs={"secret_config": {"a": 1}})
@@ -766,36 +658,36 @@ def test_locked_agent_save_version_gate_rejects_bad_edits(pg, emit):
             # Undeclared existing field -> the per-field honored gate rejects it.
             resp = await presets_router.save_version(_save_locked_version({"fixed_kwargs": {"user_message": "x"}}))
             assert resp.status_code == 400
-            assert "user_message" in _err(resp)
-            assert "preset_bakeable_fields" in _err(resp)
+            assert "user_message" in response_error(resp)
+            assert "preset_bakeable_fields" in response_error(resp)
 
             # Unknown field.
             resp = await presets_router.save_version(_save_locked_version({"fixed_kwargs": {"bogus": 1}}))
             assert resp.status_code == 400
-            assert "bogus" in _err(resp)
+            assert "bogus" in response_error(resp)
 
             # Type-invalid declared field (``secret_config`` is a dict).
             resp = await presets_router.save_version(_save_locked_version({"fixed_kwargs": {"secret_config": "nope"}}))
             assert resp.status_code == 400
-            assert "secret_config" in _err(resp)
+            assert "secret_config" in response_error(resp)
 
             # Nothing committed — still only version 1.
-            versions = _data(
-                await presets_router.list_versions(_json_request("GET", "/api/presets/locked/versions", name="locked"))
+            versions = response_data(
+                await presets_router.list_versions(json_request("GET", "/api/presets/locked/versions", name="locked"))
             )
             assert [v["version"] for v in versions] == [1]
 
     asyncio.run(run())
 
 
-def test_locked_agent_save_version_valid_edit_reaches_agent(pg, emit):
+def test_locked_agent_save_version_valid_edit_reaches_agent(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("locked", base_tool="locked_agent", fixed_kwargs={"secret_config": {"v": 1}})
             resp = await presets_router.save_version(
                 _save_locked_version({"fixed_kwargs": {"secret_config": {"v": 2}}})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             await instance.app.preset_manager.reload("locked")
             # The new baked value reaches the agent on the next run.
             await instance.app.tools.run_tool("locked", {"user_message": "hi"})
@@ -805,7 +697,7 @@ def test_locked_agent_save_version_valid_edit_reaches_agent(pg, emit):
     asyncio.run(run())
 
 
-def test_locked_agent_save_version_description_only_skips_gate(pg, emit, monkeypatch):
+def test_locked_agent_save_version_description_only_skips_gate(versioning_pg, emit, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("locked", base_tool="locked_agent", fixed_kwargs={"secret_config": {"a": 1}})
@@ -822,7 +714,7 @@ def test_locked_agent_save_version_description_only_skips_gate(pg, emit, monkeyp
 
             monkeypatch.setattr(preset_ops, "_agent_authoring_error", spy)
             resp = await presets_router.save_version(_save_locked_version({"description": "blue"}))
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert calls == []
 
     asyncio.run(run())
@@ -833,44 +725,31 @@ def test_locked_agent_save_version_description_only_skips_gate(pg, emit, monkeyp
 
 def _raw_run_request(name: str, raw: bytes) -> Request:
     """An authored-run POST whose body is delivered verbatim, so a malformed JSON
-    payload reaches ``request.json()``."""
-    scripted = [{"type": "http.request", "body": raw, "more_body": False}]
-    idx = {"i": 0}
-
-    async def receive() -> dict[str, Any]:
-        i = idx["i"]
-        if i < len(scripted):
-            idx["i"] += 1
-            return scripted[i]
-        # Past the body the read blocks, as a real server's does until the client drops.
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable: the live connection never reports a message")
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": f"/api/agents/authored/{name}/runs",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "client": ("1.2.3.4", 1),
-        "path_params": {"name": name},
-    }
-    return Request(scope, receive)
+    payload reaches ``request.json()``; its client stays connected."""
+    return http_request(
+        "POST",
+        f"/api/agents/authored/{name}/runs",
+        body=raw,
+        headers={"content-type": "application/json"},
+        path_params={"name": name},
+        client=("1.2.3.4", 1),
+        after_body="connected",
+    )
 
 
-def test_author_invalid_preset_spec_reference_400(pg, emit):
+def test_author_invalid_preset_spec_reference_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # An inline ``presets`` entry that is not a valid ``PresetSpec`` (missing the
             # required ``base_tool``) is a loud author-time 400, never a silent drop.
             resp = await _author("authored", fixed_kwargs={"presets": [{"name": "p"}]})
             assert resp.status_code == 400
-            assert "not a valid preset spec" in _err(resp)
+            assert "not a valid preset spec" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_author_inline_preset_empty_description_400(pg, emit):
+def test_author_inline_preset_empty_description_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # An inline ``presets`` entry becomes a bound tool whose docstring IS its
@@ -881,23 +760,23 @@ def test_author_inline_preset_empty_description_400(pg, emit):
                 fixed_kwargs={"presets": [{"name": "p", "base_tool": "echo", "fixed_kwargs": {}, "description": ""}]},
             )
             assert resp.status_code == 400
-            assert "description must not be empty" in _err(resp)
+            assert "description must not be empty" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_authored_run_invalid_json_body_400(pg, emit):
+def test_authored_run_invalid_json_body_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "s"})
             resp = await agents_router.run_authored_agent(_raw_run_request("authored", b"not json"))
             assert resp.status_code == 400
-            assert _err(resp) == "invalid JSON body"
+            assert response_error(resp) == "invalid JSON body"
 
     asyncio.run(run())
 
 
-def test_authored_run_non_object_body_400(pg, emit):
+def test_authored_run_non_object_body_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _author("authored", fixed_kwargs={"system_prompt": "s"})
@@ -908,7 +787,7 @@ def test_authored_run_non_object_body_400(pg, emit):
     asyncio.run(run())
 
 
-def test_author_nested_malformed_references_400(pg, emit):
+def test_author_nested_malformed_references_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # These malformed shapes are nested INSIDE a subagent spec, so they pass the
@@ -917,22 +796,22 @@ def test_author_nested_malformed_references_400(pg, emit):
             # silent drop.
             resp = await _author("authored", fixed_kwargs={"subagents": [{"name": "s", "tool_names": "notalist"}]})
             assert resp.status_code == 400
-            assert "tool_names must be a list" in _err(resp)
+            assert "tool_names must be a list" in response_error(resp)
 
             resp = await _author("a2", fixed_kwargs={"subagents": [{"name": "s", "tool_names": [123]}]})
             assert resp.status_code == 400
-            assert "entries must be strings" in _err(resp)
+            assert "entries must be strings" in response_error(resp)
 
             resp = await _author("a3", fixed_kwargs={"subagents": [{"name": "s", "presets": "notalist"}]})
             assert resp.status_code == 400
-            assert "presets must be a list" in _err(resp)
+            assert "presets must be a list" in response_error(resp)
 
             resp = await _author("a4", fixed_kwargs={"subagents": [{"name": "s", "subagents": "notalist"}]})
             assert resp.status_code == 400
-            assert "subagents must be a list" in _err(resp)
+            assert "subagents must be a list" in response_error(resp)
 
             resp = await _author("a5", fixed_kwargs={"subagents": [{"name": "s", "subagents": [123]}]})
             assert resp.status_code == 400
-            assert "must be an object" in _err(resp)
+            assert "must be an object" in response_error(resp)
 
     asyncio.run(run())

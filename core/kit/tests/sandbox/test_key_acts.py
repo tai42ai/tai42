@@ -7,30 +7,24 @@ import asyncio
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
 
-from tai42_kit.sandbox import permissive_policy
 from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.key_acts import act_under_take
 
 from .fakes import FakeSandbox
+from .slowed_call import slowed_call
 
 
 async def test_a_cancellation_during_the_abort_carries_the_work_s_error() -> None:
     sandbox = FakeSandbox()
     ledger = sandbox.session_ledger
     taken = await ledger.take("aborted", Hold(HoldKind.ACT, new_token()), timeout_ms=60_000, row=None, over=())
-    aborting = asyncio.Event()
-    original_abort = ledger.abort
-
-    async def slow_abort(*args: object, **kwargs: object) -> bool:
-        aborting.set()
-        await asyncio.sleep(0.05)
-        return await original_abort(*args, **kwargs)  # pyright: ignore[reportArgumentType]
 
     async def failing_work() -> None:
         raise SandboxError("the primitive failed")
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(ledger, "abort", slow_abort)
+        aborting = slowed_call(patch, ledger, "abort")
         act = asyncio.create_task(
             act_under_take(
                 ledger, "aborted", taken, failing_work, timeout_seconds=60, what="the act", row_id="", mode="keep"
@@ -49,19 +43,12 @@ async def test_a_cancellation_during_the_release_finishes_the_release_then_is_ra
     sandbox = FakeSandbox()
     ledger = sandbox.session_ledger
     taken = await ledger.take("released", Hold(HoldKind.ACT, new_token()), timeout_ms=60_000, row=None, over=())
-    releasing = asyncio.Event()
-    original_release = ledger.release
-
-    async def slow_release(*args: object, **kwargs: object) -> bool:
-        releasing.set()
-        await asyncio.sleep(0.05)
-        return await original_release(*args, **kwargs)  # pyright: ignore[reportArgumentType]
 
     async def work() -> str:
         return "done"
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(ledger, "release", slow_release)
+        releasing = slowed_call(patch, ledger, "release")
         act = asyncio.create_task(
             act_under_take(ledger, "released", taken, work, timeout_seconds=60, what="the act", row_id="", mode="keep")
         )
@@ -74,8 +61,7 @@ async def test_a_cancellation_during_the_release_finishes_the_release_then_is_ra
 
 
 async def test_a_release_writes_the_fields_of_the_work_s_result() -> None:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(
         SandboxSessionSpec(image="img", workspace_key="written", durability="ephemeral", ttl_seconds=60)
     )

@@ -32,15 +32,10 @@ from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, fir
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.operations import interactions as ops
 
+from .._ask_delivery import delivery_window
 from .._fakes.caller_identity import bound_caller_identity
-from .._helpers import delivery_window
-from ._continuation_support import (
-    async_req,
-    await_continuation_tasks,
-    configure_interactions_store,
-    make_captured,
-    make_wired,
-)
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import async_req, await_continuation_tasks, make_captured, make_wired
 
 _QUOTE = ReplyTo(message_id="M-1", status=ReplyToStatus.FOUND, text="the earlier message")
 _PARAMS = {"button_payload": "P1"}

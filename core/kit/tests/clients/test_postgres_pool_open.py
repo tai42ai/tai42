@@ -23,25 +23,13 @@ from psycopg_pool import PoolTimeout
 
 from tai42_kit.clients.impl import postgres as pg_mod
 
+from ._postgres_probe import FakeProbe
+
 _DSN = "postgresql://u@h/db"
 
 
-class _FakeProbe:
-    """A pre-flight connection that accepts the ``async with`` and records its close."""
-
-    def __init__(self):
-        self.closed = False
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        self.closed = True
-        return False
-
-
 def _install_probe(monkeypatch):
-    probe = _FakeProbe()
+    probe = FakeProbe()
 
     async def _fake_connect(conninfo):
         return probe

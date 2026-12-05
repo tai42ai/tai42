@@ -27,7 +27,7 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import KillTarget
 
-from ._continuation_support import configure_interactions_store
+from .._interactions_store import configure_interactions_store
 
 
 async def _held_while_parked(

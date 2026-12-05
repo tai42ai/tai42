@@ -5,7 +5,6 @@ client at the code exchange, a client that disappears mid-login, and disconnect.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
 
@@ -18,7 +17,6 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError
 from tai42_skeleton.connectors.service.connection_service import (
     complete_connect,
@@ -30,7 +28,7 @@ from tai42_skeleton.connectors.service.connection_service import (
 
 from ..client_store_fake import FakeClientStore
 from ..conftest import CID, make_discovered_descriptor
-from ..oauth_fakes import FakeOAuthServer, Reply, serve
+from ..oauth_fakes import FakeOAuthServer, Reply
 from .conftest import install_in_place
 
 ORIGIN = "https://app.example.com"
@@ -38,19 +36,13 @@ CALLBACK = "https://app.example.com/oauth-bridge.html"
 DOCUMENT = "https://app.example.com/oauth/client-metadata.json"
 
 
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache")
+
+
 @pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
+def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONNECTORS_REDIRECT_URI_ALLOWLIST", ORIGIN)
     reset_all_settings()
-    discovery.reset_discovery_cache()
-    yield
-    discovery.reset_discovery_cache()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
 
 
 def _publish(fake: FakeOAuthServer, servers: tuple[str, ...] = ("/a",), *, registration: tuple[str, ...] = (), **md):

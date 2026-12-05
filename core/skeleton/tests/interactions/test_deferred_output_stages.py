@@ -10,8 +10,6 @@ every door that drives a park applies them once.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -35,7 +33,6 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
-from tai42_kit.interactions import park_giveup
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, register_park_giveup_handler
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
@@ -52,11 +49,15 @@ from tai42_skeleton.tools.stage_frames import (
     stage_frame,
 )
 
-from ._continuation_support import await_continuation_tasks, configure_interactions_store, make_wired
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import await_continuation_tasks, bind_identity_without_authentication, make_wired, seed_due
 
 KEY = "tai42:chained-park:k"
 MAP_FAILED = "preset 'p' output map failed"
 ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
+
+
+pytestmark = pytest.mark.usefixtures("park_giveup_handlers_isolated")
 
 
 def _failing(preset: str = "p") -> PresetOutputStage:
@@ -72,27 +73,10 @@ def _interactions_store_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     configure_interactions_store(monkeypatch)
 
 
-@pytest.fixture(autouse=True)
-def _isolated_giveup_handlers() -> Iterator[None]:
-    saved = list(park_giveup._park_giveup_handlers)
-    park_giveup._park_giveup_handlers.clear()
-    yield
-    park_giveup._park_giveup_handlers[:] = saved
-
-
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any) -> SimpleNamespace:
     w = make_wired(monkeypatch, fake_redis, fake_client_ctx)
-
-    @asynccontextmanager
-    async def _bind(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
-        token = set_execution_identity(CallerIdentity(user_id=identity, key_fingerprint=bound_fingerprint))
-        try:
-            yield
-        finally:
-            reset_execution_identity(token)
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    bind_identity_without_authentication(monkeypatch)
     return w
 
 
@@ -130,21 +114,6 @@ def applied(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
-async def _seed_due(wired: SimpleNamespace, interaction_id: str) -> None:
-    await wired.fake.hset(
-        wired.store.continuation_due_key(interaction_id),
-        mapping={
-            "tool": "resume_tool",
-            "identity": "svc-key",
-            "fingerprint": "fp-1",
-            "answer": "null",
-            "answered_by": "alice",
-            "attempts": "0",
-        },
-    )
-    await wired.fake.zadd(wired.store.continuation_due_index_key, {interaction_id: 0})
-
-
 async def _drive(
     wired: SimpleNamespace,
     stages: PresetParkStages | None,
@@ -153,7 +122,7 @@ async def _drive(
     receives_outcome: bool = False,
 ) -> Any:
     if not receives_outcome:
-        await _seed_due(wired, "iid-1")
+        await seed_due(wired.store, wired.fake, "iid-1")
     return await continuation_module.drive_and_deliver(
         wired.store,
         identity="svc-key",
@@ -286,7 +255,7 @@ async def test_a_mapped_terminal_reaches_the_deferred_binding_and_the_delivery(w
 
     tools = _wire_tools(monkeypatch, {"resume_tool": lambda a: {"raw": 3}})
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
-    await _seed_due(wired, "iid-1")
+    await seed_due(wired.store, wired.fake, "iid-1")
     await continuation_module.drive_and_deliver(
         wired.store,
         identity="svc-key",

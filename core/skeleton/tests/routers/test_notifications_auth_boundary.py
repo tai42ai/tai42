@@ -7,52 +7,17 @@ handler never runs.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
-from starlette.applications import Starlette
 from starlette.routing import Route
-from starlette.testclient import TestClient
 
 import tai42_skeleton.routers.notifications as router
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from .._fakes.access_control_gate import set_access_control
-from ._auth_boundary import wire_store_from_route_strings
+from ._auth_boundary import AUTHED, boundary_client
 
-_PATH_PATTERNS = {r"/api/notifications": "/notifications-api"}
-
-
-class _AcFake:
-    def __init__(self, strings: dict) -> None:
-        self._strings = strings
-
-    async def get(self, key):
-        return self._strings.get(key)
-
-    async def hgetall(self, key):
-        return {}
-
-
-def _boundary_client(monkeypatch) -> TestClient:
-    set_access_control(monkeypatch, enable=True)
-    ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
-    ac_fake = _AcFake({"/notifications-api": "notifications-api-protected"})
-
-    @asynccontextmanager
-    async def ac_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield ac_fake
-
-    monkeypatch.setattr(policy_module, "client_ctx", ac_ctx)
-    wire_store_from_route_strings(monkeypatch, ac_fake._strings)
-
-    routes = [Route("/api/notifications", router.list_notifications, methods=["GET"])]
-    app = Starlette(routes=routes, middleware=AuthAdapter(ac_settings).get_middleware())
-    return TestClient(app)
+_ROUTES = [Route("/api/notifications", router.list_notifications, methods=["GET"])]
+_STANCES = {r"/api/notifications": AUTHED}
 
 
 def test_list_notifications_rejected_without_auth(monkeypatch):
-    client = _boundary_client(monkeypatch)
+    client = boundary_client(monkeypatch, _ROUTES, _STANCES)
     resp = client.get("/api/notifications")
     assert resp.status_code in (401, 403)

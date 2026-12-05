@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from starlette.requests import Request
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.interactions import CallbackUrlRefusedError
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
@@ -36,7 +37,6 @@ from .conftest import (
     build_request,
     make_delivery,
     register,
-    response,
 )
 
 pytestmark = pytest.mark.usefixtures("web_env")
@@ -80,7 +80,7 @@ async def test_react_forwards_to_the_ticket_react_door_and_returns_the_update(
     # door's own {"data": <update>} body — the bare update the widget applies.
     await _seed_question()
     update = {"values": {"total": 5}, "options": {"size": [{"value": "m", "label": "Medium"}]}}
-    fake_httpx.responses.append(response(200, json={"data": {"update": update}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"update": update}}))
 
     resp = await _handler(stub_app, _REACT)(_react_request())
 
@@ -99,7 +99,7 @@ async def test_react_keeps_the_ticket_off_the_browser(
     # The response the browser gets names no ticket: the door derives the ticket react URL
     # from the stored callback_url server-side and returns only the form update.
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"update": {"values": {"x": 1}}}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"update": {"values": {"x": 1}}}}))
 
     resp = await _handler(stub_app, _REACT)(_react_request())
 
@@ -192,7 +192,7 @@ async def test_react_relays_the_ticket_door_refusal(
     # A refused/failed reaction surfaces loudly at the same status the ticket react door
     # gave, carrying that door's own error message (never a stale/silent value).
     await _seed_question()
-    fake_httpx.responses.append(response(door_status, json={"error": "nope"}))
+    fake_httpx.responses.append(queued_response(door_status, json={"error": "nope"}))
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == door_status
     # The door's own reason rides twice: as the line a plain client shows, and as the
@@ -202,7 +202,10 @@ async def test_react_relays_the_ticket_door_refusal(
 
 @pytest.mark.parametrize(
     "door_reply",
-    [response(404, json={"error": "not found"}), response(409, json={"error": "interaction is not open"})],
+    [
+        queued_response(404, json={"error": "not found"}),
+        queued_response(409, json={"error": "interaction is not open"}),
+    ],
     ids=["ticket-gone", "interaction-not-open"],
 )
 async def test_react_on_a_question_no_longer_open_is_the_uniform_404(
@@ -238,7 +241,7 @@ async def test_react_relays_a_fixed_refusal_for_a_non_envelope_door_body(
     # A refusal body that is NOT this platform's error envelope (a WAF page, a proxy
     # banner) is replaced by a fixed refusal and never relayed to the anonymous visitor.
     await _seed_question()
-    fake_httpx.responses.append(response(400, json={"unexpected": "x"}))
+    fake_httpx.responses.append(queued_response(400, json={"unexpected": "x"}))
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 400
     # No reason of the door's own: the fixed line only, and no ``reason`` key, so the
@@ -250,7 +253,7 @@ async def test_react_relays_a_fixed_refusal_for_a_non_json_door_body(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(502, text="<html>gateway</html>"))
+    fake_httpx.responses.append(queued_response(502, text="<html>gateway</html>"))
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 502
     assert _body(resp) == {"error": "the reaction was refused"}
@@ -258,7 +261,7 @@ async def test_react_relays_a_fixed_refusal_for_a_non_json_door_body(
 
 async def test_react_unexpected_status_raises(web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx):
     await _seed_question()
-    fake_httpx.responses.append(response(500, text="boom"))
+    fake_httpx.responses.append(queued_response(500, text="boom"))
     with pytest.raises(ReactionForwardError):
         await _handler(stub_app, _REACT)(_react_request())
 
@@ -266,7 +269,7 @@ async def test_react_unexpected_status_raises(web_env, stub_app, registered_sess
 async def test_react_2xx_non_json_body_raises(web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx):
     # A 2xx whose body is not even JSON carries no update — a server fault, raised.
     await _seed_question()
-    fake_httpx.responses.append(response(200, text="not json"))
+    fake_httpx.responses.append(queued_response(200, text="not json"))
     with pytest.raises(ReactionForwardError):
         await _handler(stub_app, _REACT)(_react_request())
 
@@ -275,7 +278,7 @@ async def test_react_2xx_without_update_raises(web_env, stub_app, registered_ses
     # A 2xx that does not carry a form update is a server fault, raised — never acked as an
     # empty success the widget would silently apply as nothing.
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "weird"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "weird"}}))
     with pytest.raises(ReactionForwardError):
         await _handler(stub_app, _REACT)(_react_request())
 

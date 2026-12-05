@@ -18,7 +18,7 @@ import signal
 import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 import pytest
 
@@ -33,25 +33,21 @@ from tai42_kit.compute import (
 )
 from tai42_kit.compute import fork_share as fork_share_module
 from tai42_kit.compute import process_pool as process_pool_module
+from tai42_kit.compute.testing import report_to
 from tai42_kit.compute.wire_sockets import wire_sockets
 
 from .descriptor_limit import at_descriptor_limit
-from .forked import fork_child, fork_daemonic_child, in_forked_process, report_and_exit, report_to
+from .forked import fork_child, fork_daemonic_child, in_forked_process, report_and_exit
 
-pytestmark = pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+pytestmark = [
+    pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning"),
+    pytest.mark.usefixtures("pool_of_one_worker"),
+]
 
 _NO_RESULT = (
     "the process holding the compute pool gave no result for time.sleep: "
     "it ended, or it could not take or serve the job"
 )
-
-
-@pytest.fixture(autouse=True)
-def _one_worker(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("COMPUTE_WORKERS", "1")
-    stop_compute_pool()  # the helper process inherits no running pool
-    yield
-    stop_compute_pool()
 
 
 def _worker_pid() -> int:

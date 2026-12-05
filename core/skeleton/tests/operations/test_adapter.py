@@ -4,13 +4,11 @@ DELETE-forces-destructive / GET-declaring-destructive rules."""
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable
 from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel
-from starlette.requests import Request
 from starlette.responses import Response
 from tests._route_door import TEST_ROUTES_DOOR
 
@@ -21,29 +19,12 @@ from tai42_skeleton.operations import OperationRegistry, operation, register_ope
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 
+from .._http_requests import http_request, json_request
+from .._http_responses import response_data, response_error, response_json
+
 
 def _run(awaitable: Awaitable[Response]) -> Response:
     return asyncio.run(cast("Any", awaitable))
-
-
-def _request(method: str, path: str, *, body: dict | None = None, path_params: dict | None = None) -> Request:
-    payload = json.dumps(body or {}).encode()
-    sent = False
-
-    async def receive():
-        nonlocal sent
-        sent = True
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
-        "path_params": path_params or {},
-    }
-    return Request(scope, receive)
 
 
 class GreetRequest(BaseModel):
@@ -77,9 +58,9 @@ def _register(reg, method="POST", path="/api/sample/greet", **op_kwargs):
 def test_success_wraps_in_data_envelope():
     reg = OperationRegistry()
     _, handler = _register(reg)
-    resp = _run(handler(_request("POST", "/api/sample/greet", body={"name": "ann"})))
+    resp = _run(handler(json_request("POST", "/api/sample/greet", body={"name": "ann"})))
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body)) == {"data": {"greeting": "hello ann"}}
+    assert response_json(resp) == {"data": {"greeting": "hello ann"}}
 
 
 def test_success_status_defaults_to_200_and_is_overridable():
@@ -105,28 +86,28 @@ def test_success_status_defaults_to_200_and_is_overridable():
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )
-    resp = _run(handler(_request("POST", "/api/sample/accept", body={"name": "ann"})))
+    resp = _run(handler(json_request("POST", "/api/sample/accept", body={"name": "ann"})))
     # The enveloped success answers the declared 202 (accepted-but-detached), not 200.
     assert resp.status_code == 202
-    assert json.loads(bytes(resp.body)) == {"data": {"queued": "ann"}}
+    assert response_json(resp) == {"data": {"queued": "ann"}}
     # The route metadata records the same success status for the spec.
     recorded = route_registry._routes["/api/sample/accept", ("POST",)]
     assert recorded.success_status == 202
 
     # A route that omits ``success_status`` keeps the 200 default.
     _, default_handler = _register(reg, path="/api/sample/greet")
-    default_resp = _run(default_handler(_request("POST", "/api/sample/greet", body={"name": "ann"})))
+    default_resp = _run(default_handler(json_request("POST", "/api/sample/greet", body={"name": "ann"})))
     assert default_resp.status_code == 200
 
 
 def test_declared_error_maps_to_status():
     reg = OperationRegistry()
     _, handler = _register(reg)
-    resp = _run(handler(_request("POST", "/api/sample/greet", body={"name": "missing"})))
+    resp = _run(handler(json_request("POST", "/api/sample/greet", body={"name": "missing"})))
     assert resp.status_code == 404
-    assert json.loads(bytes(resp.body)) == {"error": "no such name"}
+    assert response_json(resp) == {"error": "no such name"}
 
-    resp = _run(handler(_request("POST", "/api/sample/greet", body={"name": "conflict"})))
+    resp = _run(handler(json_request("POST", "/api/sample/greet", body={"name": "conflict"})))
     assert resp.status_code == 409
 
 
@@ -153,9 +134,9 @@ def test_the_run_tool_seams_door_refusal_answers_500_with_its_own_words():
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )
-    resp = _run(handler(_request("POST", "/api/refusing", body={})))
+    resp = _run(handler(json_request("POST", "/api/refusing", body={})))
     assert resp.status_code == 500
-    assert json.loads(bytes(resp.body)) == {
+    assert response_json(resp) == {
         "error": "a model-call started through door api:x, which is not declared to start it"
     }
 
@@ -184,16 +165,16 @@ def test_a_declared_error_reply_carries_the_errors_extra_body_fields():
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )
-    resp = _run(handler(_request("POST", "/api/sample/fail", body={"name": "ann"})))
+    resp = _run(handler(json_request("POST", "/api/sample/fail", body={"name": "ann"})))
 
     assert resp.status_code == 500
-    assert json.loads(bytes(resp.body)) == {"error": "the change landed but the roll ran", "recycle": None}
+    assert response_json(resp) == {"error": "the change landed but the roll ran", "recycle": None}
 
 
 def test_validation_error_is_422():
     reg = OperationRegistry()
     _, handler = _register(reg)
-    resp = _run(handler(_request("POST", "/api/sample/greet", body={})))
+    resp = _run(handler(json_request("POST", "/api/sample/greet", body={})))
     assert resp.status_code == 422
 
 
@@ -202,10 +183,10 @@ def test_validation_error_422_omits_input_values():
     # input value (a pydantic error entry carries it, and it could hold a secret).
     reg = OperationRegistry()
     _, handler = _register(reg)
-    resp = _run(handler(_request("POST", "/api/sample/greet", body={"name": ["leaked-99"]})))
+    resp = _run(handler(json_request("POST", "/api/sample/greet", body={"name": ["leaked-99"]})))
     assert resp.status_code == 422
     assert "leaked-99" not in bytes(resp.body).decode()
-    entry = json.loads(bytes(resp.body))["error"][0]
+    entry = response_error(resp)[0]
     assert entry["loc"] == ["name"]
     assert "type" in entry
     assert "input" not in entry
@@ -216,18 +197,7 @@ def test_malformed_body_is_400():
     reg = OperationRegistry()
     _, handler = _register(reg)
 
-    async def bad_receive():
-        return {"type": "http.request", "body": b"not json", "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/sample/greet",
-        "query_string": b"",
-        "headers": [],
-        "path_params": {},
-    }
-    resp = _run(handler(Request(scope, bad_receive)))
+    resp = _run(handler(http_request("POST", "/api/sample/greet", body=b"not json")))
     assert resp.status_code == 400
 
 
@@ -237,11 +207,11 @@ def test_reload_gate_honored_on_route_edge():
 
     async def run():
         async with reload_gate.driving():
-            return await handler(_request("POST", "/api/sample/greet", body={"name": "ann"}))
+            return await handler(json_request("POST", "/api/sample/greet", body={"name": "ann"}))
 
     resp = asyncio.run(run())
     assert resp.status_code == 503
-    assert json.loads(bytes(resp.body))["reloading"] is True
+    assert response_json(resp)["reloading"] is True
 
 
 def test_an_operation_holding_the_writer_exit_declares_it_to_its_route():
@@ -286,8 +256,8 @@ def test_path_params_passed_through():
         door=TEST_ROUTES_DOOR.name,
     )
     assert meta.path_params == ("title",)
-    resp = _run(handler(_request("POST", "/api/mcp-status/srv/deregister", path_params={"title": "srv"})))
-    assert json.loads(bytes(resp.body)) == {"data": {"detached": "srv"}}
+    resp = _run(handler(json_request("POST", "/api/mcp-status/srv/deregister", body={}, title="srv")))
+    assert response_json(resp) == {"data": {"detached": "srv"}}
 
 
 def test_delete_forces_destructive_and_records_route():
@@ -356,8 +326,8 @@ def test_basemodel_result_is_serialized():
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )
-    resp = _run(handler(_request("POST", "/api/things/make")))
-    assert json.loads(bytes(resp.body)) == {"data": {"value": 7}}
+    resp = _run(handler(json_request("POST", "/api/things/make", body={})))
+    assert response_json(resp) == {"data": {"value": 7}}
 
 
 @pytest.mark.parametrize(
@@ -400,8 +370,8 @@ def test_media_result_is_serialized_to_its_wire_block(media: str, wire_type: str
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )
-    resp = _run(handler(_request("POST", "/api/things/media")))
-    block = json.loads(bytes(resp.body))["data"]
+    resp = _run(handler(json_request("POST", "/api/things/media", body={})))
+    block = response_data(resp)
     assert block["type"] == wire_type
 
 
@@ -432,20 +402,8 @@ def test_context_extractor_supplies_kwargs():
         door=TEST_ROUTES_DOOR.name,
     )
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/echo",
-        "query_string": b"",
-        "headers": [(b"x-token", b"abc")],
-        "path_params": {},
-    }
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    resp = _run(handler(Request(scope, receive)))
-    assert json.loads(bytes(resp.body)) == {"data": {"token": "abc"}}
+    resp = _run(handler(http_request("POST", "/api/echo", headers={"x-token": "abc"})))
+    assert response_json(resp) == {"data": {"token": "abc"}}
 
 
 def test_context_extractor_error_maps_to_status():
@@ -474,9 +432,9 @@ def test_context_extractor_error_maps_to_status():
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )
-    resp = _run(handler(_request("POST", "/api/guard")))
+    resp = _run(handler(json_request("POST", "/api/guard", body={})))
     assert resp.status_code == 404
-    assert json.loads(bytes(resp.body)) == {"error": "no token presented"}
+    assert response_json(resp) == {"error": "no token presented"}
 
 
 def test_get_reads_query_params():
@@ -501,17 +459,5 @@ def test_get_reads_query_params():
         SpecApp(), meta, path="/api/things", method="GET", action="read", door=TEST_ROUTES_DOOR.name
     )
 
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/api/things",
-        "query_string": b"limit=5",
-        "headers": [],
-        "path_params": {},
-    }
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    resp = _run(handler(Request(scope, receive)))
-    assert json.loads(bytes(resp.body)) == {"data": {"limit": 5}}
+    resp = _run(handler(http_request("GET", "/api/things", query="limit=5")))
+    assert response_json(resp) == {"data": {"limit": 5}}

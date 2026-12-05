@@ -196,7 +196,7 @@ async def e2e_settings_snapshot() -> dict:
     }
 
 
-async def _push_marker(key: str, value: str) -> None:
+async def _push_marker(key: str, value: object) -> None:
     """RPUSH ``{"value", "pid"}`` (this process's pid) onto ``e2e:rec:{key}``, the list the
     harness reads, under a ``RedisClient`` lease taken for this write alone."""
     from collections.abc import Awaitable

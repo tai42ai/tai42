@@ -16,7 +16,6 @@ import functools
 import os
 import secrets
 from collections.abc import Callable, Iterator
-from typing import Protocol
 
 import pytest
 from psycopg import sql
@@ -106,6 +105,7 @@ from tai42_e2e.seeding import (
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
+from tai42_e2e.started_servers import started
 from tai42_e2e.stripe_stub import FakeStripe
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
@@ -128,39 +128,24 @@ collect_ignore_glob: list[str] = gated_collect_ignore(
 # ---- harness servers ----------------------------------------------------
 
 
-class _Startable(Protocol):
-    def start(self) -> None: ...
-
-    def stop(self) -> None: ...
-
-
-def _started[S: _Startable](server: S) -> Iterator[S]:
-    """Start ``server``, yield it, and stop it at the fixture's end."""
-    server.start()
-    try:
-        yield server
-    finally:
-        server.stop()
-
-
 @pytest.fixture(scope="session")
 def llm_stub() -> Iterator[LlmStub]:
-    yield from _started(LlmStub())
+    yield from started(LlmStub())
 
 
 @pytest.fixture(scope="session")
 def target_server() -> Iterator[TargetServer]:
-    yield from _started(TargetServer())
+    yield from started(TargetServer())
 
 
 @pytest.fixture(scope="session")
 def connect_proxy() -> Iterator[RecordingConnectProxy]:
-    yield from _started(RecordingConnectProxy())
+    yield from started(RecordingConnectProxy())
 
 
 @pytest.fixture(scope="session")
 def oauth_idp() -> Iterator[OAuthIdp]:
-    yield from _started(OAuthIdp())
+    yield from started(OAuthIdp())
 
 
 @pytest.fixture(scope="session")
@@ -168,25 +153,25 @@ def fake_telegram() -> Iterator[FakeTelegram]:
     """In-process recording stub of the Telegram Bot API (the channel profile's
     ``CHANNEL_TELEGRAM_API_BASE_URL`` target). Session-scoped like the other net
     fixtures; the channel test modules reset it per test and filter by ``uniq``."""
-    yield from _started(FakeTelegram())
+    yield from started(FakeTelegram())
 
 
 @pytest.fixture(scope="session")
 def fake_slack() -> Iterator[FakeSlack]:
     """In-process recording stub of the Slack Web + Events API."""
-    yield from _started(FakeSlack())
+    yield from started(FakeSlack())
 
 
 @pytest.fixture(scope="session")
 def fake_twilio() -> Iterator[FakeTwilio]:
     """In-process recording stub of the Twilio REST Messages API."""
-    yield from _started(FakeTwilio())
+    yield from started(FakeTwilio())
 
 
 @pytest.fixture(scope="session")
 def fake_whatsapp() -> Iterator[FakeWhatsApp]:
     """In-process recording stub of the Meta WhatsApp (Graph) API."""
-    yield from _started(FakeWhatsApp())
+    yield from started(FakeWhatsApp())
 
 
 @pytest.fixture(scope="session")
@@ -194,7 +179,7 @@ def fake_stripe() -> Iterator[FakeStripe]:
     """In-process recording stub of Stripe's Checkout Session REST API (the payments
     stack's ``STRIPE_API_BASE`` target). Session-scoped like the other net fixtures; the
     payment test module resets it between its two tests."""
-    yield from _started(FakeStripe())
+    yield from started(FakeStripe())
 
 
 # ---- resource allocation + stack boot ----------------------------------
@@ -823,7 +808,7 @@ def connections_stack(
 @pytest.fixture(scope="module")
 def oauth_mcp_profile_server() -> Iterator[OAuthMcpServer]:
     """The OAuth MCP fixture the discovered-servers profile's fixture items are installed over."""
-    yield from _started(OAuthMcpServer())
+    yield from started(OAuthMcpServer())
 
 
 @pytest.fixture(scope="module")

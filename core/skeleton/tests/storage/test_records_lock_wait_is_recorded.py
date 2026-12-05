@@ -12,30 +12,28 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest
 from tai42_contract.tools import TemplateRef
 from tai42_kit.fork_gate import fork_gate
 
-from tai42_skeleton.app import epoch_retire as epoch_retire_mod
 from tai42_skeleton.app import reload_gate as reload_gate_mod
 from tai42_skeleton.app.epoch import Epoch, current_epoch
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 
+from .._coroutine_running import turn_the_loop
+from .._fakes.fork_gate_exclusive import ExclusiveForkGateHolder
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_stored_file_ownership
-from ..app._deferred_retire_tail import DEFERRED_TAIL_BOUND_S
-from ..app.test_epoch import (  # noqa: F401 - _reset_epoch_state is the autouse fixture these cases need
-    _ClosingSupervisor,
-    _install_boot,
-    _reset_epoch_state,
-    _served_request,
-)
-from ..app.test_epoch_deferred_retire import _RETIRE_REASON, _bus_delivered_reload, _supervised
-from ..config.test_recorded_waits_park_the_job_span import _Rebuild
+from ..app._admitted_request import served_request
+from ..app._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot
+from ..app._deferred_retire_tail import deferred_tails_finished
+from ..app._supervised_retire import RETIRE_REASON, bus_delivered_reload, supervised
+
+pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
 
 FILE = "x/everyone"
 _ARRIVES = 5.0
@@ -49,22 +47,10 @@ def records(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
     return store
 
 
-@pytest.fixture
-def rebuild() -> Iterator[_Rebuild]:
-    held = _Rebuild()
-    yield held
-    held.end()
-
-
 async def _until(condition: Callable[[], bool]) -> None:
     async with asyncio.timeout(_ARRIVES):
         while not condition():
             await asyncio.sleep(0.005)
-
-
-async def _turns(count: int = 20) -> None:
-    for _ in range(count):
-        await asyncio.sleep(0)
 
 
 class _HeldElsewhere:
@@ -89,11 +75,6 @@ class _HeldElsewhere:
         await asyncio.wait_for(self._holder, _ARRIVES)
 
 
-async def _deferred_tails_finished() -> None:
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-        await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
-
-
 def _served_hold(
     epoch: Epoch, hold: Callable[[], AbstractAsyncContextManager[object]]
 ) -> tuple[asyncio.Task[None], asyncio.Event, asyncio.Event]:
@@ -106,16 +87,16 @@ def _served_hold(
             entered.set()
             await release.wait()
 
-    return _served_request(epoch, _body), entered, release
+    return served_request(epoch, _body), entered, release
 
 
 async def test_a_supervised_run_waiting_on_a_held_record_is_left_out_of_the_retire_and_answers_its_own_verdict(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
 
@@ -127,16 +108,16 @@ async def test_a_supervised_run_waiting_on_a_held_record_is_left_out_of_the_reti
             log.append(f"cancelled: {exc}")
             raise
 
-    run = _supervised(_unshare)
-    await _turns()
-    await _bus_delivered_reload(drain_deadline=0.05)
-    await _turns()
+    run = supervised(_unshare)
+    await turn_the_loop()
+    await bus_delivered_reload(drain_deadline=0.05)
+    await turn_the_loop()
     assert log == [], "the retire drained or closed under a run waiting on the records lock"
     await elsewhere.let_go()
     await asyncio.wait_for(asyncio.gather(run, return_exceptions=True), _ARRIVES)
-    await _deferred_tails_finished()
+    await deferred_tails_finished()
     assert log == [f"held ['{FILE}']", "closed"]
-    assert f"cancelled: {_RETIRE_REASON}" not in log
+    assert f"cancelled: {RETIRE_REASON}" not in log
 
 
 async def test_a_job_waiting_on_a_held_record_parks_its_span_and_counts_again_before_it_holds(
@@ -161,12 +142,12 @@ async def test_a_job_waiting_on_a_held_record_parks_its_span_and_counts_again_be
 async def test_a_request_waiting_on_a_held_record_leaves_the_in_flight_count_until_it_holds(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
     request, entered, release = _served_hold(boot, lambda: stored_file_ownership().held([FILE]))
-    await _turns()
+    await turn_the_loop()
     assert boot.in_flight == 0, "a request waiting on the records lock is counted in flight"
     assert boot.waiting
     await elsewhere.let_go()
@@ -181,13 +162,13 @@ async def test_a_configuration_hold_waiting_behind_another_hold_is_recorded_the_
     monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership
 ) -> None:
     set_ownership_gate(monkeypatch, enable=True)
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
     named = [("setting S", [TemplateRef(id=FILE, site="value")])]
     request, entered, release = _served_hold(boot, lambda: hold_files_shared_with_everyone(named, ValueError))
-    await _turns()
+    await turn_the_loop()
     assert boot.in_flight == 0
     assert boot.waiting
     await elsewhere.let_go()
@@ -199,13 +180,13 @@ async def test_a_configuration_hold_waiting_behind_another_hold_is_recorded_the_
 
 
 async def test_a_claim_waiting_on_a_held_record_is_recorded_the_same(records: MemoryStoredFileOwnership) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
     claim = StoredFileOwnership(owner="y")
     request, entered, release = _served_hold(boot, lambda: stored_file_ownership().claim_or_hold(FILE, claim))
-    await _turns()
+    await turn_the_loop()
     assert boot.in_flight == 0
     assert boot.waiting
     await elsewhere.let_go()
@@ -217,7 +198,7 @@ async def test_a_claim_waiting_on_a_held_record_is_recorded_the_same(records: Me
 
 
 async def test_a_supervised_run_holding_the_record_is_ordinary_work_again(records: MemoryStoredFileOwnership) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     waiting_inside: list[bool] = []
 
@@ -225,7 +206,7 @@ async def test_a_supervised_run_holding_the_record_is_ordinary_work_again(record
         async with stored_file_ownership().held([FILE]):
             waiting_inside.append(bool(boot.waiting_tasks))
 
-    await asyncio.wait_for(_supervised(_edit), _ARRIVES)
+    await asyncio.wait_for(supervised(_edit), _ARRIVES)
     assert waiting_inside == [False]
     assert not boot.waiting_tasks
 
@@ -249,7 +230,7 @@ class _EntryFails(MemoryStoredFileOwnership):
 
 async def test_an_entry_that_raises_ends_the_wait_and_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     install_stored_file_ownership(monkeypatch, _EntryFails())
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     ran: list[bool] = []
 
@@ -260,14 +241,14 @@ async def test_an_entry_that_raises_ends_the_wait_and_propagates(monkeypatch: py
         assert boot.in_flight == 1
         assert not boot.waiting
 
-    await asyncio.wait_for(_served_request(boot, _body), _ARRIVES)
+    await asyncio.wait_for(served_request(boot, _body), _ARRIVES)
     assert ran == []
 
 
 async def test_a_waiter_cancelled_during_the_entry_ends_its_wait_counts_its_span_again_and_holds_nothing(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
@@ -285,7 +266,7 @@ async def test_a_waiter_cancelled_during_the_entry_ends_its_wait_counts_its_span
     async def _body() -> None:
         await _job()
 
-    request = _served_request(boot, _body)
+    request = served_request(boot, _body)
     await _until(lambda: bool(boot.waiting))
     request.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -299,7 +280,7 @@ async def test_a_waiter_cancelled_during_the_entry_ends_its_wait_counts_its_span
 async def test_a_raise_inside_the_held_block_releases_the_record_with_the_wait_already_ended(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
 
     waiting_inside: list[bool] = []
@@ -314,12 +295,12 @@ async def test_a_raise_inside_the_held_block_releases_the_record_with_the_wait_a
             await _failing_block()
         assert not records._locks[FILE].locked()
 
-    await asyncio.wait_for(_served_request(boot, _body), _ARRIVES)
+    await asyncio.wait_for(served_request(boot, _body), _ARRIVES)
     assert waiting_inside == [False]
 
 
 async def test_a_waiter_with_no_admission_and_no_run_records_nothing(records: MemoryStoredFileOwnership) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
@@ -330,7 +311,7 @@ async def test_a_waiter_with_no_admission_and_no_run_records_nothing(records: Me
             entered.set()
 
     task = asyncio.create_task(_delete_from_a_command_line())
-    await _turns()
+    await turn_the_loop()
     assert not boot.engaged
     await elsewhere.let_go()
     await asyncio.wait_for(task, _ARRIVES)
@@ -351,7 +332,7 @@ def _stop_waiting_raises(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_stop_waiting_that_raises_propagates_with_nothing_held(
     monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership
 ) -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     _stop_waiting_raises(monkeypatch)
     ran: list[bool] = []
@@ -362,7 +343,7 @@ async def test_a_stop_waiting_that_raises_propagates_with_nothing_held(
                 ran.append(True)
         assert not records._locks[FILE].locked()
 
-    await asyncio.wait_for(_served_request(boot, _body), _ARRIVES)
+    await asyncio.wait_for(served_request(boot, _body), _ARRIVES)
     assert ran == []
 
 
@@ -370,7 +351,7 @@ async def test_a_stop_waiting_that_raises_after_a_failed_entry_keeps_the_entry_s
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_stored_file_ownership(monkeypatch, _EntryFails())
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     _stop_waiting_raises(monkeypatch)
 
@@ -382,14 +363,14 @@ async def test_a_stop_waiting_that_raises_after_a_failed_entry_keeps_the_entry_s
         assert isinstance(context, RuntimeError)
         assert str(context) == "records unreachable"
 
-    await asyncio.wait_for(_served_request(boot, _body), _ARRIVES)
+    await asyncio.wait_for(served_request(boot, _body), _ARRIVES)
 
 
 async def test_a_span_counting_again_past_its_bound_is_logged_at_error_and_the_record_is_held(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     records: MemoryStoredFileOwnership,
-    rebuild: _Rebuild,
+    exclusive_fork_gate: ExclusiveForkGateHolder,
 ) -> None:
     monkeypatch.setattr(reload_gate_mod, "JOB_SPAN_WAIT_SECONDS", _STAYS_CLEAR)
     elsewhere = _HeldElsewhere(records)
@@ -403,10 +384,10 @@ async def test_a_span_counting_again_past_its_bound_is_logged_at_error_and_the_r
     with caplog.at_level(logging.ERROR):
         task = asyncio.create_task(_job())
         await asyncio.sleep(_STAYS_CLEAR)
-        await rebuild.hold()
+        await exclusive_fork_gate.hold()
         await elsewhere.let_go()
         await asyncio.wait_for(task, _ARRIVES)
-        rebuild.release()
+        exclusive_fork_gate.release()
     assert inside == [1]
     assert [
         r
@@ -417,7 +398,7 @@ async def test_a_span_counting_again_past_its_bound_is_logged_at_error_and_the_r
 
 
 async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_record(
-    records: MemoryStoredFileOwnership, rebuild: _Rebuild
+    records: MemoryStoredFileOwnership, exclusive_fork_gate: ExclusiveForkGateHolder
 ) -> None:
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
@@ -429,13 +410,13 @@ async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_rec
 
     task = asyncio.create_task(_job())
     await asyncio.sleep(_STAYS_CLEAR)
-    await rebuild.hold()
+    await exclusive_fork_gate.hold()
     await elsewhere.let_go()
     await _until(lambda: records._locks[FILE].locked())
     task.cancel()
     await asyncio.sleep(_STAYS_CLEAR)
     assert not task.done()
-    rebuild.release()
+    exclusive_fork_gate.release()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, _ARRIVES)
     assert ran == []

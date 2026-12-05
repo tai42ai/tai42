@@ -8,17 +8,14 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from pydantic import BaseModel
 from tai42_contract.conversations import (
-    ChannelConversationRoute,
-    ConversationRoute,
+    ConversationMode,
     Person,
     PersonAddress,
     channel_door,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import mode as mode_module
@@ -38,8 +35,8 @@ from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.states.context import state_context
 
-from .conftest import FakeManager, create_record, serve_stores
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import FakeManager, _channel_route, _MemoryAgent, create_record, serve_stores
+from .fake_record_redis import FakeRecordRedis
 
 
 def _turn_context() -> BridgeTurnContext:
@@ -64,56 +61,13 @@ def _turn_door_context(thread_id: str) -> StateContext:
 def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     redis = FakeRecordRedis()
-    monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(redis))
-    monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(redis))
+    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(redis))
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(redis))
     return redis
 
 
 def _store() -> ConversationModeStore:
     return ConversationModeStore(ConversationsSettings())
-
-
-def _route(initial_mode: str = "agent") -> ConversationRoute:
-    return ChannelConversationRoute(
-        owner="svc",
-        route_name="line",
-        door="channel:twilio",
-        target_kind="agent",
-        target_name="echo",
-        runs_as="svc",
-        our_identity="+15550001111",
-        initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        runs_as_fingerprint="fp-1",
-    )
-
-
-def _route_named(route_name: str, initial_mode: str, our_identity: str) -> ConversationRoute:
-    return ChannelConversationRoute(
-        owner="svc",
-        route_name=route_name,
-        door="channel:twilio",
-        target_kind="agent",
-        target_name="echo",
-        runs_as="svc",
-        our_identity=our_identity,
-        initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        runs_as_fingerprint="fp-1",
-    )
-
-
-class _AgentInput(BaseModel):
-    user_message: str = ""
-
-
-class _MemoryAgent(MemorylessTestAgent):
-    tool_name = "echo"
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-    async def append_thread_messages(self, *, thread_id, messages, **kwargs) -> None:
-        return None
 
 
 def _two_route_person() -> Person:
@@ -149,10 +103,12 @@ class _FakePersonStore:
         return self._person if person_id == self._person.person_id else None
 
 
-def _wire_two_route_manager(monkeypatch, person: Person, *, chat_mode: str, chat_b_mode: str) -> None:
+def _wire_two_route_manager(
+    monkeypatch, person: Person, *, chat_mode: ConversationMode, chat_b_mode: ConversationMode
+) -> None:
     manager = FakeManager(
-        _route_named("chat", chat_mode, "+15550001111"),
-        _route_named("chat-b", chat_b_mode, "+15550003333"),
+        _channel_route("chat", "+15550001111", initial_mode=chat_mode),
+        _channel_route("chat-b", "+15550003333", initial_mode=chat_b_mode),
     )
     serve_stores(manager, persons=_FakePersonStore(person))
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
@@ -181,16 +137,16 @@ async def test_get_raises_on_a_corrupt_stored_value(fake) -> None:
 
 
 async def test_effective_mode_prefers_the_override_then_the_route_default(fake) -> None:
-    route = _route(initial_mode="agent")
+    route = _channel_route(initial_mode="agent")
     assert await effective_mode(route, "bridge:line:+1") == "agent"
     await _store().set_mode("bridge:line:+1", "manual")
     assert await effective_mode(route, "bridge:line:+1") == "manual"
     # A route defaulting to manual with no override reads manual.
-    assert await effective_mode(_route(initial_mode="manual"), "bridge:line:+other") == "manual"
+    assert await effective_mode(_channel_route(initial_mode="manual"), "bridge:line:+other") == "manual"
 
 
 async def test_set_current_thread_mode_writes_the_turn_contexts_thread(fake, monkeypatch) -> None:
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: FakeManager(_route()))
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: FakeManager(_channel_route()))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _MemoryAgent()})
     with bridge_turn_context(_turn_context()), state_context(_turn_door_context("bridge:line:+15550002222")):
         stored = await set_current_thread_mode("manual")
@@ -276,21 +232,21 @@ _PERSON_THREAD = "bridge:@person:p9"
 
 async def test_default_mode_person_thread_is_manual_if_any_route_is_manual(fake, monkeypatch) -> None:
     _wire_two_route_manager(monkeypatch, _two_route_person(), chat_mode="agent", chat_b_mode="manual")
-    assert await default_mode(_route(), _PERSON_THREAD) == "manual"
+    assert await default_mode(_channel_route(), _PERSON_THREAD) == "manual"
     # With no override the effective mode folds to the same default.
-    assert await effective_mode(_route(), _PERSON_THREAD) == "manual"
+    assert await effective_mode(_channel_route(), _PERSON_THREAD) == "manual"
 
 
 async def test_default_mode_person_thread_is_agent_if_every_route_is_agent(fake, monkeypatch) -> None:
     _wire_two_route_manager(monkeypatch, _two_route_person(), chat_mode="agent", chat_b_mode="agent")
-    assert await default_mode(_route(), _PERSON_THREAD) == "agent"
-    assert await effective_mode(_route(), _PERSON_THREAD) == "agent"
+    assert await default_mode(_channel_route(), _PERSON_THREAD) == "agent"
+    assert await effective_mode(_channel_route(), _PERSON_THREAD) == "agent"
 
 
 async def test_person_thread_override_still_wins_over_the_folded_default(fake, monkeypatch) -> None:
     _wire_two_route_manager(monkeypatch, _two_route_person(), chat_mode="manual", chat_b_mode="manual")
     await _store().set_mode(_PERSON_THREAD, "agent")
-    assert await effective_mode(_route(), _PERSON_THREAD) == "agent"
+    assert await effective_mode(_channel_route(), _PERSON_THREAD) == "agent"
 
 
 # -- lifetime: the override never outlives the conversation -------------------
@@ -309,4 +265,4 @@ async def test_override_expires_to_the_route_default(fake) -> None:
 
     assert await _store().get_mode("bridge:line:+1") is None
     # A returning address reads the route default again once the override has aged out.
-    assert await effective_mode(_route(initial_mode="agent"), "bridge:line:+1") == "agent"
+    assert await effective_mode(_channel_route(initial_mode="agent"), "bridge:line:+1") == "agent"

@@ -15,6 +15,8 @@ from tai42_skeleton.agent.thread_reservation import ReservedThreadNamespaceError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
+from .._http_responses import response_error
+from ..routers._agent_run_request import agent_run_request
 from .conftest import _fixture_flag
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
@@ -100,16 +102,14 @@ def test_the_sse_run_door_refuses_a_reserved_thread_the_agent_reports():
 
     from tai42_skeleton.routers import agents as router
 
-    from ..routers.test_agents import _make_run_request
-
     async def run() -> None:
         async with app.app_context(_manifest()):
             _run_seen().clear()
             response = await router.run_agent(
-                _make_run_request("scoped_memory", json.dumps(_reserved_thread()).encode())
+                agent_run_request("scoped_memory", json.dumps(_reserved_thread()).encode())
             )
             assert response.status_code == 400
-            assert "thread_id may not use the reserved 'bridge:' namespace" in json.loads(bytes(response.body))["error"]
+            assert "thread_id may not use the reserved 'bridge:' namespace" in response_error(response)
             assert _run_seen() == []
 
     asyncio.run(run())

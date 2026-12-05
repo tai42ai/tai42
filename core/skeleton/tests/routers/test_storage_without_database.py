@@ -10,8 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from starlette.requests import Request
@@ -39,6 +38,8 @@ from .._fakes.local_storage import install_local_storage, install_provider_recor
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_json
 
 
 @pytest.fixture
@@ -61,40 +62,16 @@ def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Storage:
     return provider
 
 
-def _req(**path_params: str) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
 def _body_req(path: str, body: dict[str, Any], **path_params: str) -> Request:
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": path,
-        "path_params": path_params,
-        "headers": [],
-        "query_string": b"",
-    }
-    delivered = {"done": False}
-
-    async def receive() -> dict[str, Any]:
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
-
-    return Request(scope, receive)
+    return http_request("POST", path, body=json.dumps(body).encode(), path_params=path_params, after_body="disconnect")
 
 
 async def _upload(resource_id: str, text: str) -> Response:
     return await router.upload_resource(_body_req("/api/storage/resources", {"id": resource_id, "content_text": text}))
 
 
-def _data(response: Response) -> Any:
-    return json.loads(bytes(response.body))["data"]
-
-
 async def _listed() -> list[str]:
-    return [row["id"] for row in _data(await router.list_resources(_req()))["resources"]]
+    return [row["id"] for row in response_data(await router.list_resources(path_params_request()))["resources"]]
 
 
 async def test_every_door_of_the_family_is_served_with_the_records_in_the_provider(
@@ -105,24 +82,24 @@ async def test_every_door_of_the_family_is_served_with_the_records_in_the_provid
     assert (await _upload("c.txt", "kept")).status_code == 200
     assert await _listed() == ["c.txt", "notes/a.txt", "notes/b.txt"]
 
-    stat = await router.stat_resource(_req(resource_id="notes/a.txt"))
-    assert (stat.status_code, _data(stat)) == (200, {"id": "notes/a.txt", "content_type": "text/plain"})
-    fetch = await router.read_resource(_req(resource_id="notes/a.txt"))
-    assert (fetch.status_code, _data(fetch)["content"]) == (200, "hello")
-    download = await router.download_resource(_req(resource_id="notes/a.txt"))
+    stat = await router.stat_resource(path_params_request(resource_id="notes/a.txt"))
+    assert (stat.status_code, response_data(stat)) == (200, {"id": "notes/a.txt", "content_type": "text/plain"})
+    fetch = await router.read_resource(path_params_request(resource_id="notes/a.txt"))
+    assert (fetch.status_code, response_data(fetch)["content"]) == (200, "hello")
+    download = await router.download_resource(path_params_request(resource_id="notes/a.txt"))
     assert (download.status_code, download.body) == (200, b"hello")
 
     shared = await router.share_resource(
         _body_req("/api/storage/resources/notes/a.txt/share", {"share_with": "*"}, resource_id="notes/a.txt")
     )
-    assert (shared.status_code, _data(shared)["shared_with"]) == (200, "*")
+    assert (shared.status_code, response_data(shared)["shared_with"]) == (200, "*")
     unshared = await router.unshare_resource(
         _body_req("/api/storage/resources/notes/a.txt/unshare", {}, resource_id="notes/a.txt")
     )
-    assert (unshared.status_code, _data(unshared)["visibility"]) == (200, "private")
+    assert (unshared.status_code, response_data(unshared)["visibility"]) == (200, "private")
 
-    assert (await router.delete_resource(_req(resource_id="c.txt"))).status_code == 200
-    assert (await router.delete_dir(_req(dir_path="notes"))).status_code == 200
+    assert (await router.delete_resource(path_params_request(resource_id="c.txt"))).status_code == 200
+    assert (await router.delete_dir(path_params_request(dir_path="notes"))).status_code == 200
 
     assert await _listed() == []
     assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file()) == []
@@ -148,9 +125,9 @@ async def test_a_restart_reads_back_the_stored_files_the_provider_holds(
 
     install_provider_records(monkeypatch)
 
-    (row,) = _data(await router.list_resources(_req()))["resources"]
+    (row,) = response_data(await router.list_resources(path_params_request()))["resources"]
     assert (row["id"], row["owner"], row["shared_with"]) == ("a.txt", "deployment", "*")
-    assert _data(await router.read_resource(_req(resource_id="a.txt")))["content"] == "hello"
+    assert response_data(await router.read_resource(path_params_request(resource_id="a.txt")))["content"] == "hello"
 
 
 async def test_an_upload_naming_the_reserved_prefix_s_own_key_is_refused_writing_nothing(provider: Storage) -> None:
@@ -158,7 +135,7 @@ async def test_an_upload_naming_the_reserved_prefix_s_own_key_is_refused_writing
 
     response = await _upload(reserved, "x")
 
-    assert (response.status_code, json.loads(bytes(response.body))) == (
+    assert (response.status_code, response_json(response)) == (
         400,
         {"error": f"key {reserved} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}"},
     )
@@ -201,7 +178,7 @@ async def test_an_object_the_provider_holds_with_no_record_is_no_stored_file_and
 
     assert await _listed() == []
     response = await _upload("loose.txt", "mine")
-    assert (response.status_code, json.loads(bytes(response.body))) == (
+    assert (response.status_code, response_json(response)) == (
         409,
         {"error": "cannot store 'loose.txt': an object that is no stored file holds that key"},
     )
@@ -216,7 +193,7 @@ async def test_an_upload_naming_a_directory_of_stored_files_is_refused_as_a_conf
     await _upload("d/a.txt", "hello")
 
     upload = await _upload("d", "x")
-    fetch = await router.read_resource(_req(resource_id="d"))
+    fetch = await router.read_resource(path_params_request(resource_id="d"))
 
     assert upload.status_code == 409
     assert fetch.status_code == 404
@@ -230,7 +207,7 @@ async def test_an_upload_beneath_a_stored_file_is_refused_naming_the_file_withou
 
     upload = await _upload("d/x", "beneath")
 
-    assert (upload.status_code, json.loads(bytes(upload.body))) == (
+    assert (upload.status_code, response_json(upload)) == (
         409,
         {"error": "cannot store 'd/x': it collides with stored objects: 'd'; delete them first"},
     )
@@ -240,10 +217,10 @@ async def test_an_upload_beneath_a_stored_file_is_refused_naming_the_file_withou
 _NESTED = "a.txt/x"
 
 _DOORS_OF_A_KEY = {
-    "fetch": lambda: router.read_resource(_req(resource_id=_NESTED)),
-    "stat": lambda: router.stat_resource(_req(resource_id=_NESTED)),
-    "download": lambda: router.download_resource(_req(resource_id=_NESTED)),
-    "delete": lambda: router.delete_resource(_req(resource_id=_NESTED)),
+    "fetch": lambda: router.read_resource(path_params_request(resource_id=_NESTED)),
+    "stat": lambda: router.stat_resource(path_params_request(resource_id=_NESTED)),
+    "download": lambda: router.download_resource(path_params_request(resource_id=_NESTED)),
+    "delete": lambda: router.delete_resource(path_params_request(resource_id=_NESTED)),
     "share": lambda: router.share_resource(
         _body_req(f"/api/storage/resources/{_NESTED}/share", {"share_with": "*"}, resource_id=_NESTED)
     ),

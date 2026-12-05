@@ -27,6 +27,7 @@ beat and removes every file.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import signal
 import time
@@ -43,9 +44,12 @@ from tai42_e2e.booting import boot_stack
 from tai42_e2e.manifests import build_queue_choice_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
+from tai42_e2e.tool_calls import result_map
 from tai42_e2e.topology import StackConfig, StackResources
 from tai42_e2e.variants import Variants
 from tai42_e2e.waiting import wait_absent_async
+
+from ._backend_support import queue_async_task, task_result
 
 pytestmark = pytest.mark.needs(
     "kind:backend", "probe-tools", "process", "topology", "store:redis", "setting:same-host-pids"
@@ -117,6 +121,12 @@ class _Verdict:
         return self.code == 0
 
 
+async def _not_alive(stack: TaiStack, process: str) -> _Verdict | None:
+    """``process``'s verdict when the probe reads it not alive, else ``None``."""
+    verdict = await _probe(stack, process)
+    return None if verdict.alive else verdict
+
+
 async def _probe(stack: TaiStack, process: str) -> _Verdict:
     """Run the probe in ``process``'s own env, as an orchestrator's exec probe does."""
     child = await asyncio.create_subprocess_exec(
@@ -179,11 +189,7 @@ async def test_each_loop_process_reads_alive_with_its_own_pid(liveness_stack: Ta
 
 
 async def _send_long_job(stack: TaiStack, key: str, arguments: Mapping[str, Any], *, tool: str) -> None:
-    async with stack.mcp() as mcp:
-        result = await mcp.call_tool(f"{tool}_async_task", {"key": key, "seconds": _LONG_JOB_SECONDS, **arguments})
-    queued = result.data if isinstance(result.data, dict) else result.structured_content
-    assert isinstance(queued, dict), queued
-    assert queued.get("status") == "submitted", queued
+    await queue_async_task(stack, tool, {"key": key, "seconds": _LONG_JOB_SECONDS, **arguments})
 
 
 @pytest.mark.timeout(300)
@@ -248,12 +254,11 @@ async def test_a_solo_worker_whose_job_runs_past_its_budget_reads_not_alive_unti
     # stale by its horizon plus the grace after it.
     bound = _SOLO_BUDGET_SECONDS + _horizon(stack, solo) + _GRACE + _PROBE_RUN_SECONDS
 
-    async def not_alive() -> _Verdict | None:
-        verdict = await _probe(stack, solo)
-        return None if verdict.alive else verdict
-
     verdict = await wait_for_async(
-        not_alive, deadline=bound, interval=0.2, message=f"{solo} read alive with its job past its budget"
+        functools.partial(_not_alive, stack, solo),
+        deadline=bound,
+        interval=0.2,
+        message=f"{solo} read alive with its job past its budget",
     )
     assert verdict.line.startswith("not alive: last report "), verdict.line
     assert time.monotonic() - started < _LONG_JOB_SECONDS, "the job ended before the worker read not alive"
@@ -278,12 +283,11 @@ async def test_a_worker_reads_alive_only_while_its_embedded_beat_does(liveness_s
         # grace after that.
         bound = beat_horizon + _GRACE + _horizon(stack, worker) + _GRACE + _PROBE_RUN_SECONDS
 
-        async def not_alive() -> _Verdict | None:
-            verdict = await _probe(stack, worker)
-            return None if verdict.alive else verdict
-
         verdict = await wait_for_async(
-            not_alive, deadline=bound, interval=0.2, message=f"{worker} read alive while its beat was stopped"
+            functools.partial(_not_alive, stack, worker),
+            deadline=bound,
+            interval=0.2,
+            message=f"{worker} read alive while its beat was stopped",
         )
         assert verdict.line.startswith("not alive: last report "), verdict.line
         assert stack.process(worker).is_running(), stack.process(worker).log_tail()
@@ -304,12 +308,11 @@ async def test_a_stopped_process_reads_not_alive_and_alive_again_once_continued(
             # the grace after it.
             bound = _horizon(stack, process) + _GRACE + _PROBE_RUN_SECONDS
 
-            async def not_alive(process: str = process) -> _Verdict | None:
-                verdict = await _probe(stack, process)
-                return None if verdict.alive else verdict
-
             verdict = await wait_for_async(
-                not_alive, deadline=bound, interval=0.2, message=f"{process} read alive while stopped"
+                functools.partial(_not_alive, stack, process),
+                deadline=bound,
+                interval=0.2,
+                message=f"{process} read alive while stopped",
             )
             assert verdict.code == 1, verdict
             assert verdict.line.startswith("not alive: last report "), verdict.line
@@ -343,8 +346,6 @@ _WITHDRAW_LINE = f"stored env keys ignored, a worker's deployment sets them and 
 _BOOT_READY_LINE = "app boot-ready: first self-resync complete"
 # A worker's restart waits on its boot, its first connect and its reload within this.
 _RESTART_DEADLINE = 120.0
-# A job's result is read within this.
-_RESULT_TIMEOUT = 60
 # The census rows outlive a bus outage that spans a worker's boot: no row lapses while its
 # process is cut off from the bus.
 _OUTAGE_HEARTBEAT_TTL = str(int(2 * _RESTART_DEADLINE))
@@ -418,18 +419,8 @@ async def _restart_withdrawing_at_first_connect(stack: TaiStack, relay: TcpRelay
 
 async def _run_job(stack: TaiStack, worker: str, dispatch: Mapping[str, str]) -> None:
     """Run an ``e2e_worker_info`` job sent with ``dispatch``; asserts ``worker`` or a child it forked ran it."""
-    async with stack.mcp() as mcp:
-        queued = await mcp.call_tool("e2e_worker_info_async_task", dict(dispatch))
-        submitted = queued.data if isinstance(queued.data, dict) else queued.structured_content
-        assert isinstance(submitted, dict), submitted
-        assert submitted.get("status") == "submitted", submitted
-        result = await mcp.call_tool(
-            "backend_task_result",
-            {"task_id": submitted["task_id"], "timeout": _RESULT_TIMEOUT},
-        )
-    info = result.data if isinstance(result.data, dict) else result.structured_content
-    assert isinstance(info, dict), info
-    info = info.get("result", info)
+    task_id = await queue_async_task(stack, "e2e_worker_info", dict(dispatch))
+    info = result_map(await task_result(stack, task_id))
     assert stack.process(worker).pid in (info["pid"], info["ppid"]), (worker, info, stack.process(worker).log_tail())
 
 

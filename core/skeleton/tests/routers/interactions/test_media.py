@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from fakeredis import aioredis
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, InteractionResponse, MediaKind
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import media_meta as meta_module
@@ -21,7 +21,7 @@ from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.media import read_media
 from tai42_skeleton.routers import interactions as router
 
-from ..._helpers import await_add_event
+from ..._interactions_store import await_add_event
 from ._harness import _DATA_PNG, _PNG_BYTES, _store_media, make_request
 
 
@@ -78,11 +78,7 @@ async def inbound(wired):
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     r = aioredis.FakeRedis(decode_responses=True)
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield r
-
-    monkeypatch.setattr(meta_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(meta_module, "client_ctx", client_ctx_yielding(r))
     provider = _FakeStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     store = InboundMediaMetaStore(ConversationsSettings())

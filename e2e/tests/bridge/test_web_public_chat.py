@@ -25,11 +25,13 @@ from collections.abc import Callable
 
 import httpx
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import SESSION_COOKIE, WebChatClient, mint_unregistered_token, transcript_keys
 
-from ._bridge_support import BridgeHarness, cancel_and_join, request_mentions, script_reply
+from ._bridge_support import BridgeHarness, request_mentions, script_reply
 
 # The scripted-LLM turns are the 'llm' mock leg; a real LLM breaks the scripting. The web
 # channel itself has no vendor and so no real/mock split — it is always real.
@@ -126,7 +128,7 @@ async def test_web_visitor_message_round_trips_and_the_stream_replays_it(
         assert sent.json()["data"]["message_id"]
         await asyncio.wait_for(tail, timeout=45.0)
     finally:
-        await cancel_and_join(tail)
+        await cancel_and_wait(tail)
 
     # Fire 2 on the same visitor session: the turn answers from the restored history.
     tail2 = asyncio.create_task(web.frames(until=_outbound_message(answer2), deadline=40.0))
@@ -135,7 +137,7 @@ async def test_web_visitor_message_round_trips_and_the_stream_replays_it(
         assert second.status_code == 200, second.text
         await asyncio.wait_for(tail2, timeout=45.0)
     finally:
-        await cancel_and_join(tail2)
+        await cancel_and_wait(tail2)
 
     assert request_mentions(bridge.llm_stub, 1, marker), (
         "the second web turn did not see the first turn's history; checkpoint continuity broke"
@@ -161,16 +163,13 @@ async def test_ask_lands_in_the_live_web_conversation(bridge: BridgeHarness, uni
     question = uniq("l12-ask-q")
     ask_answer = uniq("l12-ask-a")
 
-    async def ask() -> object:
-        # A web ask names its target as the visitor pair; there is no operator default.
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {"question": question, "channel": "web", "recipient": web.recipient},
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    # A web ask names its target as the visitor pair; there is no operator default.
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {"question": question, "channel": "web", "recipient": web.recipient},
+        )
+    )
     try:
         delivered = await web.frames(
             until=lambda event, data: event == "chat.question" and data["question"] == question,
@@ -196,7 +195,7 @@ async def test_ask_lands_in_the_live_web_conversation(bridge: BridgeHarness, uni
 
         resolved = await asyncio.wait_for(ask_task, timeout=20.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == ask_answer
     # The settled question is in the visitor's own replay, so the page can render it as

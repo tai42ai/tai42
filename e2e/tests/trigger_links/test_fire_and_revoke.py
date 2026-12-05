@@ -15,9 +15,10 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.stack import TaiStack
 
-from ._trigger_support import MISS_MESSAGE, mint_link, no_auth, record_values, register_record_hook, wait_records
+from ._trigger_support import MISS_MESSAGE, mint_link, no_auth, register_record_hook, wait_records
 
 pytestmark = pytest.mark.needs("kind:identity", "setting:seeded-access-control")
 

@@ -1,5 +1,6 @@
 """Bind a recording stub app to the ``tai42_app`` handle before the plugin is
-imported, and provide the in-memory Docker engine fakes the unit suite drives.
+imported, and provide the in-memory Docker engine fakes the unit suite drives
+and the provider, specs and sessions it builds over them.
 
 The plugin registers its provider through ``tai42_app`` at import time; binding the
 stub here (at collection, before any test imports the plugin) captures that
@@ -17,37 +18,29 @@ import json
 import posixpath
 import tarfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, cast
 
+import fakeredis
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
+from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk
+from tai42_kit.sandbox.conformance_harness import ledger_on, tar_of, with_permissive_policy
 
 if TYPE_CHECKING:
-    from tai42_sandbox_docker.attach import ExecAttachment
+    from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
 
 # -- The ledger's in-process Redis ---------------------------------------------
 
 
 @pytest.fixture(autouse=True)
-def ledger_redis(monkeypatch: pytest.MonkeyPatch) -> Any:
+def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
     """Every sandbox the test builds keeps its ledger on one in-process Redis with Lua, as two workers share one."""
-    import contextlib
-
-    import fakeredis
-    from tai42_kit.sandbox import ledger
-
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
-
-    @contextlib.asynccontextmanager
-    async def _client(_settings: Any) -> AsyncIterator[Any]:
+    with ledger_on(redis):
         yield redis
-
-    monkeypatch.setattr(ledger, "default_ledger_client", _client)
-    return redis
 
 
 # -- The recording stub app ------------------------------------------------------
@@ -74,6 +67,9 @@ tai42_app.bind(_stub_app)
 
 # Imported AFTER the bind so the import-time registration lands in the stub.
 import tai42_sandbox_docker  # noqa: E402,F401
+from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402
+from tai42_sandbox_docker.sessions import DockerSandboxSession  # noqa: E402
+from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
 
 
 @pytest.fixture
@@ -278,7 +274,7 @@ class FakeKillAttachment:
 
 # Go's ``io/fs`` ``ModeDir`` and ``ModeSymlink``: the directory and link bits of the mode the engine's path stat
 # carries.
-_GO_MODE_DIR = 1 << 31
+GO_MODE_DIR = 1 << 31
 _GO_MODE_SYMLINK = 1 << 27
 
 
@@ -631,32 +627,17 @@ class FakeContainer:
         # The workspace is the container's mount: a directory whether or not a file was put in it.
         if path != "/workspace" and path not in self.files:
             raise _file_not_found(asked, self._id)
-        buffer = BytesIO()
         data = None if path == "/workspace" else self.files[path]
-        with tarfile.open(fileobj=buffer, mode="w") as tar:
-            if data is None:
-                info = tarfile.TarInfo(name=name)
-                info.type = tarfile.DIRTYPE
-                tar.addfile(info)
-            else:
-                info = tarfile.TarInfo(name=name)
-                info.size = len(data)
-                tar.addfile(info, BytesIO(data))
-        mode = _GO_MODE_DIR | 0o755 if data is None else 0o644
+        archive = tar_of(("dir", name, None) if data is None else ("file", name, data))
+        mode = GO_MODE_DIR | 0o755 if data is None else 0o644
         stat = {"name": name, "size": 4096 if data is None else len(data), "mode": mode, "mtime": "", "linkTarget": ""}
-        return FakeArchiveResponse(stat, buffer.getvalue())
+        return FakeArchiveResponse(stat, archive)
 
 
 def _link_archive_response(name: str, target: str, evaluated: str) -> FakeArchiveResponse:
     """The engine's archive of a symbolic link: its stat naming the ``evaluated`` target, its entry the ``target``."""
-    buffer = BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as tar:
-        info = tarfile.TarInfo(name=name)
-        info.type = tarfile.SYMTYPE
-        info.linkname = target
-        tar.addfile(info)
     stat = {"name": name, "size": len(target), "mode": _GO_MODE_SYMLINK | 0o777, "mtime": "", "linkTarget": evaluated}
-    return FakeArchiveResponse(stat, buffer.getvalue())
+    return FakeArchiveResponse(stat, tar_of(("sym", name, target)))
 
 
 def bare_container() -> FakeContainer:
@@ -822,3 +803,54 @@ class FakeDocker:
 @pytest.fixture
 def fake_docker() -> FakeDocker:
     return FakeDocker()
+
+
+# -- The provider and its sessions over the fakes ----------------------------------
+
+
+def docker_settings(**fields: Any) -> DockerSandboxSettings:
+    """The provider's settings for an engine at ``tcp://engine:2376``, ``fields`` set over them."""
+    settings: dict[str, Any] = {"host": "tcp://engine:2376"}
+    settings.update(fields)
+    return DockerSandboxSettings(**settings)
+
+
+def docker_sandbox(fake_docker: FakeDocker, **settings_fields: Any) -> DockerSandbox:
+    """The provider on ``fake_docker`` under :func:`docker_settings` of ``settings_fields``, its permissive policy
+    bound."""
+    return with_permissive_policy(
+        DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings(**settings_fields))
+    )
+
+
+def session_spec(**fields: Any) -> SandboxSessionSpec:
+    """An ephemeral ``egress`` spec on ``img:1`` under the key ``ws1``, ``fields`` set over it."""
+    spec: dict[str, Any] = {
+        "image": "img:1",
+        "workspace_key": "ws1",
+        "durability": "ephemeral",
+        "network": "egress",
+        "ttl_seconds": 300,
+    }
+    spec.update(fields)
+    return SandboxSessionSpec(**spec)
+
+
+def container_session(
+    container: FakeContainer,
+    *,
+    attach: ExecAttacher | None = None,
+) -> DockerSandboxSession:
+    """A session on ``container`` with no engine behind it, its execs attached by ``attach``, the container's own
+    where none is given."""
+    sandbox = DockerSandbox(
+        docker=object(), attach=container.attach_exec if attach is None else attach, settings=docker_settings()
+    )
+    return DockerSandboxSession(
+        sandbox=sandbox,
+        session_id=container.id,
+        container=container,
+        workspace_key="ws1",
+        durability="ephemeral",
+        base_env={},
+    )

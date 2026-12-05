@@ -10,9 +10,13 @@ from tai42_skeleton.channels.notifications_sink import NotificationSubject
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 from tai42_skeleton.states.service import pending_saves as pending_mod
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 @pytest.fixture

@@ -13,6 +13,7 @@ import pytest
 from rq.job import Job, JobStatus
 from tai42_contract.backend import TaskWaitTimeoutError
 from tai42_kit.backend import CallbackSchema
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_rq import task_door
@@ -21,7 +22,7 @@ from tai42_backend_rq.settings import rq_settings
 from tai42_backend_rq.task_door import RqTaskDoor
 from tai42_backend_rq.tasks import callback_job, tool_execution
 
-from .conftest import FakeAsyncRedis, _patch_redis, make_client_ctx
+from .conftest import FakeAsyncRedis, _patch_redis
 
 
 def _door_job(job_id: str = "job-1") -> Job:
@@ -101,7 +102,7 @@ def redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[fakeredis.FakeStrictRedis
     monkeypatch.delenv("RQ_QUEUE_NAME", raising=False)
     reset_all_settings()
     conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
-    monkeypatch.setattr(task_door, "client_ctx", make_client_ctx(conn))
+    monkeypatch.setattr(task_door, "client_ctx", client_ctx_yielding(conn))
     try:
         yield conn
     finally:

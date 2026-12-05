@@ -1,4 +1,4 @@
-"""An in-memory sandbox provider over the shipped kit base, with its ledger on an in-process Redis.
+"""An in-memory sandbox provider over the shipped kit base.
 
 Its runtime session interprets a few argv: ``cat`` echoes stdin, ``write <name> <text>`` and
 ``read <name>`` move a workspace file, ``loud <n>`` prints ``n`` bytes. A persistent key's files
@@ -7,12 +7,8 @@ outlive its sessions until its disks are removed; an ephemeral session's die wit
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import AsyncIterator, Sequence
-from typing import Any
+from collections.abc import Sequence
 
-import fakeredis
-import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
@@ -131,17 +127,3 @@ class InMemorySandbox(ManagedSandbox):
 
     async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
         return self.objects.pop(obj.workspace_key, None) is not None
-
-
-def ledger_on_fakeredis(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Keep every sandbox ledger of the test on one in-process Redis with Lua; return it."""
-    from tai42_kit.sandbox import ledger
-
-    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
-
-    @contextlib.asynccontextmanager
-    async def _client(_settings: Any) -> AsyncIterator[Any]:
-        yield redis
-
-    monkeypatch.setattr(ledger, "default_ledger_client", _client)
-    return redis

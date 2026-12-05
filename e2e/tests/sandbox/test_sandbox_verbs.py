@@ -17,6 +17,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.mcp import McpClient
+from tai42_e2e.session_driving import reap_until, sandbox_probe_on
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -37,24 +38,11 @@ _GO_FILE = "in-flight.go"
 _IN_FLIGHT_ARGV = ("sh", "-c", f": > {_STARTED_FILE}; while [ ! -e {_GO_FILE} ]; do sleep 0.05; done; echo done")
 
 
-async def _probe(mcp: McpClient, op: str, **kwargs: Any) -> dict:
-    """Drive one probe op, raising loudly on a tool error (the outcome dict on success)."""
-    result = await mcp.call_tool("e2e_sandbox_probe", {"op": op, **kwargs})
-    return result.data
-
-
 async def _probe_error(mcp: McpClient, op: str, **kwargs: Any) -> str:
     """Drive one probe op the provider refuses, returning the error's text."""
     result = await mcp.call_tool("e2e_sandbox_probe", {"op": op, **kwargs}, raise_on_error=False)
     assert result.is_error, result
     return " ".join(getattr(part, "text", "") for part in result.content)
-
-
-async def _reap_until(mcp: McpClient, session_id: str) -> None:
-    async def reaped() -> bool:
-        return session_id in (await _probe(mcp, "reap"))["reaped"]
-
-    await wait_for_async(reaped, deadline=10.0, message=f"the short-TTL session {session_id} was never reaped")
 
 
 # ---- sleep and the wake ------------------------------------------------------
@@ -65,21 +53,21 @@ async def test_a_slept_session_keeps_its_disk_and_the_create_over_it_wakes_the_s
 ) -> None:
     key = uniq("sleep")
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=key, durability="persistent")
-        await _probe(mcp, "put", session_id=created["session_id"], path="kept.txt", data="kept")
-        await _probe(mcp, "sleep", session_id=created["session_id"])
-        await _probe(mcp, "sleep", session_id=created["session_id"])  # idempotent on an asleep row
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
+        await sandbox_probe_on(mcp, "put", session_id=created["session_id"], path="kept.txt", data="kept")
+        await sandbox_probe_on(mcp, "sleep", session_id=created["session_id"])
+        await sandbox_probe_on(mcp, "sleep", session_id=created["session_id"])  # idempotent on an asleep row
 
-        slept = await _probe(mcp, "info", session_id=created["session_id"])
+        slept = await sandbox_probe_on(mcp, "info", session_id=created["session_id"])
         assert (slept["state"], slept["state_cause"], slept["state_detail"]) == ("asleep", "sleep", None), slept
 
-        woken = await _probe(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=120)
+        woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=120)
         assert woken["session_id"] == created["session_id"], woken
-        info = await _probe(mcp, "info", session_id=woken["session_id"])
+        info = await sandbox_probe_on(mcp, "info", session_id=woken["session_id"])
         assert (info["state"], info["state_cause"], info["state_detail"]) == ("running", None, None), info
-        got = await _probe(mcp, "get", session_id=woken["session_id"], path="kept.txt")
+        got = await sandbox_probe_on(mcp, "get", session_id=woken["session_id"], path="kept.txt")
         assert got["data"] == "kept", got
-        await _probe(mcp, "destroy", session_id=woken["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
 
 async def test_an_ephemeral_create_over_an_asleep_key_is_refused(
@@ -87,22 +75,22 @@ async def test_an_ephemeral_create_over_an_asleep_key_is_refused(
 ) -> None:
     key = uniq("asleep")
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=key, durability="persistent")
-        await _probe(mcp, "sleep", session_id=created["session_id"])
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
+        await sandbox_probe_on(mcp, "sleep", session_id=created["session_id"])
         refused = await _probe_error(mcp, "create", workspace_key=key, durability="ephemeral")
         assert f"a session is asleep on workspace {key}" in refused, refused
-        woken = await _probe(mcp, "create", workspace_key=key, durability="persistent")
-        await _probe(mcp, "destroy", session_id=woken["session_id"])
+        woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
+        await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
 
 async def test_a_create_over_a_running_key_is_refused(sandbox_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     key = uniq("running")
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=key, durability="persistent")
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         for durability in ("persistent", "ephemeral"):
             refused = await _probe_error(mcp, "create", workspace_key=key, durability=durability)
             assert f"a session is up on workspace {key}" in refused, refused
-        await _probe(mcp, "destroy", session_id=created["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
 # ---- remove_workspace ------------------------------------------------------------
@@ -113,20 +101,20 @@ async def test_remove_workspace_is_refused_while_a_row_holds_the_key_and_removes
 ) -> None:
     key = uniq("remove")
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=1)
-        await _probe(mcp, "put", session_id=created["session_id"], path="gone.txt", data="gone")
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=1)
+        await sandbox_probe_on(mcp, "put", session_id=created["session_id"], path="gone.txt", data="gone")
         refused = await _probe_error(mcp, "remove_workspace", workspace_key=key)
         assert f"a session is up on workspace {key}" in refused, refused
 
         # The reap ends the row and keeps the disk; the key is then rowless.
-        await _reap_until(mcp, created["session_id"])
-        await _probe(mcp, "remove_workspace", workspace_key=key)
-        await _probe(mcp, "remove_workspace", workspace_key=key)  # idempotent on a key with no disks
+        await reap_until(mcp, created["session_id"])
+        await sandbox_probe_on(mcp, "remove_workspace", workspace_key=key)
+        await sandbox_probe_on(mcp, "remove_workspace", workspace_key=key)  # idempotent on a key with no disks
 
-        fresh = await _probe(mcp, "create", workspace_key=key, durability="persistent")
+        fresh = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         miss = await _probe_error(mcp, "get", session_id=fresh["session_id"], path="gone.txt")
         assert "not found" in miss, miss
-        await _probe(mcp, "destroy", session_id=fresh["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=fresh["session_id"])
 
 
 # ---- list_dir, the marker, the home ------------------------------------------------
@@ -134,33 +122,33 @@ async def test_remove_workspace_is_refused_while_a_row_holds_the_key_and_removes
 
 async def test_list_dir_lists_a_workspace_directory(sandbox_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=uniq("list"))
-        await _probe(mcp, "put", session_id=created["session_id"], path="dir/a.txt", data="abc")
-        listed = await _probe(mcp, "list_dir", session_id=created["session_id"], path="dir")
+        created = await sandbox_probe_on(mcp, "create", workspace_key=uniq("list"))
+        await sandbox_probe_on(mcp, "put", session_id=created["session_id"], path="dir/a.txt", data="abc")
+        listed = await sandbox_probe_on(mcp, "list_dir", session_id=created["session_id"], path="dir")
         assert listed["entries"] == [{"name": "a.txt", "kind": "file", "bytes": 3}], listed
-        await _probe(mcp, "destroy", session_id=created["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
 async def test_a_put_and_a_get_at_the_marker_s_path_are_refused_with_the_one_text(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=uniq("marker"))
+        created = await sandbox_probe_on(mcp, "create", workspace_key=uniq("marker"))
         for op, extra in (("put", {"data": "forged"}), ("get", {})):
             refused = await _probe_error(mcp, op, session_id=created["session_id"], path=".tai42-session", **extra)
             assert "path .tai42-session is the platform's" in refused, refused
-        await _probe(mcp, "destroy", session_id=created["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
 async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     async with sandbox_stack.mcp() as mcp:
-        prepared = await _probe(mcp, "prepare", image=_IMAGE, home_path=_HOME)
-        again = await _probe(mcp, "prepare", image=_IMAGE, home_path=_HOME)
+        prepared = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
+        again = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
         assert (again["cache_key"], again["ref"]) == (prepared["cache_key"], prepared["ref"]), again
 
-        created = await _probe(
+        created = await sandbox_probe_on(
             mcp,
             "create",
             workspace_key=uniq("home"),
@@ -169,12 +157,14 @@ async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
             prepared_environment={"cache_key": prepared["cache_key"], "ref": prepared["ref"]},
         )
         session_id = created["session_id"]
-        shown = await _probe(mcp, "exec", session_id=session_id, argv=["sh", "-c", 'cat "$HOME/.prepared-environment"'])
+        shown = await sandbox_probe_on(
+            mcp, "exec", session_id=session_id, argv=["sh", "-c", 'cat "$HOME/.prepared-environment"']
+        )
         assert shown["stdout"] == prepared["cache_key"], shown
         # The home is no part of the workspace the file verbs serve.
-        home = await _probe(mcp, "exec", session_id=session_id, argv=["sh", "-c", 'printf %s "$HOME"'])
+        home = await sandbox_probe_on(mcp, "exec", session_id=session_id, argv=["sh", "-c", 'printf %s "$HOME"'])
         assert not PurePosixPath(home["stdout"]).is_relative_to(created["workspace_path"]), (home, created)
-        await _probe(mcp, "destroy", session_id=session_id)
+        await sandbox_probe_on(mcp, "destroy", session_id=session_id)
 
 
 # ---- info, the readings and a session with no TTL ----------------------------------
@@ -185,25 +175,25 @@ async def test_info_reads_the_running_state_and_the_readings_a_host_process_give
 ) -> None:
     key = uniq("info")
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=key)
-        info = await _probe(mcp, "info", session_id=created["session_id"])
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key)
+        info = await sandbox_probe_on(mcp, "info", session_id=created["session_id"])
         assert info["workspace_key"] == key, info
         assert (info["state"], info["state_cause"], info["state_detail"]) == ("running", None, None), info
         assert info["cpu"] == {"value": None, "reason": "a host process is uncapped"}, info
         assert info["memory"] == {"value": None, "reason": "a host process is uncapped"}, info
-        await _probe(mcp, "destroy", session_id=created["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
 async def test_a_session_with_no_ttl_is_not_reaped_and_refuses_a_touch(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=uniq("no-ttl"), ttl_seconds=None)
-        assert created["session_id"] not in (await _probe(mcp, "reap"))["reaped"]
+        created = await sandbox_probe_on(mcp, "create", workspace_key=uniq("no-ttl"), ttl_seconds=None)
+        assert created["session_id"] not in (await sandbox_probe_on(mcp, "reap"))["reaped"]
         refused = await _probe_error(mcp, "touch", session_id=created["session_id"])
         assert "this session has no TTL" in refused, refused
-        assert (await _probe(mcp, "info", session_id=created["session_id"]))["state"] == "running"
-        await _probe(mcp, "destroy", session_id=created["session_id"])
+        assert (await sandbox_probe_on(mcp, "info", session_id=created["session_id"]))["state"] == "running"
+        await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
 # ---- the recovery ----------------------------------------------------------------
@@ -214,10 +204,10 @@ async def test_the_recovery_leaves_a_live_persistent_session_alone_with_an_exec_
 ) -> None:
     key = uniq("live")
     async with sandbox_stack.mcp() as mcp, sandbox_stack.mcp() as exec_mcp:
-        created = await _probe(mcp, "create", workspace_key=key, durability="persistent")
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         session_id = created["session_id"]
         in_flight = asyncio.create_task(
-            _probe(exec_mcp, "exec", session_id=session_id, argv=list(_IN_FLIGHT_ARGV), timeout_seconds=60)
+            sandbox_probe_on(exec_mcp, "exec", session_id=session_id, argv=list(_IN_FLIGHT_ARGV), timeout_seconds=60)
         )
         try:
 
@@ -230,19 +220,19 @@ async def test_the_recovery_leaves_a_live_persistent_session_alone_with_an_exec_
                 return not result.is_error
 
             await wait_for_async(started, deadline=30.0, message="the exec meant to be in flight never started")
-            acts = (await _probe(mcp, "recover"))["acts"]
+            acts = (await sandbox_probe_on(mcp, "recover"))["acts"]
             assert not any(session_id in act or key in act for act in acts), acts
             assert not in_flight.done(), "the exec in flight ended across the walk"
-            await _probe(mcp, "put", session_id=session_id, path=_GO_FILE, data="")
+            await sandbox_probe_on(mcp, "put", session_id=session_id, path=_GO_FILE, data="")
             finished = await in_flight
             assert (finished["exit_code"], finished["stdout"].strip()) == (0, "done"), finished
         finally:
             if not in_flight.done():
                 in_flight.cancel()
-        assert (await _probe(mcp, "info", session_id=session_id))["state"] == "running"
-        after = await _probe(mcp, "exec", session_id=session_id, argv=["true"])
+        assert (await sandbox_probe_on(mcp, "info", session_id=session_id))["state"] == "running"
+        after = await sandbox_probe_on(mcp, "exec", session_id=session_id, argv=["true"])
         assert after["exit_code"] == 0, after
-        await _probe(mcp, "destroy", session_id=session_id)
+        await sandbox_probe_on(mcp, "destroy", session_id=session_id)
 
 
 async def test_the_recovery_sleeps_a_persistent_row_whose_compute_was_lost_writing_its_cause_and_finding(
@@ -250,21 +240,21 @@ async def test_the_recovery_sleeps_a_persistent_row_whose_compute_was_lost_writi
 ) -> None:
     key = uniq("recovered")
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=key, durability="persistent")
-        await _probe(mcp, "put", session_id=created["session_id"], path="kept.txt", data="kept")
-        await _probe(mcp, "end_compute", session_id=created["session_id"])
-        acts = (await _probe(mcp, "recover"))["acts"]
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
+        await sandbox_probe_on(mcp, "put", session_id=created["session_id"], path="kept.txt", data="kept")
+        await sandbox_probe_on(mcp, "end_compute", session_id=created["session_id"])
+        acts = (await sandbox_probe_on(mcp, "recover"))["acts"]
         assert any(created["session_id"] in act for act in acts), acts
 
-        info = await _probe(mcp, "info", session_id=created["session_id"])
+        info = await sandbox_probe_on(mcp, "info", session_id=created["session_id"])
         assert (info["state"], info["state_cause"]) == ("asleep", "recovered"), info
         assert info["state_detail"] == (
             f"the provider lists no object for the running row {created['session_id']} on workspace {key}"
         ), info
-        woken = await _probe(mcp, "create", workspace_key=key, durability="persistent")
-        got = await _probe(mcp, "get", session_id=woken["session_id"], path="kept.txt")
+        woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
+        got = await sandbox_probe_on(mcp, "get", session_id=woken["session_id"], path="kept.txt")
         assert got["data"] == "kept", got
-        await _probe(mcp, "destroy", session_id=woken["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
 
 async def test_the_recovery_removes_an_ephemeral_row_whose_object_is_gone(
@@ -272,9 +262,9 @@ async def test_the_recovery_removes_an_ephemeral_row_whose_object_is_gone(
 ) -> None:
     key = uniq("lost")
     async with sandbox_stack.mcp() as mcp:
-        created = await _probe(mcp, "create", workspace_key=key)
-        await _probe(mcp, "end_compute", session_id=created["session_id"])
-        acts = (await _probe(mcp, "recover"))["acts"]
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key)
+        await sandbox_probe_on(mcp, "end_compute", session_id=created["session_id"])
+        acts = (await sandbox_probe_on(mcp, "recover"))["acts"]
         assert any(created["session_id"] in act and "removed it" in act for act in acts), acts
         gone = await _probe_error(mcp, "info", session_id=created["session_id"])
         assert "not found" in gone, gone

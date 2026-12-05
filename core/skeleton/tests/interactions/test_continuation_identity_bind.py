@@ -33,7 +33,6 @@ from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.interactions import park_giveup, park_kill
 from tai42_kit.interactions.park_kill import register_park_kill_handler
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityBindError, KeyAuthorityError, bind_execution_identity
@@ -46,8 +45,9 @@ from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
 
-from .._fakes.ownership_check import set_ownership_gate
-from ._continuation_support import configure_interactions_store, make_wired
+from .._fakes.access_control_gate import set_execution_gate
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import make_wired, seed_due
 
 _OWNER = "acct-owner"
 _KEY = "svc-key"
@@ -89,9 +89,7 @@ def keys(monkeypatch) -> SimpleNamespace:
             raise state.refusal
         return CallerIdentity(user_id=runs_as, principal=_OWNER, key_fingerprint=bound_fingerprint)
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-
-    set_ownership_gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)
     return state
 
@@ -126,24 +124,9 @@ def _wire_tools(monkeypatch, handlers: dict[str, Any]) -> _Tools:
     return tools
 
 
-async def _seed_due(wired, interaction_id: str) -> None:
-    await wired.fake.hset(
-        wired.store.continuation_due_key(interaction_id),
-        mapping={
-            "tool": "resume_tool",
-            "identity": _KEY,
-            "fingerprint": _FINGERPRINT,
-            "answer": "null",
-            "answered_by": "alice",
-            "attempts": "0",
-        },
-    )
-    await wired.fake.zadd(wired.store.continuation_due_index_key, {interaction_id: 0})
-
-
 async def _drive(wired, *, delivery: DeliveryAddress | None, receives_outcome: bool = False) -> Any:
     if not receives_outcome:
-        await _seed_due(wired, "iid-1")
+        await seed_due(wired.store, wired.fake, "iid-1")
     return await continuation_module.drive_and_deliver(
         wired.store,
         identity=_KEY,
@@ -318,7 +301,7 @@ async def test_a_refused_detached_drive_ends_failed_on_its_subject_and_is_never_
 async def test_a_refused_inline_drive_propagates_the_text_and_clears_the_due_record(wired, monkeypatch, keys):
     keys.refusal = _disabled_key()
     tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 1}})
-    await _seed_due(wired, "iid-1")
+    await seed_due(wired.store, wired.fake, "iid-1")
 
     with pytest.raises(IdentityBindError, match=_REFUSED_TEXT):
         await _drive(wired, delivery=None, receives_outcome=True)
@@ -394,8 +377,7 @@ async def test_a_transient_bind_fault_at_a_kill_keeps_the_record_for_the_reaper(
 
 
 async def test_a_park_captured_with_access_control_off_rebinds_as_the_deployment(wired, monkeypatch):
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 1}})
     token = set_resume_continuation_tool("resume_tool")
     try:

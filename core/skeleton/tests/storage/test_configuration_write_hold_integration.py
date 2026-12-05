@@ -16,7 +16,6 @@ baseline migration is applied first.
 from __future__ import annotations
 
 import asyncio
-import os
 import random
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -59,10 +58,10 @@ from .._fakes.configuration_race import lowering_reads_the_configurations
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import FailingHolds, install_stored_file_ownership, recorded_holds
+from .._real_pg_opt_in import require_real_pg
 
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 # Long enough that a lock wait is told apart from scheduling noise.
 HOLD_SECONDS = 0.5
 RACES = 12
@@ -75,10 +74,7 @@ async def _no_policy_bump() -> None:
 
 @pytest.fixture
 async def records(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PostgresStoredFileOwnership]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres configuration holds are opt-in: set {_OPT_IN_ENV}=1 and the TAI_DATABASE_DEFAULT_PG_*"
-        )
+    require_real_pg("the configuration write holds")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     monkeypatch.setattr(versioning_backup, "client_ctx", client_ctx)
     monkeypatch.setattr(policy_version, "record_policy_change", _no_policy_bump)

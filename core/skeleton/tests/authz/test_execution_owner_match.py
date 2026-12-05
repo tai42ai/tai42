@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
 
 # Each minted key of this deployment and the principal it belongs to.
 KEY_PRINCIPALS = {"key-alice": "alice", "key-bob": "bob"}
@@ -25,9 +24,7 @@ def gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
             key_fingerprint=bound_fingerprint,
         )
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-
-    set_ownership_gate(monkeypatch, enable=True)
+    set_execution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)
 
 
@@ -57,8 +54,7 @@ async def test_a_door_whose_identity_is_no_records_names_no_owner(gate_on: None)
 
 
 async def test_with_access_control_off_the_deployment_is_bound_whatever_the_owner(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
 
     async with bind_execution_identity(None, bound_fingerprint=None, door="hook", owner="deployment") as identity:
         assert identity is DEPLOYMENT_IDENTITY

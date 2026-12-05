@@ -214,12 +214,6 @@ def serve_members(stack: TaiStack) -> list[str]:
     return sorted(w.name for w in stack.census() if w.kind == "serve")
 
 
-def serve_generations(stack: TaiStack) -> dict[str, int]:
-    """The generation of every serve worker on the bus census now, by worker name — read
-    before a call, the lives :func:`assert_no_op_delivered` requires unchanged after it."""
-    return {w.name: w.generation for w in stack.census() if w.kind == "serve"}
-
-
 def call_start() -> datetime:
     """The UTC instant a call starts, read just before issuing it: the workers on this host
     stamp ``last_op.at`` from the same clock."""

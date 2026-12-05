@@ -23,6 +23,8 @@ from pathlib import Path
 import pytest
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
 
+from tai42_kit.process_testing import kill_process_group, process_group_alive
+
 from ..backend.preludes import PROCESS_BOUND_SECONDS, RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
 
 PRELUDES = [*RESHAPING_PRELUDES, "prelude_without_poll:remove_poll"]
@@ -95,18 +97,10 @@ class Owner:
         return json.loads(self.stdout.strip().splitlines()[-1])
 
 
-def _group_alive(group: int) -> bool:
-    try:
-        os.killpg(group, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 def _group_ends_within(group: int, seconds: float) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if not _group_alive(group):
+        if not process_group_alive(group):
             return True
         time.sleep(0.02)
     return False
@@ -140,8 +134,7 @@ def owner() -> Iterator[Callable[[str, str], Owner]]:
 
     yield run
     for group in groups:
-        if _group_alive(group):
-            os.killpg(group, signal.SIGKILL)
+        kill_process_group(group)
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)

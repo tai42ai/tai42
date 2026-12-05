@@ -12,8 +12,6 @@ its build took and reports through the reporter it was handed.
 from __future__ import annotations
 
 import asyncio
-import importlib
-import pkgutil
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -24,6 +22,7 @@ import pytest
 from rq import Queue, get_current_job
 from rq.job import Job, JobStatus
 from rq_scheduler import Scheduler
+from tai42_kit.plugins.testing import package_reimport, registrations_kept
 
 import tai42_backend_rq
 from tai42_backend_rq import beat, job_loop, worker_pools
@@ -37,44 +36,18 @@ from tai42_backend_rq.worker import RqWorkerRuntime
 
 from .conftest import StubApp
 
-_PACKAGE = tai42_backend_rq.__name__
 _RUNS_WITHIN = 10.0
 
 
-def _package_module_names() -> list[str]:
-    """Every module of the package, the package root first, as the host's re-import walks it."""
-    return [_PACKAGE] + [info.name for info in pkgutil.walk_packages(tai42_backend_rq.__path__, prefix=f"{_PACKAGE}.")]
-
-
 @pytest.fixture
-def reimport_package(app: StubApp, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], ModuleType]]:
+def reimport_package(app: StubApp) -> Iterator[Callable[[], ModuleType]]:
     """Re-import the plugin's package as the host's reload does; the test process gets its own copies back after.
 
-    The re-import registers into the stub app, as it does into the host's; what it registered is
-    undone with ``sys.modules``.
+    The re-import registers into the stub app, as it does into the host's; after it the stub app's
+    facets hold the registrations they held before, and ``sys.modules`` the modules it held before.
     """
-    names = _package_module_names()
-    kept_modules = {name: module for name, module in sys.modules.items() if name.split(".")[0] == _PACKAGE}
-    monkeypatch.setattr(app.tools, "registered", dict(app.tools.registered))
-    monkeypatch.setattr(app.tools, "tags", dict(app.tools.tags))
-    monkeypatch.setattr(app.extensions, "registered", list(app.extensions.registered))
-    monkeypatch.setattr(app.extensions, "factories", dict(app.extensions.factories))
-    monkeypatch.setattr(app.backends, "registered", list(app.backends.registered))
-
-    def _reimport() -> ModuleType:
-        for name in [name for name in sys.modules if name.split(".")[0] == _PACKAGE]:
-            del sys.modules[name]
-        for name in names:
-            importlib.import_module(name)
-        fresh = sys.modules[_PACKAGE]
-        assert fresh is not tai42_backend_rq
-        return fresh
-
-    yield _reimport
-
-    for name in [name for name in sys.modules if name.split(".")[0] == _PACKAGE]:
-        del sys.modules[name]
-    sys.modules.update(kept_modules)
+    with registrations_kept(app), package_reimport(tai42_backend_rq) as reimport:
+        yield reimport
 
 
 def _fresh(module: ModuleType) -> ModuleType:

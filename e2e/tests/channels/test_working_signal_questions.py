@@ -20,13 +20,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import AsyncIterator, Callable
 from typing import cast
 
 import pytest
 import redis as redis_lib
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_absent_async, wait_for_async
 from tai42_e2e.webchat import WebChatClient
@@ -97,16 +98,8 @@ async def _create_route(
     await stack.api(stack.port_b).post(f"/api/conversations/{uniq('wsq-route').replace('_', '-')}", json=body)
 
 
-async def _wait_records(stack: TaiStack, key: str, count: int, *, deadline: float = 30.0) -> list[dict]:
-    async def probe() -> list[dict] | None:
-        records = [json.loads(raw) for raw in stack.records(key)]
-        return records if len(records) >= count else None
-
-    return await wait_for_async(probe, deadline=deadline, message=f"fewer than {count} probe records under {key!r}")
-
-
 async def _parked_questions(stack: TaiStack, marker: str) -> tuple[str, str]:
-    (park,) = await _wait_records(stack, f"sibling_asks_park:{marker}", 1)
+    (park,) = await wait_decoded_records(stack, f"sibling_asks_park:{marker}", count=1)
     first, second = park["interaction_ids"]
     return first, second
 
@@ -143,9 +136,7 @@ class _StreamTail:
         await asyncio.wait_for(asyncio.shield(self._task), timeout=90.0)
 
     async def close(self) -> None:
-        self._task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, AssertionError):
-            await self._task
+        await cancel_and_wait(self._task)
 
 
 @contextlib.asynccontextmanager
@@ -199,7 +190,7 @@ async def test_web_shows_no_working_frame_while_a_sibling_question_stands_then_s
         first_answered_ms = _store_now_ms(stack)
         answered = await web.answer(first, "one")
         assert answered.status_code == 200, answered.text
-        (resumed,) = await _wait_records(stack, f"sibling_asks_resume:{marker}", 1)
+        (resumed,) = await wait_decoded_records(stack, f"sibling_asks_resume:{marker}", count=1)
         assert resumed["buffered"] is True
 
         async def shown_while_a_question_stands() -> list[dict] | None:
@@ -213,7 +204,7 @@ async def test_web_shows_no_working_frame_while_a_sibling_question_stands_then_s
 
         answered = await web.answer(second, "two")
         assert answered.status_code == 200, answered.text
-        resumed_both = await _wait_records(stack, f"sibling_asks_resume:{marker}", 2)
+        resumed_both = await wait_decoded_records(stack, f"sibling_asks_resume:{marker}", count=2)
         assert [record["buffered"] for record in resumed_both] == [True, False]
         run_resumed_ms = _store_now_ms(stack)
         await tail.until_reply()
@@ -237,7 +228,7 @@ async def test_web_shows_working_frames_while_one_message_answering_both_caller_
     async with _tail(web, f"{answer}+{answer}") as tail:
         answered = await web.send(answer)
         assert answered.status_code == 200, answered.text
-        resumed = await _wait_records(stack, f"sibling_asks_resume:{marker}", 2)
+        resumed = await wait_decoded_records(stack, f"sibling_asks_resume:{marker}", count=2)
         assert [record["buffered"] for record in resumed] == [True, False]
         run_resumed_ms = _store_now_ms(stack)
         await tail.until_reply()
@@ -252,7 +243,7 @@ def _active_calls_to(stack: TaiStack, recipient: str, *, besides: str) -> list[d
     calls: list[dict] = []
     for key in stack.record_keys():
         if key.startswith("working_signal:") and key != f"working_signal:{besides}":
-            records = (json.loads(raw) for raw in stack.records(key))
+            records = decoded_records(stack, key)
             calls.extend(record for record in records if record["recipient"] == recipient and record["active"])
     return calls
 
@@ -289,7 +280,7 @@ async def test_stub_indicator_is_not_called_while_a_sibling_question_stands_then
 
     answered = await stack.api(stack.port_a).post(f"/api/interactions/{first}/answer", json={"answer": "one"})
     assert answered["status"] == "answered"
-    (resumed,) = await _wait_records(stack, f"sibling_asks_resume:{marker}", 1)
+    (resumed,) = await wait_decoded_records(stack, f"sibling_asks_resume:{marker}", count=1)
     assert resumed["buffered"] is True
 
     async def called_while_a_question_stands() -> list[dict] | None:
@@ -303,7 +294,7 @@ async def test_stub_indicator_is_not_called_while_a_sibling_question_stands_then
 
     answered = await stack.api(stack.port_a).post(f"/api/interactions/{second}/answer", json={"answer": "two"})
     assert answered["status"] == "answered"
-    resumed_both = await _wait_records(stack, f"sibling_asks_resume:{marker}", 2)
+    resumed_both = await wait_decoded_records(stack, f"sibling_asks_resume:{marker}", count=2)
     assert [record["buffered"] for record in resumed_both] == [True, False]
 
     async def called_while_the_reply_is_owed() -> list[dict] | None:

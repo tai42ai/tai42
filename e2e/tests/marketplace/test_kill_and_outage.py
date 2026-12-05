@@ -13,9 +13,10 @@ import pytest
 
 from tai42_e2e.fixture_catalog import GAMMA_PACKAGE, GAMMA_REF
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 
-from ._market_support import api_tool_names, installed_refs, plugin_absent
+from ._market_support import api_tool_names, plugin_absent
 
 pytestmark = [
     pytest.mark.backendless,
@@ -54,7 +55,7 @@ async def test_killed_version_refuses_install(
     assert "killed" in body["error"]
 
     # Nothing was installed.
-    assert GAMMA_REF not in await installed_refs(stack)
+    assert GAMMA_REF not in await installed_refs(stack.api())
     assert _TOOL not in await api_tool_names(stack)
     assert plugin_absent(stack, GAMMA_PACKAGE)
 

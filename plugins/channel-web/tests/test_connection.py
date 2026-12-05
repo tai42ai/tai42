@@ -64,6 +64,6 @@ def test_redis_url_falls_back_to_the_default_namespace(monkeypatch: pytest.Monke
 def test_tail_connection_strips_the_socket_read_timeout(stub_app, fake_redis: FakeRedis):
     # The keepalive XREAD blocks legitimately; a blanket read timeout would kill it.
     connection.tail_redis_ctx()
-    kwargs = stub_app.clients.ctx_kwargs[-1]
+    kwargs = stub_app.clients.openings[-1]
     assert kwargs["settings"].socket_timeout is None
     assert kwargs["fresh"] is True

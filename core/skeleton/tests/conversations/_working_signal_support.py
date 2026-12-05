@@ -1,13 +1,15 @@
-"""Fakes the working-signal tests share: the recording channels, the clocks, a conversations store."""
+"""Fakes and fixtures the working-signal tests share: the recording channels, the clocks, a conversations store."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import time
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Protocol
 
+import pytest
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import channel_door
 
@@ -227,3 +229,22 @@ async def stop_all() -> None:
         if signal.task is not None:
             with contextlib.suppress(asyncio.CancelledError):
                 await signal.task
+
+
+@pytest.fixture
+async def manual_clock_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[ManualClock, CountingChannel, SendStore]]:
+    """A manual clock, a counting channel and a send store installed with a run target; yields the
+    three and stops every loop after. A 25 s lifetime and a 5 s margin refresh every 20 s, so a
+    60 s stretch fits 3 asserts."""
+    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "60")
+    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS", "5")
+    clock = install_clock(monkeypatch, ManualClock())
+    channel = CountingChannel()
+    install_app(monkeypatch, channel)
+    store = SendStore()
+    install_store(monkeypatch, store)
+    install_run_target(monkeypatch)
+    yield clock, channel, store
+    await stop_all()

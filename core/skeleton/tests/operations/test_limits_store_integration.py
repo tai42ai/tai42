@@ -7,7 +7,6 @@ Postgres; the baseline migration is applied first.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
 
@@ -21,17 +20,17 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride, PostgresPersonLimits
 
+from .._real_pg_opt_in import require_real_pg
+
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 # Long enough that a lock wait is told apart from scheduling noise.
 HOLD_SECONDS = 0.5
 
 
 @pytest.fixture
 async def person() -> AsyncIterator[str]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(f"real-Postgres person limits are opt-in: set {_OPT_IN_ENV}=1 and the TAI_DATABASE_DEFAULT_PG_*")
+    require_real_pg("the person limits' table")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     yield f"person-{uuid.uuid4().hex[:12]}"

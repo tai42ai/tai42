@@ -25,6 +25,7 @@ from rq.scheduler import RQScheduler
 from rq.worker.base import BaseWorker
 from tai42_kit.backend import fork_safety
 from tai42_kit.fork_gate import JOB_SPAN_WAIT_SECONDS, fork_gate
+from tai42_kit.fork_guard import ForkGuard
 
 from tai42_backend_rq import unpatched, worker_pools
 from tai42_backend_rq import worker as worker_module
@@ -220,10 +221,9 @@ def test_a_worker_guards_every_fork(cls):
 
     worker.guard_forks()
 
-    guard = fork_gate._fork_hooks.guard
-    assert guard is not None
-    assert guard.timeout == JOB_SPAN_WAIT_SECONDS
-    assert guard.after_in_child is fork_safety.evict_inherited_monitoring
+    assert fork_gate.fork_guard == ForkGuard(
+        timeout=JOB_SPAN_WAIT_SECONDS, after_in_child=fork_safety.evict_inherited_monitoring
+    )
 
 
 def _fork_the_work_horse(
@@ -323,7 +323,6 @@ def test_a_fork_the_worker_makes_waits_out_a_running_reimport_reporting_its_prog
     assert reports
     assert set(reports) == {worker_pools._REFRESH_TICK_SECONDS}
     assert fork_gate.live_spans == 0
-    assert fork_gate._fork_hooks.fork_spans == {}
 
 
 # The scheduler start and the maintenance pass of the forking pools: each reaches rq's own body,

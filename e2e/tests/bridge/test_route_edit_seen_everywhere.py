@@ -18,6 +18,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_terminal, submit
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
@@ -97,24 +98,17 @@ async def test_a_route_edit_on_one_replica_is_seen_by_the_next_message_everywher
 
     # 3. The backend worker runs the event door tool and resolves the same, edited route.
     event_marker = uniq("evt")
-    submitted = await on_a.post(
-        "/api/tool-runs",
-        json={
-            "tool_name": "send_conversation_event",
-            "arguments": {
-                "route_name": route_name,
-                "event": {"event_id": uniq("evt-id"), "kind": "e2e.probe", "payload": {"marker": event_marker}},
-                "address": user,
-            },
+    run_id = await submit(
+        on_a,
+        "send_conversation_event",
+        {
+            "route_name": route_name,
+            "event": {"event_id": uniq("evt-id"), "kind": "e2e.probe", "payload": {"marker": event_marker}},
+            "address": user,
         },
-        expect=202,
     )
 
-    async def succeeded() -> dict | None:
-        view = await on_a.get(f"/api/tool-runs/{submitted['run_id']}")
-        return view if view["status"] in {"succeeded", "failed"} else None
-
-    view = await wait_for_async(succeeded, deadline=20.0, message="the backend event-door run never finished")
+    view = await await_terminal(on_a, run_id, deadline=20.0)
     assert view["status"] == "succeeded", view
     await _recorded(stack, f"replaced:{event_marker}")
 

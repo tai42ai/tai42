@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import fnmatch
 from collections.abc import Callable
-from contextlib import asynccontextmanager
 
 import pytest
 from redis.exceptions import WatchError
@@ -153,25 +152,11 @@ class _FakePipeline:
         return results
 
 
-def make_client_ctx(fake: FakeRedis):
-    """A drop-in for ``client_ctx`` yielding ``fake`` for any client class."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
-
-
 @pytest.fixture(autouse=True)
 def _isolate_identity_registry():
-    """Snapshot + restore the module-level identity-provider registry around each
+    """Keep the module-level identity-provider registry's registrations across each
     test so a registration never leaks into the next."""
     from tai42_kit.access_control import registry
 
-    saved = dict(registry._PROVIDERS._generation.committed())
-    try:
+    with registry.registrations_kept():
         yield
-    finally:
-        registry._PROVIDERS._generation.committed().clear()
-        registry._PROVIDERS._generation.committed().update(saved)

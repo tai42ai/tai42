@@ -28,14 +28,17 @@ import httpx
 import pytest
 import redis as redis_lib
 from fastmcp.client.client import CallToolResult
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.pending_asks import is_pending
+from tai42_e2e.probe_records import first_record
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 
-from ._support import cancel_and_join, post_callback, post_inbound, tool_content_text
+from ._support import post_callback, post_inbound, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,
@@ -68,17 +71,6 @@ _FORM_SCHEMA = {
 _SLACK_FORM_OPEN_ACTION = "tai42_form_open"
 _SLACK_FORM_SUBMIT_CALLBACK = "tai42_form_submit"
 _SLACK_FIELD_ACTION = "tai42_form_field"
-
-
-async def _wait_one_send(fake: FakeTelegram | FakeSlack, needle: str) -> dict:
-    """Wait until exactly one recorded outbound send carries ``needle``; return it."""
-
-    async def probe() -> list[dict]:
-        return fake.sends_matching(needle)
-
-    records = await wait_for_async(probe, deadline=8.0, message=f"no send carrying {needle!r} was recorded")
-    assert len(records) == 1, f"expected exactly one send carrying {needle!r}, saw {len(records)}"
-    return records[0]
 
 
 async def _get(url: str) -> httpx.Response:
@@ -133,17 +125,14 @@ async def test_form_over_telegram_web_app_button_and_the_callback_form_page(
     question = uniq("tg_form_q")
     good_answer = {"label": uniq("tg_form_label"), "amount": 7, "contact": "alice@example.com", "code": "007"}
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {"question": question, "channel": "telegram", "answer_format": "form", "schema": _FORM_SCHEMA},
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {"question": question, "channel": "telegram", "answer_format": "form", "schema": _FORM_SCHEMA},
+        )
+    )
     try:
-        record = await _wait_one_send(fake_telegram, question)
+        record = await wait_one_send(fake_telegram, question)
         # A form question rides a web_app button opening the schema-rendered callback page as
         # an in-chat webview — no ForceReply correlation, unlike a text/select ask.
         button = record["reply_markup"]["inline_keyboard"][0][0]
@@ -178,7 +167,7 @@ async def test_form_over_telegram_web_app_button_and_the_callback_form_page(
         assert good.status_code == 200, good.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == good_answer
     assert not await is_pending(stack, stack.port_b, None, question)
@@ -199,29 +188,26 @@ async def test_form_over_telegram_web_app_button_reads_the_caller_open_label(
     stack = channel_stack
     question = uniq("tg_openlbl_q")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "telegram",
-                    "answer_format": "form",
-                    "schema": _FORM_SCHEMA,
-                    "wording": {"form": {"open": "Open the form"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "telegram",
+                "answer_format": "form",
+                "schema": _FORM_SCHEMA,
+                "wording": {"form": {"open": "Open the form"}},
+            },
+        )
+    )
     try:
-        record = await _wait_one_send(fake_telegram, question)
+        record = await wait_one_send(fake_telegram, question)
         button = record["reply_markup"]["inline_keyboard"][0][0]
         # The web_app button opening the form draws the caller's open label, not the default.
         assert button["text"] == "Open the form"
         assert "web_app" in button
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -237,28 +223,25 @@ async def test_confirm_over_telegram_tier1_url_button_reads_the_caller_open_labe
     stack = channel_stack
     question = uniq("tg_confirm_q")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "telegram",
-                    "answer_format": "confirm",
-                    "wording": {"answer": {"open": "Review and sign"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "telegram",
+                "answer_format": "confirm",
+                "wording": {"answer": {"open": "Review and sign"}},
+            },
+        )
+    )
     try:
-        record = await _wait_one_send(fake_telegram, question)
+        record = await wait_one_send(fake_telegram, question)
         button = record["reply_markup"]["inline_keyboard"][0][0]
         # A confirm (Tier-1) ask opens its answer page through a url button reading the caller's open.
         assert button["text"] == "Review and sign"
         assert "url" in button
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -273,28 +256,25 @@ async def test_text_over_telegram_force_reply_reads_the_caller_reply_hint(
     stack = channel_stack
     question = uniq("tg_text_q")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "telegram",
-                    "answer_format": "text",
-                    "wording": {"answer": {"reply_hint": "Type your reply"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "telegram",
+                "answer_format": "text",
+                "wording": {"answer": {"reply_hint": "Type your reply"}},
+            },
+        )
+    )
     try:
-        record = await _wait_one_send(fake_telegram, question)
+        record = await wait_one_send(fake_telegram, question)
         reply_markup = record["reply_markup"]
         # A plain text ask (no options) draws a force_reply whose placeholder is the caller's hint.
         assert reply_markup["force_reply"] is True
         assert reply_markup["input_field_placeholder"] == "Type your reply"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -309,29 +289,26 @@ async def test_text_over_telegram_draws_the_caller_deadline_line(
     stack = channel_stack
     question = uniq("tg_deadline_q")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "telegram",
-                    "answer_format": "text",
-                    "wording": {"lines": {"deadline": "Respond by {deadline} please."}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "telegram",
+                "answer_format": "text",
+                "wording": {"lines": {"deadline": "Respond by {deadline} please."}},
+            },
+        )
+    )
     try:
-        record = await _wait_one_send(fake_telegram, question)
+        record = await wait_one_send(fake_telegram, question)
         # Telegram draws the deadline line under every question; the caller's wording.lines.deadline
         # replaces the platform default, its {deadline} token filled with the channel's own instant.
         assert "Respond by " in record["text"]
         assert "(Answer before" not in record["text"]
         assert "{deadline}" not in record["text"]
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -347,53 +324,50 @@ async def test_form_over_telegram_callback_page_draws_the_caller_chrome_and_sent
     stack = channel_stack
     question = uniq("tg_chrome_q")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "telegram",
-                    "answer_format": "form",
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "label": {"type": "string"},
-                            "size": {"type": "string", "enum": ["xs", "s", "m", "l", "xl", "xxl"]},
-                        },
-                        "required": ["label"],
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "telegram",
+                "answer_format": "form",
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string"},
+                        "size": {"type": "string", "enum": ["xs", "s", "m", "l", "xl", "xxl"]},
                     },
-                    "wording": {
-                        "form": {
-                            "title": "Tom & Jerry <sign>",
-                            "submit": "Send answers",
-                            "back": "Go back",
-                            "error_line": "Please check the form",
-                            "update_failed": "Could not refresh: {reason}",
-                            "fields": {
-                                "label": {"required": "Write a label"},
-                                "size": {"choice_label": "Choose a size"},
-                            },
+                    "required": ["label"],
+                },
+                "wording": {
+                    "form": {
+                        "title": "Tom & Jerry <sign>",
+                        "submit": "Send answers",
+                        "back": "Go back",
+                        "error_line": "Please check the form",
+                        "update_failed": "Could not refresh: {reason}",
+                        "fields": {
+                            "label": {"required": "Write a label"},
+                            "size": {"choice_label": "Choose a size"},
                         },
-                        "answer": {"rejected": "We could not accept that: {reason}"},
-                        "status": {"unavailable": "This form is closed."},
-                        "answer_page": {
-                            "submitted": {"heading": "All set", "text": "Thanks for answering."},
-                            "form": {
-                                "failed": "That did not send.",
-                                "network_error": "No connection — try again.",
-                                "choose_one": "Pick at least one.",
-                                "date_unavailable": "That date is taken.",
-                            },
+                    },
+                    "answer": {"rejected": "We could not accept that: {reason}"},
+                    "status": {"unavailable": "This form is closed."},
+                    "answer_page": {
+                        "submitted": {"heading": "All set", "text": "Thanks for answering."},
+                        "form": {
+                            "failed": "That did not send.",
+                            "network_error": "No connection — try again.",
+                            "choose_one": "Pick at least one.",
+                            "date_unavailable": "That date is taken.",
                         },
                     },
                 },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+            },
+        )
+    )
     try:
-        record = await _wait_one_send(fake_telegram, question)
+        record = await wait_one_send(fake_telegram, question)
         callback_url = record["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]
         page = await _get(callback_url)
         assert page.status_code == 200, page.text
@@ -418,7 +392,7 @@ async def test_form_over_telegram_callback_page_draws_the_caller_chrome_and_sent
         assert 'data-submitted-heading="All set"' in page.text
         assert 'data-submitted-text="Thanks for answering."' in page.text
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -436,17 +410,14 @@ async def test_form_over_slack_opens_a_modal_and_a_view_submission_answers(
     good_answer = {"label": uniq("slack_form_label"), "amount": 5, "contact": "alice@example.com", "code": "007"}
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {"question": question, "channel": "slack", "answer_format": "form", "schema": _FORM_SCHEMA},
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {"question": question, "channel": "slack", "answer_format": "form", "schema": _FORM_SCHEMA},
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         interaction_id = _form_open_value(post["blocks"])
 
         # A block_actions form-open click drives the interactivity door to open the modal
@@ -499,7 +470,7 @@ async def test_form_over_slack_opens_a_modal_and_a_view_submission_answers(
         assert submitted.status_code == 200, submitted.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == good_answer
     assert not await is_pending(stack, stack.port_b, None, question)
@@ -531,17 +502,14 @@ async def test_form_over_slack_renders_native_date_and_time_pickers(
     good_answer = {"on": "2026-01-31", "at": "09:05"}
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {"question": question, "channel": "slack", "answer_format": "form", "schema": _SLACK_DATE_TIME_SCHEMA},
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {"question": question, "channel": "slack", "answer_format": "form", "schema": _SLACK_DATE_TIME_SCHEMA},
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         interaction_id = _form_open_value(post["blocks"])
 
         open_payload = {
@@ -584,7 +552,7 @@ async def test_form_over_slack_renders_native_date_and_time_pickers(
         assert submitted.status_code == 200, submitted.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == good_answer
     assert not await is_pending(stack, stack.port_b, None, question)
@@ -605,24 +573,21 @@ async def test_form_over_slack_draws_the_caller_chrome_labels(
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
     pages = [{"title": "Only", "fields": ["label", "amount", "contact", "code"], "button_label": "Send request"}]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "slack",
-                    "answer_format": "form",
-                    "schema": _FORM_SCHEMA,
-                    "pages": pages,
-                    "wording": {"form": {"open": "Open it", "cancel": "Dismiss", "title": "Please fill this in"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "slack",
+                "answer_format": "form",
+                "schema": _FORM_SCHEMA,
+                "pages": pages,
+                "wording": {"form": {"open": "Open it", "cancel": "Dismiss", "title": "Please fill this in"}},
+            },
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         # The posted open-form button draws the caller's open label.
         assert _form_open_button(post["blocks"])["text"]["text"] == "Open it"
         interaction_id = _form_open_value(post["blocks"])
@@ -645,7 +610,7 @@ async def test_form_over_slack_draws_the_caller_chrome_labels(
         assert view["close"]["text"] == "Dismiss"
         assert view["submit"]["text"] == "Send request"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 # A schema whose one choice field carries more than RADIO_OPTION_THRESHOLD (5) options, so Slack
@@ -670,23 +635,20 @@ async def test_form_over_slack_page_less_submit_and_select_placeholder(
     question = uniq("slack_pl_q")
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "slack",
-                    "answer_format": "form",
-                    "schema": _SELECT_PLACEHOLDER_SCHEMA,
-                    "wording": {"form": {"submit": "Send it", "fields": {"pick": {"choice_label": "Pick one"}}}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "slack",
+                "answer_format": "form",
+                "schema": _SELECT_PLACEHOLDER_SCHEMA,
+                "wording": {"form": {"submit": "Send it", "fields": {"pick": {"choice_label": "Pick one"}}}},
+            },
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         interaction_id = _form_open_value(post["blocks"])
         opened = await post_inbound(
             stack,
@@ -710,7 +672,7 @@ async def test_form_over_slack_page_less_submit_and_select_placeholder(
         assert element["type"] == "static_select"
         assert element["placeholder"]["text"] == "Pick one"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -732,24 +694,21 @@ async def test_form_over_slack_review_page_draws_the_caller_empty_line(
         {"title": "Review", "fields": [], "kind": "review", "display": []},
     ]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "slack",
-                    "answer_format": "form",
-                    "schema": {"type": "object", "properties": {"label": {"type": "string"}}},
-                    "pages": pages,
-                    "wording": {"form": {"review_empty": "Nothing filled in yet."}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "slack",
+                "answer_format": "form",
+                "schema": {"type": "object", "properties": {"label": {"type": "string"}}},
+                "pages": pages,
+                "wording": {"form": {"review_empty": "Nothing filled in yet."}},
+            },
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         interaction_id = _form_open_value(post["blocks"])
         opened = await post_inbound(
             stack,
@@ -769,7 +728,7 @@ async def test_form_over_slack_review_page_draws_the_caller_empty_line(
         section_texts = [b["text"]["text"] for b in view["blocks"] if b.get("type") == "section" and b.get("text")]
         assert "Nothing filled in yet." in section_texts
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -786,23 +745,20 @@ async def test_form_over_slack_rejected_submission_shows_the_caller_inline_error
     question = uniq("slack_reject_q")
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "slack",
-                    "answer_format": "form",
-                    "schema": _FORM_SCHEMA,
-                    "wording": {"answer": {"rejected": "Rejected: {reason}"}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "slack",
+                "answer_format": "form",
+                "schema": _FORM_SCHEMA,
+                "wording": {"answer": {"rejected": "Rejected: {reason}"}},
+            },
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         interaction_id = _form_open_value(post["blocks"])
         opened = await post_inbound(
             stack,
@@ -849,7 +805,7 @@ async def test_form_over_slack_rejected_submission_shows_the_caller_inline_error
         # The door's plain sentence for the refused field, pinned under that field's block.
         assert body["errors"] == {"amount": "Rejected: Enter a whole number"}, body
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -867,23 +823,20 @@ async def test_form_over_slack_submit_after_the_record_is_gone_shows_the_caller_
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
     unavailable = "This form is closed now."
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "slack",
-                    "answer_format": "form",
-                    "schema": _FORM_SCHEMA,
-                    "wording": {"status": {"unavailable": unavailable}},
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "slack",
+                "answer_format": "form",
+                "schema": _FORM_SCHEMA,
+                "wording": {"status": {"unavailable": unavailable}},
+            },
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         interaction_id = _form_open_value(post["blocks"])
         opened = await post_inbound(
             stack,
@@ -932,7 +885,7 @@ async def test_form_over_slack_submit_after_the_record_is_gone_shows_the_caller_
         assert gone.status_code == 200, gone.text
         assert gone.json() == {"response_action": "errors", "errors": {"label": unavailable}}
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -949,22 +902,19 @@ async def test_form_over_slack_degrades_the_new_controls(
     question = uniq("slack_degrade_q")
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "slack",
-                    "answer_format": "form",
-                    "schema": _CONTROLS_SCHEMA,
-                },
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {
+                "question": question,
+                "channel": "slack",
+                "answer_format": "form",
+                "schema": _CONTROLS_SCHEMA,
+            },
+        )
+    )
     try:
-        post = await _wait_one_send(fake_slack, question)
+        post = await wait_one_send(fake_slack, question)
         interaction_id = _form_open_value(post["blocks"])
         open_payload = {
             "type": "block_actions",
@@ -993,7 +943,7 @@ async def test_form_over_slack_degrades_the_new_controls(
         assert by_id["start"]["element"]["type"] == "datepicker"
         assert by_id["end"]["element"]["type"] == "datepicker"
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs("kind:channels:twilio", "topology:replicas", "helper:channel-fake:twilio")
@@ -1064,11 +1014,9 @@ async def test_notify_form_over_a_channel_carries_the_prefilled_values_and_pages
     )
     assert not result.is_error, result
 
-    async def _captured() -> dict | None:
-        records = stack.records(f"notify_form:{recipient}")
-        return json.loads(records[0]) if records else None
-
-    form = await wait_for_async(_captured, deadline=15.0, message="the form notification was never delivered")
+    form = await first_record(
+        stack, f"notify_form:{recipient}", deadline=15.0, message="the form notification was never delivered"
+    )
     # The delivered form carries the prefilled values and the stepped pages the send named.
     assert form["data"]["values"] == {"label": label, "color": "blue"}, form
     assert [p["fields"] for p in form["pages"]] == [["label", "color"], ["count"]], form
@@ -1135,11 +1083,9 @@ async def test_notify_form_records_the_caller_wording(channel_stack: TaiStack, u
     )
     assert not result.is_error, result
 
-    async def _captured() -> dict | None:
-        records = stack.records(f"notify_form:{recipient}")
-        return json.loads(records[0]) if records else None
-
-    form = await wait_for_async(_captured, deadline=15.0, message="the form notification was never delivered")
+    form = await first_record(
+        stack, f"notify_form:{recipient}", deadline=15.0, message="the form notification was never delivered"
+    )
     assert form["wording"]["form"]["open"] == "Open form", form
     assert form["wording"]["form"]["cancel"] == "Not now", form
     assert form["wording"]["form"]["back"] == "Go back", form

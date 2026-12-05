@@ -12,7 +12,6 @@ import pytest
 from fastmcp import Client, FastMCP
 from starlette.applications import Starlette
 
-from tai42_skeleton.app import sub_mcp_app as sub_mcp_app_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.manifest import Manifest
@@ -40,19 +39,11 @@ async def test_a_serving_core_call_runs_under_the_mcp_door() -> None:
         assert await _call(app._fast_mcp) == {"door": "mcp", **_UNDER_NO_SUBJECT}
 
 
-async def test_a_sub_mcp_mount_call_runs_under_the_sub_mcp_door(monkeypatch: pytest.MonkeyPatch) -> None:
-    built: list[FastMCP] = []
-
-    class _RecordedFastMCP(FastMCP):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            super().__init__(*args, **kwargs)
-            built.append(self)
-
-    monkeypatch.setattr(sub_mcp_app_module, "FastMCP", _RecordedFastMCP)
+async def test_a_sub_mcp_mount_call_runs_under_the_sub_mcp_door(built_sub_mcp_servers: list[FastMCP]) -> None:
     async with app.app_context(_MANIFEST):
         router = cast("SubMcpAppRouter", app.sub_app.mcp_sub_app_router)
         async with router.lifespan(cast("Starlette", None)):
             await router.register_sub_mcp_app("door_probe", ["read_door_context"], transport="stdio")
             await router._get_or_build_app("door_probe")  # pyright: ignore[reportPrivateUsage]
-            [mount] = built
+            [mount] = built_sub_mcp_servers
             assert await _call(mount) == {"door": "sub-mcp", **_UNDER_NO_SUBJECT}

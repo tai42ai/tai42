@@ -64,16 +64,16 @@ async def test_uncorrelated_routed_message_reaches_accept_with_bridge_args(fake_
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.channel == "slack"
-    assert call.our_identity == TEST_BOT_USER_ID
-    assert call.client_address == "C0OUTSIDE"
+    assert call["channel"] == "slack"
+    assert call["our_identity"] == TEST_BOT_USER_ID
+    assert call["client_address"] == "C0OUTSIDE"
     # The provider attests the channel id, so the accountable turn-cap key is that same
     # attested address — no separate keying.
-    assert call.cap_key == "C0OUTSIDE"
-    assert call.cap_key == call.client_address
-    assert call.text == "how do I reset my password?"
-    assert call.provider_message_id == "Ev001"
-    assert call.medium_message_id == "1712345679.000200"
+    assert call["cap_key"] == "C0OUTSIDE"
+    assert call["cap_key"] == call["client_address"]
+    assert call["text"] == "how do I reset my password?"
+    assert call["provider_message_id"] == "Ev001"
+    assert call["medium_message_id"] == "1712345679.000200"
     assert _DEDUPE_KEY in fake_redis.store  # processed: retries ack as duplicate
 
 
@@ -106,11 +106,11 @@ async def test_a_blank_message_gets_one_unreadable_notice_and_no_turn(text, fake
     assert body_json(response) == {"status": "ignored"}
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.channel_id == "slack"
-    assert rejected.recipient == TEST_DEFAULT_RECIPIENT
-    assert rejected.sender_identity == TEST_BOT_USER_ID
-    assert rejected.kind == "text"
-    assert rejected.reason is InboundRejectionReason.UNREADABLE
+    assert rejected["channel_id"] == "slack"
+    assert rejected["recipient"] == TEST_DEFAULT_RECIPIENT
+    assert rejected["sender_identity"] == TEST_BOT_USER_ID
+    assert rejected["kind"] == "text"
+    assert rejected["reason"] is InboundRejectionReason.UNREADABLE
     assert _DEDUPE_KEY in fake_redis.store  # acked, claim kept
 
 
@@ -148,8 +148,8 @@ async def test_expired_thread_reply_bridges_not_ignored(fake_redis, http_script,
     assert body_json(response) == {"status": "accepted"}
     assert http_script.requests == []  # no forward: nothing correlated
     (call,) = stub_conversations.accept_calls
-    assert call.client_address == TEST_ALLOWED_RECIPIENT
-    assert call.text == "following up"
+    assert call["client_address"] == TEST_ALLOWED_RECIPIENT
+    assert call["text"] == "following up"
 
 
 @pytest.mark.parametrize(
@@ -250,8 +250,8 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.params is None
-    assert call.text == "hello"
+    assert call["params"] is None
+    assert call["text"] == "hello"
     assert _dropped() == before + 1
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "entry params dropped" in r.getMessage()]
     assert len(warnings) == 1

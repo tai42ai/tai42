@@ -30,9 +30,9 @@ from typing import TYPE_CHECKING
 import pytest
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.manifests import build_bare_stack
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_status, submit
 from tai42_e2e.topology import StackConfig, StackResources
 
 if TYPE_CHECKING:
@@ -131,14 +131,9 @@ async def test_secret_reference_round_trips_every_door(
     revealed = await api.post("/api/run-tool", json={"tool_name": name, "arguments": {}})
     assert revealed == {"kind": "result", "result": {"payload": _SECRET_VALUE}}, revealed
 
-    submitted = await api.post("/api/tool-runs", json={"tool_name": name, "arguments": {}}, expect=202)
-    run_id = submitted["run_id"]
+    run_id = await submit(api, name, {})
 
-    async def terminal() -> dict | None:
-        record = await api.get(f"/api/tool-runs/{run_id}")
-        return record if record["status"] == "succeeded" else None
-
-    record = await wait_for_async(terminal, deadline=10.0, message="background secret-reference run never succeeded")
+    record = await await_status(api, run_id, "succeeded", deadline=10.0)
     assert record["result"] == {"payload": SECRET_PLACEHOLDER}, record
     assert _SECRET_VALUE not in json.dumps(record), record
 

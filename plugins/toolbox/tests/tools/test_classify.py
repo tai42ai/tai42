@@ -34,14 +34,22 @@ class _FakeClassifier:
         return _RESPONSE
 
 
-def test_classify_uses_the_configured_provider_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+def _serve_classifier(monkeypatch: pytest.MonkeyPatch, classifier: _FakeClassifier | None = None) -> dict[str, Any]:
+    """Make the tool's classifier factory serve ``classifier`` (a fresh fake per call when omitted); the
+    returned map records the factory's ``provider`` and ``kwargs``."""
     captured: dict[str, Any] = {}
 
     async def fake_get_classifier_async(provider: str, **kwargs: Any) -> _FakeClassifier:
         captured["provider"] = provider
-        return _FakeClassifier()
+        captured["kwargs"] = kwargs
+        return classifier if classifier is not None else _FakeClassifier()
 
     monkeypatch.setattr("tai42_toolbox.tools.classify.get_classifier_async", fake_get_classifier_async)
+    return captured
+
+
+def test_classify_uses_the_configured_provider_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _serve_classifier(monkeypatch)
 
     asyncio.run(classify(_STATE, _QUESTIONS))
     # The default provider comes from llm_provider_settings().classifier.
@@ -49,32 +57,20 @@ def test_classify_uses_the_configured_provider_by_default(monkeypatch: pytest.Mo
 
 
 def test_classify_honours_an_explicit_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_get_classifier_async(provider: str, **kwargs: Any) -> _FakeClassifier:
-        captured["provider"] = provider
-        return _FakeClassifier()
-
-    monkeypatch.setattr("tai42_toolbox.tools.classify.get_classifier_async", fake_get_classifier_async)
+    captured = _serve_classifier(monkeypatch)
 
     asyncio.run(classify(_STATE, _QUESTIONS, classifier_provider="other"))
     assert captured["provider"] == "other"
 
 
 def test_classifier_settings_flow_into_the_factory_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_get_classifier_async(provider: str, **kwargs: Any) -> _FakeClassifier:
-        captured["kwargs"] = kwargs
-        return _FakeClassifier()
+    captured = _serve_classifier(monkeypatch)
 
     # A CLASSIFIER_* env value binds onto the configured settings and must reach
     # the provider factory as a kwarg. Read settings fresh so the env is honoured
     # rather than a process-cached instance.
     monkeypatch.setenv("CLASSIFIER_BASE_URL", "http://classifier.example")
     monkeypatch.setattr("tai42_toolbox.tools.classify.classifier_settings", lambda: ClassifierSettings())
-    monkeypatch.setattr("tai42_toolbox.tools.classify.get_classifier_async", fake_get_classifier_async)
-
     asyncio.run(classify(_STATE, _QUESTIONS))
     assert captured["kwargs"]["base_url"] == "http://classifier.example"
     # The configured model default also flows through.
@@ -82,27 +78,17 @@ def test_classifier_settings_flow_into_the_factory_kwargs(monkeypatch: pytest.Mo
 
 
 def test_classifier_kwargs_win_over_the_configured_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_get_classifier_async(provider: str, **kwargs: Any) -> _FakeClassifier:
-        captured["kwargs"] = kwargs
-        return _FakeClassifier()
+    captured = _serve_classifier(monkeypatch)
 
     monkeypatch.setenv("CLASSIFIER_MODEL", "from-settings")
     monkeypatch.setattr("tai42_toolbox.tools.classify.classifier_settings", lambda: ClassifierSettings())
-    monkeypatch.setattr("tai42_toolbox.tools.classify.get_classifier_async", fake_get_classifier_async)
-
     asyncio.run(classify(_STATE, _QUESTIONS, classifier_kwargs={"model": "from-caller"}))
     assert captured["kwargs"]["model"] == "from-caller"
 
 
 def test_classify_returns_the_typed_response_from_the_runnable(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeClassifier()
-
-    async def fake_get_classifier_async(provider: str, **kwargs: Any) -> _FakeClassifier:
-        return fake
-
-    monkeypatch.setattr("tai42_toolbox.tools.classify.get_classifier_async", fake_get_classifier_async)
+    _serve_classifier(monkeypatch, fake)
 
     result = asyncio.run(classify(_STATE, _QUESTIONS))
     # The tool returns exactly the ClassifyResponse the runnable produced.
@@ -113,10 +99,7 @@ def test_classify_returns_the_typed_response_from_the_runnable(monkeypatch: pyte
 
 
 def test_empty_questions_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_get_classifier_async(provider: str, **kwargs: Any) -> _FakeClassifier:
-        return _FakeClassifier()
-
-    monkeypatch.setattr("tai42_toolbox.tools.classify.get_classifier_async", fake_get_classifier_async)
+    _serve_classifier(monkeypatch)
 
     # ClassifyRequest.questions is min_length=1, so an empty mapping is a loud
     # validation error rather than an empty classification.

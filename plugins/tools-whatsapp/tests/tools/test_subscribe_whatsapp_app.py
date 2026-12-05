@@ -12,18 +12,13 @@ import pytest
 
 from tai42_tools_whatsapp.tools.subscribe_whatsapp_app import subscribe_whatsapp_app
 
-
-def _responder(*, code: int = 200, body: str = '{"success": true}') -> Callable[..., Any]:
-    def responder(_request: dict[str, Any]) -> tuple[int, dict[str, str], str]:
-        return code, {"Content-Type": "application/json"}, body
-
-    return responder
+from .conftest import json_responder
 
 
 @pytest.mark.usefixtures("curl_app")
 def test_plain_subscribe_sends_no_body(whatsapp_env: Callable[..., None], stub_server: Any) -> None:
     whatsapp_env(api_base_url=stub_server.base_url)
-    stub_server.set_responder(_responder())
+    stub_server.set_responder(json_responder('{"success": true}'))
 
     result = asyncio.run(subscribe_whatsapp_app())
     assert result == {"success": True}
@@ -38,7 +33,7 @@ def test_plain_subscribe_sends_no_body(whatsapp_env: Callable[..., None], stub_s
 @pytest.mark.usefixtures("curl_app")
 def test_override_pair_sends_both_fields(whatsapp_env: Callable[..., None], stub_server: Any) -> None:
     whatsapp_env(api_base_url=stub_server.base_url)
-    stub_server.set_responder(_responder())
+    stub_server.set_responder(json_responder('{"success": true}'))
 
     asyncio.run(subscribe_whatsapp_app(callback_uri="https://acme.example/hook", verify_token="vt-1"))
     request = stub_server.requests[0]
@@ -66,7 +61,7 @@ def test_non_https_callback_uri_rejected(callback_uri: str) -> None:
 @pytest.mark.usefixtures("curl_app")
 def test_https_callback_uri_accepted(whatsapp_env: Callable[..., None], stub_server: Any) -> None:
     whatsapp_env(api_base_url=stub_server.base_url)
-    stub_server.set_responder(_responder())
+    stub_server.set_responder(json_responder('{"success": true}'))
 
     result = asyncio.run(subscribe_whatsapp_app(callback_uri="https://acme.example/hook", verify_token="vt-1"))
     assert result == {"success": True}
@@ -75,7 +70,7 @@ def test_https_callback_uri_accepted(whatsapp_env: Callable[..., None], stub_ser
 @pytest.mark.usefixtures("curl_app")
 def test_non_2xx_propagates(whatsapp_env: Callable[..., None], stub_server: Any) -> None:
     whatsapp_env(api_base_url=stub_server.base_url)
-    stub_server.set_responder(_responder(code=403, body='{"error": {"message": "not permitted"}}'))
+    stub_server.set_responder(json_responder(code=403, body='{"error": {"message": "not permitted"}}'))
     with pytest.raises(ValueError, match="subscribe failed") as excinfo:
         asyncio.run(subscribe_whatsapp_app())
     assert "403" in str(excinfo.value)

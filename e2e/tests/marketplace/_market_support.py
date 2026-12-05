@@ -25,6 +25,7 @@ here too, shared by the CLI-parity and compat specs.
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import importlib.metadata
 import json
@@ -42,9 +43,11 @@ from fastmcp.client.client import CallToolResult
 from packaging.utils import canonicalize_name
 
 from tai42_e2e.child_env import child_env
-from tai42_e2e.fixture_catalog import ETA_MCP_TITLE, ETA_MCP_TOOL
+from tai42_e2e.fixture_catalog import ETA_MCP_TITLE, ETA_MCP_TOOL, LAMBDA_TOOL
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.worker_lives import census_lives
 
 
 def probe_payload(result: CallToolResult) -> dict[str, Any]:
@@ -146,7 +149,7 @@ class MarketInstaller:
         # and a ref the test already uninstalled (its clean-tail ran) is skipped.
         for stack, ref, _package in reversed(self._installed):
             with contextlib.suppress(Exception):
-                if ref in await installed_refs(stack):
+                if ref in await installed_refs(stack.api()):
                     await stack.api().post("/api/marketplace/uninstall", json={"ref": ref})
 
 
@@ -220,22 +223,6 @@ def plugin_absent(stack: TaiStack, package: str) -> bool:
     return not layer_holds(stack, package) and not server_environment(stack, package).parent.exists()
 
 
-async def installed_payload(stack: TaiStack) -> dict[str, Any]:
-    """The full installed-inventory body (``GET /api/marketplace/installed``):
-    ``{"installed": [...]}``."""
-    payload = await stack.api().get("/api/marketplace/installed")
-    if not isinstance(payload, dict):
-        raise AssertionError(f"/api/marketplace/installed did not return an object: {payload!r}")
-    if not isinstance(payload.get("installed"), list):
-        raise AssertionError(f"/api/marketplace/installed carries no 'installed' list: {payload!r}")
-    return payload
-
-
-async def installed_refs(stack: TaiStack) -> dict[str, dict[str, Any]]:
-    """The attribution inventory keyed by ref (``GET /api/marketplace/installed``)."""
-    return {row["ref"]: row for row in (await installed_payload(stack))["installed"]}
-
-
 def persisted_manifest(stack: TaiStack) -> dict[str, Any]:
     """The stack's persisted ``manifest.yml`` on disk — the file the installer's
     config pipeline writes the merged manifest back to and a restart re-reads."""
@@ -297,6 +284,37 @@ async def wait_eta_server_mount_live(stack: TaiStack, *, title: str, tool: str, 
     await wait_for_async(live, deadline=deadline, message=f"mcp server {title!r} never went live with tool {tool!r}")
 
 
+async def uninstall_complete(stack: TaiStack, ref: str, package: str, *, mcp_title: str | None = None) -> bool:
+    """Whether ``ref``'s uninstall is complete: its attribution row is gone, the persisted manifest holds no ``mcp``
+    entry titled ``mcp_title`` when one is named, and no plugin environment of the stack holds ``package``."""
+    if ref in await installed_refs(stack.api()):
+        return False
+    if mcp_title is not None and mcp_title in manifest_mcp_titles(stack):
+        return False
+    return plugin_absent(stack, package)
+
+
+async def wait_every_worker_respawned(stack: TaiStack, before: dict[str, tuple[str, int]]) -> None:
+    """Wait until every serve worker of ``before`` bumped its generation and every worker of ``before`` left the census
+    or came back at a later generation."""
+    stack.wait_generation_bump("serve", {n: g for n, (k, g) in before.items() if k == "serve"}, deadline=150.0)
+
+    async def everyone_respawned() -> bool:
+        now = census_lives(stack)
+        return all(name not in now or now[name][1] > generation for name, (_kind, generation) in before.items())
+
+    await wait_for_async(everyone_respawned, deadline=150.0, message="a worker never respawned after the roll")
+
+
+async def probe_pool_url(stack: TaiStack) -> str:
+    """The pool URL the late-loaded settings fixture's tool reads from its settings group."""
+    async with stack.mcp(auth=stack.auth_token) as mcp:
+        result = await mcp.call_tool(LAMBDA_TOOL, {})
+    data = result.data if isinstance(result.data, dict) else result.structured_content
+    assert isinstance(data, dict), f"{LAMBDA_TOOL} returned no result map: {result!r}"
+    return data["pool_url"]
+
+
 async def uninstall_and_assert_clean(
     stack: TaiStack, ref: str, *, package: str, tool_name: str, mcp_title: str | None = None, deadline: float = 30.0
 ) -> None:
@@ -315,15 +333,8 @@ async def uninstall_and_assert_clean(
     await stack.api().post("/api/marketplace/uninstall", json={"ref": ref})
     await wait_tool_absent(stack, tool_name, deadline=deadline)
 
-    async def gone() -> bool:
-        if ref in await installed_refs(stack):
-            return False
-        if mcp_title is not None and mcp_title in manifest_mcp_titles(stack):
-            return False
-        return plugin_absent(stack, package)
-
     await wait_for_async(
-        gone,
+        functools.partial(uninstall_complete, stack, ref, package, mcp_title=mcp_title),
         deadline=deadline,
         message=f"{ref} never fully uninstalled (attribution row, manifest mcp entry, or plugin "
         f"environment holding {package!r} lingered)",

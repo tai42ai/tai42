@@ -1,10 +1,8 @@
-"""Shared recording fakes for the installer's step/unwind tests.
+"""Recording fakes for the installer's step and unwind tests, wired into one :class:`Installer` by
+:class:`Harness`.
 
-Every collaborator is a recording fake (registry, pip runner, attribution store,
-config-mutation pipeline, fleet lock, config manager), driven deterministically by
-a shared event log. The per-flow tests import these fakes from here; the
-``installer`` module alias is re-exported for the sibling test modules that patch
-symbols on it."""
+Every collaborator is a recording fake (registry, pip runner, attribution store, config-mutation
+pipeline, fleet lock, config manager), driven deterministically by a shared event log."""
 
 from __future__ import annotations
 
@@ -29,7 +27,6 @@ from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ApplyResult, PersistedChange
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.marketplace import installer as installer_module
 from tai42_skeleton.marketplace.environments import build as build_module
 from tai42_skeleton.marketplace.environments.layout import EnvironmentDir, layer_dir, read_build_record, server_dir
 from tai42_skeleton.marketplace.errors import (
@@ -41,35 +38,16 @@ from tai42_skeleton.marketplace.manifest_apply import Convergence
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
-# Re-exported for the per-flow test modules and the sibling modules that patch
-# symbols on the ``installer`` alias.
-__all__ = [
-    "_GH_ARTIFACT",
-    "_GH_ARTIFACT_OLD",
-    "FakeCM",
-    "FakeConfigService",
-    "FakeFleetLock",
-    "FakePip",
-    "FakeRegistry",
-    "FakeStore",
-    "Harness",
-    "_assert_no_pip",
-    "build_module",
-    "installer_module",
-    "layer_inputs",
-    "server_inputs",
-]
 
-
-def _tool_provides(module: str) -> list[dict[str, str]]:
+def tool_provides(module: str) -> list[dict[str, str]]:
     return [{"kind": "tool", "name": "gen-uuid", "module": module, "description": "d"}]
 
 
-_GH_ARTIFACT = "https://codeload.github.com/tai42ai/toolbox/tar.gz/refs/tags/v2.0.0"
-_GH_ARTIFACT_OLD = "https://codeload.github.com/tai42ai/toolbox/tar.gz/refs/tags/v1.0.0"
+GH_ARTIFACT = "https://codeload.github.com/tai42ai/toolbox/tar.gz/refs/tags/v2.0.0"
+GH_ARTIFACT_OLD = "https://codeload.github.com/tai42ai/toolbox/tar.gz/refs/tags/v1.0.0"
 
 
-def _assert_no_pip(h: Harness) -> None:
+def assert_no_pip(h: Harness) -> None:
     assert h.pip.calls == []
 
 
@@ -443,7 +421,7 @@ class Harness:
         )
 
 
-def _fake_verified_fetch(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+def fake_verified_fetch(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Patch the environment build's ``fetch_verified_artifact`` to record its args and
     write a stand-in archive where the real fetch writes the verified download.
     Lets a test assert the installer fetched the registry artifact_ref + sha256
@@ -460,3 +438,14 @@ def _fake_verified_fetch(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]
 
     monkeypatch.setattr(build_module, "fetch_verified_artifact", fake)
     return calls
+
+
+def another_door_writes_during_the_row_record(h: Harness, entry: dict[str, Any]) -> None:
+    """Another config door appends ``entry`` to the manifest's tools while the row write is in flight."""
+    original = h.store.record
+
+    async def _record(*args: Any, **kwargs: Any) -> None:
+        await h.svc.apply_change(lambda document: document.setdefault("tools", []).append(entry))
+        await original(*args, **kwargs)
+
+    h.store.record = _record  # type: ignore[method-assign]

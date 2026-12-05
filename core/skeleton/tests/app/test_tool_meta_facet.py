@@ -9,19 +9,18 @@ by the shared unknown-folder refusal.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
-from starlette.requests import Request
 
-import tai42_skeleton.tool_meta.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers import tool_meta as router
 
-from ..tool_meta.conftest import FakeToolMetaPg, make_pg_ctx
+from .._http_requests import json_request
+from .._http_responses import response_data
+from ..tool_meta.conftest import FakeToolMetaPg, serve_fake_tool_meta_pg
 
 
 @pytest.fixture(autouse=True)
@@ -31,39 +30,16 @@ def _tool_meta_store_configured(monkeypatch):
 
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
-    fake = FakeToolMetaPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
-    return fake
+    return serve_fake_tool_meta_pg(monkeypatch)
 
 
 def _run(coro_factory: Callable[[], Coroutine[Any, Any, None]]) -> None:
     asyncio.run(coro_factory())
 
 
-def _request(method: str, path: str, *, body: Any = None, **path_params: str) -> Request:
-    payload = b"" if body is None else json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _data(resp) -> Any:
-    return json.loads(bytes(resp.body))["data"]
-
-
 async def _create_folder(name: str) -> str:
-    resp = await router.create_folder(_request("POST", "/api/tool-meta/folders", body={"name": name}))
-    return _data(resp)["id"]
+    resp = await router.create_folder(json_request("POST", "/api/tool-meta/folders", body={"name": name}))
+    return response_data(resp)["id"]
 
 
 def test_patch_sets_tags_and_folder(pg: FakeToolMetaPg) -> None:
@@ -109,9 +85,9 @@ def test_patch_unknown_folder_raises_like_http_door(pg: FakeToolMetaPg) -> None:
 def test_patch_response_shape_equals_http_door(pg: FakeToolMetaPg) -> None:
     async def run() -> None:
         facet_row = await instance.app.tool_meta.patch("weather", tags=["a"])
-        http_row = _data(
+        http_row = response_data(
             await router.upsert_tool_meta(
-                _request("PATCH", "/api/tool-meta/tools/echo", body={"tags": ["a"]}, tool_name="echo")
+                json_request("PATCH", "/api/tool-meta/tools/echo", body={"tags": ["a"]}, tool_name="echo")
             )
         )
         assert set(facet_row) == set(http_row)

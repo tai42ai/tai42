@@ -9,7 +9,6 @@ OPT-IN (the harness in ``conftest.py``).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from typing import Any
 
 import pytest
@@ -20,6 +19,7 @@ from tai42_skeleton.runs.models import RunIndexFilter, RunRow, RunScope
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from .conftest import ENGINE_ORIGIN, SessionWorld, holder_lost, turn_row, wrap_the_run_index_store
 
@@ -66,12 +66,6 @@ async def _lost_inside_the_start_row(world: SessionWorld, held: _HeldStartRow, s
     await holder_lost(session_id)
 
 
-async def _cancelled(call: asyncio.Task[Any]) -> None:
-    call.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await call
-
-
 async def _turn_rows(session_id: str) -> list[RunRow]:
     scoped = await get_run_index_store().list(RunScope(every_row=True), RunIndexFilter(session=session_id), limit=100)
     return [entry.row for entry in scoped]
@@ -87,7 +81,7 @@ async def test_a_holder_lost_while_an_input_s_turn_opens_leaves_no_turn_without_
     session_id = await world.opened()
     sending: asyncio.Task[Any] = asyncio.create_task(world.send(session_id, "first"))
     await _lost_inside_the_start_row(world, held_start_row, session_id)
-    await _cancelled(sending)
+    await cancel_and_wait(sending)
     assert await hold_and_serve(session_id) is not None
     await world.until_event(session_id, "turn.ended")
     await world.released(session_id)

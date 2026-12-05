@@ -11,7 +11,6 @@ truly lands. It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point
 
 from __future__ import annotations
 
-import os
 import shutil
 import sys
 import tempfile
@@ -32,9 +31,9 @@ from tests._store_sql import execute_store_sql, fetch_store_value
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.marketplace.installer import Installer
 
-pytestmark = pytest.mark.integration
+from .._real_pg_opt_in import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 async def _drop_table(table: str) -> None:
@@ -53,11 +52,7 @@ class _Plugin:
 
 @pytest.fixture
 async def plugin() -> AsyncIterator[_Plugin]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres installer migration test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the real chain applied — no fake)"
-        )
+    require_real_pg("the real chain applied")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
 

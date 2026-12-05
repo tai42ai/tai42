@@ -16,14 +16,13 @@ from tai42_contract.accounts import AccountsAdminServices
 from tai42_contract.accounts.errors import LastAdminError
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, seed_default_roles
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
-from .test_policy_store import _MemStore
-from .test_principals import _SpyProvider
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .._identity_provider import install_sole_identity_provider
+from .conftest import FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, install_access_control_redis
 
 
 class _StandInDirectory:
@@ -48,15 +47,13 @@ class _StandInDirectory:
 
 @pytest.fixture(autouse=True)
 def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
-    mem = _MemStore()
+    mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(FakeRedis(strings={})))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(FakeRedis(strings={})))
-    from tai42_kit.access_control import registry
+    install_access_control_redis(monkeypatch, FakeRedis(strings={}))
 
-    spy = _SpyProvider()
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: spy
+    spy = SpyApiKeyProvider()
+    install_sole_identity_provider(spy)
 
 
 @pytest.fixture

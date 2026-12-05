@@ -11,12 +11,11 @@ turn actually received.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness
@@ -93,9 +92,5 @@ async def test_web_notify_options_card_and_a_tapped_option_lands_as_a_message(
     sent = await web.send(option)
     assert sent.status_code == 200, sent.text
 
-    async def _recorded() -> list[dict] | None:
-        records = bridge.stack.records(option)
-        return [json.loads(raw) for raw in records] if records else None
-
-    entries = await wait_for_async(_recorded, deadline=20.0, message="the tapped option never reached the turn")
+    entries = await wait_decoded_records(bridge.stack, option, deadline=20.0)
     assert any(entry["value"] == option for entry in entries)

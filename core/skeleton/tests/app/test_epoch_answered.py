@@ -11,22 +11,15 @@ import asyncio
 
 from tai42_skeleton.app.epoch import Epoch
 
+from .._coroutine_running import turn_the_loop
 from ._served_app import REQUEST_TIMEOUT_S
-
-# Loop turns that let every task the case started run until it suspends on an event.
-LOOP_TURNS = 20
-
-
-async def _turn_loop() -> None:
-    for _ in range(LOOP_TURNS):
-        await asyncio.sleep(0)
 
 
 async def test_wait_answered_waits_for_a_counted_request_to_be_released() -> None:
     epoch = Epoch(number=1)
     epoch.admit()
     waiter = asyncio.create_task(epoch.wait_answered())
-    await _turn_loop()
+    await turn_the_loop()
     assert not waiter.done()
 
     epoch.release()
@@ -40,7 +33,7 @@ async def test_wait_answered_waits_for_a_driver_of_a_gated_body_to_finish() -> N
     driver = asyncio.create_task(finish.wait())
     epoch.driving_tasks.add(driver)
     waiter = asyncio.create_task(epoch.wait_answered())
-    await _turn_loop()
+    await turn_the_loop()
     assert not waiter.done()
 
     finish.set()
@@ -55,7 +48,7 @@ async def test_wait_answered_waits_for_work_waiting_on_a_recorded_lock_to_stop_w
     queued = asyncio.create_task(stop.wait())
     epoch.begin_task_wait(queued)
     waiter = asyncio.create_task(epoch.wait_answered())
-    await _turn_loop()
+    await turn_the_loop()
     assert not waiter.done()
 
     epoch.end_task_wait(queued)

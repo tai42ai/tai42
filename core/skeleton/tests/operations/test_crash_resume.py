@@ -8,13 +8,13 @@ dies; every un-flagged run is marked a quiet ``lost``, byte-for-byte.
 from __future__ import annotations
 
 import json
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.doors import MissingDoorContextError
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.operations.tool_runs as ops
 from tai42_skeleton.operations.tool_runs import ToolRunStore, _reconcile_lost_with_liveness
@@ -35,11 +35,7 @@ def wired(monkeypatch):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     store = ToolRunStore(settings.key_prefix)

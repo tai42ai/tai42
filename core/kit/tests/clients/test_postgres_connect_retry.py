@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import socket
 from collections.abc import Sequence
 from typing import Any
 
@@ -29,6 +28,8 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.clients import PostgresConnectionOptions, PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl import postgres as pg_mod
 from tai42_kit.loop_bound import release_loop_bound_resources
+
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 
 _MARKER_PASSWORD = "m4rker-pw-never-logged"
 _DSN = f"postgresql://u:{_MARKER_PASSWORD}@h:5433/db"
@@ -293,14 +294,6 @@ async def test_the_rebuild_after_an_eviction_retries(
         await release_loop_bound_resources()
 
 
-def _closed_loopback_port() -> int:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
-
-
 async def test_a_real_refused_port_is_dialled_once_per_attempt_then_raises_with_the_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -313,7 +306,7 @@ async def test_a_real_refused_port_is_dialled_once_per_attempt_then_raises_with_
         return await real_connect(conninfo, **kwargs)
 
     monkeypatch.setattr(pg_mod.AsyncConnection, "connect", _counting_connect)
-    dsn = f"postgresql://u:{_MARKER_PASSWORD}@127.0.0.1:{_closed_loopback_port()}/db?connect_timeout=2"
+    dsn = f"postgresql://u:{_MARKER_PASSWORD}@127.0.0.1:{closed_loopback_port()}/db?connect_timeout=2"
     with pytest.raises(psycopg.OperationalError) as excinfo:
         await pg_mod._open_named_pool(dsn, min_size=1, max_size=1, name="refused", retry_attempts=2)
     assert calls == 3

@@ -9,10 +9,8 @@ undeclared variables, render, and an ``{% include %}`` dependency — raises
 
 from __future__ import annotations
 
-import mimetypes
-
 import pytest
-from tai42_contract.storage import ObjectStat, Storage
+from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText, TemplateNotTextError, TemplateRenderError
 
 import tai42_skeleton.operations.templates as templates_ops
@@ -20,7 +18,7 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 
@@ -28,39 +26,7 @@ from .._fakes.template_holders import app_held_by
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 
 
-class _BytesStorage(Storage):
-    """A binary-native provider whose ``load`` strictly decodes the stored bytes as UTF-8."""
-
-    def __init__(self, items: dict[str, bytes]) -> None:
-        self.items = dict(items)
-
-    async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def load(self, path: str) -> str:
-        return (await self.load_bytes(path)).decode("utf-8")
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content.encode("utf-8")
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
-
-
-class _BrokenStorage(_BytesStorage):
+class _BrokenStorage(InMemoryBytesStorage):
     def __init__(self) -> None:
         super().__init__({})
 
@@ -76,7 +42,7 @@ def _manager(storage: type[Storage]) -> ResourceManager:
     )
 
 
-class _Store(_BytesStorage):
+class _Store(InMemoryBytesStorage):
     def __init__(self) -> None:
         super().__init__({"logo.png": _PNG, "page.j2": b"Head {% include 'logo.png' %}"})
 

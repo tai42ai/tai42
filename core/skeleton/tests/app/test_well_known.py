@@ -9,8 +9,6 @@ row present, the same document for every well-formed slug, HEAD, and mounted on 
 
 from __future__ import annotations
 
-import json
-
 import httpx
 import pytest
 from starlette.requests import Request
@@ -23,6 +21,8 @@ from tai42_skeleton.app.sub_mcp_app import ROOT_PREFIX
 from tai42_skeleton.routers.well_known import protected_resource_metadata
 
 from .._fakes.access_control_gate import set_access_control
+from .._http_requests import http_request
+from .._http_responses import response_json
 from ..access_control.conftest import _FakeApp
 from ._door_fixtures import (
     ISSUER,
@@ -38,15 +38,7 @@ DOC = "/.well-known/oauth-protected-resource"
 
 
 def _request(endpoint_path: str) -> Request:
-    return Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": f"{DOC}/{endpoint_path}",
-            "headers": [],
-            "path_params": {"endpoint_path": endpoint_path},
-        }
-    )
+    return http_request("GET", f"{DOC}/{endpoint_path}", path_params={"endpoint_path": endpoint_path})
 
 
 @pytest.fixture
@@ -73,7 +65,7 @@ async def test_an_mcp_endpoint_gets_its_document(monkeypatch: pytest.MonkeyPatch
         response = await protected_resource_metadata(_request(endpoint))
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
-    assert json.loads(bytes(response.body)) == {
+    assert response_json(response) == {
         "resource": f"{PUBLIC_BASE_URL}/{endpoint}",
         "authorization_servers": [ISSUER],
         "bearer_methods_supported": ["header"],

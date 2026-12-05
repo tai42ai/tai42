@@ -27,9 +27,13 @@ from tai42_kit.db import component_store_settings
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox.keys import record_key
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 _ORIGIN = WriteOrigin(consumer="c")
 

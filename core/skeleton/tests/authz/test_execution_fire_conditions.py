@@ -16,10 +16,9 @@ from collections.abc import Iterator
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import check
@@ -32,10 +31,13 @@ from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import api_keys as api_keys_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
+from .._fakes.access_control_gate import set_caller_resolution_gate
 from .._fakes.caller_identity import caller_identity
-from .._fakes.ownership_check import set_ownership_gate
-from ..access_control.conftest import FakeRedis, make_client_ctx
-from ..access_control.test_policy_store import _MemStore
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .._fakes.template_renderer import FakeTemplateRenderer
+from ..access_control.conftest import FakeRedis, install_access_control_redis
+
+pytestmark = pytest.mark.usefixtures("execution_gate_on")
 
 _ROUTE = "/api/things/wipe"
 _SCOPE = "things"
@@ -46,34 +48,27 @@ _EVALUABLE = '.sub != "banned"'  # a condition a tokenless fire can evaluate
 _FAIL_OPEN = ".identity.suspended != true"
 
 
-class _MutableResourceManager:
-    """The condition renderer with a MUTABLE template map, so a test can edit a stored
-    template without touching any policy row. Inline ``content`` renders to itself."""
+class _FaultingRenderer(FakeTemplateRenderer):
+    """A renderer over the mutable ``templates`` map, so a test can edit a stored template without
+    touching any policy row; a set ``fault`` is raised by every render."""
 
     def __init__(self) -> None:
         self.templates: dict[str, str] = {}
+        super().__init__(self.templates)
         self.fault: Exception | None = None
 
     async def render_templated_text(self, text, locale=None) -> str:
         if self.fault is not None:
             raise self.fault
-        if text.id is not None:
-            try:
-                return self.templates[text.id]
-            except KeyError as exc:
-                # The real manager's answer for an id with no stored template.
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                ) from exc
-        return text.content
+        return await super().render_templated_text(text, locale)
 
 
 @pytest.fixture
-def renderer() -> Iterator[_MutableResourceManager]:
+def renderer() -> Iterator[_FaultingRenderer]:
     """Bind an app carrying the mutable renderer onto ``tai42_app`` for the test."""
     from types import SimpleNamespace
 
-    manager = _MutableResourceManager()
+    manager = _FaultingRenderer()
     with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=manager))):
         yield manager
 
@@ -96,15 +91,6 @@ def probe_op():
 @pytest.fixture
 def settings() -> AccessControlSettings:
     return AccessControlSettings()
-
-
-@pytest.fixture(autouse=True)
-def _execution_gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.authz import execution as execution_module
-
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
-
-    set_ownership_gate(monkeypatch, enable=True)
 
 
 def _bind_enforcer() -> PolicyEnforcer:
@@ -303,11 +289,8 @@ def _wire_edit_door(monkeypatch: pytest.MonkeyPatch, ac_env) -> None:
     """Wire the real ``edit_api_key`` door over the faked policy store: an admin caller, the
     Redis the key lifecycle and the version bump write to, and a versioned store for the history."""
     ac_env.add_policy("root", scopes=["*"])
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=True))
-    set_ownership_gate(monkeypatch, enable=True)
+    set_caller_resolution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(authority, "get_execution_identity", lambda: caller_identity("root"))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(FakeRedis(strings={})))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(FakeRedis(strings={})))
-    store = _MemStore()
+    install_access_control_redis(monkeypatch, FakeRedis(strings={}))
+    store = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: store)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")

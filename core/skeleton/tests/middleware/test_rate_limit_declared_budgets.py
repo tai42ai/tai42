@@ -9,7 +9,6 @@ never-rolled-back dedup map still holds the dropped row.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +18,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+from tai42_kit.clients.testing import client_ctx_yielding
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import RouteRegistry
@@ -85,11 +85,7 @@ def _client(monkeypatch: pytest.MonkeyPatch, paths: list[str]) -> TestClient:
     monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: 100.0))
     fake = FakeRedis()
 
-    @asynccontextmanager
-    async def _ctx(cls, s=None, *, fresh=False, **kw):
-        yield fake
-
-    monkeypatch.setattr(rate_limit, "client_ctx", _ctx)
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     app = Starlette(routes=[Route(path, _door, methods=["GET"]) for path in paths])
     return TestClient(rate_limit.RateLimitMiddleware(app), client=("peer", 50000))
 

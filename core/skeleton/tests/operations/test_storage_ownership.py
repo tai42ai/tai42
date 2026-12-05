@@ -7,11 +7,9 @@ import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.ownership import OwnerUnboundError, RecordDisabledError, RecordOutOfReachError
 from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText
@@ -36,6 +34,7 @@ from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
 )
+from .._http_requests import json_request, path_params_request
 
 
 @pytest.fixture
@@ -711,7 +710,7 @@ async def test_a_download_is_a_read_of_the_file(files: MemoryStoredFileOwnership
     await _upload("alice", "a.txt")
     await _as("alice", lambda: storage_ops.share_resource("a.txt", ["bob"]))
     files.records["a.txt"] = files.records["a.txt"].model_copy(update={"enabled": False})
-    request = cast(Request, SimpleNamespace(path_params={"resource_id": "a.txt"}))
+    request = path_params_request(resource_id="a.txt")
 
     owner_download = await _as("alice", lambda: storage_router.download_resource(request))
     assert (owner_download.status_code, owner_download.body) == (200, b"hello")
@@ -980,22 +979,7 @@ async def test_an_upload_body_naming_an_ownership_field_is_refused_as_an_unknown
     for field in ("owner", "visibility", "shared_with", "enabled", "transferred_by", "transferred_at"):
         body = {"id": "a.txt", "content_text": "x", field: "bob"}
         with pytest.raises(BadRequestError, match=r"^invalid storage upload: Extra inputs are not permitted$"):
-            await storage_router._extract_upload(_json_request(body))
+            await storage_router._extract_upload(
+                json_request("POST", "/api/storage/resources", body=body, after_body="disconnect")
+            )
     assert files.records == {}
-
-
-def _json_request(body: dict[str, Any]) -> Request:
-    import json
-
-    payload = json.dumps(body).encode()
-    sent = False
-
-    async def receive() -> dict[str, Any]:
-        nonlocal sent
-        if sent:
-            return {"type": "http.disconnect"}
-        sent = True
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    scope = {"type": "http", "method": "POST", "path": "/api/storage/resources", "headers": []}
-    return Request(scope, receive)

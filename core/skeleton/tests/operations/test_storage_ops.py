@@ -55,6 +55,7 @@ from .._fakes.content_fixtures import (
 from .._fakes.listing import keys_under
 from .._fakes.owner_share import record_held_checks, record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.recording_storage import PartialDeleteStorage, RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership, records_of
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -557,15 +558,7 @@ def test_projection_destructive_hints() -> None:
     for op in (upload_resource, list_resources, storage_info):
         reg.register(operation_metadata_of(op))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force, name, tags, annotations, meta):
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    app = SimpleNamespace(tools=_Rec())
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
 
     assert {"upload_resource", "list_resources", "storage_info"} == set(names)

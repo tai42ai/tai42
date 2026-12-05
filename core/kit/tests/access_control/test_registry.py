@@ -7,6 +7,7 @@ The registry is app-handle-free: registration works with NO bound ``tai42_app`` 
 from __future__ import annotations
 
 import types
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -21,19 +22,20 @@ from tai42_kit.access_control.registry import (
     get_identity_provider_factory_staged,
     iter_identity_provider_names_staged,
     register_identity_provider,
+    registrations_fresh,
     reset_registry,
 )
-from tai42_kit.registry.staged import StagedGeneration
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry(monkeypatch: pytest.MonkeyPatch):  # pyright: ignore[reportUnusedFunction]
+def _clean_registry() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
     """Run each test against an empty identity registry.
 
-    The registry is module-global state. Each test gets a fresh generation; the process's own
-    generation, holding what plugin modules registered at import, is put back when it ends.
+    The registry is module-global state. Each test runs it fresh; the process's own registrations,
+    what plugin modules registered at import, are back when it ends.
     """
-    monkeypatch.setattr(identity_registry._PROVIDERS, "_generation", StagedGeneration(dict))
+    with identity_registry.registrations_fresh():
+        yield
 
 
 class _FakeProvider(IdentityProvider):
@@ -146,5 +148,21 @@ def test_abort_drops_the_staged_generation():
     register_identity_provider("live", _fake_factory)
     begin_staging()
     register_identity_provider("dropped", _other_factory)
+    abort_staging()
+    assert iter_identity_provider_names_staged() == ["live"]
+
+
+def test_registrations_fresh_runs_the_block_on_no_provider_and_no_staging_and_gives_entry_back():
+    register_identity_provider("live", _fake_factory)
+    begin_staging()
+    register_identity_provider("next", _other_factory)
+
+    with registrations_fresh():
+        assert iter_identity_provider_names_staged() == []
+        register_identity_provider("inside", _fake_factory)
+        with pytest.raises(KeyError):
+            get_identity_provider_factory("live")
+
+    assert iter_identity_provider_names_staged() == ["next"]
     abort_staging()
     assert iter_identity_provider_names_staged() == ["live"]

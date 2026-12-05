@@ -9,7 +9,7 @@ inside the triggering request's context — and the doors must still isolate as 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -19,6 +19,7 @@ from tai42_contract.access_control.context import reset_request_user_id, set_req
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 from tai42_contract.states import StateContext
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control.request_scopes import (
     reset_request_identity_claims,
@@ -41,6 +42,7 @@ from tai42_skeleton.states.context import state_context
 
 from .._fakes.principal_rows import principal_rows
 from .._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
+from .._interactions_store import configure_interactions_store
 
 KEY = "k-fire"
 OWNER = "alice"
@@ -52,7 +54,7 @@ def _feature_stores_configured(monkeypatch):
     # these features are OFF with no store configured. This suite exercises them
     # ON (fakes stand in for the connections), so satisfy the presence gates.
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @contextmanager
@@ -104,11 +106,7 @@ def runs_wired(monkeypatch):
     fake = ToolRunsFakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(tool_runs_ops, "client_ctx", ctx)
+    monkeypatch.setattr(tool_runs_ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(tool_runs_ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(tool_runs_ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     monkeypatch.setattr(tool_runs_ops, "_ACTIVE_RUNS", 0)

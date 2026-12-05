@@ -19,20 +19,18 @@ from tai42_kit.settings import (
     kubernetes_service_link_names,
     owned_env_prefixes,
     refuse_unknown_owned_env,
-    registered_settings,
     unknown_owned_env_keys,
 )
-from tai42_kit.settings.registry import _REGISTRY, _clear_registry
+from tai42_kit.settings.registry import registered_only
+
+from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
 
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
     """Run every test on an empty registry, then restore the registrations it replaced."""
-    saved = dict(_REGISTRY)
-    _clear_registry()
-    yield
-    _clear_registry()
-    _REGISTRY.update(saved)
+    with registered_only():
+        yield
 
 
 def _define_synth() -> None:
@@ -51,24 +49,20 @@ def _define_open() -> None:
         knob: int = 1
 
 
-def _group(name: str):
-    return next(info for info in registered_settings() if info.name == name)
-
-
 def test_class_info_carries_prefix_and_ownership():
     _define_synth()
     _define_open()
-    synth = _group("SynthSettings")
+    synth = registered_group("SynthSettings")
     assert synth.env_prefix == "SYNTH_"
     assert synth.env_prefix_owned is True
-    other = _group("OpenSettings")
+    other = registered_group("OpenSettings")
     assert other.env_prefix == "OPEN_"
     assert other.env_prefix_owned is False
 
 
 def test_field_info_lists_every_accepted_env_var():
     _define_synth()
-    fields = {f.name: f for f in _group("SynthSettings").fields}
+    fields = {f.name: f for f in registered_group("SynthSettings").fields}
     assert fields["host"].accepted_env_vars == ["SYNTH_HOST"]
     assert fields["level"].accepted_env_vars == ["SYNTH_LEVEL", "SYNTH_TIER", "ELSEWHERE_LEVEL"]
 
@@ -79,7 +73,7 @@ def test_case_sensitive_group_keeps_its_names_verbatim():
 
         knob: int = 1
 
-    assert _group("CaseSettings").fields[0].accepted_env_vars == ["Case_knob"]
+    assert registered_group("CaseSettings").fields[0].accepted_env_vars == ["Case_knob"]
 
 
 def test_nested_group_reference_accepts_its_json_env_var():
@@ -95,7 +89,7 @@ def test_nested_group_reference_accepts_its_json_env_var():
 
         inner: InnerSettings = Field(default_factory=InnerSettings)
 
-    assert _group("OuterSettings").fields[0].accepted_env_vars == ["SYNTH_INNER"]
+    assert registered_group("OuterSettings").fields[0].accepted_env_vars == ["SYNTH_INNER"]
     assert unknown_owned_env_keys(["SYNTH_INNER", "SYNTH_URL"]) == []
 
 
@@ -109,7 +103,7 @@ def test_ownership_is_inherited():
 
         knob: int = 1
 
-    assert _group("ChildSettings").env_prefix_owned is True
+    assert registered_group("ChildSettings").env_prefix_owned is True
     assert owned_env_prefixes() == frozenset({"CHILD_"})
 
 

@@ -11,20 +11,18 @@ import asyncio
 import importlib
 import logging
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states import StateContext
+from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.tool_runs_redis import FakeRedis
 
 
@@ -64,17 +62,12 @@ class _Interactions:
 @pytest.fixture
 def tools(monkeypatch) -> Iterator[_Tools]:
     ops = _ops()
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
+    set_execution_gate(monkeypatch, enable=False)
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     runner = _Tools()

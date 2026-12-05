@@ -17,7 +17,8 @@ from tai42_skeleton.hooks.runs import attempt as attempt_module
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
-from .conftest import blocked, get_run, held_run, hook, metric, settle_loop
+from ..._coroutine_running import turn_the_loop
+from .conftest import blocked, get_run, held_run, hook, metric
 
 _REASON = "the serving epoch was retired by a config apply before the tool-run completed"
 _SHUTDOWN = "the server is shutting down before the tool-run completed"
@@ -238,7 +239,7 @@ async def test_with_the_store_off_a_drain_finds_no_hook_supervisor(backend, worl
     run_id, task, gate = await _started_attempt(manager, world, flagged=True)
 
     await _supervisor().drain_supervisors(reason=_REASON)
-    await settle_loop()
+    await turn_the_loop()
     assert not task.done()
 
     gate.set()

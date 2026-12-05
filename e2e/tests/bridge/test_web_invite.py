@@ -25,6 +25,7 @@ import re
 from collections.abc import Awaitable, Callable
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_CLIENT_B, BRIDGE_TWILIO_FROM, BRIDGE_TWILIO_FROM_B
 from tai42_e2e.settings import HarnessSettings
@@ -37,7 +38,6 @@ from ._bridge_support import (
     PAIR_CODE_RE,
     TWILIO_INBOUND_PATH,
     BridgeHarness,
-    cancel_and_join,
     extract_pair_code,
     post_inbound,
     wait_send_to,
@@ -79,7 +79,7 @@ async def _await_web_out(web: WebChatClient, submit: Callable[[], Awaitable[obje
         assert getattr(sent, "status_code", 200) == 200, getattr(sent, "text", sent)
         await asyncio.wait_for(tail, timeout=45.0)
     finally:
-        await cancel_and_join(tail)
+        await cancel_and_wait(tail)
 
 
 async def test_a_pair_url_invite_redeems_on_the_first_and_only_submit(

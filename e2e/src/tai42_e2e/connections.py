@@ -58,6 +58,12 @@ async def complete(api: ApiClient, redirect: dict[str, str]) -> tuple[int, dict[
     return response.status_code, response.json()["data"]
 
 
+async def connector_directory(api: ApiClient) -> dict[str, dict[str, Any]]:
+    """The connectors directory ``api``'s caller is served, keyed by connector id."""
+    listed = await api.get("/api/connections/connectors")
+    return {entry["id"]: entry for entry in listed["connectors"]}
+
+
 async def connections_of(api: ApiClient, connector_id: str) -> list[dict[str, Any]]:
     """The caller's listed connections of ``connector_id`` (its own and the shared ones)."""
     listed = await api.get("/api/connections")

@@ -1,4 +1,5 @@
-"""Loop-keyed registry machinery: epoch scoping and the close of a retired epoch's registries."""
+"""Loop-keyed registry machinery: epoch scoping, the close of a retired epoch's registries, and a registry's
+close of every resource it holds."""
 
 import asyncio
 
@@ -71,3 +72,41 @@ async def test_current_rebuilds_per_epoch():
     advance_client_epoch()
     second = rmap.current()
     assert second is not first  # new epoch -> fresh registry
+
+
+async def test_close_all_closes_every_resource_and_raises_the_failed_closes_together():
+    reg = ResourceRegistry()
+
+    async def _ok():
+        pass
+
+    async def _boom():
+        raise RuntimeError("close failed")
+
+    reg._resources = {"k1": (object(), _ok), "k2": (object(), _boom)}
+    reg._locks = {"k1": asyncio.Lock(), "k2": asyncio.Lock()}
+    with pytest.raises(ExceptionGroup) as ei:
+        await reg.close_all()
+    assert len(ei.value.exceptions) == 1
+    # The registry is cleared even though one close failed.
+    assert reg._resources == {}
+    assert reg._locks == {}
+
+
+async def test_close_all_closes_every_resource_and_empties_the_registry():
+    reg = ResourceRegistry()
+
+    async def _ok():
+        pass
+
+    reg._resources = {"k1": (object(), _ok)}
+    await reg.close_all()
+    assert reg._resources == {}
+
+
+async def test_close_all_skips_a_resource_kept_without_a_closer():
+    reg = ResourceRegistry()
+    # A resource registered without a closer is skipped, not called.
+    reg._resources = {"k1": (object(), None)}
+    await reg.close_all()
+    assert reg._resources == {}

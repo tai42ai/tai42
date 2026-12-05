@@ -25,6 +25,8 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MODULE = "tests.agent._pause_declaration_fixtures"
@@ -135,45 +137,7 @@ def test_a_preset_over_a_kind_that_never_parks_has_its_park_refused(preset_manag
 def test_a_preset_over_a_parking_kind_records_parked_at_the_mcp_edge(
     preset_manager_restored: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyStore:
-        async def insert_start(
-            self,
-            run_id,
-            *,
-            kind,
-            door,
-            principal,
-            key,
-            tool_name,
-            preset_name,
-            preset_version,
-            trace_id,
-            interaction_id,
-            started_at,
-        ):
-            pass
-
-        async def update_outcome(
-            self,
-            run_id,
-            outcome,
-            ended_at,
-            *,
-            trace_id=None,
-            interaction_id=None,
-            resumed_interactions=None,
-            attempts=None,
-            connections=None,
-            usage=None,
-        ):
-            terminals.append({"outcome": outcome, "interaction_id": interaction_id})
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyStore())
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
     async def run() -> Any:
         async with app.app_context(_manifest()):
@@ -182,7 +146,7 @@ def test_a_preset_over_a_parking_kind_records_parked_at_the_mcp_edge(
                 return await client.call_tool("parking_preset", {"text": "hi"})
 
     result = asyncio.run(run())
-    assert terminals == [{"outcome": "parked", "interaction_id": "parked-run"}]
+    assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", "parked-run")]
     marker = read_suspended_interaction_marker(result.structured_content)
     assert marker is not None
     assert marker["interaction_id"] == "parked-run"

@@ -13,10 +13,8 @@ from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthCredentials, UnauthenticatedUser
 from starlette.types import ASGIApp
 from tai42_contract.access_control.context import caller_may_read_secrets, get_current_user_id
-from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 
 from tai42_skeleton.access_control import middleware as middleware_module
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
@@ -28,37 +26,11 @@ from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 
-from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, make_client_ctx
+from .._audit_lines import AUDIT_REJECT_LINE, audit_lines, only_audit_line
+from .._fakes.no_identity_provider import NoIdentityProvider
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 PUBLIC_ID = "public"
-
-# The refusal audit line ResourceGuard._deny writes at each http deny; the trailing
-# ``reason=`` group is present for the 403s, absent for the 401s.
-_REJECT_LINE = re.compile(
-    r"^audit: principal=(?P<principal>\S+) method=(?P<method>\S+) route=(?P<route>\S+) "
-    r"status=(?P<status>\d+) duration_ms=(?P<duration_ms>\d+) ts=(?P<ts>\S+)"
-    r"(?: reason=(?P<reason>\S+))?$"
-)
-
-
-def _audit_lines(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("audit: ")]
-
-
-def _one_reject(caplog) -> re.Match[str]:
-    lines = _audit_lines(caplog)
-    assert len(lines) == 1, lines
-    match = _REJECT_LINE.fullmatch(lines[0])
-    assert match is not None, lines[0]
-    return match
-
-
-class _NoIdentityProvider(IdentityProvider):
-    """A provider that authenticates nobody — used to drive the real verifier
-    inside the guard for unauthenticated end-to-end checks."""
-
-    async def validate_token(self, token: str) -> AuthIdentity | None:
-        return None
 
 
 class _FakeVerifier(AccessControlVerifier):
@@ -453,9 +425,8 @@ async def test_public_and_protected_route_denies_unauthenticated_end_to_end(monk
     pg = FakeAccessControlPg()
     pg.add_route("/mixed", PUBLIC_ID)
     pg.add_route("/protected-template", "protected", pattern=r"^/mixed$")
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    real_verifier = AccessControlVerifier(settings, providers=[_NoIdentityProvider()])
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
+    real_verifier = AccessControlVerifier(settings, providers=[NoIdentityProvider()])
     mw = ResourceGuardMiddleware(_make_app({}), real_verifier, PUBLIC_ID)
     scope = _http_scope(path="/mixed", user=UnauthenticatedUser(), auth=AuthCredentials())
     sent = await _drive(mw, scope)
@@ -573,9 +544,8 @@ def _real_guard(monkeypatch, pg: FakeAccessControlPg, settings: AccessControlSet
     """A guard over the REAL verifier wired to fake stores — everything unmapped unless
     ``pg`` is seeded. Drives real classification (canonicalization, fallback, exclusions)."""
     settings = settings or AccessControlSettings()
-    install_access_control_pg(monkeypatch, pg)
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    verifier = AccessControlVerifier(settings, providers=[_NoIdentityProvider()])
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
+    verifier = AccessControlVerifier(settings, providers=[NoIdentityProvider()])
     return ResourceGuardMiddleware(_make_app({}), verifier, PUBLIC_ID)
 
 
@@ -632,7 +602,7 @@ async def test_unregistered_post_terminal_denies(monkeypatch, caplog):
             _http_scope(path="/not-registered", user=UnauthenticatedUser(), auth=AuthCredentials(), method="POST"),
         )
     assert _status(sent) == 403
-    assert _one_reject(caplog).group("reason") == "route-unconfigured"
+    assert only_audit_line(caplog, AUDIT_REJECT_LINE).group("reason") == "route-unconfigured"
 
 
 async def test_terminal_deny_unmatched_control_plane(monkeypatch, streamable_http_mounted):
@@ -736,7 +706,7 @@ async def test_protected_route_unauthenticated_emits_one_unauthenticated_refusal
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, scope)
     assert _status(sent) == 401
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     # No caller bound → the ``unauthenticated`` marker; a 401 carries no reason.
     assert match.group("principal") == "unauthenticated"
     assert match.group("status") == "401"
@@ -749,7 +719,7 @@ async def test_scope_miss_emits_one_refusal_line_with_the_real_caller_and_scope_
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, scope)
     assert _status(sent) == 403
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     # An authenticated-but-unauthorized caller: the REAL client id, and ``scope-miss``
     # so the line is distinguishable from a public route the app answers 403.
     assert match.group("principal") == "u1"
@@ -763,7 +733,7 @@ async def test_route_unconfigured_emits_one_refusal_line_with_route_unconfigured
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, scope)
     assert _status(sent) == 403
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     assert match.group("principal") == "u2"
     assert match.group("status") == "403"
     assert match.group("reason") == "route-unconfigured"
@@ -774,7 +744,7 @@ async def test_resolve_error_emits_one_refusal_line_with_resolve_error(caplog):
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, _http_scope(user=_authed_user("u3"), auth=AuthCredentials(["x"])))
     assert _status(sent) == 403
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     assert match.group("reason") == "resolve-error"
 
 
@@ -785,7 +755,7 @@ async def test_websocket_deny_writes_no_audit_line(caplog):
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, _ws_scope(user=UnauthenticatedUser(), auth=AuthCredentials()))
     assert sent == [{"type": "websocket.close", "code": 1008}]
-    assert _audit_lines(caplog) == []
+    assert audit_lines(caplog) == []
 
 
 async def test_disabled_switch_writes_no_refusal_line(caplog, monkeypatch):
@@ -797,7 +767,7 @@ async def test_disabled_switch_writes_no_refusal_line(caplog, monkeypatch):
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, _http_scope(user=UnauthenticatedUser(), auth=AuthCredentials()))
     assert _status(sent) == 401
-    assert _audit_lines(caplog) == []
+    assert audit_lines(caplog) == []
 
 
 async def test_admitted_request_emits_its_accept_line_and_no_refusal_line(caplog):
@@ -810,9 +780,9 @@ async def test_admitted_request_emits_its_accept_line_and_no_refusal_line(caplog
     with caplog.at_level(logging.INFO):
         sent = await _drive(admitted, _http_scope(user=_authed_user("u7"), auth=AuthCredentials(["res-a"])))
     assert _status(sent) == 200
-    lines = _audit_lines(caplog)
+    lines = audit_lines(caplog)
     assert len(lines) == 1, lines
-    match = _REJECT_LINE.fullmatch(lines[0])
+    match = AUDIT_REJECT_LINE.fullmatch(lines[0])
     assert match is not None, lines[0]
     assert match.group("reason") is None  # accept line: no refusal cause
     assert match.group("principal") == "u7"
@@ -823,7 +793,7 @@ async def test_admitted_request_emits_its_accept_line_and_no_refusal_line(caplog
     with caplog.at_level(logging.INFO):
         sent = await _drive(denied, _http_scope(user=_authed_user("u7"), auth=AuthCredentials(["other"])))
     assert _status(sent) == 403
-    match = _one_reject(caplog)  # exactly one line, and it is the refusal
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)  # exactly one line, and it is the refusal
     assert match.group("reason") == "scope-miss"
     assert match.group("status") == "403"
 
@@ -864,6 +834,6 @@ def test_the_gate_off_served_stack_binds_the_deployment_principal_and_audits_it(
         reset_all_settings()
 
     assert seen == {"user_id": "deployment", "identity": DEPLOYMENT_IDENTITY, "secret_capable": True}
-    lines = _audit_lines(caplog)
+    lines = audit_lines(caplog)
     assert len(lines) == 1, lines
     assert lines[0].startswith(f"audit: principal=deployment method=POST route={path} status=200 ")

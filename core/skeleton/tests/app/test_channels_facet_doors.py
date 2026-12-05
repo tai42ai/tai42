@@ -21,7 +21,7 @@ from tai42_skeleton.app.channels_facet import ChannelsFacet
 from tai42_skeleton.app.mount_map import MountBinding, bind_module
 from tai42_skeleton.channels.registry import ChannelRegistry
 
-from .._helpers import DeliverOnlyChannel
+from .._fakes.addressing_channels import DeliverOnlyChannel
 
 
 class _ProbeChannel(DeliverOnlyChannel):

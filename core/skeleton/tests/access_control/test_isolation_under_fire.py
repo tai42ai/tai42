@@ -20,18 +20,9 @@ from tai42_skeleton.access_control.request_scopes import (
     set_request_identity_claims,
 )
 from tai42_skeleton.access_control.user import acting_key, request_identity, restricted_identity
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 
-
-@contextmanager
-def _fire(identity: CallerIdentity) -> Iterator[None]:
-    """Bind ``identity`` as the current fire's execution identity, released on exit."""
-    token = set_execution_identity(identity)
-    try:
-        yield
-    finally:
-        reset_execution_identity(token)
+from .._fakes.caller_identity import executing_as
 
 
 @contextmanager
@@ -71,7 +62,7 @@ def _admin_owned_key(key: str = "k-admin", owner: str = "root") -> CallerIdentit
 
 def test_owned_runs_as_key_is_restricted_to_itself() -> None:
     # The owner claim MARKS the fire restricted, but it is confined to the KEY's own id.
-    with _fire(_owned_key(owner="alice")):
+    with executing_as(_owned_key(owner="alice")):
         assert restricted_identity() == "k-fire"
         assert request_identity() == ("k-fire", "k-fire")
         assert acting_key() == "k-fire"
@@ -79,7 +70,7 @@ def test_owned_runs_as_key_is_restricted_to_itself() -> None:
 
 def test_ownerless_runs_as_key_is_unrestricted_and_attributed_to_itself() -> None:
     # Unrestricted, but its writes are still attributed to the KEY.
-    with _fire(_ownerless_key()):
+    with executing_as(_ownerless_key()):
         assert restricted_identity() is None
         assert request_identity() == ("k-fire", None)
         # A key acting as itself acts as an account: no key acted beside it.
@@ -89,7 +80,7 @@ def test_ownerless_runs_as_key_is_unrestricted_and_attributed_to_itself() -> Non
 def test_admin_owned_key_fire_is_unrestricted_despite_its_owner_claim() -> None:
     # Identity-first stamps an owner claim on the owner's OWN admin key, but an admin is
     # never restricted, so it keeps the full view and may address anyone.
-    with _fire(_admin_owned_key()):
+    with executing_as(_admin_owned_key()):
         assert restricted_identity() is None
         assert request_identity() == ("k-admin", None)
         # It is still the key that acted.
@@ -99,7 +90,7 @@ def test_admin_owned_key_fire_is_unrestricted_despite_its_owner_claim() -> None:
 def test_admin_owned_key_fire_stays_unrestricted_under_a_restricted_triggering_caller() -> None:
     # Precedence AND the admin rule together: a restricted ringer's inherited context must
     # not confine the admin fire, and its owner claim must not either.
-    with _triggering_caller("k-bob", owner="bob"), _fire(_admin_owned_key()):
+    with _triggering_caller("k-bob", owner="bob"), executing_as(_admin_owned_key()):
         assert restricted_identity() is None
         assert request_identity() == ("k-admin", None)
 
@@ -107,7 +98,7 @@ def test_admin_owned_key_fire_stays_unrestricted_under_a_restricted_triggering_c
 def test_gate_off_deployment_identity_is_unrestricted() -> None:
     # With the gate off the identity is the deployment's own, an administrator acting as
     # itself, so there is nothing to restrict.
-    with _fire(DEPLOYMENT_IDENTITY):
+    with executing_as(DEPLOYMENT_IDENTITY):
         assert restricted_identity() is None
         assert request_identity() == ("deployment", None)
 
@@ -118,7 +109,7 @@ def test_gate_off_deployment_identity_is_unrestricted() -> None:
 def test_owned_fire_isolates_as_the_key_not_the_triggering_caller() -> None:
     # A foreign caller rang the trigger door, so its request-scope vars are still bound in
     # the inherited context; a fallback would write the fire's records into that caller's island.
-    with _triggering_caller("k-bob", owner="bob"), _fire(_owned_key(owner="alice")):
+    with _triggering_caller("k-bob", owner="bob"), executing_as(_owned_key(owner="alice")):
         assert restricted_identity() == "k-fire"
         assert request_identity() == ("k-fire", "k-fire")
 
@@ -126,14 +117,14 @@ def test_owned_fire_isolates_as_the_key_not_the_triggering_caller() -> None:
 def test_ownerless_fire_is_unrestricted_even_under_a_restricted_triggering_caller() -> None:
     # Precedence, not fallback: the inherited context is a RESTRICTED caller's, yet the
     # ownerless fire stays unrestricted and attributed to the key.
-    with _triggering_caller("k-bob", owner="bob"), _fire(_ownerless_key()):
+    with _triggering_caller("k-bob", owner="bob"), executing_as(_ownerless_key()):
         assert restricted_identity() is None
         assert request_identity() == ("k-fire", None)
 
 
 def test_owned_fire_isolates_as_the_key_under_an_unrestricted_triggering_caller() -> None:
     # The mirror: an unrestricted ringer must not open the owned fire's island either.
-    with _triggering_caller("k-bob", owner=None), _fire(_owned_key(owner="alice")):
+    with _triggering_caller("k-bob", owner=None), executing_as(_owned_key(owner="alice")):
         assert restricted_identity() == "k-fire"
         assert request_identity() == ("k-fire", "k-fire")
 
@@ -156,6 +147,6 @@ def test_no_principal_bound_at_all_is_unrestricted() -> None:
 
 def test_a_released_fire_leaves_nothing_bound() -> None:
     # The isolation lasts exactly as long as the binding.
-    with _fire(_owned_key()):
+    with executing_as(_owned_key()):
         assert restricted_identity() == "k-fire"
     assert restricted_identity() is None

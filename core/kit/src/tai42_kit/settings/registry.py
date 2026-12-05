@@ -22,7 +22,8 @@ import inspect
 import json
 import os
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple, Union, cast, get_args, get_origin
@@ -549,6 +550,24 @@ def _clear_registry() -> None:
     global _BOUND_ENV
     _REGISTRY.clear()
     _BOUND_ENV = None
+
+
+@contextmanager
+def registered_only(*settings_classes: type[BaseSettings]) -> Iterator[None]:
+    """Hold a registry of ``settings_classes`` alone for the block, then put the earlier one back — for tests only.
+
+    The registry is cleared before the block and after it, each time with the bound respawn-class
+    env; the earlier registrations come back without a listener being called.
+    """
+    saved = dict(_REGISTRY)
+    _clear_registry()
+    for cls in settings_classes:
+        _register(cls)
+    try:
+        yield
+    finally:
+        _clear_registry()
+        _REGISTRY.update(saved)
 
 
 def _registered_infos() -> list[SettingsClassInfo]:

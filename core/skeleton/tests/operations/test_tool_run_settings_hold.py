@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager, suppress
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import AbstractContextManager, suppress
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +22,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states import StateContext
 from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
@@ -36,6 +37,7 @@ from tai42_skeleton.states.context import state_context
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis, _FakePipeline
+from .._interactions_store import configure_interactions_store
 
 _HELD_TYPES = (".ToolRunsSettings", ".InteractionsSettings")
 
@@ -68,21 +70,15 @@ async def gate() -> asyncio.Future[None]:
 def tools(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
     """Configure both stores, wire their fakes, and read settings through the real cached accessors."""
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     tool_runs_settings.cache_clear()
     interactions_settings.cache_clear()
     runs_fake = FakeRedis()
     interactions_fake = InteractionsFakeRedis()
 
-    @asynccontextmanager
-    async def runs_ctx(client_cls: Any, s: Any = None, *, fresh: bool = False, **kwargs: Any) -> AsyncIterator[Any]:
-        yield runs_fake
+    runs_ctx = client_ctx_yielding(runs_fake)
 
-    @asynccontextmanager
-    async def interactions_ctx(
-        client_cls: Any, s: Any = None, *, fresh: bool = False, **kwargs: Any
-    ) -> AsyncIterator[Any]:
-        yield interactions_fake
+    interactions_ctx = client_ctx_yielding(interactions_fake)
 
     monkeypatch.setattr(ops, "client_ctx", runs_ctx)
     monkeypatch.setattr(visit_module, "client_ctx", interactions_ctx)

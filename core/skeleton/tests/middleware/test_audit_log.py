@@ -33,20 +33,14 @@ from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.settings.audit_log import AuditLogSettings
 from tai42_skeleton.settings.body_limit import BodyLimitSettings
 
+from .._audit_lines import AUDIT_REJECT_LINE, audit_lines, only_audit_line
+
 # The line's exact shape and field ORDER — the record a log pipeline parses. An
 # accept line ends after ``ts`` (no ``reason=``); a trailing ``reason=`` fails this
 # fullmatch, which is what keeps accept lines free of a refusal cause.
 _AUDIT_LINE = re.compile(
     r"^audit: principal=(?P<principal>\S+) method=(?P<method>\S+) route=(?P<route>\S+) "
     r"status=(?P<status>\d+) duration_ms=(?P<duration_ms>\d+) ts=(?P<ts>\S+)$"
-)
-
-# A refusal line shares the shape but may carry a trailing ``reason=`` (the
-# DenialCause). The optional group is ``None`` when the refusal had no cause.
-_REJECT_LINE = re.compile(
-    r"^audit: principal=(?P<principal>\S+) method=(?P<method>\S+) route=(?P<route>\S+) "
-    r"status=(?P<status>\d+) duration_ms=(?P<duration_ms>\d+) ts=(?P<ts>\S+)"
-    r"(?: reason=(?P<reason>\S+))?$"
 )
 
 # The credential/body/query material a request carries and the line must never echo.
@@ -102,18 +96,6 @@ async def _routed_ok(scope: Scope, receive: Receive, send: Send) -> None:
     await _ok(scope, receive, send)
 
 
-def _audit_lines(caplog) -> list[str]:
-    return [record.getMessage() for record in caplog.records if record.getMessage().startswith("audit: ")]
-
-
-def _one_audit_line(caplog) -> re.Match[str]:
-    lines = _audit_lines(caplog)
-    assert len(lines) == 1, lines
-    match = _AUDIT_LINE.fullmatch(lines[0])
-    assert match is not None, lines[0]
-    return match
-
-
 async def test_authenticated_request_names_the_gate_bound_principal(caplog):
     # Principal is READ from the gate-bound caller id, never re-resolved.
     token = set_request_user_id("key_abc123")
@@ -124,7 +106,7 @@ async def test_authenticated_request_names_the_gate_bound_principal(caplog):
         reset_request_user_id(token)
 
     assert sent[0]["status"] == 200
-    fields = _one_audit_line(caplog).groupdict()
+    fields = only_audit_line(caplog, _AUDIT_LINE).groupdict()
     assert fields["principal"] == "key_abc123"
     assert fields["method"] == "POST"
     assert fields["route"] == "/api/things/42"
@@ -139,7 +121,7 @@ async def test_unauthenticated_request_is_audited_as_anonymous(caplog):
     with caplog.at_level(logging.INFO):
         await _run(AuditLogMiddleware(_routed_ok), _scope(path="/health"))
 
-    fields = _one_audit_line(caplog).groupdict()
+    fields = only_audit_line(caplog, _AUDIT_LINE).groupdict()
     assert fields["principal"] == "anonymous"
     assert fields["route"] == "/health"
 
@@ -162,7 +144,7 @@ async def test_route_template_wins_over_the_concrete_path(caplog):
     with caplog.at_level(logging.INFO):
         await _run(AuditLogMiddleware(routed), _scope(path="/api/things/42"))
 
-    assert _one_audit_line(caplog).group("route") == "/api/things/{thing_id}"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/api/things/{thing_id}"
 
 
 # -- Real routers: the path-borne credential never reaches the line -----------
@@ -218,7 +200,7 @@ def test_starlette_router_audits_the_template_never_the_value(caplog, url: str, 
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get(url).status_code == 200
 
-    assert _one_audit_line(caplog).group("route") == route
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == route
     assert value not in _module_log_text(caplog)
 
 
@@ -230,7 +212,7 @@ def test_starlette_router_audits_a_parameterless_route_as_its_own_path(caplog):
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get("/health").status_code == 200
 
-    assert _one_audit_line(caplog).group("route") == "/health"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/health"
 
 
 @pytest.mark.parametrize(
@@ -253,7 +235,7 @@ def test_starlette_router_states_the_template_whatever_the_values(caplog, url: s
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get(url).status_code == 200
 
-    assert _one_audit_line(caplog).group("route") == route
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == route
 
 
 def test_a_route_whose_endpoint_is_an_asgi_app_still_audits_its_template(caplog):
@@ -270,7 +252,7 @@ def test_a_route_whose_endpoint_is_an_asgi_app_still_audits_its_template(caplog)
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get("/mcp").status_code == 200
 
-    assert _one_audit_line(caplog).group("route") == "/mcp"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/mcp"
 
 
 def test_fastapi_router_audits_the_route_objects_template(caplog):
@@ -287,7 +269,7 @@ def test_fastapi_router_audits_the_route_objects_template(caplog):
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get(f"/api/things/{_TOKEN}").status_code == 200
 
-    assert _one_audit_line(caplog).group("route") == "/api/things/{thing_id}"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/api/things/{thing_id}"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -315,7 +297,7 @@ def test_an_unmatched_path_audits_as_the_constant_never_its_own_text(caplog, url
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get(url, follow_redirects=False).status_code == status
 
-    assert _one_audit_line(caplog).group("route") == "<unmatched>"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "<unmatched>"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -330,13 +312,13 @@ def test_a_mounted_deployment_still_tells_a_match_from_a_miss(caplog):
 
     with caplog.at_level(logging.INFO), TestClient(hosted()) as client:
         assert client.get(f"/trigger/{_TOKEN}").status_code == 200
-    assert _one_audit_line(caplog).group("route") == "/trigger/{token}"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/trigger/{token}"
     assert _TOKEN not in _module_log_text(caplog)
 
     caplog.clear()
     with caplog.at_level(logging.INFO), TestClient(hosted()) as client:
         assert client.get(f"/trigger/{_TOKEN}/extra").status_code == 404
-    assert _one_audit_line(caplog).group("route") == "<unmatched>"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "<unmatched>"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -375,7 +357,7 @@ def test_a_mounted_opaque_app_audits_its_prefix_and_never_the_tail(caplog, tail:
         assert client.get(url).status_code == status
 
     assert sub.seen == [url]  # the sub-app really was handed the whole tail
-    assert _one_audit_line(caplog).group("route") == "/app/<unmatched>"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/app/<unmatched>"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -393,7 +375,7 @@ def test_a_mounted_starlette_router_audits_the_prefix_not_its_inner_template(cap
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get(url).status_code == status
 
-    assert _one_audit_line(caplog).group("route") == "/mnt/<unmatched>"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/mnt/<unmatched>"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -412,7 +394,7 @@ def test_a_mounted_fastapi_router_keeps_its_full_template(caplog):
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get(f"/fa/thing/{_TOKEN}").status_code == 200
 
-    assert _one_audit_line(caplog).group("route") == "/thing/{thing_id}"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/thing/{thing_id}"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -444,7 +426,7 @@ def test_the_mount_prefix_is_route_text_and_is_stated_as_such(caplog, routes, ur
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         assert client.get(url).status_code == 404
 
-    assert _one_audit_line(caplog).group("route") == route
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == route
     assert _TOKEN not in _module_log_text(caplog)
     assert "acme-corp" not in _module_log_text(caplog)
 
@@ -461,7 +443,7 @@ def test_a_zero_width_mount_under_a_host_mount_audits_the_constant(caplog):
     with caplog.at_level(logging.INFO), TestClient(hosted()) as client:
         assert client.get(f"/{_TOKEN}/served").status_code == 200
 
-    assert _one_audit_line(caplog).group("route") == "<unmatched>"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "<unmatched>"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -475,12 +457,12 @@ def test_a_mounted_deployment_audits_the_mount_prefix_under_its_host_prefix(capl
 
     with caplog.at_level(logging.INFO), TestClient(hosted()) as client:
         assert client.get("/x/health").status_code == 200
-    assert _one_audit_line(caplog).group("route") == "/x/health"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/x/health"
 
     caplog.clear()
     with caplog.at_level(logging.INFO), TestClient(hosted()) as client:
         assert client.get(f"/x/app/{_TOKEN}").status_code == 404
-    assert _one_audit_line(caplog).group("route") == "/x/app/<unmatched>"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("route") == "/x/app/<unmatched>"
     assert _TOKEN not in _module_log_text(caplog)
 
 
@@ -497,7 +479,7 @@ async def test_a_failed_route_derivation_reports_the_placeholder_not_the_path(ca
         sent = await _run(AuditLogMiddleware(_ok), _scope(path=f"/trigger/{_TOKEN}"))
 
     assert sent[0]["status"] == 200  # the request is served regardless
-    assert _audit_lines(caplog) == []
+    assert audit_lines(caplog) == []
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1
     assert "<unresolved>" in errors[0].getMessage()
@@ -511,7 +493,7 @@ async def test_status_and_duration_report_the_real_outcome(caplog):
     with caplog.at_level(logging.INFO):
         await _run(AuditLogMiddleware(teapot), _scope())
 
-    assert _one_audit_line(caplog).group("status") == "418"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("status") == "418"
 
 
 async def test_unhandled_exception_is_audited_and_still_propagates(caplog):
@@ -523,7 +505,7 @@ async def test_unhandled_exception_is_audited_and_still_propagates(caplog):
     with caplog.at_level(logging.INFO), pytest.raises(RuntimeError, match="inner app failed"):
         await _run(AuditLogMiddleware(boom), _scope())
 
-    assert _one_audit_line(caplog).group("status") == "500"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("status") == "500"
 
 
 async def test_a_raise_after_the_response_head_audits_the_status_the_client_saw(caplog):
@@ -537,7 +519,7 @@ async def test_a_raise_after_the_response_head_audits_the_status_the_client_saw(
     with caplog.at_level(logging.INFO), pytest.raises(RuntimeError, match="died after the head"):
         await _run(AuditLogMiddleware(half_sent), _scope())
 
-    assert _one_audit_line(caplog).group("status") == "200"
+    assert only_audit_line(caplog, _AUDIT_LINE).group("status") == "200"
 
 
 async def test_non_http_scope_passes_through_unaudited(caplog):
@@ -551,7 +533,7 @@ async def test_non_http_scope_passes_through_unaudited(caplog):
         await _run(AuditLogMiddleware(inner), _scope(scope_type="websocket"))
 
     assert seen == ["websocket"]
-    assert _audit_lines(caplog) == []
+    assert audit_lines(caplog) == []
 
 
 async def test_no_credential_body_or_query_material_reaches_the_line(caplog):
@@ -593,7 +575,7 @@ async def test_emit_failure_is_loud_and_the_request_still_succeeds(caplog, monke
         sent = await _run(AuditLogMiddleware(_ok), _scope())
 
     assert sent[0]["status"] == 200  # the request is served regardless
-    assert _audit_lines(caplog) == []  # nothing pretends to be an audit record
+    assert audit_lines(caplog) == []  # nothing pretends to be an audit record
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1
     assert errors[0].getMessage().startswith("audit_log: failed to write the audit line")
@@ -635,7 +617,7 @@ def test_an_up_front_over_cap_413_audits_the_unmatched_constant(caplog, monkeypa
     assert response.request.headers["content-length"] == "64"
     assert reached == []  # answered above the router: the up-front reject, not the escape
 
-    fields = _one_audit_line(caplog).groupdict()
+    fields = only_audit_line(caplog, _AUDIT_LINE).groupdict()
     assert fields["status"] == "413"
     assert fields["route"] == "<unmatched>"
     assert _TOKEN not in _module_log_text(caplog)
@@ -660,7 +642,7 @@ def test_an_over_the_wire_over_cap_413_audits_the_matched_template(caplog, monke
     assert "content-length" not in response.request.headers  # chunked: nothing to refuse up front
     assert reached == [f"/trigger/{_TOKEN}"]  # the router ran: the escape, not the up-front reject
 
-    fields = _one_audit_line(caplog).groupdict()
+    fields = only_audit_line(caplog, _AUDIT_LINE).groupdict()
     assert fields["status"] == "413"
     assert fields["route"] == "/trigger/{token}"
     assert _TOKEN not in _module_log_text(caplog)
@@ -795,7 +777,7 @@ async def test_a_sub_mcp_request_records_both_the_outer_and_the_inner_audit_line
             with caplog.at_level(logging.INFO):
                 await _run(outer, _scope(path="/app/svc/anything", method="GET"))
 
-    lines = _audit_lines(caplog)
+    lines = audit_lines(caplog)
     assert len(lines) == 2, lines
     routes = {_AUDIT_LINE.fullmatch(line).group("route") for line in lines}  # type: ignore[union-attr]
     # The outer base-app line names the mount prefix and stops; the inner line is the
@@ -824,19 +806,11 @@ async def test_a_sub_mcp_request_matched_inside_the_sub_app_records_its_route_un
             with caplog.at_level(logging.INFO):
                 await _run(outer, _scope(path="/app/svc/", method="GET"))
 
-    routes = sorted(_AUDIT_LINE.fullmatch(line).group("route") for line in _audit_lines(caplog))  # type: ignore[union-attr]
+    routes = sorted(_AUDIT_LINE.fullmatch(line).group("route") for line in audit_lines(caplog))  # type: ignore[union-attr]
     assert routes == ["/app/<unmatched>", "/app/svc/"], routes
 
 
 # -- Refusal lines at the refusal sites (401 / 403; 429 lives with the limiter) ---
-
-
-def _one_reject_line(caplog) -> re.Match[str]:
-    lines = _audit_lines(caplog)
-    assert len(lines) == 1, lines
-    match = _REJECT_LINE.fullmatch(lines[0])
-    assert match is not None, lines[0]
-    return match
 
 
 def _driven_auth_error(caplog, backend):
@@ -852,7 +826,7 @@ def _driven_auth_error(caplog, backend):
 
     with caplog.at_level(logging.INFO), TestClient(app) as client:
         response = client.get("/whatever")
-    return _one_reject_line(caplog), response
+    return only_audit_line(caplog, AUDIT_REJECT_LINE), response
 
 
 def test_a_401_auth_failure_emits_one_refusal_line_marked_unauthenticated(caplog):

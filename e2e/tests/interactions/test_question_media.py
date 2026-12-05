@@ -26,7 +26,9 @@ import httpx
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.asks import ask_over
 from tai42_e2e.pending_asks import visible_pending
+from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:interactions", "topology:replicas")
@@ -66,11 +68,9 @@ async def _ask(stack: TaiStack, question: str, media: list[dict[str, object]] | 
     arguments: dict[str, object] = {"question": question}
     if media is not None:
         arguments["media"] = media
-    async with stack.mcp(port=stack.port_a) as mcp:
-        # A boot-time ask races the ~2s self-resync gate (a retriable ``reloading``);
-        # poll past it so the call parks on the real question, not the reload gate.
-        result = await mcp.call_tool("ask", arguments)
-    return result.data.answer
+    # A boot-time ask races the ~2s self-resync gate (a retriable ``reloading``);
+    # poll past it so the call parks on the real question, not the reload gate.
+    return await ask_over(stack.mcp(port=stack.port_a), arguments)
 
 
 def _add_frame_data(frame: str) -> dict[str, Any] | None:
@@ -85,16 +85,6 @@ def _add_frame_data(frame: str) -> dict[str, Any] | None:
                 return None
             return data if isinstance(data, dict) and "question" in data else None
     return None
-
-
-async def _iter_frames(response: httpx.Response) -> AsyncIterator[str]:
-    """Yield complete SSE frames (``\\n\\n``-terminated) off a live stream."""
-    buffer = ""
-    async for chunk in response.aiter_text():
-        buffer += chunk
-        while "\n\n" in buffer:
-            frame, buffer = buffer.split("\n\n", 1)
-            yield frame
 
 
 async def _list_pending(stack: TaiStack, port: int, question: str, *, timeout: float = 3.0) -> dict[str, Any] | None:
@@ -166,7 +156,7 @@ async def test_media_round_trips_on_the_live_tail(replicas_stack: TaiStack, uniq
         # guaranteed on the tail. Tail-only: the stream carries no backlog, so that add
         # frame is unambiguously a live-tail frame.
         assert response.status_code == 200, response
-        frames = _iter_frames(response)
+        frames = sse_frames(response)
         ask_task = asyncio.create_task(_ask(replicas_stack, question, _MEDIA))
         try:
             data = await _next_add_frame(frames, question, deadline=8.0)

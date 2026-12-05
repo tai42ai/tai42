@@ -28,8 +28,6 @@ from tests.config._config_service_children import (
 
 from tai42_skeleton.config.file_manager import FileConfigManager
 
-from .fake_pipeline import _reset_settings_after  # noqa: F401  — autouse fixture, active on import
-
 # A spawned child's interpreter start-up plus its write, on a loaded host.
 _CHILD_BOUND_S = 240.0
 

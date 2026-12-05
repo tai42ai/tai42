@@ -21,41 +21,26 @@ from tai42_contract.sandbox import (
     SandboxRefusedError,
     SandboxSession,
     SandboxSessionNotHeldError,
-    SandboxSessionSpec,
     SandboxVerbNotSupportedError,
 )
 
 from tai42_kit.sandbox import KitSandboxSession, permissive_policy
-from tai42_kit.sandbox.conformance_harness import delayed, held_runtime, overridden_settings, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import (
+    delayed,
+    held_runtime,
+    overridden_settings,
+    tar_of,
+    with_permissive_policy,
+    wrapped_primitive,
+)
 from tai42_kit.sandbox.session import PathEntry
 
-from .fakes import FakeSandbox, VerbLackingSandbox
-
-
-def _spec(key: str) -> SandboxSessionSpec:
-    return SandboxSessionSpec(image="fake:image", workspace_key=key, durability="ephemeral", ttl_seconds=300)
+from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
 
 
 async def _session(key: str) -> tuple[FakeSandbox, KitSandboxSession]:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox, await sandbox.create_session(_spec(key))
-
-
-def _peer(sandbox: FakeSandbox) -> FakeSandbox:
-    peer = sandbox.peer()
-    peer.bind_policy(permissive_policy())
-    return peer
-
-
-def _tar(*names: str) -> bytes:
-    stream = io.BytesIO()
-    with tarfile.open(fileobj=stream, mode="w") as archive:
-        for name in names:
-            entry = tarfile.TarInfo(name)
-            entry.size = 1
-            archive.addfile(entry, io.BytesIO(b"x"))
-    return stream.getvalue()
+    sandbox = with_permissive_policy(FakeSandbox())
+    return sandbox, await sandbox.create_session(session_spec(workspace_key=key))
 
 
 async def _plant_marker(session: KitSandboxSession) -> None:
@@ -94,9 +79,11 @@ async def test_a_put_and_a_get_at_the_marker_are_refused_with_the_one_text(path:
 async def test_a_directory_put_carrying_the_marker_as_an_entry_is_refused_and_lands_nothing() -> None:
     _, session = await _session("marker-tar")
     with pytest.raises(SandboxPlatformPathError, match=r"^path \. is the platform's$"):
-        await session.put_file(".", _tar("kept.txt", SESSION_MARKER_NAME), directory=True)
+        await session.put_file(
+            ".", tar_of(("file", "kept.txt", b"x"), ("file", SESSION_MARKER_NAME, b"x")), directory=True
+        )
     with pytest.raises(SandboxPlatformPathError, match=r"^path sub is the platform's$"):
-        await session.put_file("sub", _tar(f"../{SESSION_MARKER_NAME}"), directory=True)
+        await session.put_file("sub", tar_of(("file", f"../{SESSION_MARKER_NAME}", b"x")), directory=True)
     names = {entry.name for entry in await session.list_dir(".")}
     assert "kept.txt" not in names
 
@@ -124,7 +111,9 @@ async def test_through_a_link_to_the_root_the_marker_is_in_no_listing_no_directo
     with tarfile.open(fileobj=io.BytesIO(await session.get_file("rootlink", directory=True))) as archive:
         assert [member.name for member in archive.getmembers()] == ["seen.txt"]
     with pytest.raises(SandboxPlatformPathError, match=r"^path rootlink is the platform's$"):
-        await session.put_file("rootlink", _tar("kept.txt", SESSION_MARKER_NAME), directory=True)
+        await session.put_file(
+            "rootlink", tar_of(("file", "kept.txt", b"x"), ("file", SESSION_MARKER_NAME, b"x")), directory=True
+        )
     assert "kept.txt" not in {entry.name for entry in await session.list_dir(".")}
 
 
@@ -157,7 +146,7 @@ async def test_a_put_at_a_directory_is_refused_by_its_class_and_writes_nothing()
 async def test_a_put_under_a_file_is_refused(directory: bool) -> None:
     _, session = await _session("under-a-file")
     await session.put_file("afile", b"x")
-    body = _tar("kept.txt") if directory else b"y"
+    body = tar_of(("file", "kept.txt", b"x")) if directory else b"y"
     with pytest.raises(SandboxRefusedError, match=r"^path 'afile/inner' lies under a file$"):
         await session.put_file("afile/inner", body, directory=directory)
     assert await session.get_file("afile") == b"x"
@@ -167,7 +156,7 @@ async def test_a_directory_verb_at_a_file_is_refused() -> None:
     _, session = await _session("not-a-directory")
     await session.put_file("afile", b"x")
     calls: list[Callable[[], Awaitable[object]]] = [
-        lambda: session.put_file("afile", _tar("kept.txt"), directory=True),
+        lambda: session.put_file("afile", tar_of(("file", "kept.txt", b"x")), directory=True),
         lambda: session.get_file("afile", directory=True),
         lambda: session.list_dir("afile"),
     ]
@@ -190,9 +179,8 @@ async def test_a_get_or_a_listing_where_nothing_is_is_a_miss(directory: bool) ->
 async def test_a_verb_the_provider_lacks_is_refused_before_its_path_is_walked(
     path: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sandbox = VerbLackingSandbox()
-    sandbox.bind_policy(permissive_policy())
-    session = await sandbox.create_session(_spec("lacking"))
+    sandbox = with_permissive_policy(VerbLackingSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="lacking"))
     await session.put_file("afile", b"x")
     runtime = held_runtime(session)
     asked: list[str] = []
@@ -206,7 +194,7 @@ async def test_a_verb_the_provider_lacks_is_refused_before_its_path_is_walked(
     calls: dict[str, Callable[[], Awaitable[object]]] = {
         "list_dir": lambda: session.list_dir(path),
         "get_file(directory=True)": lambda: session.get_file(path, directory=True),
-        "put_file(directory=True)": lambda: session.put_file(path, _tar("kept.txt"), directory=True),
+        "put_file(directory=True)": lambda: session.put_file(path, tar_of(("file", "kept.txt", b"x")), directory=True),
     }
     for verb, call in calls.items():
         with pytest.raises(SandboxVerbNotSupportedError) as refused:
@@ -267,7 +255,7 @@ async def test_a_relative_cwd_through_a_link_out_of_the_workspace_is_refused_on_
 
 async def test_a_reader_s_handle_refuses_every_runtime_act_and_touch() -> None:
     sandbox, session = await _session("reader")
-    reader = await _peer(sandbox).get_session(session.id)
+    reader = await with_permissive_policy(sandbox.peer()).get_session(session.id)
     refused: list[Callable[[SandboxSession], Awaitable[object]]] = [
         lambda handle: handle.exec(["true"], timeout_seconds=5),
         lambda handle: handle.exec_start(["cat"], timeout_seconds=5),
@@ -287,7 +275,7 @@ async def test_a_reader_s_handle_refuses_every_runtime_act_and_touch() -> None:
 async def test_the_session_carries_the_policy_it_runs_under() -> None:
     sandbox, session = await _session("policy")
     assert session.policy == permissive_policy()
-    assert (await _peer(sandbox).get_session(session.id)).policy == permissive_policy()
+    assert (await with_permissive_policy(sandbox.peer()).get_session(session.id)).policy == permissive_policy()
 
 
 async def test_a_destroy_kills_every_exec_the_handle_started_and_not_the_ones_its_caller_killed() -> None:
@@ -392,20 +380,19 @@ async def test_a_file_transfer_past_its_timeout_fails_naming_the_bound(monkeypat
 
 async def test_a_reader_s_handle_reads_the_row_s_durability_and_workspace_path() -> None:
     sandbox, session = await _session("reader-row")
-    reader = await _peer(sandbox).get_session(session.id)
+    reader = await with_permissive_policy(sandbox.peer()).get_session(session.id)
 
     assert (reader.durability, reader.workspace_path) == ("ephemeral", session.workspace_path)
     await session.destroy()
 
 
 async def test_a_reader_s_handle_on_a_creating_row_has_no_workspace_path() -> None:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
+    sandbox = with_permissive_policy(FakeSandbox())
     with wrapped_primitive(sandbox, "_create_session_resources", delayed(0.5)):
-        create = asyncio.create_task(sandbox.create_session(_spec("creating")))
+        create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key="creating")))
         while not (rows := await sandbox.session_ledger.list_rows()):
             await asyncio.sleep(0.01)
-        reader = await _peer(sandbox).get_session(rows[0].id)
+        reader = await with_permissive_policy(sandbox.peer()).get_session(rows[0].id)
         with pytest.raises(
             SandboxError, match=f"sandbox session {rows[0].id} has no workspace path while it is creating"
         ):

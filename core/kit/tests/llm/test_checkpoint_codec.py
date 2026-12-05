@@ -50,6 +50,8 @@ from tai42_kit.llm.checkpoint.codec import (
 )
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, KIT_ENVELOPE_ID, BlobCompressCodec
 
+from .conftest import NodeFailureError
+
 THRESHOLD = 65536
 PAD = "x" * 70_000
 
@@ -76,12 +78,6 @@ class Tally:
 @dataclasses.dataclass(frozen=True)
 class FrozenPoint:
     x: int
-
-
-class NodeFailureError(Exception):
-    def __init__(self, message: str, node_id: str) -> None:
-        super().__init__(message)
-        self.node_id = node_id
 
 
 class Opaque:

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.keys import mint_owned, provision_human
 from tai42_e2e.seeding import SeededKey, seed_another_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
@@ -130,10 +131,6 @@ async def _create_hook(api: ApiClient, name: str, runs_as: str | None, extra: di
     return await api.post("/api/hooks", json=_with_runs_as(body, runs_as, extra), expect=expect)
 
 
-async def _listed_hooks(api: ApiClient) -> dict[str, dict[str, Any]]:
-    return {row["name"]: row for row in (await api.get("/api/hooks"))["items"]}
-
-
 async def _create_trigger_link(
     api: ApiClient, name: str, runs_as: str | None, extra: dict[str, Any], expect: int
 ) -> Any:
@@ -141,17 +138,9 @@ async def _create_trigger_link(
     return await api.post("/api/hooks/trigger-links", json=_with_runs_as(body, runs_as, extra), expect=expect)
 
 
-async def _listed_trigger_links(api: ApiClient) -> dict[str, dict[str, Any]]:
-    return {row["name"]: row for row in (await api.get("/api/hooks/trigger-links"))["items"]}
-
-
 async def _create_route(api: ApiClient, name: str, runs_as: str | None, extra: dict[str, Any], expect: int) -> Any:
     body = {"door": "api:conversations-messages", "target_kind": "tool", "target_name": "e2e_door_context"}
     return await api.post(f"/api/conversations/{name}", json=_with_runs_as(body, runs_as, extra), expect=expect)
-
-
-async def _listed_routes(api: ApiClient) -> dict[str, dict[str, Any]]:
-    return {row["route_name"]: row for row in (await api.get("/api/conversations"))["items"]}
 
 
 async def _create_preset(api: ApiClient, name: str, runs_as: str | None, extra: dict[str, Any], expect: int) -> Any:
@@ -173,11 +162,25 @@ async def _listed_files(api: ApiClient) -> dict[str, dict[str, Any]]:
 
 
 SCHEDULES = OwnedKindDoors("schedule", True, True, _create_schedule, _listed_schedules, lambda n: f"/api/schedules/{n}")
-HOOKS = OwnedKindDoors("hook", True, True, _create_hook, _listed_hooks, lambda n: f"/api/hooks/{n}")
-TRIGGER_LINKS = OwnedKindDoors(
-    "trigger link", True, True, _create_trigger_link, _listed_trigger_links, lambda n: f"/api/hooks/trigger-links/{n}"
+HOOKS = OwnedKindDoors(
+    "hook", True, True, _create_hook, lambda api: listed_rows(api, "/api/hooks"), lambda n: f"/api/hooks/{n}"
 )
-ROUTES = OwnedKindDoors("route", True, True, _create_route, _listed_routes, lambda n: f"/api/conversations/{n}")
+TRIGGER_LINKS = OwnedKindDoors(
+    "trigger link",
+    True,
+    True,
+    _create_trigger_link,
+    lambda api: listed_rows(api, "/api/hooks/trigger-links"),
+    lambda n: f"/api/hooks/trigger-links/{n}",
+)
+ROUTES = OwnedKindDoors(
+    "route",
+    True,
+    True,
+    _create_route,
+    lambda api: listed_rows(api, "/api/conversations", key="route_name"),
+    lambda n: f"/api/conversations/{n}",
+)
 PRESETS = OwnedKindDoors("preset", False, True, _create_preset, _listed_presets, lambda n: f"/api/presets/{n}")
 FILES = OwnedKindDoors("file", False, False, _create_file, _listed_files, lambda n: f"/api/storage/resources/{n}")
 

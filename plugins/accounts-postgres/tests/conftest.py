@@ -17,7 +17,6 @@ import os
 import sys
 import types
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
@@ -32,6 +31,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import MigrationEntry, apply_migrations, component_store_settings
+from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
 
 from tai42_accounts_postgres.db import COMPONENT
@@ -98,15 +98,6 @@ class _FakeHttp:
         return _FakeHttp.hosted_ui_paths
 
 
-class _FakeLifecycle:
-    def __init__(self) -> None:
-        self.startup_handlers: list[Any] = []
-
-    def on_startup(self, func):
-        self.startup_handlers.append(func)
-        return func
-
-
 class _FakeAccounts:
     """The ``tai42_app.accounts`` facet: resolves the current epoch's recorded provider
     instance by name (``wire`` records ``accounts-postgres`` here), so the routes'
@@ -128,7 +119,7 @@ class _FakeAccounts:
 class _FakeApp:
     def __init__(self) -> None:
         self.http = _FakeHttp()
-        self.lifecycle = _FakeLifecycle()
+        self.lifecycle = RecordingLifecycle()
         self.accounts = _FakeAccounts()
 
 
@@ -159,7 +150,7 @@ def reimport_recording_doors(monkeypatch: pytest.MonkeyPatch, module: str) -> li
     declared: list[DoorDeclaration] = []
     monkeypatch.setattr(tai42_kit.doors, "register_door", declared.append)
     monkeypatch.setattr(_FakeHttp, "registrations", dict(_FakeHttp.registrations))
-    monkeypatch.setattr(_fake_app.lifecycle, "startup_handlers", [])
+    monkeypatch.setattr(_fake_app.lifecycle, "startup_hooks", [])
     parent, _, child = module.rpartition(".")
     monkeypatch.setattr(sys.modules[parent], child, sys.modules[module])
     monkeypatch.delitem(sys.modules, module)
@@ -262,14 +253,6 @@ class ScriptedPg:
         return FakeConn(self)
 
 
-def make_pg_ctx(pg: ScriptedPg):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield pg
-
-    return _ctx
-
-
 # -- a redis seam for the rate limiter -----------------------------------------
 
 
@@ -321,14 +304,6 @@ class FakeRedis:
                 removed += 1
             self._ttls.pop(key, None)
         return removed
-
-
-def make_redis_ctx(fake: FakeRedis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
 
 
 # -- in-memory store fakes for provider/route tests -----------------------------
@@ -611,20 +586,13 @@ def response_json(response: Any) -> Any:
 
 @pytest.fixture(autouse=True)
 def _isolate_registries():
-    """Snapshot + restore both module-level registries around each test so a
+    """Keep both module-level registries' registrations across each test so a
     registration never leaks into the next."""
     from tai42_kit.access_control import registry as identity_registry
     from tai42_kit.accounts import registry as accounts_registry
 
-    identity_saved = dict(identity_registry._PROVIDERS._generation.committed())
-    accounts_saved = dict(accounts_registry._PROVIDERS._generation.committed())
-    try:
+    with identity_registry.registrations_kept(), accounts_registry.registrations_kept():
         yield
-    finally:
-        identity_registry._PROVIDERS._generation.committed().clear()
-        identity_registry._PROVIDERS._generation.committed().update(identity_saved)
-        accounts_registry._PROVIDERS._generation.committed().clear()
-        accounts_registry._PROVIDERS._generation.committed().update(accounts_saved)
 
 
 @pytest.fixture(autouse=True)

@@ -53,10 +53,13 @@ dev = [
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
+# The root check scripts, imported by their tests and by the members' import-graph
+# tests, and their tests' sibling support modules.
+pythonpath = ["scripts", "scripts/tests"]
 
 # Lint config for the root-level scripts/ and tests/ — the only Python here not
 # owned by a workspace member. Mirrors every member's ruff regime; src marks the
-# conftest-injected scripts/ modules as first-party.
+# scripts/ modules on the test import path as first-party.
 [tool.ruff]
 src = ["scripts"]
 target-version = "py313"

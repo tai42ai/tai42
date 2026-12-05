@@ -23,6 +23,7 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.net import MediaFetchError, UrlGuardError
 
 import tai42_channel_twilio.inbound
@@ -34,7 +35,7 @@ from .conftest import (
     build_request,
     compute_signature,
     make_delivery,
-    response,
+    post_route_handler,
     signed_request,
 )
 
@@ -43,7 +44,6 @@ pytestmark = pytest.mark.usefixtures("twilio_env")
 # The absolute URL Twilio delivers to and signs over (the mount base resolves to
 # this at the default). The registered route is the relative ``/inbound`` beneath it.
 _PATH = "/api/channels/twilio/inbound"
-_ROUTE = "/inbound"
 _TWILIO = "+15550000001"
 _HUMAN = "+15550000002"
 _CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
@@ -54,16 +54,6 @@ def _pairs(**overrides: str) -> list[tuple[str, str]]:
     form = {"MessageSid": "SM777", "To": _TWILIO, "From": _HUMAN, "Body": "yes please"}
     form.update(overrides)
     return list(form.items())
-
-
-@pytest.fixture
-def handler(stub_app) -> Callable[..., Awaitable[Response]]:
-    routes = [route for route in stub_app.http.routes if route.path == _ROUTE]
-    assert len(routes) == 1
-    route = routes[0]
-    assert route.methods == ["POST"]
-    assert route.authed is None
-    return route.handler
 
 
 async def _seed_pending(callback_url: str = _CALLBACK) -> None:
@@ -124,7 +114,7 @@ async def test_public_url_reconstructed_from_forwarded_headers(handler, fake_red
     # The ASGI scope says http://app-internal:8000, the forwarded headers say
     # https://public.example — the signature over the PUBLIC url must validate.
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
 
     result = await handler(signed_request(_pairs(), proto="https", host="public.example"))
 
@@ -134,7 +124,7 @@ async def test_public_url_reconstructed_from_forwarded_headers(handler, fake_red
 async def test_duplicate_form_keys_validate(handler, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A dict-collapsing implementation would drop one MediaUrl0 pair and 401 here.
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
     pairs = [*_pairs(), ("MediaUrl0", "https://a.example/1"), ("MediaUrl0", "https://b.example/2")]
 
     result = await handler(signed_request(pairs))
@@ -144,7 +134,7 @@ async def test_duplicate_form_keys_validate(handler, fake_redis: FakeRedis, fake
 
 async def test_query_string_is_part_of_the_signed_url(handler, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
 
     result = await handler(signed_request(_pairs(), query="x=1"))
     assert result.status_code == 204
@@ -160,7 +150,7 @@ async def test_fallback_to_request_scheme_and_host_without_proxy_headers(
 ):
     # No X-Forwarded-* headers: the signed URL is the request's own scheme + Host.
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
 
     def strip_forwarded(headers: dict[str, str]) -> None:
         del headers["x-forwarded-proto"]
@@ -1137,12 +1127,7 @@ _STATUS_ROUTE = "/status"
 
 @pytest.fixture
 def status_handler(stub_app) -> Callable[..., Awaitable[Response]]:
-    routes = [route for route in stub_app.http.routes if route.path == _STATUS_ROUTE]
-    assert len(routes) == 1
-    route = routes[0]
-    assert route.methods == ["POST"]
-    assert route.authed is None
-    return route.handler
+    return post_route_handler(stub_app, _STATUS_ROUTE)
 
 
 def _status_pairs(status: str, sid: str = "SM777") -> list[tuple[str, str]]:

@@ -17,8 +17,10 @@ from pydantic import Field, SecretStr
 from pydantic_settings import SettingsConfigDict
 
 from tai42_kit.clients.settings import RedisConnectionSettings
-from tai42_kit.settings import DefaultNamespaceMixin, TaiBaseSettings, registered_settings
-from tai42_kit.settings.registry import _REGISTRY, _clear_registry
+from tai42_kit.settings import DefaultNamespaceMixin, TaiBaseSettings
+from tai42_kit.settings.registry import registered_only
+
+from ..registered_groups import registered_fields, registered_group  # noqa: TID252 shared across the suite's packages
 
 _LOGGER_NAME = "tai42_kit.settings.default_namespace"
 
@@ -71,11 +73,8 @@ def _isolated_env(monkeypatch):
 @pytest.fixture(autouse=True)
 def _clean_registry():
     """Run every test on an empty registry, then restore the registrations it replaced."""
-    saved = dict(_REGISTRY)
-    _clear_registry()
-    yield
-    _clear_registry()
-    _REGISTRY.update(saved)
+    with registered_only():
+        yield
 
 
 def _write_dotenv(path, **values: str) -> str:
@@ -260,7 +259,7 @@ def test_registry_populates_default_namespace_var():
     class RegisteredStoreSettings(StoreSettings):
         model_config = SettingsConfigDict(env_prefix="STORE_")
 
-    fields = {f.name: f for f in next(i for i in registered_settings() if i.name == "RegisteredStoreSettings").fields}
+    fields = registered_fields("RegisteredStoreSettings")
     # Mapped fields carry their TAI_DEFAULT_* var.
     assert fields["host"].default_namespace_var == "TAI_DEFAULT_HOST"
     assert fields["secret"].default_namespace_var == "TAI_DEFAULT_SECRET"
@@ -273,6 +272,6 @@ def test_registry_none_for_class_without_mapping():
         model_config = SettingsConfigDict(env_prefix="WIDGET_")
         host: str = "localhost"
 
-    group = next(i for i in registered_settings() if i.name == "WidgetSettings")
+    group = registered_group("WidgetSettings")
     field = next(f for f in group.fields if f.name == "host")
     assert field.default_namespace_var is None

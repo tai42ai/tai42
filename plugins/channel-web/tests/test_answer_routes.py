@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 from tai42_contract.channels import ChannelSettlement
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.interactions import CallbackUrlRefusedError
 from tai42_kit.settings import reset_all_settings
 
@@ -26,12 +27,12 @@ from tai42_channel_web.store.transcript import transcript_order
 from .conftest import (
     _ANSWER,
     _FOREIGN_ORIGIN,
-    _TRANSCRIPT_KEY,
     CALLBACK,
     EXTERNAL_PAGES,
     IDENTITY,
     QUESTION_GONE,
     SESSION_TOKEN,
+    TRANSCRIPT_KEY,
     VISITOR_ID,
     FakeHttpx,
     FakeRedis,
@@ -41,7 +42,6 @@ from .conftest import (
     _seed_question,
     make_delivery,
     register,
-    response,
 )
 
 pytestmark = pytest.mark.usefixtures("web_env")
@@ -51,13 +51,13 @@ async def test_answer_forwards_and_appends_answered(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="staging"))
 
     assert resp.status_code == 200
     assert _body(resp) == {"data": {"status": "answered"}}
-    answered = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    answered = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert fake_httpx.calls[0] == {
         "url": CALLBACK,
         "json": {"answer": "staging", "medium_message_id": answered["id"]},
@@ -77,12 +77,12 @@ async def test_answer_forwards_the_session_link_params_beside_the_answer(
     # sees them on an answer too, not only on messages.
     register(fake_redis, SESSION_TOKEN, VISITOR_ID, IDENTITY, {"ref": "spring", "n": "3"})
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="staging"))
 
     assert resp.status_code == 200
-    answered = json.loads(fake_redis.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    answered = json.loads(fake_redis.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert fake_httpx.calls[0]["json"] == {
         "answer": "staging",
         "medium_message_id": answered["id"],
@@ -197,13 +197,13 @@ async def test_answer_forwards_a_form_object(web_env, stub_app, registered_sessi
     # chat.answered frame. The callback door validates it against the stored schema —
     # this door only bounds its shape and size.
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
     answer = {"name": "Ada", "count": 3}
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer=answer))
 
     assert resp.status_code == 200
-    answered = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    answered = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert fake_httpx.calls[0]["json"] == {"answer": answer, "medium_message_id": answered["id"]}
     assert answered["answer"] == answer
 
@@ -232,7 +232,7 @@ async def test_answer_rejects_a_non_finite_number_inside_an_object(
     assert resp.status_code == 422
     assert _body(resp)["error"] == "answer object must contain only finite numbers"
     assert fake_httpx.calls == []
-    assert _TRANSCRIPT_KEY not in registered_session.streams
+    assert TRANSCRIPT_KEY not in registered_session.streams
     assert "channel:web:question:int-1" in registered_session.store
 
 
@@ -249,7 +249,7 @@ async def test_answer_rejects_a_non_finite_number(
     assert resp.status_code == 422
     assert _body(resp)["error"] == "answer must be a finite number"
     assert fake_httpx.calls == []
-    assert _TRANSCRIPT_KEY not in registered_session.streams
+    assert TRANSCRIPT_KEY not in registered_session.streams
     assert "channel:web:question:int-1" in registered_session.store
 
 
@@ -264,10 +264,10 @@ async def test_answer_forwards_every_scalar_shape(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, answer
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer=answer))
     assert resp.status_code == 200
-    answered = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    answered = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert fake_httpx.calls[0]["json"] == {"answer": answer, "medium_message_id": answered["id"]}
 
 
@@ -320,13 +320,13 @@ async def test_answer_claim_lost_to_the_questions_settle_is_the_uniform_404(
 def _settled_frames(fake: FakeRedis) -> list[dict]:
     return [
         json.loads(fields["data"])
-        for _, fields in fake.streams.get(_TRANSCRIPT_KEY, [])
+        for _, fields in fake.streams.get(TRANSCRIPT_KEY, [])
         if fields["event"] == "chat.settled"
     ]
 
 
 def _frame_events(fake: FakeRedis) -> list[str]:
-    return [fields["event"] for _, fields in fake.streams.get(_TRANSCRIPT_KEY, [])]
+    return [fields["event"] for _, fields in fake.streams.get(TRANSCRIPT_KEY, [])]
 
 
 async def test_a_forward_another_answer_beat_settles_the_card_answered(
@@ -336,7 +336,7 @@ async def test_a_forward_another_answer_beat_settles_the_card_answered(
     # else's, so no chat.answered frame is written — it would show the visitor a value that was
     # never recorded — and the card settles answered; the record stays dropped.
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "already_answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "already_answered"}}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="mine"))
 
@@ -352,7 +352,7 @@ async def test_a_forward_refused_as_withdrawn_settles_the_card_withdrawn_and_res
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(409, json={"error": "ask int-1 was withdrawn (cancelled)"}))
+    fake_httpx.responses.append(queued_response(409, json={"error": "ask int-1 was withdrawn (cancelled)"}))
 
     with caplog.at_level("INFO"):
         resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
@@ -370,7 +370,7 @@ async def test_answer_door_404_before_the_deadline_settles_the_card_withdrawn_an
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(404, json={"error": "gone"}))
+    fake_httpx.responses.append(queued_response(404, json={"error": "gone"}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
 
@@ -385,7 +385,7 @@ async def test_answer_door_400_restores_and_surfaces_error(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(400, json={"error": "answer does not match a text question"}))
+    fake_httpx.responses.append(queued_response(400, json={"error": "answer does not match a text question"}))
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert resp.status_code == 400
     assert _body(resp)["error"] == "answer does not match a text question"
@@ -401,7 +401,7 @@ async def test_answer_door_400_non_json_body_is_never_relayed_to_the_visitor(
     # entitled to. The operator gets it in the log; the visitor gets this door's own
     # refusal.
     await _seed_question()
-    fake_httpx.responses.append(response(400, text="<h1>BigProxy 4.2 blocked internal-app-07.corp</h1>"))
+    fake_httpx.responses.append(queued_response(400, text="<h1>BigProxy 4.2 blocked internal-app-07.corp</h1>"))
     with caplog.at_level("WARNING"):
         resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
 
@@ -415,7 +415,7 @@ async def test_answer_door_400_json_without_the_error_envelope_is_never_relayed(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(400, json={"detail": "no error key"}))
+    fake_httpx.responses.append(queued_response(400, json={"detail": "no error key"}))
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert resp.status_code == 400
     assert _body(resp) == {"error": "the answer was refused", "code": "answer_refused"}
@@ -431,7 +431,7 @@ async def test_a_question_refused_past_its_re_answers_is_refused_before_any_forw
     record = await _seed_question()
     handler = _handler(stub_app, _ANSWER)
     for _ in range(3):
-        fake_httpx.responses.append(response(400, json={"error": "answer does not match a select question"}))
+        fake_httpx.responses.append(queued_response(400, json={"error": "answer does not match a select question"}))
 
     for _ in range(3):
         refused = await handler(_answer_request(answer="nope"))
@@ -515,8 +515,8 @@ _LOST_FORWARD_REPLIES = [
 _LOST_FORWARDS = pytest.mark.parametrize(
     ("failure", "logged"),
     [
-        (response(400, json={"error": "pick a date"}), "pick a date"),
-        (response(500, text="upstream boom"), "HTTP 500: upstream boom"),
+        (queued_response(400, json={"error": "pick a date"}), "pick a date"),
+        (queued_response(500, text="upstream boom"), "HTTP 500: upstream boom"),
         (httpx.ConnectError("no route to host"), "ConnectError"),
     ],
     ids=["refused", "other-status", "transport"],
@@ -619,7 +619,7 @@ async def test_answer_door_404_past_the_deadline_answers_expired_and_leaves_the_
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, monkeypatch
 ):
     record = await _seed_question(deadline_seconds=0.2)
-    fake_httpx.responses.append(response(404, json={"error": "gone"}))
+    fake_httpx.responses.append(queued_response(404, json={"error": "gone"}))
     _deadline_passed_during_the_forward(monkeypatch, fake_httpx, record)
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
@@ -637,7 +637,7 @@ async def test_the_answered_frame_takes_the_write_order_gate(
     # or the reply an answer sets off could XADD ahead of the frame that
     # settles the question the reply is answering.
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
     holder = asyncio.Event()
 
     async def _hold_the_gate() -> None:
@@ -651,11 +651,11 @@ async def test_the_answered_frame_takes_the_write_order_gate(
     answering = asyncio.ensure_future(_handler(stub_app, _ANSWER)(_answer_request(answer="x")))
     await asyncio.sleep(0)
     # The append cannot land while another writer holds the conversation's gate.
-    assert _TRANSCRIPT_KEY not in registered_session.streams
+    assert TRANSCRIPT_KEY not in registered_session.streams
 
     await held
     assert (await answering).status_code == 200
-    assert _TRANSCRIPT_KEY in registered_session.streams
+    assert TRANSCRIPT_KEY in registered_session.streams
 
 
 async def test_answer_non_json_2xx_still_appends(
@@ -663,17 +663,17 @@ async def test_answer_non_json_2xx_still_appends(
 ):
     # A 2xx whose body is not the envelope is an accepted answer, not a lost claim.
     await _seed_question()
-    fake_httpx.responses.append(response(200, text="ok"))
+    fake_httpx.responses.append(queued_response(200, text="ok"))
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert resp.status_code == 200
-    assert _TRANSCRIPT_KEY in registered_session.streams
+    assert TRANSCRIPT_KEY in registered_session.streams
 
 
 async def test_answer_2xx_envelope_without_status_still_appends(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(200, json=["not", "an", "envelope"]))
+    fake_httpx.responses.append(queued_response(200, json=["not", "an", "envelope"]))
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert resp.status_code == 200
 
@@ -682,7 +682,7 @@ async def test_answer_door_other_status_restores_and_raises(
     web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(500, text="upstream boom"))
+    fake_httpx.responses.append(queued_response(500, text="upstream boom"))
     with pytest.raises(AnswerForwardError, match="HTTP 500"):
         await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert "channel:web:question:int-1" in registered_session.store

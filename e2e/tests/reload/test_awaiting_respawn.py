@@ -26,6 +26,7 @@ from tai42_e2e import child_env, wait_for_async
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_recycle_stack
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.worker_lives import census_lives
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -41,11 +42,6 @@ pytestmark = pytest.mark.needs(
 # A recycle-class field on the loaded backend (env ``BACKEND_MANIFEST_KEY``) the deployment env
 # does not set.
 _RECYCLE_VAR = "BACKEND_MANIFEST_KEY"
-
-
-def _lives(stack: TaiStack) -> dict[str, tuple[str, int]]:
-    """The live census ``{name: (kind, generation)}``."""
-    return {worker.name: (worker.kind, worker.generation) for worker in stack.census()}
 
 
 def _awaiting(report: dict[str, Any]) -> dict[str, list[str]]:
@@ -72,7 +68,7 @@ async def test_a_reload_after_a_hand_edit_restarts_every_worker_reporting_the_re
     fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = fresh_stack(build_recycle_stack, resource_kwargs={"llm_base_url": llm_stub.base_url})
-    before = _lives(stack)
+    before = census_lives(stack)
 
     # The out-of-band edit: the stored .env gains a new value for a recycle-class key.
     stack.config.stored_env[_RECYCLE_VAR] = uniq("handedit").upper()
@@ -114,13 +110,13 @@ async def test_a_reload_after_a_hand_edit_restarts_every_worker_reporting_the_re
     stack.wait_generation_bump("serve", {name: gen for name, (kind, gen) in before.items() if kind == "serve"})
 
     async def everyone_respawned() -> bool:
-        now = _lives(stack)
+        now = census_lives(stack)
         return all(name in now and now[name][1] > generation for name, (_kind, generation) in before.items())
 
     await wait_for_async(everyone_respawned, deadline=150.0, message="a worker never respawned after the roll")
 
     # Each worker restarted exactly once, by the roll or by a restarted worker's join.
-    respawned = _lives(stack)
+    respawned = census_lives(stack)
     assert respawned == {name: (kind, generation + 1) for name, (kind, generation) in before.items()}, (
         respawned,
         before,
@@ -131,4 +127,4 @@ async def test_a_reload_after_a_hand_edit_restarts_every_worker_reporting_the_re
     assert all(keys == [] for keys in _awaiting(report).values()), report
     assert report["recycle"] is None, report
     assert report["awaiting_respawn"] == [], report
-    assert _lives(stack) == respawned
+    assert census_lives(stack) == respawned

@@ -30,8 +30,10 @@ from tai42_skeleton.interactions.ask.prepared import PreparedAsk
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 
-from .._helpers import AddressingChannel, delivery_frame, delivery_window, record_settles, settle_deadline
-from ._continuation_support import configure_interactions_store
+from .._ask_delivery import delivery_frame, delivery_window
+from .._fakes.addressing_channels import AddressingChannel
+from .._fakes.settling_channel import record_settles, settle_deadline
+from .._interactions_store import configure_interactions_store
 from ._continuation_support import make_wired as _make_wired
 
 _IID = "d-1"

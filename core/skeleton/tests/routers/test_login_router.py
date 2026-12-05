@@ -7,9 +7,6 @@ protected ``/api/auth`` route still 401s.
 
 from __future__ import annotations
 
-import json
-from contextlib import asynccontextmanager
-
 import pytest
 from pydantic import BaseModel
 from starlette.applications import Starlette
@@ -29,16 +26,23 @@ from tai42_contract.accounts.models import (
     SessionRevocation,
 )
 from tai42_contract.accounts.provider import AccountsProvider, LoginAttachingProvider, LoginOwningProvider
-from tai42_kit.accounts import registry as accounts_registry
 
 import tai42_skeleton.routers.api_keys as api_keys_router
 import tai42_skeleton.routers.login as login_router
 from tai42_skeleton.access_control import management as management_module
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
 from .._fakes.access_control_gate import set_access_control
+from .._http_requests import http_request
+from .._http_responses import response_data, response_json
+from .._identity_provider import install_sole_identity_provider
+from .._process_app import record_active_auth_provider
+from ..access_control.conftest import FakeRedis, install_access_control_redis
+
+# login_methods/logout fan out over the CURRENT epoch's recorded providers, so a
+# test records into (and is isolated on) the serving core's active_auth_providers.
+pytestmark = pytest.mark.usefixtures("active_auth_providers")
 
 
 class _FakeAccounts(AccountsProvider):
@@ -141,38 +145,11 @@ def _no_principals(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _request(headers: dict[str, str] | None = None) -> Request:
-    raw = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
-    return Request({"type": "http", "method": "POST", "path": "/api/auth/logout", "query_string": b"", "headers": raw})
+    return http_request("POST", "/api/auth/logout", headers=headers)
 
 
 def _form_method(mid: str) -> LoginMethod:
     return FormMethod(id=mid, title="Sign in", fields=[FormField(name="email", label="Email")], submit_path="/api/x")
-
-
-@pytest.fixture(autouse=True)
-def _clean_accounts_registry():
-    # login_methods/logout fan out over the CURRENT epoch's recorded providers, so a
-    # test records into (and is isolated on) the serving core's active_auth_providers.
-    from tai42_skeleton.app.instance import app
-
-    core = app._serving_core
-    saved_registry = dict(accounts_registry._PROVIDERS._generation.committed())
-    saved_active = dict(core.active_auth_providers)
-    accounts_registry._PROVIDERS._generation.committed().clear()
-    core.active_auth_providers.clear()
-    try:
-        yield
-    finally:
-        accounts_registry._PROVIDERS._generation.committed().clear()
-        accounts_registry._PROVIDERS._generation.committed().update(saved_registry)
-        core.active_auth_providers.clear()
-        core.active_auth_providers.update(saved_active)
-
-
-def _register(name: str, provider) -> None:
-    from tai42_skeleton.app.instance import app
-
-    app._serving_core.active_auth_providers[name] = provider
 
 
 # -- methods aggregator ------------------------------------------------------
@@ -182,17 +159,17 @@ async def test_methods_empty_registry():
     resp = await login_router.login_methods(_request())
 
     # No principal exists → needs_setup; no login-attaching provider → setup_login null.
-    assert json.loads(bytes(resp.body)) == {
+    assert response_json(resp) == {
         "data": {"methods": [], "needs_setup": True, "setup_login": None, "claim_fragment_key": "claim"}
     }
 
 
 async def test_methods_concatenated_and_needs_setup_from_principals():
-    _register("a", _FakeAccounts(methods=[_form_method("m1")]))
-    _register("b", _FakeAccounts(methods=[_form_method("m2")]))
+    record_active_auth_provider("a", _FakeAccounts(methods=[_form_method("m1")]))
+    record_active_auth_provider("b", _FakeAccounts(methods=[_form_method("m2")]))
     resp = await login_router.login_methods(_request())
 
-    data = json.loads(bytes(resp.body))["data"]
+    data = response_data(resp)
     assert [m["id"] for m in data["methods"]] == ["m1", "m2"]
     # needs_setup is the platform "no principal exists" fact, not a per-provider flag.
     assert data["needs_setup"] is True
@@ -205,15 +182,15 @@ async def test_methods_needs_setup_false_when_a_principal_exists(monkeypatch):
         return True
 
     monkeypatch.setattr(management_module, "any_principal_exists", _one)
-    _register("a", _FakeAccounts(methods=[_form_method("m1")]))
+    record_active_auth_provider("a", _FakeAccounts(methods=[_form_method("m1")]))
     resp = await login_router.login_methods(_request())
-    assert json.loads(bytes(resp.body))["data"]["needs_setup"] is False
+    assert response_data(resp)["needs_setup"] is False
 
 
 async def test_methods_setup_login_reports_a_login_attaching_provider():
-    _register("a", _FakeLoginAttaching())
+    record_active_auth_provider("a", _FakeLoginAttaching())
     resp = await login_router.login_methods(_request())
-    data = json.loads(bytes(resp.body))["data"]
+    data = response_data(resp)
     assert data["setup_login"] == {"kinds": ["password", "invite"]}
 
 
@@ -251,19 +228,19 @@ class _FakeLoginOwning(LoginOwningProvider):
 
 
 async def test_methods_setup_login_is_null_for_a_provider_that_only_owns_login_records():
-    _register("a", _FakeLoginOwning())
+    record_active_auth_provider("a", _FakeLoginOwning())
     resp = await login_router.login_methods(_request())
-    assert json.loads(bytes(resp.body))["data"]["setup_login"] is None
+    assert response_data(resp)["setup_login"] is None
 
 
 async def test_methods_serve_the_declared_claim_fragment_key(monkeypatch):
     monkeypatch.setenv("HOSTED_UI_CLAIM_FRAGMENT_KEY", "token")
     resp = await login_router.login_methods(_request())
-    assert json.loads(bytes(resp.body))["data"]["claim_fragment_key"] == "token"
+    assert response_data(resp)["claim_fragment_key"] == "token"
 
 
 async def test_methods_provider_error_propagates():
-    _register("a", _FakeAccounts(methods=[], methods_raise=True))
+    record_active_auth_provider("a", _FakeAccounts(methods=[], methods_raise=True))
     with pytest.raises(RuntimeError, match="methods failed"):
         await login_router.login_methods(_request())
 
@@ -274,11 +251,11 @@ async def test_methods_provider_error_propagates():
 async def test_logout_first_false_second_true_revokes():
     p1 = _FakeAccounts(methods=[], revocable=set())
     p2 = _FakeAccounts(methods=[], revocable={"tok"})
-    _register("a", p1)
-    _register("b", p2)
+    record_active_auth_provider("a", p1)
+    record_active_auth_provider("b", p2)
 
     resp = await login_router.logout(_request({"Authorization": "Bearer tok"}))
-    assert json.loads(bytes(resp.body)) == {"data": {"revoked": True, "end_session_url": None}}
+    assert response_json(resp) == {"data": {"revoked": True, "end_session_url": None}}
     # Both consulted for the single candidate, registry order (a before b).
     assert p1.revoke_calls == ["tok"]
     assert p2.revoke_calls == ["tok"]
@@ -287,43 +264,41 @@ async def test_logout_first_false_second_true_revokes():
 async def test_logout_iterates_all_candidates():
     # A stale Authorization value alongside a live X-Api-Key: the live one still logs out.
     p = _FakeAccounts(methods=[], revocable={"live"})
-    _register("a", p)
+    record_active_auth_provider("a", p)
 
     resp = await login_router.logout(_request({"Authorization": "Bearer stale", "X-Api-Key": "live"}))
-    assert json.loads(bytes(resp.body)) == {"data": {"revoked": True, "end_session_url": None}}
+    assert response_json(resp) == {"data": {"revoked": True, "end_session_url": None}}
     assert p.revoke_calls == ["stale", "live"]
 
 
 async def test_logout_passes_the_end_session_url_through():
     url = "https://issuer.example/logout?id_token_hint=abc&client_id=app"
-    _register("a", _FakeAccounts(methods=[], revocable={"tok"}, end_session_urls={"tok": url}))
+    record_active_auth_provider("a", _FakeAccounts(methods=[], revocable={"tok"}, end_session_urls={"tok": url}))
 
     resp = await login_router.logout(_request({"Authorization": "Bearer tok"}))
-    assert json.loads(bytes(resp.body)) == {"data": {"revoked": True, "end_session_url": url}}
+    assert response_json(resp) == {"data": {"revoked": True, "end_session_url": url}}
 
 
 async def test_logout_local_session_has_no_end_session_url():
-    _register("a", _FakeAccounts(methods=[], revocable={"tok"}))
+    record_active_auth_provider("a", _FakeAccounts(methods=[], revocable={"tok"}))
 
     resp = await login_router.logout(_request({"Authorization": "Bearer tok"}))
-    assert json.loads(bytes(resp.body)) == {"data": {"revoked": True, "end_session_url": None}}
+    assert response_json(resp) == {"data": {"revoked": True, "end_session_url": None}}
 
 
 async def test_logout_first_revocation_wins_with_its_end_session_url():
     first = _FakeAccounts(methods=[], revocable={"tok"}, end_session_urls={"tok": "https://first.example/logout"})
     second = _FakeAccounts(methods=[], revocable={"tok"}, end_session_urls={"tok": "https://second.example/logout"})
-    _register("a", first)
-    _register("b", second)
+    record_active_auth_provider("a", first)
+    record_active_auth_provider("b", second)
 
     resp = await login_router.logout(_request({"Authorization": "Bearer tok"}))
-    assert json.loads(bytes(resp.body)) == {
-        "data": {"revoked": True, "end_session_url": "https://first.example/logout"}
-    }
+    assert response_json(resp) == {"data": {"revoked": True, "end_session_url": "https://first.example/logout"}}
     assert second.revoke_calls == []
 
 
 async def test_logout_all_false_is_404():
-    _register("a", _FakeAccounts(methods=[], revocable=set()))
+    record_active_auth_provider("a", _FakeAccounts(methods=[], revocable=set()))
     resp = await login_router.logout(_request({"X-Api-Key": "sk-not-a-session"}))
     assert resp.status_code == 404
 
@@ -334,7 +309,7 @@ async def test_logout_no_provider_is_404():
 
 
 async def test_logout_provider_error_propagates():
-    _register("a", _FakeAccounts(methods=[], revoke_raises=True))
+    record_active_auth_provider("a", _FakeAccounts(methods=[], revoke_raises=True))
     with pytest.raises(RuntimeError, match="provider down"):
         await login_router.logout(_request({"Authorization": "Bearer tok"}))
 
@@ -342,27 +317,10 @@ async def test_logout_provider_error_propagates():
 # -- real middleware stack ---------------------------------------------------
 
 
-class _AcFake:
-    def __init__(self, strings: dict) -> None:
-        self._strings = strings
-
-    async def get(self, key):
-        return self._strings.get(key)
-
-    async def hgetall(self, key):
-        return {}
-
-
 def test_public_methods_reachable_while_protected_still_401(monkeypatch):
     set_access_control(monkeypatch, enable=True)
     settings = AccessControlSettings()
-    ac_fake = _AcFake({})
-
-    @asynccontextmanager
-    async def ac_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield ac_fake
-
-    monkeypatch.setattr(policy_module, "client_ctx", ac_ctx)
+    install_access_control_redis(monkeypatch, FakeRedis())
 
     routes = [
         Route("/api/login/methods", login_router.login_methods, methods=["GET"]),
@@ -409,12 +367,10 @@ class _ClaimProvider(ApiKeyIdentityProvider):
 def _claim_exchange_client(monkeypatch, *, seeded: dict[str, str], valid: set[str]) -> TestClient:
     import json as _json
 
-    from tai42_kit.access_control import registry as id_registry
+    from tai42_kit.clients.testing import client_ctx_yielding
     from tai42_kit.utils.data.string_util import hash_api_key
 
     from tai42_skeleton.access_control import claim_links as claim_links_module
-
-    from ..access_control.conftest import FakeRedis, make_client_ctx
 
     settings = AccessControlSettings()
     strings = {
@@ -424,8 +380,8 @@ def _claim_exchange_client(monkeypatch, *, seeded: dict[str, str], valid: set[st
         for token, api_key in seeded.items()
     }
     fake = FakeRedis(strings=strings)
-    monkeypatch.setattr(claim_links_module, "client_ctx", make_client_ctx(fake))
-    monkeypatch.setitem(id_registry._PROVIDERS._generation.committed(), "redis", lambda _s: _ClaimProvider(valid))
+    monkeypatch.setattr(claim_links_module, "client_ctx", client_ctx_yielding(fake))
+    install_sole_identity_provider(_ClaimProvider(valid))
 
     routes = [Route("/api/login/claim", login_router.exchange_claim_token, methods=["POST"])]
     return TestClient(Starlette(routes=routes, middleware=AuthAdapter(settings).get_middleware()))

@@ -4,12 +4,9 @@
 """
 
 import asyncio
-import json
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.hooks.models import HookParams
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
@@ -18,15 +15,16 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 # (the routers module below registers its route through the handle at import);
 # entering ``app.app_context`` below re-binds the same singleton, which the
 # routers/hooks chain resolves against at request time.
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers.hooks import universal_webhook
 
-from .._fakes.ownership_check import set_ownership_gate
+from .._http_requests import json_request, raw_json_request
+from .._http_responses import response_json
+
+pytestmark = pytest.mark.usefixtures("execution_gate_off")
 
 _MANIFEST = {}
 
@@ -44,38 +42,6 @@ def _in_memory_hooks(monkeypatch: pytest.MonkeyPatch):
 def _serving_loop(monkeypatch: pytest.MonkeyPatch):
     """Run the accepted hook runs in the test's own loop, as on the serving loop."""
     monkeypatch.setattr(runtime, "on_serving_loop", lambda: True)
-
-
-@pytest.fixture(autouse=True)
-def _access_control_off(monkeypatch: pytest.MonkeyPatch):
-    """A deployment with access control disabled: the fire still binds its hook's
-    execution identity, built from the key alone with no policy store to read, and the
-    dispatch seam allows — exactly the gate-off posture of every other door here."""
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    set_ownership_gate(monkeypatch, enable=False)
-
-
-def _request(topic: str, body: dict) -> Request:
-    payload = json.dumps(body).encode()
-    sent = {"called": False}
-
-    async def receive() -> dict[str, Any]:
-        if sent["called"]:
-            return {"type": "http.disconnect"}
-        sent["called"] = True
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": f"/universal_webhook/{topic}",
-        "raw_path": f"/universal_webhook/{topic}".encode(),
-        "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
-        "path_params": {"topic": topic},
-        "app": None,
-    }
-    return Request(scope, receive=receive)
 
 
 def test_webhook_fires_registered_hook_tool(monkeypatch: pytest.MonkeyPatch):
@@ -98,8 +64,16 @@ def test_webhook_fires_registered_hook_tool(monkeypatch: pytest.MonkeyPatch):
                 )
             )
 
-            resp = await universal_webhook(_request("events", {"payload": {"id": 7}}))
-            assert json.loads(bytes(resp.body)) == {"status": "accepted", "topic": "events"}
+            resp = await universal_webhook(
+                json_request(
+                    "POST",
+                    "/universal_webhook/events",
+                    body={"payload": {"id": 7}},
+                    after_body="disconnect",
+                    topic="events",
+                )
+            )
+            assert response_json(resp) == {"status": "accepted", "topic": "events"}
 
             await runtime.drain_hook_runs()
             run_tool.assert_awaited_once()
@@ -119,8 +93,16 @@ def test_webhook_unknown_topic_accepts_and_runs_nothing(monkeypatch: pytest.Monk
             run_tool = AsyncMock()
             monkeypatch.setattr(app._tool_binding, "run_tool", run_tool)
 
-            resp = await universal_webhook(_request("nothing-registered", {"x": 1}))
-            assert json.loads(bytes(resp.body)) == {"status": "accepted", "topic": "nothing-registered"}
+            resp = await universal_webhook(
+                json_request(
+                    "POST",
+                    "/universal_webhook/nothing-registered",
+                    body={"x": 1},
+                    after_body="disconnect",
+                    topic="nothing-registered",
+                )
+            )
+            assert response_json(resp) == {"status": "accepted", "topic": "nothing-registered"}
 
             await runtime.drain_hook_runs()
             run_tool.assert_not_awaited()
@@ -129,31 +111,15 @@ def test_webhook_unknown_topic_accepts_and_runs_nothing(monkeypatch: pytest.Monk
 
 
 def test_malformed_body_is_rejected_with_400() -> None:
-    raw = b"{not json"
-    sent = {"called": False}
-
-    async def receive() -> dict[str, Any]:
-        if sent["called"]:
-            return {"type": "http.disconnect"}
-        sent["called"] = True
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/universal_webhook/events",
-        "raw_path": b"/universal_webhook/events",
-        "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
-        "path_params": {"topic": "events"},
-        "app": None,
-    }
+    request = raw_json_request(
+        "POST", "/universal_webhook/events", raw=b"{not json", after_body="disconnect", topic="events"
+    )
 
     async def run():
-        return await universal_webhook(Request(scope, receive))
+        return await universal_webhook(request)
 
     response = asyncio.run(run())
     assert response.status_code == 400
-    body = json.loads(bytes(response.body))
+    body = response_json(response)
     assert body["status"] == "rejected"
     assert "malformed JSON body" in body["error"]

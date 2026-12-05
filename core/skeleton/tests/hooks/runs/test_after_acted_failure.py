@@ -10,11 +10,10 @@ from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
-from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
-from .conftest import all_runs, fail_times, get_run, hook, operator, real_hook
+from .conftest import all_runs, fail_times, get_run, hook, operator, real_hook, record_evaluated_contracts
 
 _BINDING = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".who"))])
 
@@ -81,14 +80,7 @@ async def test_a_started_tool_that_fails_is_held_and_replayed_by_retry(
     await manager.register(hook("a", start_expr=TemplatedText(content="{n: .n}")))
     await manager.register(hook("watch", topic=HOOK_RUN_FAILED_EVENT_TOPIC, tool="watcher"))
     world.tools.behave["probe"] = fail_times(1, lambda: ConnectionError("upstream down"))
-    evaluations: list = []
-    real_evaluate = base_hooks_manager.evaluate_door_contract
-
-    async def _evaluate(contract, payload, parked):
-        evaluations.append(contract.name)
-        return await real_evaluate(contract, payload, parked)
-
-    monkeypatch.setattr(base_hooks_manager, "evaluate_door_contract", _evaluate)
+    evaluations = record_evaluated_contracts(monkeypatch)
     caplog.set_level(logging.ERROR, logger="tai42_skeleton.hooks.runs.loud")
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids

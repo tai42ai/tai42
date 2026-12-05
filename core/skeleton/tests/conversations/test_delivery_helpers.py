@@ -14,7 +14,7 @@ import pytest
 from tai42_contract.channels import Channel, LinkOption, OptionSection, ReplyOption
 from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations.address import canonical_address

@@ -18,15 +18,16 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import KitSandboxSession, ManagedSandboxSession, SandboxConformanceConfig
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_refusals import check_refusals_and_failures
 
-from .fakes import EveryRowReapingSandbox, ExpiryDroppingSandbox, FakeSandbox, fake_config, with_permissive_policy
-
-
-def _capped_spec() -> SandboxSessionSpec:
-    return SandboxSessionSpec(
-        image="fake:image", workspace_key="capped", durability="ephemeral", network="egress", ttl_seconds=300, cpu=1.0
-    )
+from .fakes import (
+    EveryRowReapingSandbox,
+    ExpiryDroppingSandbox,
+    FakeSandbox,
+    fake_config,
+    session_spec,
+)
 
 
 class _OtherTextSandbox(FakeSandbox):
@@ -80,7 +81,7 @@ class _FailureSwallowingReapSandbox(FakeSandbox):
 
 
 def _refusals_config(sandbox: FakeSandbox) -> SandboxConformanceConfig:
-    return fake_config(sandbox, reject_specs=[_capped_spec()])
+    return fake_config(sandbox, reject_specs=[session_spec(workspace_key="capped", cpu=1.0)])
 
 
 async def _check(sandbox: FakeSandbox) -> None:

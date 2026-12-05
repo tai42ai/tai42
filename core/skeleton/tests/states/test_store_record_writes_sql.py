@@ -1,6 +1,6 @@
 """The record write SQL — replace, ``apply_ops`` (op-id ledger, guards, ``_trace`` stamping,
 composing-shape refusal, the version-gated attachments cache, the UPDATE+write CTE), RTBF
-erase, and subject fold — driven against the in-memory fake Postgres (the ``pg``/``store``
+erase, and subject fold — driven against the in-memory fake Postgres (the ``states_pg``/``store``
 fixtures in ``conftest``).
 """
 
@@ -42,16 +42,16 @@ def _subj(key="t1", kind="thread", tk: ConversationTargetKind = "agent", tn="a")
 
 
 async def test_replace_writes_record_and_provenance(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     data, seq = await store.replace(
         "alerts", _subj(), {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
     )
     assert data == {"n": 1}
     assert seq > 0
-    assert len(pg.writes) == 1
-    w = pg.writes[0]
+    assert len(states_pg.writes) == 1
+    w = states_pg.writes[0]
     assert w["door"] == "api:conversations-messages"
     assert w["actor"] == "alice"
     assert w["paths"] == [[]]
@@ -59,17 +59,17 @@ async def test_replace_writes_record_and_provenance(
 
 
 async def test_replace_undeclared_raises(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
     with pytest.raises(StateNotFoundError):
         await store.replace("nope", _subj(), {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
 
 
 async def test_replace_admits_the_subject_under_the_locked_declaration(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
     """The subject check runs with the locked row's kinds, and a refusal writes nothing."""
-    pg.seed_declaration("alerts", subject_kinds=["case"], default_subject_kind="case")
+    states_pg.seed_declaration("alerts", subject_kinds=["case"], default_subject_kind="case")
     seen: list[list[str]] = []
 
     async def refuse(subject_kinds: list[str], canonical: StateSubject) -> None:
@@ -81,14 +81,14 @@ async def test_replace_admits_the_subject_under_the_locked_declaration(
             "alerts", _subj(), {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=refuse
         )
     assert seen == [["case"]]
-    assert not pg.records
-    assert not pg.writes
+    assert not states_pg.records
+    assert not states_pg.writes
 
 
 async def test_apply_ops_applies_and_records_touched_paths(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     applied, data, seq, skipped = await store.apply_ops(
         "alerts",
         _subj(),
@@ -102,31 +102,31 @@ async def test_apply_ops_applies_and_records_touched_paths(
     assert data == {"n": 5}
     assert seq is not None
     assert skipped == []
-    assert pg.writes[-1]["paths"] == [["n"]]
+    assert states_pg.writes[-1]["paths"] == [["n"]]
 
 
 async def test_apply_ops_op_id_ledger_and_replay(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     op = [{"op": "set", "path": ["n"], "value": 1}]
     first = await store.apply_ops(
         "alerts", _subj(), op, op_id="op-1", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
     )
     assert first[0] is True
-    assert "op-1" in pg.applied_ops
+    assert "op-1" in states_pg.applied_ops
     replay = await store.apply_ops(
         "alerts", _subj(), op, op_id="op-1", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
     )
     assert replay == (False, None, None, [])
     # only the first apply wrote a record-changing row
-    assert len([w for w in pg.writes if w["op_id"] == "op-1"]) == 1
+    assert len([w for w in states_pg.writes if w["op_id"] == "op-1"]) == 1
 
 
 async def test_apply_ops_guard_skips_and_deletes_fresh_record(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     applied, data, seq, skipped = await store.apply_ops(
         "alerts",
         _subj(),
@@ -144,10 +144,10 @@ async def test_apply_ops_guard_skips_and_deletes_fresh_record(
 
 
 async def test_apply_ops_guard_pass_on_existing_record(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
     applied, data, _seq, skipped = await store.apply_ops(
         "alerts",
         _subj(),
@@ -163,10 +163,10 @@ async def test_apply_ops_guard_pass_on_existing_record(
 
 
 async def test_apply_ops_all_guards_skip_on_existing_keeps_record(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
     applied, data, seq, skipped = await store.apply_ops(
         "alerts",
         _subj(),
@@ -183,23 +183,23 @@ async def test_apply_ops_all_guards_skip_on_existing_keeps_record(
 
 
 async def test_apply_ops_stamps_trace_under_traced_attach(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.templates["m"] = {
+    states_pg.seed_declaration("alerts")
+    states_pg.templates["m"] = {
         "name": "m",
         "body": {"kind": "state-template", "name": "m", "schema": {"type": "object"}, "trace": {"enabled": True}},
         "shipped_hash": None,
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
         "version": 1,
     }
-    pg.attachments[("alerts", "m")] = {
+    states_pg.attachments[("alerts", "m")] = {
         "state": "alerts",
         "template": "m",
         "path": ["a"],
         "parameters": {},
         "declarations": {},
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
     }
     applied, data, _seq, _sk = await store.apply_ops(
         "alerts",
@@ -220,10 +220,10 @@ async def test_apply_ops_stamps_trace_under_traced_attach(
 
 
 async def test_apply_ops_refuses_composing_shape_before_ledger(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.templates["m"] = {
+    states_pg.seed_declaration("alerts")
+    states_pg.templates["m"] = {
         "name": "m",
         "body": {
             "kind": "state-template",
@@ -232,16 +232,16 @@ async def test_apply_ops_refuses_composing_shape_before_ledger(
             "regimes": [{"path": ["items"], "regime": "composing"}],
         },
         "shipped_hash": None,
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
         "version": 1,
     }
-    pg.attachments[("alerts", "m")] = {
+    states_pg.attachments[("alerts", "m")] = {
         "state": "alerts",
         "template": "m",
         "path": ["a"],
         "parameters": {},
         "declarations": {},
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
     }
     with pytest.raises(RegimeViolationError):
         await store.apply_ops(
@@ -253,11 +253,11 @@ async def test_apply_ops_refuses_composing_shape_before_ledger(
             catalog=catalog,
             validate_subject_in_txn=_admit,
         )
-    assert "op-x" not in pg.applied_ops  # the shape refusal precedes the ledger insert
+    assert "op-x" not in states_pg.applied_ops  # the shape refusal precedes the ledger insert
 
 
 async def test_apply_ops_undeclared_raises(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
     with pytest.raises(StateNotFoundError):
         await store.apply_ops(
@@ -272,12 +272,12 @@ async def test_apply_ops_undeclared_raises(
 
 
 async def test_apply_ops_does_not_prune_the_op_ledger(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
     from datetime import timedelta
 
-    pg.seed_declaration("alerts")
-    pg.applied_ops["stale"] = pg.now() - timedelta(days=40)
+    states_pg.seed_declaration("alerts")
+    states_pg.applied_ops["stale"] = states_pg.now() - timedelta(days=40)
     await store.apply_ops(
         "alerts",
         _subj(),
@@ -288,43 +288,43 @@ async def test_apply_ops_does_not_prune_the_op_ledger(
         validate_subject_in_txn=_admit,
     )
     # The write path never prunes: the op ledger's retention is the state-retention sweep's job.
-    assert "stale" in pg.applied_ops
-    assert "fresh" in pg.applied_ops
-    assert not any("state_applied_ops" in sql and "DELETE" in sql for sql, _ in pg.executed)
+    assert "stale" in states_pg.applied_ops
+    assert "fresh" in states_pg.applied_ops
+    assert not any("state_applied_ops" in sql and "DELETE" in sql for sql, _ in states_pg.executed)
 
 
 async def test_apply_ops_round_trip_count_cold_then_warm(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     ops = [{"op": "set", "path": ["n"], "value": 1}]
 
-    before = len(pg.executed)
+    before = len(states_pg.executed)
     await store.apply_ops(
         "alerts", _subj(), ops, op_id="a", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
     )
-    cold = len(pg.executed) - before
+    cold = len(states_pg.executed) - before
     # cold path: FOR SHARE decl (version + kinds), the entry miss (effective schema + the
     # attachments JOIN), alias resolve, op-ledger insert, record upsert-lock, and the UPDATE+write CTE.
     assert cold == 7
 
-    before = len(pg.executed)
+    before = len(states_pg.executed)
     await store.apply_ops(
         "alerts", _subj(), ops, op_id="b", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
     )
-    warm = len(pg.executed) - before
+    warm = len(states_pg.executed) - before
     # warm path serves the entry at the unchanged version: no effective-schema read, no JOIN.
     assert warm == 5
 
 
 async def test_apply_ops_entry_serves_the_warm_composition(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     ops = [{"op": "set", "path": ["n"], "value": 1}]
 
     def _joins() -> int:
-        return sum(1 for sql, _ in pg.executed if "JOIN state_templates" in sql)
+        return sum(1 for sql, _ in states_pg.executed if "JOIN state_templates" in sql)
 
     await store.apply_ops(
         "alerts", _subj(), ops, op_id="a", origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
@@ -366,74 +366,74 @@ _EFF = {"type": "object"}
 
 
 async def test_entry_reloads_after_attach(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
-    _seed_template(pg)
+    states_pg.seed_declaration("alerts")
+    _seed_template(states_pg)
     await _apply_once(store, catalog, "a")
-    assert _joins(pg) == 1
+    assert _joins(states_pg) == 1
     await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
-    assert _joins(pg) == 2  # attach bumped the version → entry miss
+    assert _joins(states_pg) == 2  # attach bumped the version → entry miss
 
 
 async def test_entry_reloads_after_update_attachment_declarations(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
-    _seed_template(pg)
+    states_pg.seed_declaration("alerts")
+    _seed_template(states_pg)
     await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "a")
-    joins = _joins(pg)
+    joins = _joins(states_pg)
     await store.update_attachment_declarations("alerts", "m", {"x": 1}, effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
-    assert _joins(pg) == joins + 1
+    assert _joins(states_pg) == joins + 1
 
 
 async def test_entry_reloads_after_template_body_replace(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
     # A template-body replace backfills each attached state through update_attachment_parameters,
     # which bumps the declaration's version.
-    pg.seed_declaration("alerts")
-    _seed_template(pg)
+    states_pg.seed_declaration("alerts")
+    _seed_template(states_pg)
     await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "a")
-    joins = _joins(pg)
+    joins = _joins(states_pg)
     await store.update_attachment_parameters("alerts", "m", {"p": 1}, effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
-    assert _joins(pg) == joins + 1
+    assert _joins(states_pg) == joins + 1
 
 
 async def test_entry_reloads_after_detach(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
-    _seed_template(pg)
+    states_pg.seed_declaration("alerts")
+    _seed_template(states_pg)
     await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "a")
-    joins = _joins(pg)
+    joins = _joins(states_pg)
     await store.delete_attachment("alerts", "m", effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
-    assert _joins(pg) == joins + 1
+    assert _joins(states_pg) == joins + 1
 
 
 async def test_entry_reloads_after_declaration_upsert(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     await _apply_once(store, catalog, "a")
-    joins = _joins(pg)
+    joins = _joins(states_pg)
     await store.upsert_declaration("alerts", "", {"type": "object"}, ["thread"], "thread", None)
     await _apply_once(store, catalog, "b")
-    assert _joins(pg) == joins + 1
+    assert _joins(states_pg) == joins + 1
 
 
 async def test_apply_ops_schema_failure_rolls_back_write_and_ledger(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
     strict = {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": False}
-    pg.seed_declaration("alerts", schema=strict, effective_schema=strict)
+    states_pg.seed_declaration("alerts", schema=strict, effective_schema=strict)
     with pytest.raises(ValueValidationError):
         await store.apply_ops(
             "alerts",
@@ -445,15 +445,15 @@ async def test_apply_ops_schema_failure_rolls_back_write_and_ledger(
             validate_subject_in_txn=_admit,
         )
     # The whole transaction rolled back: no op-ledger row, no write row, no record.
-    assert "op-z" not in pg.applied_ops
-    assert pg.writes == []
+    assert "op-z" not in states_pg.applied_ops
+    assert states_pg.writes == []
     assert await store.read_record("alerts", _subj()) == (None, None)
 
 
-async def test_erase_declared_is_alias_aware_and_audited(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "new", {"n": 1})
-    pg.aliases[("alerts", "agent", "a", "thread", "old")] = {
+async def test_erase_declared_is_alias_aware_and_audited(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "new", {"n": 1})
+    states_pg.aliases[("alerts", "agent", "a", "thread", "old")] = {
         "state": "alerts",
         "target_kind": "agent",
         "target_name": "a",
@@ -465,33 +465,33 @@ async def test_erase_declared_is_alias_aware_and_audited(pg: FakeStatesPg, store
     }
     await store.erase_subject("alerts", _subj(key="old"), origin=_ORIGIN)
     assert await store.read_record("alerts", _subj(key="new")) == (None, None)
-    assert pg.aliases == {}  # the alias pointing at the survivor died with it
-    assert len(pg.writes) == 1
-    assert pg.writes[0]["paths"] == [[]]
+    assert states_pg.aliases == {}  # the alias pointing at the survivor died with it
+    assert len(states_pg.writes) == 1
+    assert states_pg.writes[0]["paths"] == [[]]
 
 
-async def test_erase_idempotent_no_write_when_absent(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
+async def test_erase_idempotent_no_write_when_absent(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts")
     await store.erase_subject("alerts", _subj(), origin=_ORIGIN)
-    assert pg.writes == []  # nothing deleted → no ledger row
+    assert states_pg.writes == []  # nothing deleted → no ledger row
 
 
-async def test_erase_undeclared_plain_delete(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_record("orphan", "agent", "a", "thread", "t1", {"n": 1})
+async def test_erase_undeclared_plain_delete(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_record("orphan", "agent", "a", "thread", "t1", {"n": 1})
     await store.erase_subject("orphan", _subj(), origin=_ORIGIN)
-    assert pg.records == {}
-    assert pg.writes == []
+    assert states_pg.records == {}
+    assert states_pg.writes == []
 
 
 async def test_clear_subject_erases_across_every_state_with_aliases_and_audit(
-    pg: FakeStatesPg, store: PostgresStatesStore
+    states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_declaration("notes")
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
-    pg.seed_record("notes", "agent", "a", "thread", "t1", {"n": 2})
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_declaration("notes")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("notes", "agent", "a", "thread", "t1", {"n": 2})
     # A fold in one state left an alias pointing at the subject's canonical record.
-    pg.aliases[("alerts", "agent", "a", "thread", "old")] = {
+    states_pg.aliases[("alerts", "agent", "a", "thread", "old")] = {
         "state": "alerts",
         "target_kind": "agent",
         "target_name": "a",
@@ -507,19 +507,19 @@ async def test_clear_subject_erases_across_every_state_with_aliases_and_audit(
     assert erased == 2  # the record in EACH state
     assert await store.read_record("alerts", _subj(key="t1")) == (None, None)
     assert await store.read_record("notes", _subj(key="t1")) == (None, None)
-    assert pg.aliases == {}  # the alias pointing at the erased survivor died with it
-    assert sorted(w["state"] for w in pg.writes) == ["alerts", "notes"]  # one RTBF audit per erased state
-    assert all(w["paths"] == [[]] for w in pg.writes)
+    assert states_pg.aliases == {}  # the alias pointing at the erased survivor died with it
+    assert sorted(w["state"] for w in states_pg.writes) == ["alerts", "notes"]  # one RTBF audit per erased state
+    assert all(w["paths"] == [[]] for w in states_pg.writes)
 
 
 async def test_clear_subject_leaves_a_different_subject_or_target_untouched(
-    pg: FakeStatesPg, store: PostgresStatesStore
+    states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
-    pg.seed_declaration("alerts")
-    pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
-    pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2})  # a different key
-    pg.seed_record("alerts", "agent", "b", "thread", "t1", {"n": 3})  # a different target_name
-    pg.seed_record("alerts", "agent", "a", "person", "t1", {"n": 4})  # a different subject kind
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2})  # a different key
+    states_pg.seed_record("alerts", "agent", "b", "thread", "t1", {"n": 3})  # a different target_name
+    states_pg.seed_record("alerts", "agent", "a", "person", "t1", {"n": 4})  # a different subject kind
 
     erased = await store.clear_subject(_subj(key="t1"), origin=_ORIGIN)
 
@@ -530,26 +530,28 @@ async def test_clear_subject_leaves_a_different_subject_or_target_untouched(
     assert (await store.read_record("alerts", _subj(key="t1", kind="person")))[0] == {"n": 4}
 
 
-async def test_clear_subject_idempotent_returns_zero_when_absent(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
+async def test_clear_subject_idempotent_returns_zero_when_absent(
+    states_pg: FakeStatesPg, store: PostgresStatesStore
+) -> None:
+    states_pg.seed_declaration("alerts")
     assert await store.clear_subject(_subj(key="gone"), origin=_ORIGIN) == 0
-    assert pg.writes == []  # nothing deleted → no ledger row
+    assert states_pg.writes == []  # nothing deleted → no ledger row
 
 
 async def test_clear_subject_erases_an_undeclared_state_without_audit(
-    pg: FakeStatesPg, store: PostgresStatesStore
+    states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
-    pg.seed_record("orphan", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("orphan", "agent", "a", "thread", "t1", {"n": 1})
     erased = await store.clear_subject(_subj(key="t1"), origin=_ORIGIN)
     assert erased == 1
-    assert pg.records == {}
-    assert pg.writes == []  # undeclared state → plain delete, no audit
+    assert states_pg.records == {}
+    assert states_pg.writes == []  # undeclared state → plain delete, no audit
 
 
 async def test_fold_switch_lands_old_key_on_survivor(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     s1, s2 = _subj(key="old"), _subj(key="new")
     await store.replace("alerts", s2, {"n": 2}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
     await store.replace("alerts", s1, {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
@@ -558,13 +560,13 @@ async def test_fold_switch_lands_old_key_on_survivor(
     )
     assert report["already"] is False
     assert (await store.read_record("alerts", s1))[0] == {"n": 2}  # old key resolves to survivor
-    assert ("alerts", "agent", "a", "thread", "old") in pg.aliases
+    assert ("alerts", "agent", "a", "thread", "old") in states_pg.aliases
 
 
 async def test_fold_merge_moves_absent_members(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration(
+    states_pg.seed_declaration(
         "alerts", schema={"type": "object", "properties": {"x": {"type": "string"}, "y": {"type": "string"}}}
     )
     s1, s2 = _subj(key="old"), _subj(key="new")
@@ -587,22 +589,22 @@ async def test_fold_merge_moves_absent_members(
 
 
 async def test_fold_merge_without_source_record(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     s1, s2 = _subj(key="old"), _subj(key="new")
     await store.replace("alerts", s2, {"n": 2}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
     report = await store.fold_subject(
         "alerts", s1, s2, "merge", origin=_ORIGIN, catalog=catalog, validate_subjects_in_txn=_admit
     )
     assert report["merged_members"] == []
-    assert ("alerts", "agent", "a", "thread", "old") in pg.aliases
+    assert ("alerts", "agent", "a", "thread", "old") in states_pg.aliases
 
 
 async def test_fold_already_folded_is_noop(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     s1, s2 = _subj(key="old"), _subj(key="new")
     await store.replace("alerts", s2, {"n": 2}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
     await store.replace("alerts", s1, {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
@@ -616,9 +618,9 @@ async def test_fold_already_folded_is_noop(
 
 
 async def test_fold_into_conflicting_canonical_forks_identity(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     s1, s2, s3 = _subj(key="old"), _subj(key="new"), _subj(key="other")
     await store.replace("alerts", s2, {"n": 2}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
     await store.replace("alerts", s1, {"n": 1}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit)
@@ -631,8 +633,10 @@ async def test_fold_into_conflicting_canonical_forks_identity(
         )
 
 
-async def test_fold_into_self_refused(pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot) -> None:
-    pg.seed_declaration("alerts")
+async def test_fold_into_self_refused(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    states_pg.seed_declaration("alerts")
     with pytest.raises(SubjectFoldError, match="into itself"):
         await store.fold_subject(
             "alerts",
@@ -646,9 +650,9 @@ async def test_fold_into_self_refused(pg: FakeStatesPg, store: PostgresStatesSto
 
 
 async def test_fold_across_targets_refused(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     with pytest.raises(SubjectFoldError, match="cannot fold across targets"):
         await store.fold_subject(
             "alerts",
@@ -661,7 +665,9 @@ async def test_fold_across_targets_refused(
         )
 
 
-async def test_fold_undeclared_raises(pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot) -> None:
+async def test_fold_undeclared_raises(
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
     with pytest.raises(StateNotFoundError):
         await store.fold_subject(
             "nope",
@@ -675,16 +681,16 @@ async def test_fold_undeclared_raises(pg: FakeStatesPg, store: PostgresStatesSto
 
 
 async def test_fold_merge_invalid_document_refused(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    pg.seed_declaration(
+    states_pg.seed_declaration(
         "alerts",
         schema={"type": "object", "properties": {"x": {"type": "string"}}},
         effective_schema={"type": "object", "properties": {"x": {"type": "string"}}, "additionalProperties": False},
     )
     s1, s2 = _subj(key="old"), _subj(key="new")
-    pg.seed_record("alerts", "agent", "a", "thread", "old", {"bad": "member"})
-    pg.seed_record("alerts", "agent", "a", "thread", "new", {"x": "ok"})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "old", {"bad": "member"})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "new", {"x": "ok"})
     with pytest.raises(SubjectFoldError, match="would leave an invalid document"):
         await store.fold_subject(
             "alerts", s1, s2, "merge", origin=_ORIGIN, catalog=catalog, validate_subjects_in_txn=_admit

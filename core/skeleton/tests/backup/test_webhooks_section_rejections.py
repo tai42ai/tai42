@@ -474,7 +474,7 @@ async def test_one_runs_as_key_is_read_once_for_the_whole_import(store, policy_s
 
     assert report.created == 4
     assert report.errors == []
-    assert policy_store.rendered == [_EVALUABLE]
+    assert [text.content for text in policy_store.rendered] == [_EVALUABLE]
 
 
 async def test_a_refused_key_is_read_once_and_refuses_every_record_naming_it(store, policy_store) -> None:
@@ -511,7 +511,7 @@ async def test_a_refused_key_is_read_once_and_refuses_every_record_naming_it(sto
     assert report.created == 0
     assert len(report.errors) == 3
     assert all("unusable at a fire" in error for error in report.errors)
-    assert policy_store.rendered == [_UNEVALUABLE]
+    assert [text.content for text in policy_store.rendered] == [_UNEVALUABLE]
 
 
 async def test_keys_of_one_owner_read_the_owner_row_once_for_the_batch(store, policy_store) -> None:

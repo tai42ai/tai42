@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 
 import pytest
 from tai42_contract.conversations import Person, PersonAddress
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
@@ -27,10 +28,10 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError
 
-from .conftest import create_record
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import answer_checkpoints_with, create_record
+from .fake_record_redis import FakeRecordRedis
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
-from .test_read_doors import _DictManager
+from .read_doors_harness import SingleRouteManager
 
 _PERSON_ID = "p1"
 _PERSON_THREAD = "bridge:@person:p1"
@@ -65,44 +66,12 @@ def _person() -> Person:
 def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    ctx = make_record_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     monkeypatch.setattr(thread_lease_module, "client_ctx", ctx)
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: _DictManager())
+    monkeypatch.setattr(ops, "get_conversations_manager", lambda: SingleRouteManager())
     return fake
-
-
-class _RecordingSaver:
-    def __init__(self) -> None:
-        self.deleted: list[str] = []
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        self.deleted.append(thread_id)
-
-
-class _FakeRegistry:
-    def __init__(self, saver) -> None:
-        self._saver = saver
-
-    async def get_checkpointer(self, provider, conn_string):
-        return self._saver
-
-
-class _FakeProviderSettings:
-    checkpoint = "memory"
-    checkpoint_conn_string = None
-
-
-@pytest.fixture
-def checkpoint_saver(monkeypatch) -> _RecordingSaver:
-    import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
-    import tai42_kit.llm.settings as settings_mod
-
-    saver = _RecordingSaver()
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _FakeRegistry(saver))
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _FakeProviderSettings())
-    return saver
 
 
 def _seed_person(fake: FakeRecordRedis, person: Person) -> None:
@@ -344,11 +313,7 @@ async def test_delete_person_is_a_loud_501_without_a_checkpoint_deleter(fake, mo
     class _NoDeleteSaver:
         pass  # exposes no adelete_thread
 
-    import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
-    import tai42_kit.llm.settings as settings_mod
-
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _FakeRegistry(_NoDeleteSaver()))
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _FakeProviderSettings())
+    answer_checkpoints_with(monkeypatch, _NoDeleteSaver())
 
     with pytest.raises(NotSupportedError, match="adelete_thread"):
         await ops.delete_conversation_person(_PERSON_ID)

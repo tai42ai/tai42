@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import StreamingResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.agent.events import (
@@ -57,6 +57,14 @@ from tai42_skeleton.operations.sessions import template_reads
 from tai42_skeleton.routers import agents as router
 from tai42_skeleton.routers import interactions as interactions_router
 from tai42_skeleton.states.context import state_context
+
+from .._fakes.hanging_call import hang_signalling
+from .._http_requests import http_request
+from .._http_responses import response_data, response_error, response_json
+from .._interactions_store import configure_interactions_store
+from ._agent_run_request import agent_run_request
+from ._run_option_scopes import option_scopes_memory
+from ._sse_stream import sse_data_payloads, stream_chunks
 
 
 class _NonJsonPayload:
@@ -148,85 +156,14 @@ class _ConfigAgent(_FakeAgent):
 
     @classmethod
     def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        threads: set[str] = set()
-        checkpoints: set[str] = set()
-        for field in ("engine_options", "role_options"):
-            scope = (run_kwargs.get(field) or {}).get("scope") or {}
-            if "thread" in scope:
-                threads.add(scope["thread"])
-            if "checkpoint" in scope:
-                checkpoints.add(scope["checkpoint"])
-        return AddressedMemory(thread_ids=frozenset(threads), checkpoint_ids=frozenset(checkpoints))
+        return option_scopes_memory(run_kwargs)
 
 
 # -- request builders --------------------------------------------------------
 
 
 def _make_get_request() -> Request:
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/api/agents",
-        "headers": [],
-        "query_string": b"",
-        "client": ("1.2.3.4", 1),
-        "path_params": {},
-    }
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _make_run_request(name: str, body: bytes, *, disconnect: bool = False) -> Request:
-    scripted: list[dict] = [{"type": "http.request", "body": body, "more_body": False}]
-    if disconnect:
-        scripted.append({"type": "http.disconnect"})
-    idx = {"i": 0}
-
-    async def receive():
-        i = idx["i"]
-        if i < len(scripted):
-            idx["i"] += 1
-            return scripted[i]
-        # Past the scripted messages: a disconnected client keeps reporting
-        # disconnect; for a live one the read blocks, as a real server's does until
-        # the client drops.
-        if disconnect:
-            return {"type": "http.disconnect"}
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable: the live connection never reports a message")
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": f"/api/agents/{name}/runs",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "client": ("1.2.3.4", 1),
-        "path_params": {"name": name},
-    }
-    return Request(scope, receive)
-
-
-async def _collect(response: Response) -> list[str]:
-    assert isinstance(response, StreamingResponse)
-    out: list[str] = []
-    async for chunk in response.body_iterator:
-        out.append(chunk if isinstance(chunk, str) else bytes(chunk).decode())
-    return out
-
-
-def _data_frames(frames: list[str]) -> list[dict]:
-    """Parse the JSON ``data:`` payloads (dropping keep-alive comments)."""
-    out: list[dict] = []
-    for frame in frames:
-        if frame.startswith(":"):
-            continue
-        assert frame.startswith("data: "), frame
-        out.append(json.loads(frame[len("data: ") :].strip()))
-    return out
+    return http_request("GET", "/api/agents", client=("1.2.3.4", 1))
 
 
 @pytest.fixture(autouse=True)
@@ -241,7 +178,7 @@ def _interactions_store_configured(monkeypatch):
     # One test derives its reference headers from the interactions stream route, which
     # answers 501 (not a StreamingResponse) when the interactions store is OFF;
     # configure it so the reference is the live streaming response.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @pytest.fixture
@@ -268,7 +205,7 @@ async def test_the_list_route_answers_the_one_list_in_the_data_envelope(monkeypa
     monkeypatch.setattr(template_reads, "component_store_configured", lambda _component: False)
     resp = await router.list_agents(_make_get_request())
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body)) == {"data": {"items": [], "total": 0}}
+    assert response_json(resp) == {"data": {"items": [], "total": 0}}
 
 
 async def test_the_defaults_read_answers_at_its_sibling_path_on_the_agents_door() -> None:
@@ -276,7 +213,7 @@ async def test_the_defaults_read_answers_at_its_sibling_path_on_the_agents_door(
     assert get["operationId"] == "get_api_agent_defaults"
     resp = await router.get_agent_defaults(_make_get_request())
     assert resp.status_code == 200
-    assert set(json.loads(bytes(resp.body))["data"]) == {"tools", "instructions"}
+    assert set(response_data(resp)) == {"tools", "instructions"}
 
 
 # -- run route: event streaming ----------------------------------------------
@@ -293,8 +230,8 @@ async def test_run_streams_full_sequence_in_order_and_parses_back(one_agent):
         MessageFinal(text="hello"),
     ]
     one_agent(_FakeAgent(events))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
 
     # Every scripted event arrives in order and parses back into its contract
     # model; a terminal stream.end settles the run.
@@ -321,12 +258,12 @@ async def test_run_flushes_connect_comment_before_first_event(one_agent):
     # in ~0.1s instead of waiting up to a keepalive interval for the first frame. Mirrors the
     # interactions stream's connect frame.
     one_agent(_FakeAgent([MessageFinal(text="done")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    raw = await _collect(resp)
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    raw = await stream_chunks(resp)
     assert raw[0] == ": connected\n\n"
     assert raw[0].startswith(":"), "the connect frame must be an ignorable SSE comment"
     # It precedes every data frame: the first real event follows the connect comment.
-    assert _data_frames(raw)[0]["type"] == "message_final"
+    assert sse_data_payloads(raw)[0]["type"] == "message_final"
 
 
 async def test_close_at_connect_frame_leaks_no_tasks(one_agent):
@@ -339,7 +276,7 @@ async def test_close_at_connect_frame_leaks_no_tasks(one_agent):
     # astream, so the leak is only visible as an undone task.
     agent = _FakeAgent(block=True)  # its astream would park until cancelled
     one_agent(agent)
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
     assert isinstance(resp, StreamingResponse)
     # body_iterator is typed as the broader AsyncContentStream; the stream endpoint always
     # returns the async generator, whose __anext__/aclose drive the suspension under test.
@@ -359,8 +296,8 @@ async def test_run_serializes_non_json_native_payload(one_agent):
     # fallback=str instead of crashing the stream.
     events = [ToolResultStep(tool="t", call_id="c1", result=_NonJsonPayload("blob"))]
     one_agent(_FakeAgent(events))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert frames[0]["type"] == "tool_result_step"
     assert frames[0]["result"] == "non-json:blob"
     assert frames[-1] == {"type": "stream.end"}
@@ -368,16 +305,16 @@ async def test_run_serializes_non_json_native_payload(one_agent):
 
 async def test_run_terminates_with_stream_end(one_agent):
     one_agent(_FakeAgent([MessageFinal(text="done")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert frames[-1] == {"type": "stream.end"}
 
 
 async def test_run_applies_from_tool_input_mapping(one_agent):
     agent = _RenamingAgent([MessageFinal(text="ok")])
     one_agent(agent)
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hey","count":2}'))
-    await _collect(resp)
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hey","count":2}'))
+    await stream_chunks(resp)
     # The route mapped the validated input through from_tool_input: prompt was
     # renamed to user_message, count passed through — not a raw body pass-through.
     assert agent.received_kwargs == {"user_message": "hey", "count": 2}
@@ -385,7 +322,7 @@ async def test_run_applies_from_tool_input_mapping(one_agent):
 
 async def test_run_response_headers_mirror_interactions_stream(one_agent, monkeypatch, fake_client_ctx):
     one_agent(_FakeAgent([MessageFinal(text="ok")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
     assert isinstance(resp, StreamingResponse)
     # The agents stream mirrors the interactions stream route's headers rather
     # than re-listing literals: derive the reference from the interactions stream
@@ -398,13 +335,13 @@ async def test_run_response_headers_mirror_interactions_stream(one_agent, monkey
     assert resp.media_type == reference.media_type == "text/event-stream"
     for header in ("cache-control", "connection", "x-accel-buffering"):
         assert resp.headers[header] == reference.headers[header]
-    await _collect(resp)  # drain so the run task finishes
+    await stream_chunks(resp)  # drain so the run task finishes
 
 
 async def test_run_agent_exception_yields_stream_error(one_agent):
     one_agent(_FakeAgent([ReasoningStep(text="oops")], raise_after=RuntimeError("boom")))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert frames[0]["type"] == "reasoning_step"
     assert frames[-1] == {"type": "stream.error", "message": "boom"}
     # No stream.end after an error — the error frame is the terminal one.
@@ -432,8 +369,8 @@ async def test_run_closes_the_agent_stream_inside_the_request(one_agent):
     # its cleanup runs inside the request and a cleanup failure is the stream's terminal error frame.
     agent = _CleanupFailingAgent([MessageFinal(text="done")])
     one_agent(agent)
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert agent.closed is True
     assert frames[-1] == {"type": "stream.error", "message": "stream cleanup failed"}
     assert not any(f["type"] == "stream.end" for f in frames)
@@ -462,8 +399,8 @@ async def test_run_drives_a_plain_async_iterator_stream_to_its_end(one_agent):
     # The contract types ``astream`` as an async iterator; one without ``aclose`` is driven to
     # its terminal and the stream ends clean.
     one_agent(_PlainIteratorAgent([MessageFinal(text="done")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames][-1] == "stream.end"
     assert not any(f["type"] == "stream.error" for f in frames)
 
@@ -476,8 +413,8 @@ async def test_run_turn_budget_expiry_is_the_stream_error(one_agent, monkeypatch
     try:
         agent = _FakeAgent([ReasoningStep(text="working")], block=True)
         one_agent(agent)
-        resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-        frames = _data_frames(await _collect(resp))
+        resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+        frames = sse_data_payloads(await stream_chunks(resp))
     finally:
         monkeypatch.delenv("TAI_TURN_TIMEOUT_SECONDS")
         reset_all_settings()
@@ -489,8 +426,8 @@ async def test_run_turn_budget_expiry_is_the_stream_error(one_agent, monkeypatch
 async def test_run_disconnect_cancels_underlying_run(one_agent):
     agent = _FakeAgent(block=True)
     one_agent(agent)
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}', disconnect=True))
-    await _collect(resp)
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}', disconnect=True))
+    await stream_chunks(resp)
     # The disconnect monitor fired; the producer was cancelled, propagating
     # cancellation into astream — the abandoned run stopped.
     assert agent.cancelled is True
@@ -540,7 +477,7 @@ def test_run_streams_to_its_end_through_a_real_asgi_client(one_agent, post):
     if "error" in outcome:
         raise outcome["error"]
     text = outcome["text"]
-    frames = _data_frames([f"{block}\n\n" for block in text.split("\n\n") if block])
+    frames = sse_data_payloads([f"{block}\n\n" for block in text.split("\n\n") if block])
     assert [f["type"] for f in frames] == ["message_final", "stream.end"]
     assert frames[0]["text"] == "done"
 
@@ -551,39 +488,39 @@ def test_run_streams_to_its_end_through_a_real_asgi_client(one_agent, post):
 async def test_run_invalid_input_400(one_agent):
     one_agent(_FakeAgent())
     # Missing the required ``prompt`` field.
-    resp = await router.run_agent(_make_run_request("faker", b'{"count":2}'))
+    resp = await router.run_agent(agent_run_request("faker", b'{"count":2}'))
     assert resp.status_code == 400
-    assert "invalid agent input" in json.loads(bytes(resp.body))["error"]
+    assert "invalid agent input" in response_error(resp)
 
 
 async def test_run_invalid_json_body_400(one_agent):
     one_agent(_FakeAgent())
-    resp = await router.run_agent(_make_run_request("faker", b"not json"))
+    resp = await router.run_agent(agent_run_request("faker", b"not json"))
     assert resp.status_code == 400
-    assert json.loads(bytes(resp.body))["error"] == "invalid JSON body"
+    assert response_error(resp) == "invalid JSON body"
 
 
 async def test_run_non_object_body_400(one_agent):
     one_agent(_FakeAgent())
-    resp = await router.run_agent(_make_run_request("faker", b'"scalar"'))
+    resp = await router.run_agent(agent_run_request("faker", b'"scalar"'))
     assert resp.status_code == 400
 
 
 async def test_run_unknown_agent_404(one_agent):
     one_agent(_FakeAgent())
-    resp = await router.run_agent(_make_run_request("ghost", b'{"prompt":"hi"}'))
+    resp = await router.run_agent(agent_run_request("ghost", b'{"prompt":"hi"}'))
     assert resp.status_code == 404
-    assert "no such agent" in json.loads(bytes(resp.body))["error"]
+    assert "no such agent" in response_error(resp)
 
 
 async def test_run_rejects_unknown_input_field(one_agent):
     # A body key that is not a ``ToolInput`` field is a loud 400 naming it, never a
     # silent drop (pydantic's default ``extra="ignore"``).
     one_agent(_FakeAgent([MessageFinal(text="x")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi","bogus":1}'))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi","bogus":1}'))
     assert resp.status_code == 400
-    assert "unknown agent input field" in json.loads(bytes(resp.body))["error"]
-    assert "bogus" in json.loads(bytes(resp.body))["error"]
+    assert "unknown agent input field" in response_error(resp)
+    assert "bogus" in response_error(resp)
 
 
 # -- run route: SSE keep-alive ------------------------------------------------
@@ -605,11 +542,11 @@ async def test_run_emits_keepalive_between_idle_events(one_agent, monkeypatch):
             yield MessageFinal(text="second")
 
     one_agent(_GatedAgent())
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    raw = await _collect(resp)
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    raw = await stream_chunks(resp)
 
     assert any(frame.startswith(":") and "keepalive" in frame for frame in raw)
-    frames = _data_frames(raw)
+    frames = sse_data_payloads(raw)
     assert [f["type"] for f in frames] == ["message_delta", "message_final", "stream.end"]
     assert frames[0]["text"] == "first"
     assert frames[1]["text"] == "second"
@@ -631,9 +568,9 @@ async def test_run_from_tool_input_valueerror_400(one_agent):
     one_agent(_ConflictAgent([MessageFinal(text="ok")]))
     # The input validates against ``ToolInput``, but the mapping step rejects the
     # combination as a loud 400 rather than a silent drop.
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
     assert resp.status_code == 400
-    assert "invalid agent input" in json.loads(bytes(resp.body))["error"]
+    assert "invalid agent input" in response_error(resp)
 
 
 # -- run route: reserved bridge: thread namespace ----------------------------
@@ -652,9 +589,9 @@ _RESERVED_CONFIGS = [
 async def test_run_rejects_caller_supplied_bridge_namespace(one_agent, config_field, key, named):
     one_agent(_ConfigAgent([MessageFinal(text="x")]))
     body = json.dumps({"prompt": "hi", config_field: {"scope": {key: "bridge:route:1.2.3.4"}}}).encode()
-    resp = await router.run_agent(_make_run_request("faker", body))
+    resp = await router.run_agent(agent_run_request("faker", body))
     assert resp.status_code == 400
-    error = json.loads(bytes(resp.body))["error"]
+    error = response_error(resp)
     assert error == f"{named} may not use the reserved 'bridge:' namespace"
 
 
@@ -663,8 +600,8 @@ async def test_run_allows_a_normal_thread_id(one_agent):
     # run streams as usual.
     one_agent(_ConfigAgent([MessageFinal(text="ok")]))
     body = json.dumps({"prompt": "hi", "engine_options": {"scope": {"thread": "user-42"}}}).encode()
-    resp = await router.run_agent(_make_run_request("faker", body))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", body))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert frames[-1] == {"type": "stream.end"}
 
 
@@ -689,8 +626,8 @@ async def test_run_opens_the_push_frame_of_the_target_agent(one_agent):
     # so the run drives under a call chain rooted at the agent.
     agent = _ChainRecordingAgent([MessageFinal(text="ok")])
     one_agent(agent)
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    await _collect(resp)
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    await stream_chunks(resp)
     assert agent.chain == ("faker",)
 
 
@@ -722,8 +659,8 @@ async def test_run_drives_the_agent_as_a_bounded_run_only_under_an_armed_turn_bu
     try:
         agent = _BoundRecordingAgent([MessageFinal(text="ok")])
         one_agent(agent)
-        resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-        frames = _data_frames(await _collect(resp))
+        resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+        frames = sse_data_payloads(await stream_chunks(resp))
     finally:
         monkeypatch.delenv("TAI_TURN_TIMEOUT_SECONDS", raising=False)
         reset_all_settings()
@@ -750,8 +687,8 @@ async def test_run_drives_under_a_run_delivery_context(one_agent):
     # outcome inline and no out-of-band address is bound.
     agent = _RunDeliveryRecordingAgent([MessageFinal(text="ok")])
     one_agent(agent)
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    await _collect(resp)
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    await stream_chunks(resp)
     assert agent.run_delivery_id != "unset"
     assert agent.run_delivery_id is not None
 
@@ -759,8 +696,8 @@ async def test_run_drives_under_a_run_delivery_context(one_agent):
 async def test_run_finish_emits_the_final_frame_result(one_agent):
     # ``result``: a structured final is captured by the drive and re-emitted as a ``structured_final`` frame.
     one_agent(_FakeAgent([StructuredFinal(data={"answer": 7})]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames] == ["structured_final", "stream.end"]
     assert StructuredFinal.model_validate(frames[0]).data == {"answer": 7}
 
@@ -771,16 +708,16 @@ async def test_run_reprompt_cap_outcome_emits_a_terminal_event_not_stream_error(
     # ``stream.error``.
     outcome = StructuredOutputUnresolvedFinal(schema_name="Answer", attempts=4, error="bad")
     one_agent(_FakeAgent([outcome]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames] == ["structured_output_unresolved_final", "stream.end"]
     assert StructuredOutputUnresolvedFinal.model_validate(frames[0]).attempts == 4
 
 
 async def test_run_recursion_limit_outcome_emits_a_terminal_event(one_agent):
     one_agent(_FakeAgent([RecursionLimitFinal(limit=50)]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames] == ["recursion_limit_final", "stream.end"]
     assert RecursionLimitFinal.model_validate(frames[0]).limit == 50
 
@@ -791,8 +728,8 @@ async def test_run_user_park_emits_the_suspended_frame_parked(one_agent, monkeyp
     # list, the whole park classifies as ``parked``.
     monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
     one_agent(_FakeAgent([SuspendedFinal(interaction_ids=["i1", "i2"], thread_id="t1")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames] == ["suspended_final", "stream.end"]
     assert SuspendedFinal.model_validate(frames[0]).interaction_ids == ["i1", "i2"]
 
@@ -811,8 +748,8 @@ async def test_run_caller_ask_emits_the_asks_frame(one_agent, monkeypatch):
 
     monkeypatch.setattr("tai42_skeleton.interactions.visit.visit", _fake_visit)
     one_agent(_FakeAgent([SuspendedFinal(interaction_ids=["i1"], thread_id="t1")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames] == ["asks_final", "stream.end"]
     asks = AsksFinal.model_validate(frames[0]).asks
     assert [a["id"] for a in asks] == ["i1"]
@@ -823,8 +760,8 @@ async def test_run_caller_ask_classifies_from_the_park_itself_with_no_store(one_
     # classifies a caller ask with the interaction store OFF — no parked-list read decides it.
     monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
     one_agent(_FakeAgent([SuspendedFinal(interaction_ids=["i1"], caller_interaction_ids=["i1"], thread_id="t1")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames] == ["asks_final", "stream.end"]
 
 
@@ -832,8 +769,8 @@ async def test_run_interrupt_streams_and_ends_with_no_extra_terminal_frame(one_a
     # ``none``: an interrupt is NOT a park — it streams as ``interrupt_final`` and the drive ends
     # there, with no extra terminal frame before ``stream.end``.
     one_agent(_FakeAgent([InterruptFinal(interrupt_id="x1", payload={"opts": [1, 2]}, reason="choose")]))
-    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
-    frames = _data_frames(await _collect(resp))
+    resp = await router.run_agent(agent_run_request("faker", b'{"prompt":"hi"}'))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert [f["type"] for f in frames] == ["interrupt_final", "stream.end"]
     assert InterruptFinal.model_validate(frames[0]).interrupt_id == "x1"
 
@@ -866,17 +803,17 @@ async def test_run_subject_query_deposits_the_api_state_context(one_agent, monke
                 yield event
 
     one_agent(_SubjectRecordingAgent([MessageFinal(text="ok")]))
-    request = _make_run_request("faker", b'{"prompt":"hi"}')
+    request = agent_run_request("faker", b'{"prompt":"hi"}')
     request.scope["query_string"] = b"subject_kind=thread&subject_key=t-1&subject_target=faker"
     resp = await router.run_agent(request)
-    await _collect(resp)
+    await stream_chunks(resp)
     assert seen["door"] == router.API_AGENTS_DOOR.name
     assert seen["by_kind"] == {"thread": "t-1"}
 
 
 async def test_run_subject_query_partial_is_a_400(one_agent):
     one_agent(_FakeAgent([MessageFinal(text="ok")]))
-    request = _make_run_request("faker", b'{"prompt":"hi"}')
+    request = agent_run_request("faker", b'{"prompt":"hi"}')
     request.scope["query_string"] = b"subject_kind=thread"
     resp = await router.run_agent(request)
     assert resp.status_code == 400
@@ -887,10 +824,10 @@ async def test_run_drains_the_named_subject_once_at_its_visit(one_agent, monkeyp
 
     spy = spy_on_drains(monkeypatch)
     one_agent(_FakeAgent([MessageFinal(text="ok")]))
-    request = _make_run_request("faker", b'{"prompt":"hi"}')
+    request = agent_run_request("faker", b'{"prompt":"hi"}')
     request.scope["query_string"] = b"subject_kind=thread&subject_key=t-1&subject_target=faker"
     resp = await router.run_agent(request)
-    frames = _data_frames(await _collect(resp))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert frames[-1]["type"] == "stream.end"
     assert spy.keys == [[subject_key("agent", "faker", "thread", "t-1")]]
 
@@ -909,11 +846,11 @@ async def test_run_on_a_held_subject_ends_with_one_stream_error_naming_the_save(
     monkeypatch.setattr(drain_mod, "drain_subjects", _refuse)
     monkeypatch.setattr(drain_mod, "live_states_service", lambda: None)
     agent = one_agent(_FakeAgent([MessageFinal(text="ok")]))
-    request = _make_run_request("faker", b'{"prompt":"hi"}')
+    request = agent_run_request("faker", b'{"prompt":"hi"}')
     request.scope["query_string"] = b"subject_kind=thread&subject_key=t-1&subject_target=faker"
     resp = await router.run_agent(request)
     assert resp.status_code == 200  # the stream had started
-    frames = _data_frames(await _collect(resp))
+    frames = sse_data_payloads(await stream_chunks(resp))
     assert frames == [{"type": "stream.error", "message": message}]
     assert agent.received_kwargs is None  # no run started
 
@@ -928,13 +865,8 @@ async def test_disconnect_monitor_stops_when_cancelled_while_it_reads_the_connec
     # connection (a live client: the read blocks, as a real server's does), and must stop it.
     entered = asyncio.Event()
 
-    async def receive() -> dict:
-        entered.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable: the live connection never reports a message")
-
     scope = {"type": "http", "method": "POST", "path": "/api/agents/faker/runs", "headers": [], "query_string": b""}
-    monitor = asyncio.ensure_future(router._wait_until_disconnected(Request(scope, receive)))
+    monitor = asyncio.ensure_future(router._wait_until_disconnected(Request(scope, hang_signalling(entered))))
     await entered.wait()
     monitor.cancel()
     with pytest.raises(asyncio.CancelledError):

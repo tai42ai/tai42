@@ -28,10 +28,11 @@ from tests.app._fixtures.pause_counter import BODY_RUNS
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
-pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = pytest.mark.usefixtures(clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform")
 
 tai42_app.bind(app)
 
@@ -44,16 +45,8 @@ _REFUSAL = (
 
 
 @pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
+def _run_log_cleared() -> None:
     BODY_RUNS.clear()
-    yield
-    asyncio.run(_clear())
 
 
 def _manifest(extensions: dict[str, list[list[str]]] | None = None) -> Manifest:
@@ -63,28 +56,6 @@ def _manifest(extensions: dict[str, list[list[str]]] | None = None) -> Manifest:
             "tools": [{"title": "pauses", "module": _TOOLS, "extensions": extensions or {}}],
         }
     )
-
-
-class _SpyRuns:
-    def __init__(self) -> None:
-        self.outcomes: list[str] = []
-
-    async def insert_start(self, run_id, **_kwargs: Any) -> None:
-        return None
-
-    async def update_outcome(self, run_id, outcome, ended_at, **_kwargs: Any) -> None:
-        self.outcomes.append(outcome)
-
-
-@pytest.fixture
-def runs(monkeypatch: pytest.MonkeyPatch) -> _SpyRuns:
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    spy = _SpyRuns()
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: spy)
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
-    return spy
 
 
 # --- seam 1: run_tool ------------------------------------------------------------------------

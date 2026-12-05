@@ -15,11 +15,8 @@ from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
 
+from ._installer_fakes import Harness, layer_inputs
 from ._specs import make_resolved, make_spec
-from .test_installer import (
-    Harness,
-    layer_inputs,
-)
 
 # -- uninstall ---------------------------------------------------------------
 

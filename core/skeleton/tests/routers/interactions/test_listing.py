@@ -17,13 +17,13 @@ from tai42_skeleton.operations.interactions import _add_data
 from tai42_skeleton.operations.response_models.interactions import InteractionWindow
 from tai42_skeleton.routers import interactions as router
 
-from ..._helpers import await_add_event
+from ..._http_responses import response_data
+from ..._interactions_store import await_add_event
 from ._harness import (
     _EXPECTED_MEDIA_FRAME,
     _MEDIA_ITEMS,
     _async_park,
     _identity,
-    _json,
     _media_request,
     _plain_request,
     _plain_request_dated,
@@ -295,7 +295,7 @@ async def test_pending_route_returns_data_envelope(wired):
     await wired.store.add(wired.fake, _async_park(wired.store, iid="p1"), idle_ttl=86400)
     resp = await router.list_pending_interactions(make_request("GET"))
     assert resp.status_code == 200
-    body = _json(resp)["data"]
+    body = response_data(resp)
     assert body["count"] == 1
     assert body["items"][0]["interaction_id"] == "p1"
 
@@ -312,7 +312,7 @@ async def test_pending_route_restricted_gets_filtered_200(wired):
     with _identity(user_id="u1", owner="owner-1"):
         resp = await router.list_pending_interactions(make_request("GET"))
     assert resp.status_code == 200
-    body = _json(resp)["data"]
+    body = response_data(resp)
     assert body["count"] == 1
     assert body["items"][0]["interaction_id"] == "mine"
 

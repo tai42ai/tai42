@@ -28,13 +28,13 @@ import copy
 import dataclasses
 import os
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e import Infra, StackConfig, StackResources, wait_for_async
 from tai42_e2e.manifests import PROBE_TOOLS_TITLE, build_replicas_stack
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import backend_preset_text, preset_text, serves_preset_text
 from tai42_e2e.variants import Variants
 
 # How long the final dispatch is given to land. A healthy pool answers in well under
@@ -70,26 +70,6 @@ def _replicas_with_schedule_branch(res: StackResources, variants: Variants) -> S
         if entry.get("title") == PROBE_TOOLS_TITLE:
             entry.setdefault("extensions", {})["e2e_record"] = [["schedule_task"]]
     return dataclasses.replace(config, manifest=manifest)
-
-
-def _tool_text(result: Any) -> str:
-    if result.data is not None:
-        return str(result.data)
-    if result.structured_content is not None:
-        return str(result.structured_content)
-    return "".join(getattr(block, "text", "") for block in (result.content or []))
-
-
-async def _call_preset(stack: TaiStack, port: int, name: str) -> str:
-    async with stack.mcp(port=port) as mcp:
-        result = await mcp.call_tool(name, {})
-    return _tool_text(result)
-
-
-async def _backend_call(stack: TaiStack, name: str) -> str:
-    async with stack.mcp() as mcp:
-        result = await mcp.call_tool("run_tool_sync_task", {"tool_name": name, "arguments": {}})
-    return _tool_text(result)
 
 
 async def test_schedule_branch_plus_reload_churn_wedges_celery_prefork(
@@ -130,23 +110,21 @@ async def test_schedule_branch_plus_reload_churn_wedges_celery_prefork(
         },
     )
     original_version = created["active_version"]
-    assert await _call_preset(stack, stack.port_a, name) == baked
+    assert await preset_text(stack, stack.port_a, name) == baked
 
     await api_b.post("/api/config/env", json={"env": {}})
 
-    async def b_serves_baked() -> bool:
-        async with stack.mcp(port=stack.port_b) as mcp:
-            if name not in await mcp.tool_names():
-                return False
-        return await _call_preset(stack, stack.port_b, name) == baked
-
-    await wait_for_async(b_serves_baked, deadline=5.0, message="B never rebound the preset after its reload")
+    await wait_for_async(
+        lambda: serves_preset_text(stack, stack.port_b, name, baked),
+        deadline=5.0,
+        message="B never rebound the preset after its reload",
+    )
 
     new_payload = uniq("payload")
     await api_b.post(f"/api/presets/{name}/versions", json={"fixed_kwargs": {"payload": new_payload}})
 
     async def backend_sees_new() -> bool:
-        return await _backend_call(stack, name) == new_payload
+        return await backend_preset_text(stack, name) == new_payload
 
     await wait_for_async(backend_sees_new, deadline=5.0, message="backend worker never saw the new preset version")
 
@@ -162,7 +140,7 @@ async def test_schedule_branch_plus_reload_churn_wedges_celery_prefork(
     #    assert, so a genuine fix surfaces as a persistent, reasoned skip (prompting pin
     #    removal) instead of a false weekly RED.
     try:
-        await asyncio.wait_for(_backend_call(stack, name), timeout=_WEDGE_DEADLINE)
+        await asyncio.wait_for(backend_preset_text(stack, name), timeout=_WEDGE_DEADLINE)
     except TimeoutError:
         return
     pytest.skip(

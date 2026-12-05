@@ -1,29 +1,20 @@
-"""Run a function in a forked child process and read back what it returned, within a bound.
+"""Run a function in a forked child process and read back, within a bound, what it returned.
 
-A child reports its function's JSON-encodable return value, or the traceback it raised, over a
-pipe and exits through ``os._exit`` (a ``multiprocessing`` child through its own exit), so the
-test session's teardown never runs in it. The report carries its own length, so it is read as
-soon as it is whole, while processes the child forked still hold the pipe's write end. A child
-that does not report within its bound is killed and the wait fails, so a hang fails the test
-instead of holding the session.
+A child is made by a plain ``os.fork`` or as a daemonic ``multiprocessing`` child, reports its
+function's JSON-encodable return value or the traceback it raised over a pipe, and exits through
+``os._exit`` (a ``multiprocessing`` child through its own exit), so the test session's teardown
+never runs in it.
 """
 
 from __future__ import annotations
 
-import contextlib
-import json
 import multiprocessing
 import os
-import select
-import signal
-import struct
-import time
-import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 
-BOUND = 30.0
-_LENGTH = struct.Struct(">Q")
+from tai42_kit.compute.testing import REPORT_BOUND_SECONDS, read_report, report_to, wait_exit
+from tai42_kit.process_testing import kill_process
 
 
 @dataclass
@@ -34,7 +25,7 @@ class ForkedChild:
     _report: int
     _reap: Callable[[float], int | None]
 
-    def result(self, timeout: float = BOUND) -> object:
+    def result(self, timeout: float = REPORT_BOUND_SECONDS) -> object:
         """What the child's function returned; raises ``AssertionError`` with its traceback when it raised."""
         value = read_report(self._report, self.pid, timeout)
         exit_code = self._reap(timeout)
@@ -82,83 +73,17 @@ def fork_daemonic_child(body: Callable[[], object]) -> ForkedChild:
     return ForkedChild(process.pid, read_fd, reap)
 
 
-def in_forked_process(body: Callable[[], object], timeout: float = BOUND) -> object:
+def in_forked_process(body: Callable[[], object], timeout: float = REPORT_BOUND_SECONDS) -> object:
     """Run ``body`` in a plain forked child and return what it returned."""
     return fork_child(body).result(timeout)
 
 
-def report_to(write_fd: int, body: Callable[[], object]) -> int:
-    """Run ``body`` and write what it returned, or its traceback, to ``write_fd``; return the exit code to use."""
-    try:
-        outcome: dict[str, object] = {"value": body()}
-        code = 0
-    except BaseException:  # every failure of the body is the child's report
-        outcome = {"error": traceback.format_exc()}
-        code = 1
-    encoded = json.dumps(outcome).encode()
-    data = _LENGTH.pack(len(encoded)) + encoded
-    view = memoryview(data)
-    while view:
-        view = view[os.write(write_fd, view) :]
-    os.close(write_fd)
-    return code
-
-
-def read_report(read_fd: int, pid: int, timeout: float = BOUND) -> object:
-    """Read the report written to the other end of ``read_fd``; kill ``pid`` and fail when none comes in time."""
-    report = _read_within(read_fd, pid, timeout)
-    if report is None:
-        raise AssertionError(f"no report from the forked process {pid}")
-    outcome = json.loads(report)
-    if "error" in outcome:
-        raise AssertionError(f"the forked process {pid} failed:\n{outcome['error']}")
-    return outcome["value"]
-
-
-def report_and_exit(read_fd: int, pid: int, timeout: float = BOUND) -> tuple[object, int]:
+def report_and_exit(read_fd: int, pid: int, timeout: float = REPORT_BOUND_SECONDS) -> tuple[object, int]:
     """The report on ``read_fd`` and the exit code of the child ``pid``, killed once its report fails."""
     try:
         report = read_report(read_fd, pid, timeout)
     except BaseException:
-        _kill(pid)
+        kill_process(pid)
         wait_exit(pid, timeout)
         raise
     return report, wait_exit(pid, timeout)
-
-
-def _read_within(read_fd: int, pid: int, timeout: float) -> bytes | None:
-    """The report's bytes once whole; ``None`` when the write end closed before it was."""
-    deadline = time.monotonic() + timeout
-    data = bytearray()
-    try:
-        while len(data) < _LENGTH.size or len(data) < _LENGTH.size + _LENGTH.unpack_from(data)[0]:
-            left = deadline - time.monotonic()
-            ready, _, _ = select.select([read_fd], [], [], max(left, 0))
-            if not ready:
-                _kill(pid)
-                raise AssertionError(f"the forked child {pid} did not report within {timeout}s; it was killed")
-            chunk = os.read(read_fd, 65536)
-            if not chunk:
-                return None
-            data += chunk
-        return bytes(data[_LENGTH.size :])
-    finally:
-        os.close(read_fd)
-
-
-def wait_exit(pid: int, timeout: float = BOUND) -> int:
-    """Reap the child ``pid`` and return its exit code (negative: the signal that ended it); killed past ``timeout``."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        done, status = os.waitpid(pid, os.WNOHANG)
-        if done:
-            return os.waitstatus_to_exitcode(status)
-        time.sleep(0.01)
-    _kill(pid)
-    os.waitpid(pid, 0)
-    raise AssertionError(f"the forked child {pid} did not exit within {timeout}s; it was killed")
-
-
-def _kill(pid: int) -> None:
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
