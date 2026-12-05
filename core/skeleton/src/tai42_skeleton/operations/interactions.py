@@ -370,24 +370,25 @@ async def cancel_interaction(interaction_id: str) -> dict:
     (<cause>)``.
 
     Status-gated exactly like the answer door: only a PENDING (or parked) question cancels.
-    A question already ``answered`` (its state retained) is a loud ``409`` conflict; a
-    session's ask withdrawn before it was persisted meets the withdrawal's ``409`` above; any
-    other question whose state is GONE — expired, already cancelled, or never existed (all
-    leave no distinguishable tombstone, the same limit the answer door has) — is a ``404``.
-    Idempotent at the store seam: the teardown re-run on a withdrawn question is a
-    clean no-op, so a re-cancel of a run chain's ask simply reports the question gone
-    (``404``) rather than double-tearing anything down; a re-cancel of a session's ask meets
-    the withdrawal's ``409``. It is a TEARDOWN door, so unlike the user-facing answer
-    door it accepts a CALLER ask (``to="caller"``) as well as a user ask, and unlike the
-    answer door it is answer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator
-    may withdraw, so it is cancellable too.
+    A question already ``answered`` (its state retained) is a loud ``409`` conflict. A session's
+    ask keeps its state once withdrawn, and an ask withdrawn before it was persisted leaves its
+    withdrawn mark, so every later act on either — a re-cancel among them — meets the
+    withdrawal's ``409`` above. A run chain's ask whose state is GONE — expired, already
+    cancelled, or never existed (all leave no distinguishable tombstone, the same limit the
+    answer door has) — is a ``404``: the teardown re-run on a withdrawn question is a clean
+    no-op, so a re-cancel simply reports the question gone rather than double-tearing anything
+    down. It is a TEARDOWN door, so unlike the user-facing answer door it accepts a CALLER ask
+    (``to="caller"``) as well as a user ask, and unlike the answer door it is
+    answer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator may withdraw, so it is
+    cancellable too.
 
     The teardown ends the question and, for a question delivered over a channel before its
     deadline, owes that channel one settle, completed as this door returns where the channel is
     reachable and behind the door otherwise; the rest of the run's takedown is durable and
     finishes behind the door. The question already sent stays on the medium: a
-    participant who still answers it reaches the callback door, finds the state gone and gets a
-    ``404``, which the inbound ladder maps to a fresh bridged turn.
+    participant who still answers it reaches the callback door, which answers a run chain's ask
+    whose state is gone with a ``404`` — the inbound ladder maps it to a fresh bridged turn —
+    and a session's withdrawn ask with the withdrawal's ``409``.
 
     The gate is ``answer_interaction``'s (after the existence/status guards): only a caller who
     reads the ask cancels it; every other caller is a loud ``403``.
