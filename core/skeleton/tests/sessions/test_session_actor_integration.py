@@ -11,7 +11,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import BackgroundFinishedEvent, SessionRuntime, WorkFinished
+from tai42_contract.agent_kinds import (
+    BackgroundFinishedEvent,
+    MessageDeltaEvent,
+    MessageText,
+    SessionRuntime,
+    WorkFinished,
+)
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.sandbox import ManagedSandboxSession
 
@@ -30,9 +36,9 @@ from tai42_skeleton.operations.sessions import (
 )
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import turns
-from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
-from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here
+from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.store import sessions_transaction
@@ -47,6 +53,7 @@ from .conftest import (
     call_held_between,
     commands_taken_and_done,
     commands_taken_by,
+    deltas_published,
     holder_failures,
     holder_lost,
     listener_fails,
@@ -143,6 +150,22 @@ async def test_the_last_open_work_s_end_with_no_turn_running_brings_the_engine_d
     await world.released(session_id)
     assert world.kind.calls.count("shutdown") == 1
     assert holder.held.engine_up is False
+
+
+async def test_an_open_work_s_delta_through_a_hold_ended_with_the_work_open_is_refused_and_never_published(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened()
+    world.kind.start_work = "w1"
+    await world.send(session_id, "work")
+    await world.until_event(session_id, "turn.ended")
+    holder, _ = _HOLDERS[session_id]
+    published = deltas_published(monkeypatch)
+    await stop_holders()
+    assert "w1" in holder.held.record.open_work
+    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+        await world.runtime.work("w1").emit(MessageDeltaEvent(frame_id="fw1", data=MessageText(text="late")))
+    assert published == []
 
 
 async def test_a_stop_ends_the_running_turn_stopped(world: SessionWorld) -> None:

@@ -273,11 +273,13 @@ def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
 async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_id: str | None) -> TokenUsage | None:
     """Write one checked kind event of ``turn``, waking the holder where it ends an open work; its usage, if any.
 
-    A work's ``usage`` is added to its turn's row in the same write.
+    A work's ``usage`` is added to its turn's row in the same write. A delta is published unlogged,
+    outside the fence, so an ended hold refuses it here as the fence refuses the rest.
     """
     held = holder.held
     data = event.data.model_dump(mode="json")
     if event.event == "message.delta":
+        held.require_hold()
         delta = LoggedEvent(held.session_id, None, turn, _now(), event.event, data, event.frame_id)
         await publish_delta(delta, await newest_event_seq(held.session_id))
         return None

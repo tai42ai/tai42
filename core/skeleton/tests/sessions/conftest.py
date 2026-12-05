@@ -660,6 +660,19 @@ def bridge_writes_through(monkeypatch: pytest.MonkeyPatch, through: BridgeWriteT
     monkeypatch.setattr(turns, "bridge_end_writer", ender)
 
 
+def deltas_published(monkeypatch: pytest.MonkeyPatch) -> list[LoggedEvent]:
+    """Each ``message.delta`` the holder publishes to the live stream from now on, in order, each still published."""
+    published: list[LoggedEvent] = []
+    publish = turns.publish_delta
+
+    async def noted(event: LoggedEvent, newest_seq: int) -> None:
+        published.append(event)
+        await publish(event, newest_seq)
+
+    monkeypatch.setattr(turns, "publish_delta", noted)
+    return published
+
+
 def holding_the_bridge_event(monkeypatch: pytest.MonkeyPatch, held_event: str) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold each bridge write of ``held_event``, once begun, until the second event returned is set; the first is set
     as it begins."""
@@ -906,6 +919,7 @@ __all__ = [
     "cancelled_while_ending",
     "commands_taken_and_done",
     "commands_taken_by",
+    "deltas_published",
     "engine_turn_left_by_a_lost_holder",
     "fenced_writes_fail",
     "held_session",

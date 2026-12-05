@@ -13,7 +13,9 @@ from tai42_contract.agent_kinds import (
     Acknowledged,
     EngineState,
     FinalMessage,
+    MessageDeltaEvent,
     MessageFinalEvent,
+    MessageText,
     SessionRuntime,
     TurnRuntime,
     TurnUsage,
@@ -34,6 +36,7 @@ from .conftest import (
     SessionWorld,
     call_held_between,
     commands_taken_and_done,
+    deltas_published,
     engine_turn_left_by_a_lost_holder,
     holder_lost,
 )
@@ -97,6 +100,17 @@ async def test_an_engine_event_through_a_hold_ended_with_its_turn_on_it_is_refus
     assert holder.held.turn is not None
     with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, frame_id)
+
+
+async def test_an_engine_turn_s_delta_through_a_hold_ended_with_its_turn_on_it_is_refused_and_never_published(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id, turn = await world.opened_with_an_engine_turn()
+    published = deltas_published(monkeypatch)
+    await stop_holders()
+    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+        await turn.emit(MessageDeltaEvent(frame_id="fe2", data=MessageText(text="late")))
+    assert published == []
 
 
 async def test_an_engine_event_during_a_turn_is_refused_at_the_call(world: SessionWorld) -> None:
