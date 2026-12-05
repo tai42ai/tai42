@@ -567,6 +567,43 @@ async def test_a_spawn_cancelled_while_its_bootstrap_waits_for_its_env_signals_t
     )
 
 
+async def test_a_spawn_cancelled_in_the_loops_own_start_of_its_child_never_runs_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await open_the_loops_own_fds()
+    held: list[HostProcess] = []
+    started = HostProcess.__init__
+
+    def started_noted(
+        process: HostProcess, transport: asyncio.SubprocessTransport, protocol: _PipeProtocol, hold: socket.socket
+    ) -> None:
+        started(process, transport, protocol, hold)
+        held.append(process)
+
+    monkeypatch.setattr(HostProcess, "__init__", started_noted)
+    marker = str(tmp_path / "command-ran")
+    open_fds = set(os.listdir("/dev/fd"))
+    # An env a pipe holds whole: only the kit's order keeps the bootstrap from taking it at once.
+    spawning = asyncio.ensure_future(spawn("touch", marker))
+    # One step of the spawn: its child is forked and it waits in the loop's own start of the child.
+    await asyncio.sleep(0)
+    # The kit's thread held while the child runs: time enough for a bootstrap that has its env to exec the command.
+    time.sleep(0.5)
+    spawning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(PROMPT_SECONDS):
+            await spawning
+    assert not held, "the cancel did not land in the loop's own start of the child"
+    assert not Path(marker).exists(), "the cancelled spawn ran the command"
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        deadline=asyncio.get_running_loop().time() + PROMPT_SECONDS,
+        failure="the cancelled spawn left its bootstrap running",
+    )
+    assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
+
+
 def _open_fds() -> set[int]:
     """The fds this process has open, each probed: a listing of them holds one of its own."""
     open_fds: set[int] = set()

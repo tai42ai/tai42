@@ -330,9 +330,8 @@ class HostProcess:
                 kit_ends.callback(os.close, report)
                 bootstrap_ends.callback(os.close, report_end)
                 env_end, env_feed = os.pipe()
+                kit_ends.callback(os.close, env_feed)
                 bootstrap_ends.callback(os.close, env_end)
-                feed = PipeFeed.start(env_feed, encoded_env)
-                kit_ends.callback(feed.abort)
                 ours.setblocking(False)
                 transport, protocol = await loop.subprocess_exec(
                     lambda: _PipeProtocol(loop),
@@ -347,6 +346,10 @@ class HostProcess:
                 )
             kit_ends.pop_all()
         process = cls(transport, protocol, ours)
+        # The env is fed only now, the process held: until its env ends the bootstrap starts
+        # nothing, so a cancel in the loop's own start of the child finds the bootstrap alone,
+        # which the loop kills.
+        feed = PipeFeed.start(env_feed, encoded_env)
         try:
             failure = await read_to_eof(report)
             broken = None if failure else await feed.closed()
