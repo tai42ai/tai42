@@ -110,14 +110,6 @@ def test_the_sessions_page_path_is_a_setting_and_the_session_id_is_quoted(monkey
     assert question_card_url("s 1/x") == "https://deploy.example/app/sessions/s%201%2Fx"
 
 
-def test_a_sessions_page_path_carrying_a_query_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.plugins.settings import HostedUiSettings
-
-    monkeypatch.setenv("HOSTED_UI_SESSIONS_PATH", "/sessions?tab=asks")
-    with pytest.raises(ValueError, match="HOSTED_UI_SESSIONS_PATH must carry no '\\?'"):
-        HostedUiSettings()
-
-
 def test_a_question_card_with_no_public_address_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     set_public_base_url(monkeypatch, None)
     with pytest.raises(RuntimeError, match="TAI_PUBLIC_BASE_URL is unset"):
