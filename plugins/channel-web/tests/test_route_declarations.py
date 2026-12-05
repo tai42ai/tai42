@@ -23,7 +23,7 @@ _CHAT_DOORS = {
     ("POST", "/questions/{interaction_id}/answer"): (True, (400, 401, 403, 404, 409, 413, 422, 500, 501), None),
     ("POST", "/questions/{interaction_id}/react"): (
         True,
-        (400, 401, 403, 404, 409, 413, 422, 500, 501, 502),
+        (400, 401, 403, 404, 413, 422, 500, 501, 502),
         None,
     ),
 }

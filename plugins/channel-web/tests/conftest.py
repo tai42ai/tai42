@@ -255,6 +255,9 @@ _pre_import_impl = cast("Any", tai42_app)._impl
 # the fixtures below.
 tai42_app.bind(_stub_app)
 
+# The routes package registers its doors on import, so it is imported only once the stub is bound.
+from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND  # noqa: E402
+
 
 class FakeHttpx:
     """Records every ``post`` call and replays queued responses (or raises queued exceptions)."""
@@ -563,6 +566,8 @@ OTHER_IDENTITY = "site-beta"
 SESSION_TOKEN = "MZ3n-visitor_session-token-0123456789"
 VISITOR_ID = "vis-0123456789ab"
 CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
+# The question doors' one refusal for a question the visitor may not act on, whatever the cause.
+QUESTION_GONE = {"error": QUESTION_NOT_FOUND, "code": "question_gone"}
 # Every page an ``external`` question's ``callback_url`` can name: the ask's own link, the
 # callback URL itself for an ask with no link, and a session's question-card page.
 EXTERNAL_PAGES = (

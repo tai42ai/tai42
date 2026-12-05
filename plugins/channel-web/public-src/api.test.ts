@@ -371,7 +371,7 @@ describe('answerQuestion', () => {
   it("names a gone question by the question doors' not-found code, not as a missing chat", async () => {
     fetchMock.mockResolvedValueOnce(
       reply(404, {
-        error: 'question not found (unknown, expired, or already answered)',
+        error: 'question not found',
         code: 'question_gone',
       }),
     );
@@ -675,5 +675,23 @@ describe('reactToForm', () => {
       'updating a form returned a malformed form update',
       update,
     );
+  });
+  it("names a reaction for a question no longer open by the question doors' not-found code", async () => {
+    document.body.innerHTML =
+      '<div id="root" data-api-base="/api/channels/web" data-reaction-endpoint="/react/{interaction_id}"></div>';
+    fetchMock.mockResolvedValueOnce(
+      reply(404, { error: 'question not found', code: 'question_gone' }),
+    );
+
+    const gone = await reactToForm(
+      'int-1',
+      { kind: 'field_changed', field: 'qty' },
+      {},
+      new Set(),
+    ).catch((err: unknown) => err);
+
+    expect(gone).toBeInstanceOf(ChatApiError);
+    expect((gone as ChatApiError).message).toBe('That question is no longer open.');
+    expect((gone as ChatApiError).reason).toBeNull();
   });
 });

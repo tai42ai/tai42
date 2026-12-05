@@ -24,6 +24,7 @@ from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import ReactionResultResponse, _reaction_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
+from tai42_channel_web.routes.forwarded_reply import door_error_detail
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.question_access import peek_forwardable_question, question_gone
 from tai42_channel_web.routes.session_access import (
@@ -44,6 +45,8 @@ logger = logging.getLogger(__name__)
 # The line answered when the ticket react door refused the reaction without an error
 # message of its own — never the raw body an intermediary may have written.
 _REACTION_REFUSED = "the reaction was refused"
+# The door a reaction is forwarded to, as its reply's log lines name it.
+_TICKET_REACT_DOOR = "ticket react door"
 
 
 class ReactionForwardError(Exception):
@@ -57,29 +60,6 @@ def _react_url(callback_url: str) -> str:
     the react sibling from it keeps the ticket off the browser exactly as the answer forward does.
     """
     return f"{callback_url}/react"
-
-
-def _door_error_detail(response: httpx.Response) -> str | None:
-    """The ticket react door's OWN error message, or ``None`` when the reply does not carry one.
-
-    Only a body in this platform's envelope is relayed. Anything else — a proxy or WAF
-    page, a framework traceback, an upstream banner — is replaced and logged: it is
-    written by an intermediary, names hosts and software the visitor is not entitled to,
-    and this is an anonymous public route.
-    """
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = None
-    if isinstance(payload, dict) and isinstance(payload.get("error"), str):
-        return payload["error"][:500]
-    logger.warning(
-        "the ticket react door answered HTTP %d with a body that is not this platform's error "
-        "envelope; the visitor is told nothing of it: %s",
-        response.status_code,
-        response.text[:500],
-    )
-    return None
 
 
 def _reaction_from_body(raw: Any) -> tuple[Any, Any, JSONResponse | None]:
@@ -109,16 +89,18 @@ async def _forward_reaction(react_url: str, event: Any, values: Any) -> httpx.Re
         return await client.post(react_url, json={"event": event, "values": values})
 
 
-def _apply_reaction_result(forwarded: httpx.Response) -> Response:
+def _apply_reaction_result(forwarded: httpx.Response, interaction_id: str) -> Response:
     """Apply the ticket react door's reply to a forwarded reaction.
 
     A 2xx carries the validated form update under the ticket door's ``{"data": {"update":
     <update>}}`` envelope; the update is returned to the visitor as this door's own
     ``{"data": <update>}`` body — the bare form update the browser's form widget applies
-    (an absent/malformed update is a server fault, raised). A 404 is terminal (the ticket is
-    gone): the question doors' one not-found, coded ``question_gone``. A 400/409/413 relays
-    the door's OWN error at the same status (a malformed event, a closed interaction, an
-    over-cap body). A 502 — the handler raised or missed its deadline
+    (an absent/malformed update is a server fault, raised). A 404 or a 409 is terminal — the
+    ticket is gone, or the interaction is no longer an open reacting form (answered, withdrawn,
+    pruned at expiry, or not reacting; which, this door does not tell: the card's frame or clock
+    names the end) — and answers the question doors' one not-found, coded ``question_gone``.
+    A 400/413 relays the door's OWN error at the same status (a malformed event, an over-cap
+    body). A 502 — the handler raised or missed its deadline
     — is surfaced LOUDLY as the door's error, never a stale/silent value. Each of these
     answers the door's error as ``error`` and again as ``reason`` (the widget fills it into
     the caller's could-not-update line), or the fixed refusal and no ``reason`` when the
@@ -136,10 +118,16 @@ def _apply_reaction_result(forwarded: httpx.Response) -> Response:
                 f"ticket react door returned HTTP {forwarded.status_code} without a form update: {forwarded.text[:500]}"
             )
         return _ok(update)
-    if forwarded.status_code == 404:
+    if forwarded.status_code in (404, 409):
+        logger.info(
+            "the ticket react door answered HTTP %d for interaction %s (%s); the question is no longer open",
+            forwarded.status_code,
+            interaction_id,
+            door_error_detail(forwarded, _TICKET_REACT_DOOR),
+        )
         return question_gone()
-    if forwarded.status_code in (400, 409, 413, 502):
-        reason = _door_error_detail(forwarded)
+    if forwarded.status_code in (400, 413, 502):
+        reason = door_error_detail(forwarded, _TICKET_REACT_DOOR)
         return _error(reason or _REACTION_REFUSED, forwarded.status_code, reason=reason)
     raise ReactionForwardError(
         f"ticket react door rejected the reaction: HTTP {forwarded.status_code}: {forwarded.text[:500]}"
@@ -156,7 +144,7 @@ def _apply_reaction_result(forwarded: httpx.Response) -> Response:
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
-        error_statuses=(400, 401, 403, 404, 409, 413, 422, 500, 501, 502),
+        error_statuses=(400, 401, 403, 404, 413, 422, 500, 501, 502),
         success_status=200,
         rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
         rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,
@@ -201,4 +189,4 @@ async def web_react(request: Request) -> Response:
     pin_stored_callback(forwardable.callback_url, interaction_id=interaction_id, forwarded="reaction")
 
     forwarded = await _forward_reaction(_react_url(forwardable.callback_url), event, values)
-    return _apply_reaction_result(forwarded)
+    return _apply_reaction_result(forwarded, interaction_id)

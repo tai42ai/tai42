@@ -72,7 +72,7 @@ elsewhere), ``question_closed`` (409, it was withdrawn) and ``question_expired``
 deadline passed before the answer landed), and the question doors' one not-found
 ``question_gone`` (404, unknown, ended or another conversation's — the cause is not
 told). A refusal the interactions door gave a reason for —
-the answer door's 400 and the react door's 400/409/413/502 — also carries that reason as
+the answer door's 400 and the react door's 400/413/502 — also carries that reason as
 ``reason``, so a client can fill it into a sentence of its own; ``error`` is never more
 than that reason or the door's fixed line.
 

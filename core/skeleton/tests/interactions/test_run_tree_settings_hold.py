@@ -16,7 +16,6 @@ import asyncio
 import logging
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -28,7 +27,7 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 from tai42_kit.utils.state_context import state_context
-from tests._helpers import AddressingChannel
+from tests._helpers import AddressingChannel, delivery_window
 
 from tai42_skeleton.app import tool_rename_referees as referees_module
 from tai42_skeleton.channels import notifications_sink as notifications_sink_module
@@ -43,7 +42,6 @@ from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
-from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as interaction_ops
@@ -306,13 +304,7 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
             return self.outcome(delivery, [])
 
     async def _door() -> None:
-        now = datetime.now(UTC)
-        window = DeadlineWindow(
-            budget=30,
-            created_at=now,
-            timeout_at=now + timedelta(seconds=30),
-            deadline=asyncio.get_running_loop().time() + 30,
-        )
+        window = delivery_window(30)
         await delivery_module.deliver_with_retry(
             cast(Channel, _ParkedChannel()),
             # Due at the window's deadline, so the dispatcher's expiry guard lets it reach the send.

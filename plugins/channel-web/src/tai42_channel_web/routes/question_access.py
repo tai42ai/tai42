@@ -16,7 +16,7 @@ from tai42_channel_web.routes.session_access import _serves
 from tai42_channel_web.store.questions import QuestionRecord, peek_question
 from tai42_channel_web.store.registrations import SessionRegistration
 
-QUESTION_NOT_FOUND = "question not found (unknown, expired, or already answered)"
+QUESTION_NOT_FOUND = "question not found"
 QUESTION_GONE_CODE = "question_gone"
 
 

@@ -18,7 +18,6 @@ from tai42_kit.interactions import CallbackUrlRefusedError
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
-from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND
 from tai42_channel_web.routes.reaction_routes import ReactionForwardError
 
 from .conftest import (
@@ -26,6 +25,7 @@ from .conftest import (
     CALLBACK,
     EXTERNAL_PAGES,
     OTHER_IDENTITY,
+    QUESTION_GONE,
     SESSION_TOKEN,
     VISITOR_ID,
     FakeHttpx,
@@ -47,8 +47,6 @@ _REACT = "/questions/{interaction_id}/react"
 _REACT_URL = f"{CALLBACK}/react"
 _EVENT = {"kind": "field_changed", "field": "colour"}
 _VALUES = {"colour": "red"}
-# The question doors' one refusal for a question the visitor may not act on, whatever the cause.
-_QUESTION_GONE = {"error": QUESTION_NOT_FOUND, "code": "question_gone"}
 
 
 def _react_request(
@@ -136,14 +134,14 @@ async def test_react_from_another_conversation_is_404_and_does_not_forward(
     await _seed_question(address="other-visitor-id")
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
     assert fake_httpx.calls == []
 
 
 async def test_react_unknown_question_is_404(web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx):
     resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
     assert fake_httpx.calls == []
 
 
@@ -155,7 +153,7 @@ async def test_a_reaction_on_an_external_question_is_404_and_forwards_nothing(
     with caplog.at_level("ERROR"):
         resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
     assert fake_httpx.calls == []
     assert "channel:web:question:int-1" in registered_session.store
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
@@ -187,32 +185,45 @@ async def test_react_oversized_values_is_422(web_env, stub_app, registered_sessi
     assert fake_httpx.calls == []
 
 
-@pytest.mark.parametrize(
-    ("door_status", "expected"),
-    [(400, 400), (409, 409), (413, 413), (502, 502)],
-)
+@pytest.mark.parametrize("door_status", [400, 413, 502])
 async def test_react_relays_the_ticket_door_refusal(
-    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, door_status, expected
+    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx, door_status
 ):
     # A refused/failed reaction surfaces loudly at the same status the ticket react door
     # gave, carrying that door's own error message (never a stale/silent value).
     await _seed_question()
     fake_httpx.responses.append(response(door_status, json={"error": "nope"}))
     resp = await _handler(stub_app, _REACT)(_react_request())
-    assert resp.status_code == expected
+    assert resp.status_code == door_status
     # The door's own reason rides twice: as the line a plain client shows, and as the
     # ``reason`` the widget fills into the caller's could-not-update sentence.
     assert _body(resp) == {"error": "nope", "reason": "nope"}
 
 
-async def test_react_terminal_404_from_the_ticket_door_is_the_uniform_404(
-    web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
+@pytest.mark.parametrize(
+    "door_reply",
+    [response(404, json={"error": "not found"}), response(409, json={"error": "interaction is not open"})],
+    ids=["ticket-gone", "interaction-not-open"],
+)
+async def test_react_on_a_question_no_longer_open_is_the_uniform_404(
+    web_env,
+    stub_app,
+    registered_session: FakeRedis,
+    fake_httpx: FakeHttpx,
+    caplog: pytest.LogCaptureFixture,
+    door_reply,
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(404, json={"error": "not found"}))
-    resp = await _handler(stub_app, _REACT)(_react_request())
+    fake_httpx.responses.append(door_reply)
+    with caplog.at_level("INFO"):
+        resp = await _handler(stub_app, _REACT)(_react_request())
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
+    # Which end it was, the door does not tell the visitor; its status and detail are logged.
+    (line,) = [r.getMessage() for r in caplog.records if r.levelname == "INFO" and "no longer open" in r.getMessage()]
+    assert "int-1" in line
+    assert f"HTTP {door_reply.status_code}" in line
+    assert door_reply.json()["error"] in line
 
 
 async def test_react_invalid_json_body_is_400(web_env, stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx):

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -19,8 +20,7 @@ import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.answer_routes import AnswerForwardError
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
-from tai42_channel_web.routes.question_access import QUESTION_NOT_FOUND
-from tai42_channel_web.store.questions import QuestionRecord
+from tai42_channel_web.store.questions import QuestionRecord, claim_question, reserve_question
 from tai42_channel_web.store.transcript import transcript_order
 
 from .conftest import (
@@ -30,6 +30,7 @@ from .conftest import (
     CALLBACK,
     EXTERNAL_PAGES,
     IDENTITY,
+    QUESTION_GONE,
     SESSION_TOKEN,
     VISITOR_ID,
     FakeHttpx,
@@ -44,9 +45,6 @@ from .conftest import (
 )
 
 pytestmark = pytest.mark.usefixtures("web_env")
-
-# The question doors' one refusal for a question the visitor may not act on, whatever the cause.
-_QUESTION_GONE = {"error": QUESTION_NOT_FOUND, "code": "question_gone"}
 
 
 async def test_answer_forwards_and_appends_answered(
@@ -139,7 +137,7 @@ async def test_answer_from_another_conversation_is_404_and_keeps_the_record(
     await _seed_question(address="other-visitor-id")
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
     assert "channel:web:question:int-1" in registered_session.store
     assert fake_httpx.calls == []
 
@@ -155,7 +153,7 @@ async def test_an_answer_to_an_external_question_is_404_and_forwards_nothing(
     with caplog.at_level("ERROR"):
         resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="yes"))
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
     assert fake_httpx.calls == []
     assert "channel:web:question:int-1" in registered_session.store
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
@@ -276,7 +274,7 @@ async def test_answer_forwards_every_scalar_shape(
 async def test_answer_unknown_question_404(web_env, stub_app, registered_session: FakeRedis):
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
 
 
 async def test_answer_claim_lost_to_a_duplicate_is_404(
@@ -292,7 +290,7 @@ async def test_answer_claim_lost_to_a_duplicate_is_404(
     monkeypatch.setattr(registered_session, "getdel", _claimed_elsewhere)
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
     assert fake_httpx.calls == []
 
 
@@ -313,7 +311,7 @@ async def test_answer_claim_lost_to_the_questions_settle_is_the_uniform_404(
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
 
     assert resp.status_code == 404
-    assert _body(resp) == _QUESTION_GONE
+    assert _body(resp) == QUESTION_GONE
     assert fake_httpx.calls == []
     (frame,) = _settled_frames(registered_session)
     assert frame["end"] == "answered"
@@ -493,6 +491,21 @@ def _deadline_passed_during_the_forward(
     monkeypatch.setattr(fake_httpx, "post", _post)
 
 
+def _held_again_during_the_forward(
+    monkeypatch: pytest.MonkeyPatch, fake_httpx: FakeHttpx, record: QuestionRecord
+) -> QuestionRecord:
+    """Another record comes to stand under the question's id while the forward is in flight: the restore raises."""
+    post = fake_httpx.post
+    held = replace(record, callback_url="https://app.example/next")
+
+    async def _post(url: str, **kwargs: object) -> httpx.Response:
+        await reserve_question("int-1", held)
+        return await post(url, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(fake_httpx, "post", _post)
+    return held
+
+
 _LOST_FORWARD_REPLIES = [
     ("answered", {"error": "that question was already answered", "code": "already_answered"}),
     ("withdrawn", {"error": "that question was closed", "code": "question_closed"}),
@@ -574,6 +587,32 @@ async def test_a_forward_that_failed_past_the_deadline_restores_nothing_answers_
     assert "int-1" in warning
     assert logged in warning
     assert "deadline passed" in warning
+
+
+@_LOST_FORWARDS
+async def test_a_forward_that_failed_and_whose_restore_raised_logs_the_failure_and_answers_the_restore_error(
+    web_env,
+    stub_app,
+    registered_session: FakeRedis,
+    fake_httpx: FakeHttpx,
+    monkeypatch,
+    caplog: pytest.LogCaptureFixture,
+    failure,
+    logged,
+):
+    record = await _seed_question()
+    fake_httpx.responses.append(failure)
+    held = _held_again_during_the_forward(monkeypatch, fake_httpx, record)
+
+    with caplog.at_level("WARNING"), pytest.raises(RuntimeError, match="already held"):
+        await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+
+    # The restore's error answers the visitor; the forward's own failure, which it does not carry, is logged.
+    (warning,) = _lost_forward_warnings(caplog)
+    assert "int-1" in warning
+    assert logged in warning
+    assert "could not be put back" in warning
+    assert await claim_question("int-1") == held
 
 
 async def test_answer_door_404_past_the_deadline_answers_expired_and_leaves_the_card_to_its_own_clock(

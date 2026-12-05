@@ -210,10 +210,11 @@ When the interactions door refuses a forwarded answer (`400`), the web door answ
 `400` with `code` `answer_refused` and the question may be answered again — up to
 `max_answer_retries` re-answers after a refused or failed forward. Past that, the web door answers `400` with `code`
 `answer_retries_spent` before forwarding anything, and the question stays until it ends
-or expires. When the interactions door refuses a forwarded reaction, the web door
-answers the same status. Either refusal body carries `reason`, the interactions door's
-own error, when that door gave one; the widget fills it into the caller's sentence as
-`{reason}`.
+or expires. A reaction for a question that is no longer open — the interactions door's
+`404` or `409` — is the question doors' one not-found (`question_gone`); a refused
+reaction's content or a failed handler (`400`, `413`, `502`) answers the interactions
+door's status. Either refusal body carries `reason`, the interactions door's own error,
+when that door gave one; the widget fills it into the caller's sentence as `{reason}`.
 
 An answer that loses to another end is answered `409` with the `code` of that end:
 `already_answered` for a question answered elsewhere, `question_closed` for one

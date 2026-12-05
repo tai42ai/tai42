@@ -461,10 +461,13 @@ unknown token.
   not restored, nothing is sent, and the door answers `500`. The session's link
   params ride the answer and an over-bound set is refused `422` before the claim.
   The reaction door (`POST /api/channels/web/questions/{interaction_id}/react`) pins
-  the same stored value before it forwards an event. A refused reaction answers the react door's
-  status with its own error as `"error"` and again as `"reason"`, which the widget
-  fills into the form's `update_failed` line; with no error of the door's own the
-  body carries the fixed refusal and no `reason`.
+  the same stored value before it forwards an event. A reaction for a question that is
+  no longer open — the react door's `404` or `409` — is the question doors' one
+  not-found (`question_gone`); a refused reaction's content or a failed handler
+  (`400`, `413`, `502`) answers the react door's status with its own error as
+  `"error"` and again as `"reason"`, which the widget fills into the form's
+  `update_failed` line; with no error of the door's own the body carries the fixed
+  refusal and no `reason`.
 - `POST /api/channels/web/forms/{token}` — body `{values}`, optionally
   `client_message_id` → `{message_id}`; submit an ask-less form card (a `chat.form`
   transcript entry). The token names the card's stored record — key

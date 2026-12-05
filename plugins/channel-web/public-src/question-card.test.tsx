@@ -472,12 +472,10 @@ describe("QuestionCard draws the send's status wording", () => {
     const user = userEvent.setup();
     const onAnswer = vi
       .fn()
-      .mockRejectedValue(
-        new ChatApiError('built-in line', 400, 'answer_retries_spent', 'too late'),
-      );
+      .mockRejectedValue(new ChatApiError('built-in line', 400, 'answer_retries_spent', null));
     render(
       <QuestionCard
-        question={refusalQuestion('No good: {reason}', 'Closed: {reason}')}
+        question={refusalQuestion('No good: {reason}', 'That question is closed now.')}
         settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
@@ -487,7 +485,7 @@ describe("QuestionCard draws the send's status wording", () => {
 
     await user.click(screen.getByRole('button', { name: 'Yes' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Closed: too late');
+    expect(await screen.findByRole('alert')).toHaveTextContent('That question is closed now.');
   });
 
   it('fills {reason} with nothing when the door gave no reason', async () => {
@@ -515,9 +513,7 @@ describe("QuestionCard draws the send's status wording", () => {
     // The answer door's refusal already carries the route's transport sentence for its code.
     const onAnswer = vi
       .fn()
-      .mockRejectedValue(
-        new ChatApiError('Closed now: too late', 400, 'answer_retries_spent', 'too late'),
-      );
+      .mockRejectedValue(new ChatApiError('Closed now.', 400, 'answer_retries_spent', null));
     render(
       <QuestionCard
         question={refusalQuestion('No good: {reason}', null)}
@@ -530,7 +526,7 @@ describe("QuestionCard draws the send's status wording", () => {
 
     await user.click(screen.getByRole('button', { name: 'Yes' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Closed now: too late');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Closed now.');
   });
 
   it("keeps the route's sentence for a body the route refused itself, even with a sentence set", async () => {
