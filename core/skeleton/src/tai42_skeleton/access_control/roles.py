@@ -496,7 +496,7 @@ async def apply_role(user_id: str, role_name: str) -> None:
     principal raises :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing
     written, and the row is written (created when absent, so the bootstrap owner and every
     admin-created or invited user never stay on the empty ``AccessPolicy()`` default). The
-    enforcement cache is written after the holds are released. Raises ``KeyError`` on an
+    policy's version history is written after the holds are released. Raises ``KeyError`` on an
     unknown role (loud), and ``ValueError`` when ``user_id`` is a minted api key's id (a role
     belongs to a principal).
     """
@@ -540,7 +540,7 @@ async def create_principal(
 
     The role is read and refused as :func:`apply_role` refuses it before any write; a duplicate
     ``user_id`` raises ``ValueError`` and rolls the transaction back. A raise after the commit —
-    the hold's release, the version bump, the enforcement-cache write — propagates with both
+    the hold's release, the version bump, the version-history write — propagates with both
     landed. Returns the created principal row.
     """
     first_read = await _active_role_body(role)
@@ -558,15 +558,30 @@ async def create_principal(
 
 
 class EnforcementNotRefreshedError(CompletionOwedError):
-    """A principal's change that landed whose enforcement refresh failed.
+    """A principal's change that landed whose policy-version bump, its enforcement refresh, failed.
 
-    The enforcement caches follow at their lifetime or the next policy-version bump; the policy's
-    version history lacks the change until the principal's policy is written again.
+    The enforcement caches follow at their lifetime or the next policy-version bump. A flip's
+    version-history write, which follows the bump, did not run: the history lacks the change until
+    the principal's policy is written again. A removal writes no history.
     """
 
     def __init__(self, principal: str, change: Literal["disabled", "enabled", "removed"], cause: BaseException) -> None:
         """Report ``principal`` ``change``, its enforcement not refreshed for ``cause``."""
         super().__init__(f"principal {principal} was {change}", "its enforcement is not yet refreshed", cause)
+
+
+class PolicyHistoryNotWrittenError(CompletionOwedError):
+    """A principal's flip that landed and whose enforcement was refreshed, whose version-history write failed.
+
+    Enforcement holds the change; the policy's version history, its rollback source and audit trail,
+    lacks it until the principal's policy is written again.
+    """
+
+    def __init__(self, principal: str, change: Literal["disabled", "enabled"], cause: BaseException) -> None:
+        """Report ``principal`` ``change``, its policy's version history not written for ``cause``."""
+        super().__init__(
+            f"principal {principal} was {change}", "its policy's version history is not yet written", cause
+        )
 
 
 class OwnedKeysNotRevokedError(CompletionOwedError):
@@ -579,16 +594,6 @@ class OwnedKeysNotRevokedError(CompletionOwedError):
     def __init__(self, principal: str, cause: BaseException) -> None:
         """Report ``principal`` removed, its owned keys not all revoked for ``cause``."""
         super().__init__(f"principal {principal} was removed", "its owned keys are not all revoked", cause)
-
-
-async def refresh_enforcement(user_id: str, committed: dict[str, Any]) -> None:
-    """Bump the policy version and write the committed body into the enforcement cache.
-
-    A disabled flip's enforcement refresh after its advisory-locked transaction commits, so the
-    change takes effect on the next request.
-    """
-    await policy_version.bump_policy_version()
-    await ac_policy_store().write(user_id, committed)
 
 
 async def revoke_owned_keys(user_id: str) -> None:
@@ -620,10 +625,11 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     disabled principal lists nothing and writes no record. A re-enable ends every act on the principal
     not done, each with what its steps are found to have done, in its transaction. The guard writes
     both the authoritative ``access_control_principals.disabled`` column and its
-    ``policy_data['disabled']`` projection in one transaction; enforcement is refreshed after it
-    commits, then the end is completed. The first of them to fail after the commit raises, and
-    nothing after it runs in this call: an enforcement refresh as
-    :class:`EnforcementNotRefreshedError`, the end's completion as
+    ``policy_data['disabled']`` projection in one transaction. After it commits, the policy version
+    is bumped, so the change takes effect on the next request, the committed body is written into
+    the policy's version history, and the end is completed. The first of them to fail raises, and
+    nothing after it runs in this call: the bump as :class:`EnforcementNotRefreshedError`, the
+    history write as :class:`PolicyHistoryNotWrittenError`, the end's completion as
     :func:`~tai42_skeleton.ownership.end_steps.complete_end` names it, the end left to the
     ownership completer. Raises ``KeyError`` when the principal (or its policy row) is absent.
     """
@@ -645,10 +651,15 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
         else:
             committed = await guard.set_disabled(user_id, False)
             await close_open_ends(guard.connection, user_id)
+    change: Literal["disabled", "enabled"] = "disabled" if disabled else "enabled"
     try:
-        await refresh_enforcement(user_id, committed)
+        await policy_version.bump_policy_version()
     except Exception as exc:
-        raise EnforcementNotRefreshedError(user_id, "disabled" if disabled else "enabled", exc) from exc
+        raise EnforcementNotRefreshedError(user_id, change, exc) from exc
+    try:
+        await ac_policy_store().write(user_id, committed)
+    except Exception as exc:
+        raise PolicyHistoryNotWrittenError(user_id, change, exc) from exc
     if opened is not None:
         await complete_end(opened.row, opened.holder)
 

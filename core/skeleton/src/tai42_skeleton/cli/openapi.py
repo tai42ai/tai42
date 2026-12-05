@@ -16,16 +16,17 @@ both roles with schemas that differ between the modes is split into pydantic's
 ``-Input`` / ``-Output`` components automatically, and each ``$ref`` resolves to the
 component for its role; a model used in one mode keeps its bare name.
 
-The sources of a ``503`` are kept apart, because they answer with different bodies or
-mean different things. A route's ``error_statuses`` are the statuses it answers with the
-plain ``{"error": ...}`` envelope, so a declared ``503`` (an operation's
+The sources of a ``503`` are kept apart, because they answer with different bodies
+or mean different things. A route's ``error_statuses`` are the statuses it answers
+with the plain ``{"error": ...}`` envelope, so a declared ``503`` (an operation's
 ``UnavailableError``) documents that envelope as a retriable refusal. The others are
 declared by flags: the reload gate (``reload_gated``) answers the constant-message
 ``ReloadingError`` body plus the ``Retry-After`` header, and the leaving refusal
-(``answers_leaving``) answers the ``LeavingError`` body naming why the worker leaves, both
-retriable and their shapes owned by this module; a landed change's owed completion
-(``answers_completion_owed``) answers the plain envelope, described as served, not retriable. A route carrying several
-publishes one ``503`` admitting each of its bodies and naming each meaning.
+(``answers_leaving``) answers the ``LeavingError`` body naming why the worker
+leaves, both retriable and their shapes owned by this module; a landed change's owed
+completion (``answers_completion_owed``) answers the plain envelope, described as
+served, not retriable. A route carrying several publishes one ``503`` admitting each
+of its bodies and naming each meaning.
 
 Emission is OFFLINE by construction: the registry is populated purely by
 importing the router modules, so no database, Redis, or live config/manifest is

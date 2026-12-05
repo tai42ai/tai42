@@ -4,8 +4,9 @@ Principals and the two act tables live in the real database; the owned kinds are
 in-memory ones registered as a plugin registers them — a team kind, a removable personal kind and
 a connection kind — beside the real session kind over the real session table. A connection's
 read through its service, its revocation at its vendor (one gone refused as the store refuses it)
-and its removal, a session's holder, the notification sink, the enforcement refresh and the owned
-keys' revocation are recorded: each is proven by its own module's tests.
+and its removal, a session's holder, the notification sink, the policy-version bump, the policy's
+version-history write and the owned keys' revocation are stood in for: each is proven by its own
+module's tests.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
@@ -219,10 +221,13 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
         world.told.append({"message": message, **fields})
         return {}
 
-    async def refreshed(*_args: Any) -> None:
+    async def step_done(*_args: Any) -> None:
         return None
 
     async def lock(_interval: int) -> bool:
+        return True
+
+    async def history_written(*_args: Any) -> bool:
         return True
 
     monkeypatch.setattr(end_steps, "revoke_connection", revoke)
@@ -231,9 +236,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     monkeypatch.setattr(end_steps, "load_record", load_link)
     monkeypatch.setattr(end_steps, "hold_and_serve", serve)
     monkeypatch.setattr(tells, "record_notification", notify)
-    monkeypatch.setattr(roles, "refresh_enforcement", refreshed)
-    monkeypatch.setattr(roles, "revoke_owned_keys", refreshed)
-    monkeypatch.setattr(policy_version, "bump_policy_version", refreshed)
+    monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=history_written))
+    monkeypatch.setattr(roles, "revoke_owned_keys", step_done)
+    monkeypatch.setattr(policy_version, "bump_policy_version", step_done)
     monkeypatch.setattr(completer, "_complete_lock", lock)
 
 

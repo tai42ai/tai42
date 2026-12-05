@@ -1269,7 +1269,7 @@ async def test_a_create_whose_bump_raises_after_its_commit_raises_with_both_rows
     assert not held_files._locks["jq/acl"].locked()
 
 
-async def test_a_create_whose_enforcement_cache_write_raises_raises_with_both_rows_landed_and_bumped(
+async def test_a_create_whose_history_write_raises_raises_with_both_rows_landed_and_bumped(
     mem: MemoryVersionedStore, pg: FakeAccessControlPg, redis: FakeRedis, monkeypatch, held_files: HeldStoredFiles
 ) -> None:
     import tai42_skeleton.access_control.roles as roles_module
@@ -1278,11 +1278,11 @@ async def test_a_create_whose_enforcement_cache_write_raises_raises_with_both_ro
     before = redis.policy_version()
 
     async def write_fails(_user_id: str, _body: dict[str, Any]) -> bool:
-        raise ConnectionError("the enforcement cache is down")
+        raise ConnectionError("the versioned store is down")
 
     monkeypatch.setattr(roles_module, "ac_policy_store", lambda: SimpleNamespace(write=write_fails))
 
-    with pytest.raises(ConnectionError, match="enforcement cache is down"):
+    with pytest.raises(ConnectionError, match="versioned store is down"):
         await _create_bob()
 
     assert pg.principal("bob") is not None

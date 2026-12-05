@@ -182,10 +182,11 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
     record a provider keeps without holding its credential is disabled here). Disabling the
     last enabled admin principal is refused (409) by the last-admin guard, and so is an end that
     holds things nobody can receive. A change that landed whose completion is owed — its
-    enforcement refresh, a disable's end step or notification — answers 503 after the display name
-    is written, the error naming what landed and what is owed; what stands then, and what finishes
-    it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A display-name edit
-    is accepted for any kind. Returns the updated principal; a missing principal is a 404.
+    enforcement refresh, its policy's version-history write, a disable's end step or notification —
+    answers 503 after the display name is written, the error naming what landed and what is owed;
+    what stands then, and what finishes it, each kind of
+    :class:`~tai42_contract.errors.CompletionOwedError` states. A display-name edit is accepted
+    for any kind. Returns the updated principal; a missing principal is a 404.
     """
     caller = await resolve_caller()
     require_admin(caller)

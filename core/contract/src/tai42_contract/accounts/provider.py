@@ -83,9 +83,9 @@ class AccountsAdminServices(Protocol):
         :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
         it holds things nobody can receive. Raises ``KeyError`` when no principal exists. Raises
         :class:`~tai42_contract.errors.CompletionOwedError` after the change landed where what the
-        platform still owes of it failed — its enforcement refresh, a step of its end or a reader's
-        notification; a provider with steps of its own after the call runs them on it and raises it
-        again.
+        platform still owes of it failed — its enforcement refresh, its policy's version-history
+        write, a step of its end or a reader's notification; a provider with steps of its own after
+        the call runs them on it and raises it again.
         """
         ...
 

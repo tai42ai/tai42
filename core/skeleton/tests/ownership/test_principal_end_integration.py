@@ -7,6 +7,7 @@ Postgres. Without the opt-in the tests SKIP VISIBLY.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
@@ -19,6 +20,7 @@ from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.access_control.roles import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
+    PolicyHistoryNotWrittenError,
     SkeletonAccountsAdminServices,
 )
 from tai42_skeleton.operations import principals as principals_door
@@ -471,12 +473,37 @@ async def _redis_down(*_args: Any) -> None:
     raise ConnectionError("redis down")
 
 
-async def test_a_disable_whose_enforcement_refresh_fails_raises_and_leaves_its_end_to_the_completer(
+def _policy_version_bumps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each policy-version bump recorded."""
+    bumped: list[str] = []
+
+    async def bump() -> int:
+        bumped.append("bumped")
+        return len(bumped)
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", bump)
+    return bumped
+
+
+def _history_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each principal whose policy's version history is written, recorded."""
+    written: list[str] = []
+
+    async def write(user_id: str, _body: dict[str, Any]) -> bool:
+        written.append(user_id)
+        return True
+
+    monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=write))
+    return written
+
+
+async def test_a_disable_whose_policy_version_bump_fails_raises_unwritten_and_leaves_its_end_to_the_completer(
     acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = acts_world
     world.gadgets.records["g-private"] = gadget(world.maker)
-    monkeypatch.setattr(roles, "refresh_enforcement", _redis_down)
+    written = _history_writes(monkeypatch)
+    monkeypatch.setattr(policy_version, "bump_policy_version", _redis_down)
     with acting_as(world.admin), pytest.raises(EnforcementNotRefreshedError) as refused:
         await SkeletonAccountsAdminServices().set_user_disabled(world.maker, True)
 
@@ -485,6 +512,7 @@ async def test_a_disable_whose_enforcement_refresh_fails_raises_and_leaves_its_e
         str(refused.value) == f"principal {world.maker} was disabled; its enforcement is not yet refreshed: redis down"
     )
     assert isinstance(refused.value.__cause__, ConnectionError)
+    assert written == []
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is True
     assert await column("SELECT done_at IS NULL FROM principal_ends WHERE principal = %s", world.maker)
     assert world.gadgets.records["g-private"].owner == world.maker
@@ -496,12 +524,43 @@ async def test_a_disable_whose_enforcement_refresh_fails_raises_and_leaves_its_e
     assert world.gadgets.records["g-private"].owner == world.admin
 
 
-async def test_a_re_enable_whose_enforcement_refresh_fails_raises_with_the_principal_enabled(
+async def test_a_disable_whose_history_write_fails_raises_bumped_and_leaves_its_end_to_the_completer(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    bumped = _policy_version_bumps(monkeypatch)
+
+    async def versioned_store_down(*_args: Any) -> bool:
+        raise ConnectionError("versioned store down")
+
+    monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=versioned_store_down))
+    with acting_as(world.admin), pytest.raises(PolicyHistoryNotWrittenError) as refused:
+        await SkeletonAccountsAdminServices().set_user_disabled(world.maker, True)
+
+    assert refused.value.status == 503
+    assert str(refused.value) == (
+        f"principal {world.maker} was disabled; its policy's version history is not yet written: versioned store down"
+    )
+    assert isinstance(refused.value.__cause__, ConnectionError)
+    assert bumped == ["bumped"]
+    assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is True
+    assert await column("SELECT done_at IS NULL FROM principal_ends WHERE principal = %s", world.maker)
+    assert world.gadgets.records["g-private"].owner == world.maker
+
+    await lapse_ends(world.maker)
+    await complete_once()
+
+    assert await column("SELECT done_at IS NOT NULL FROM principal_ends WHERE principal = %s", world.maker)
+    assert world.gadgets.records["g-private"].owner == world.admin
+
+
+async def test_a_re_enable_whose_policy_version_bump_fails_raises_with_the_principal_enabled(
     acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world = acts_world
     await disable_the_maker(world)
-    monkeypatch.setattr(roles, "refresh_enforcement", _redis_down)
+    monkeypatch.setattr(policy_version, "bump_policy_version", _redis_down)
     with acting_as(world.admin), pytest.raises(EnforcementNotRefreshedError) as refused:
         await SkeletonAccountsAdminServices().set_user_disabled(world.maker, False)
 
@@ -511,18 +570,6 @@ async def test_a_re_enable_whose_enforcement_refresh_fails_raises_with_the_princ
     )
     assert isinstance(refused.value.__cause__, ConnectionError)
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
-
-
-def _policy_version_bumps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Each policy-version bump recorded."""
-    bumped: list[str] = []
-
-    async def bump() -> int:
-        bumped.append("bumped")
-        return len(bumped)
-
-    monkeypatch.setattr(policy_version, "bump_policy_version", bump)
-    return bumped
 
 
 async def test_a_removal_whose_key_revocation_fails_raises_unbumped_and_leaves_its_end_to_the_completer(

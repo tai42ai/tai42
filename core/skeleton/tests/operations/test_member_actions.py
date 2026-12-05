@@ -44,6 +44,7 @@ from tai42_skeleton.access_control import roles
 from tai42_skeleton.access_control.roles import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
+    PolicyHistoryNotWrittenError,
     SkeletonAccountsAdminServices,
 )
 from tai42_skeleton.app.route_registry import _SpecApp
@@ -523,6 +524,12 @@ _OWED_COMPLETIONS = [
         lambda user_id: EnforcementNotRefreshedError(user_id, "disabled", ConnectionError("redis down")),
         "principal usr-2 was disabled; its enforcement is not yet refreshed: redis down",
         id="a disable's enforcement not refreshed",
+    ),
+    pytest.param(
+        "disabled",
+        lambda user_id: PolicyHistoryNotWrittenError(user_id, "disabled", ConnectionError("versioned store down")),
+        "principal usr-2 was disabled; its policy's version history is not yet written: versioned store down",
+        id="a disable's version history not written",
     ),
     pytest.param(
         "removed",
