@@ -347,7 +347,7 @@ class HostProcess:
             kit_ends.pop_all()
         process = cls(transport, protocol, ours)
         try:
-            feed = await PipeFeed.start(env_feed, encoded_env)
+            feed = PipeFeed.start(env_feed, encoded_env)
         except BaseException:
             os.close(report)
             await process.kill()

@@ -444,11 +444,14 @@ def _is_open(fd: int) -> bool:
     return True
 
 
-async def test_a_cancelled_report_read_closes_its_end_while_the_writer_still_holds_its_own() -> None:
+@pytest.mark.parametrize("cancelled_after", [0, 0.05], ids=["at-its-first-await", "while-it-waits-for-data"])
+async def test_a_cancelled_report_read_closes_its_end_while_the_writer_still_holds_its_own(
+    cancelled_after: float,
+) -> None:
     report, writer = os.pipe()
     try:
         reading = asyncio.ensure_future(anchored_exec.read_to_eof(report))
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(cancelled_after)
         reading.cancel()
         with pytest.raises(asyncio.CancelledError):
             await reading
@@ -461,7 +464,7 @@ async def test_an_aborted_feed_closes_its_end_at_once_with_its_abort_while_the_r
     reader, env_feed = os.pipe()
     try:
         # More than the pipe holds, with nobody reading: the write stays pending.
-        feed = await anchored_exec.PipeFeed.start(env_feed, b"x" * 1_000_000)
+        feed = anchored_exec.PipeFeed.start(env_feed, b"x" * 1_000_000)
         async with asyncio.timeout(PROMPT_SECONDS):
             feed.abort()
             closed = await feed.closed()
@@ -476,7 +479,7 @@ async def test_a_feed_aborted_once_it_wrote_everything_closes_as_written() -> No
     reader, env_feed = os.pipe()
     try:
         # Less than the pipe holds: all of it is written, and the reader has it before the abort.
-        feed = await anchored_exec.PipeFeed.start(env_feed, b"x" * 1000)
+        feed = anchored_exec.PipeFeed.start(env_feed, b"x" * 1000)
         async with asyncio.timeout(PROMPT_SECONDS):
             while not select.select([reader], [], [], 0)[0]:
                 await asyncio.sleep(0.01)
@@ -489,7 +492,7 @@ async def test_a_feed_aborted_once_it_wrote_everything_closes_as_written() -> No
 
 async def test_a_feed_whose_reader_closed_its_end_closes_with_the_write_error() -> None:
     reader, env_feed = os.pipe()
-    feed = await anchored_exec.PipeFeed.start(env_feed, b"x" * 1_000_000)
+    feed = anchored_exec.PipeFeed.start(env_feed, b"x" * 1_000_000)
     os.close(reader)
     async with asyncio.timeout(PROMPT_SECONDS):
         assert isinstance(await feed.closed(), BrokenPipeError)
@@ -499,7 +502,7 @@ async def test_a_feed_whose_reader_closed_its_end_closes_with_the_write_error() 
 async def test_a_feed_closes_its_end_once_the_reader_took_everything() -> None:
     reader, env_feed = os.pipe()
     data = b"x" * 1_000_000
-    feed = await anchored_exec.PipeFeed.start(env_feed, data)
+    feed = anchored_exec.PipeFeed.start(env_feed, data)
     loop = asyncio.get_running_loop()
     received = await loop.run_in_executor(None, _read_to_eof_blocking, reader)
     async with asyncio.timeout(PROMPT_SECONDS):

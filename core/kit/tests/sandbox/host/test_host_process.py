@@ -11,6 +11,7 @@ import os
 import resource
 import select
 import signal
+import socket
 import subprocess
 import threading
 from collections.abc import AsyncIterator
@@ -415,6 +416,15 @@ async def test_a_kill_after_the_anchor_ended_still_kills_the_running_command_alo
 _BOOTSTRAP_STALLS = "import time\ntime.sleep(60)\n"
 
 
+async def _until_the_bootstrap(marker: str, *, running: bool, deadline: float, failure: str) -> None:
+    """Wait until a bootstrap whose argv holds ``marker`` runs, or no longer runs; fail at ``deadline``."""
+    loop = asyncio.get_running_loop()
+    wanted = 0 if running else 1
+    while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != wanted:
+        assert loop.time() < deadline, failure
+        await asyncio.sleep(0.05)
+
+
 async def test_a_spawn_cancelled_while_it_waits_for_the_bootstrap_stops_it_and_closes_its_fds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -425,16 +435,49 @@ async def test_a_spawn_cancelled_while_it_waits_for_the_bootstrap_stops_it_and_c
     spawning = asyncio.ensure_future(spawn("touch", marker))
     loop = asyncio.get_running_loop()
     deadline = loop.time() + PROMPT_SECONDS
-    while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 0:
-        assert loop.time() < deadline, "the bootstrap never started"
-        await asyncio.sleep(0.05)
+    await _until_the_bootstrap(marker, running=True, deadline=deadline, failure="the bootstrap never started")
     spawning.cancel()
     with pytest.raises(asyncio.CancelledError):
         async with asyncio.timeout(PROMPT_SECONDS):
             await spawning
-    while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 1:
-        assert loop.time() < deadline + PROMPT_SECONDS, "the cancelled spawn left its bootstrap running"
-        await asyncio.sleep(0.05)
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        deadline=deadline + PROMPT_SECONDS,
+        failure="the cancelled spawn left its bootstrap running",
+    )
+    assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
+
+
+async def test_a_spawn_cancelled_as_its_bootstrap_starts_stops_it_and_closes_its_fds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await open_the_loops_own_fds()
+    monkeypatch.setattr(anchored_exec, "ANCHORED_EXEC", _BOOTSTRAP_STALLS + anchored_exec.ANCHORED_EXEC)
+    started = HostProcess.__init__
+
+    def started_then_cancelled(
+        process: HostProcess, transport: asyncio.SubprocessTransport, protocol: _PipeProtocol, hold: socket.socket
+    ) -> None:
+        started(process, transport, protocol, hold)
+        spawning = asyncio.current_task()
+        assert spawning is not None
+        # The cancel lands at the spawn's first await once its bootstrap runs.
+        spawning.cancel()
+
+    monkeypatch.setattr(HostProcess, "__init__", started_then_cancelled)
+    marker = str(tmp_path / "command-ran")
+    open_fds = set(os.listdir("/dev/fd"))
+    spawning = asyncio.ensure_future(spawn("touch", marker))
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(PROMPT_SECONDS):
+            await spawning
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        deadline=asyncio.get_running_loop().time() + PROMPT_SECONDS,
+        failure="the cancelled spawn left its bootstrap running",
+    )
     assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
 
 
@@ -449,18 +492,19 @@ async def test_a_spawn_cancelled_again_while_it_cleans_up_still_stops_its_bootst
     try:
         spawning = asyncio.ensure_future(HostProcess.spawn(["touch", marker], cwd=os.getcwd(), env=env, stdin=False))
         deadline = loop.time() + PROMPT_SECONDS
-        while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 0:
-            assert loop.time() < deadline, "the bootstrap never started"
-            await asyncio.sleep(0.05)
+        await _until_the_bootstrap(marker, running=True, deadline=deadline, failure="the bootstrap never started")
         # A cancel, then another at every loop pass while the spawn cleans up.
         while not spawning.done():
             spawning.cancel()
             await asyncio.sleep(0)
         with pytest.raises(asyncio.CancelledError):
             await spawning
-        while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 1:
-            assert loop.time() < deadline + PROMPT_SECONDS, "the twice-cancelled spawn left its bootstrap running"
-            await asyncio.sleep(0.05)
+        await _until_the_bootstrap(
+            marker,
+            running=False,
+            deadline=deadline + PROMPT_SECONDS,
+            failure="the twice-cancelled spawn left its bootstrap running",
+        )
     finally:
         subprocess.run(["pkill", "-KILL", "-f", marker], check=False)
 
