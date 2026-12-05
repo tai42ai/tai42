@@ -30,7 +30,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files
 from .._fakes.owner_share import record_held_checks, record_key_checks, record_share_and_publish
 from .._fakes.stored_file_ownership import (
-    FailingClaimLandings,
+    FailingClaimOrHoldLandings,
     HeldMemoryRecords,
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
@@ -556,15 +556,15 @@ async def test_a_create_whose_object_write_fails_leaves_no_record_and_raises(
 async def test_a_create_whose_record_fails_to_land_after_its_object_write_raises_naming_the_key_and_the_fault(
     files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, door: Callable[..., Awaitable[Any]]
 ) -> None:
-    unlanded = install_stored_file_ownership(monkeypatch, FailingClaimLandings())
+    unlanded = install_stored_file_ownership(monkeypatch, FailingClaimOrHoldLandings("claim"))
 
     with pytest.raises(StoredFileRecordLandingError) as caught:
         await door("alice", "a.txt")
 
     assert caught.value.resource_id == "a.txt"
     assert str(caught.value) == (
-        "stored a.txt; its record failed to land, so the key holds an object that is no stored file to the "
-        f"doors: {FailingClaimLandings.LANDING_ERROR}"
+        "stored a.txt; the landing of its record raised, so it may or may not stand: "
+        f"{FailingClaimOrHoldLandings.LANDING_ERROR}"
     )
     assert isinstance(caught.value.__cause__, ConnectionError)
     assert await _stored().list() == ["a.txt"]

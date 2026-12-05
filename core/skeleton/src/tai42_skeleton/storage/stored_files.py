@@ -43,32 +43,30 @@ class StoredFileClaimedError(FileExistsError):
 
 
 class StoredFileRecordLandingError(Exception):
-    """A create wrote its object but its claimed record failed to land.
+    """A create wrote its object but the landing of its claimed record raised.
 
-    Where it did not land, the key holds an object that is no stored file to the doors.
+    The record may or may not stand; where it does not, the key holds an object that is no stored
+    file to the doors.
     """
 
     def __init__(self, resource_id: str, fault: BaseException) -> None:
         """Name the stored key ``resource_id`` and the landing's ``fault``."""
         self.resource_id = resource_id
-        super().__init__(
-            f"stored {resource_id}; its record failed to land, so the key holds an object that is no stored file "
-            f"to the doors: {fault}"
-        )
+        super().__init__(f"stored {resource_id}; the landing of its record raised, so it may or may not stand: {fault}")
 
 
 class StoredFileRecordsRemovalError(Exception):
-    """A delete removed its objects but the records' removal failed.
+    """A delete removed its objects but the removal of their records raised.
 
-    Each record the failure left keeps its file a stored file to the doors.
+    Each record may or may not stand; one that stands keeps its file a stored file to the doors.
     """
 
     def __init__(self, resource_ids: Sequence[str], fault: BaseException) -> None:
         """Name the deleted files ``resource_ids`` and the removal's ``fault``."""
         self.resource_ids = list(resource_ids)
         super().__init__(
-            f"deleted {', '.join(resource_ids)}; the removal of their records failed, each record left keeping "
-            f"its file a stored file to the doors: {fault}"
+            f"deleted {', '.join(resource_ids)}; the removal of their records raised, so each may or may not "
+            f"stand: {fault}"
         )
 
 
@@ -132,7 +130,7 @@ async def _claimed_or_held(resource_id: str, ownership: StoredFileOwnership) -> 
     """The store's ``claim_or_hold`` of ``resource_id``, a claim landing at the block's clean exit.
 
     A block that ends without raising on a key it claimed has written the key's object; a landing
-    that then fails raises :class:`StoredFileRecordLandingError`, the object left as written.
+    that then raises is :class:`StoredFileRecordLandingError`, the object left as written.
     """
     object_written = False
     try:
@@ -158,7 +156,7 @@ async def create_stored_file[T](
     with its record, writing nothing; a key holding an object that is no stored file is a ``409``,
     writing nothing; a create whose object write fails leaves no record; a second create of the key
     waits for the first to land, then raises :class:`StoredFileClaimedError` with the first's record;
-    a record that fails to land after the object's write raises :class:`StoredFileRecordLandingError`.
+    a record whose landing raises after the object's write is :class:`StoredFileRecordLandingError`.
     ``standing`` is entered before the claim and held through it and the object's write. A key
     under the platform's reserved prefix is a ``400``, nothing entered; a key or content the
     provider refuses is a ``400`` in the provider's words, writing nothing and leaving no record.
@@ -177,8 +175,8 @@ async def put_stored_file(
     """Write ``resource_id`` as the stored file ``ownership`` says, whether or not it is one; answer whether one stood.
 
     A key with no record is the create, its claim held through its key's check and its object's
-    write (an object that is no stored file at it is a ``409``, nothing written; a record that fails
-    to land after the object's write raises :class:`StoredFileRecordLandingError`); a stored file
+    write (an object that is no stored file at it is a ``409``, nothing written; a record whose
+    landing raises after the object's write is :class:`StoredFileRecordLandingError`); a stored file
     takes the object, then the record, while its record is held, a ``409`` writing nothing where
     that would leave a file a configuration holds not shared with ``*``. Runs under no standing:
     the administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written;
@@ -268,7 +266,7 @@ async def _owned_removal(files: Sequence[tuple[str, StoredFileOwnership]]) -> As
 
     A record that is not as read when the records are locked — gone, or changed since — refuses
     the delete before the body with a ``409`` naming it, nothing deleted; a body that raises leaves
-    the records; a removal that fails to land raises :class:`StoredFileRecordsRemovalError`, the
+    the records; a removal whose landing raises is :class:`StoredFileRecordsRemovalError`, the
     records as the failure left them.
     """
     resource_ids = [resource_id for resource_id, _ in files]

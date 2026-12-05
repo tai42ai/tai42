@@ -130,19 +130,24 @@ class HeldMemoryRecords:
         self.written[resource_id] = ownership
 
 
-class FailingClaimLandings(MemoryStoredFileOwnership):
-    """The records, whose claim of a key with no record fails to land after its block, landing nothing.
+class FailingClaimOrHoldLandings(MemoryStoredFileOwnership):
+    """The records, whose ``claim_or_hold`` of the keys ``fails`` names fails to land after its block, landing nothing.
 
-    A claim of a key with a record, and every hold, is the memory store's.
+    ``claim`` names a key with no record, ``hold`` a key with one; every other ``claim_or_hold``,
+    and every hold, is the memory store's.
     """
 
     LANDING_ERROR = "the records connection was lost at the claim's commit"
+
+    def __init__(self, fails: Literal["claim", "hold"]) -> None:
+        super().__init__()
+        self._fails = fails
 
     @asynccontextmanager
     async def claim_or_hold(self, resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldMemoryRecords]:
         async with super().claim_or_hold(resource_id, ownership) as claim:
             yield claim
-            if resource_id not in claim.records:
+            if (resource_id in claim.records) == (self._fails == "hold"):
                 raise ConnectionError(self.LANDING_ERROR)
 
 

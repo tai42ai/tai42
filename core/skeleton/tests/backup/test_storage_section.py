@@ -38,7 +38,7 @@ from .._fakes.listing import keys_under
 from .._fakes.memory_storage import PathTypedStorage
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
-    FailingClaimLandings,
+    FailingClaimOrHoldLandings,
     HeldMemoryRecords,
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
@@ -427,7 +427,7 @@ async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails
     monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
 ) -> None:
     target = app_provider(_MemoryStorage())
-    records = install_stored_file_ownership(monkeypatch, FailingClaimLandings())
+    records = install_stored_file_ownership(monkeypatch, FailingClaimOrHoldLandings("claim"))
 
     with (
         _bound(_manager(target)),
@@ -437,11 +437,33 @@ async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails
         await sections._import_storage({"a.txt": _row(content_text="a", content_type=None)})
 
     assert str(caught.value) == (
-        "stored a.txt; its record failed to land, so the key holds an object that is no stored file to the "
-        f"doors: {FailingClaimLandings.LANDING_ERROR}"
+        "stored a.txt; the landing of its record raised, so it may or may not stand: "
+        f"{FailingClaimOrHoldLandings.LANDING_ERROR}"
     )
     assert target.objects == {"a.txt": b"a"}
     assert records.records == {}
+
+
+async def test_an_overwrite_row_whose_held_record_fails_to_land_raises_the_landing_s_own_fault(
+    monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider
+) -> None:
+    target = app_provider(_MemoryStorage())
+    await target.upload_bytes("a.txt", b"live", "text/plain")
+    records = install_stored_file_ownership(monkeypatch, FailingClaimOrHoldLandings("hold"))
+    live = records.own("a.txt", "alice")
+    backed_up = StoredFileOwnership(owner="bob")
+    row = {"content_text": "from the backup", "content_type": None, "ownership": backed_up.model_dump(mode="json")}
+
+    with (
+        _bound(_manager(target)),
+        import_mode("overwrite"),
+        pytest.raises(ConnectionError, match=FailingClaimOrHoldLandings.LANDING_ERROR) as caught,
+    ):
+        await sections._import_storage({"a.txt": row})
+
+    assert type(caught.value) is ConnectionError
+    assert target.objects == {"a.txt": b"from the backup"}
+    assert records.records == {"a.txt": live}
 
 
 def _shared_row(**content: object) -> dict[str, object]:

@@ -261,8 +261,8 @@ async def test_a_directory_delete_whose_records_removal_fails_partway_names_the_
     removal = caught.value.__cause__
     assert isinstance(removal, StoredFileRecordsRemovalError)
     assert str(removal) == (
-        "deleted d/a.txt, d/b.txt; the removal of their records failed, each record left keeping its file a "
-        "stored file to the doors: the delete of b's record failed"
+        "deleted d/a.txt, d/b.txt; the removal of their records raised, so each may or may not stand: "
+        "the delete of b's record failed"
     )
     assert await provider.list() == [f"{STORED_FILE_RECORDS_PREFIX}d/b.txt"]
     assert await _listed() == ["d/b.txt"]
