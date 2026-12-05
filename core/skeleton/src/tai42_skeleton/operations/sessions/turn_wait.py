@@ -1,0 +1,175 @@
+"""A run's read of the turn its input started: the turn's state, never one event of it.
+
+The read answers the turn's end, the turn's oldest pending ask whose answer the answer door takes, or the input's
+drop. Each wake reads the log of the input and its turn after the last ``seq`` read, and the interactions record of
+each ask of the turn the log has not ended: an ask the record no longer holds pending is passed over, and an
+``external`` one by the ``answer_format`` its event carries, its record never read. Where the read finds nothing to
+answer it blocks on the session's live stream, its position taken before the log is first read, for the next entry,
+and reads again; past ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from tai42_contract.errors import ErrorKind, OperationError
+from tai42_contract.interactions import AnswerFormat
+from tai42_kit.clients import client_ctx
+from tai42_kit.clients.impl.redis import RedisClient
+
+from tai42_skeleton.access_control.user import restricted_identity
+from tai42_skeleton.interactions.session_ask import current_session_asker
+from tai42_skeleton.interactions.settings import interactions_settings
+from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
+from tai42_skeleton.operations.interactions import pending_frame
+from tai42_skeleton.operations.sessions.session_views import reached_session
+from tai42_skeleton.sessions.inputs import read_input
+from tai42_skeleton.sessions.log import LoggedEvent, read_input_events_after
+from tai42_skeleton.sessions.settings import sessions_settings
+from tai42_skeleton.sessions.streams import events_key, read_stream, stream_position
+
+#: The most events one read of the log brings.
+_BATCH = 500
+
+_ASK_ENDS = frozenset({"ask.answered", "ask.expired", "ask.withdrawn"})
+
+
+class TurnWaitBoundError(OperationError):
+    """The input's turn reached no state the read answers within ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS``."""
+
+    status: ClassVar[int] = 504
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.TIMED_OUT
+
+
+def input_not_yours(input_id: str) -> NotFoundError:
+    """The refusal of an input the caller does not read."""
+    return NotFoundError(f"input {input_id} is not yours or does not exist")
+
+
+@dataclass
+class _TurnRead:
+    """What the read has learnt of the input and its turn from the log, up to ``after``."""
+
+    session_id: str
+    input_id: str
+    after: int = 0
+    turn: int | None = None
+    dropped: str | None = None
+    ended: dict[str, Any] | None = None
+    final: str | None = None
+    usage: dict[str, Any] | None = None
+    asks: dict[str, LoggedEvent] = field(default_factory=dict[str, LoggedEvent])
+
+    def take(self, event: LoggedEvent) -> bool:
+        """Learn ``event``; ``True`` where it starts the input's turn, so the turn's own events are read next."""
+        if event.seq is not None:
+            self.after = event.seq
+        data = event.data
+        if event.event == "input.dropped" and data.get("input_id") == self.input_id:
+            self.dropped = str(data["cause"])
+        elif event.event == "turn.started" and data.get("input_id") == self.input_id:
+            self.turn = event.turn
+            return True
+        elif event.turn != self.turn or self.turn is None:
+            return False
+        elif event.event == "turn.ended":
+            self.ended = data
+        elif event.event == "message.final":
+            text = data.get("text")
+            self.final = text if isinstance(text, str) and text else None
+        elif event.event == "usage" and "work_id" not in data:
+            self.usage = {name: data[name] for name in ("input_tokens", "output_tokens", "cost_usd")}
+        elif event.event == "ask" and "work_id" not in data and data.get("answer_format") != AnswerFormat.EXTERNAL:
+            self.asks[str(data["ask_id"])] = event
+        elif event.event in _ASK_ENDS:
+            self.asks.pop(str(data["ask_id"]), None)
+        return False
+
+    async def read_log(self) -> None:
+        """Read the log of the input and its turn after the last ``seq`` read, to its end.
+
+        One read where it holds fewer events than a read's bound; again from the turn's start once that is read, the
+        turn's own events then read with it.
+        """
+        while True:
+            events = await read_input_events_after(self.session_id, self.input_id, self.turn, self.after, limit=_BATCH)
+            started = False
+            for event in events:
+                if self.take(event):
+                    started = True
+                    break
+            if not started and len(events) < _BATCH:
+                return
+
+    def end(self) -> dict[str, Any]:
+        """The ended turn's answer: ``{turn, stopped, cause?, message?, usage}``."""
+        if self.ended is None or self.turn is None:
+            raise AssertionError("the turn's end is answered only once the log holds it")
+        answer: dict[str, Any] = {"turn": self.turn, "stopped": bool(self.ended["stopped"])}
+        if "cause" in self.ended:
+            answer["cause"] = self.ended["cause"]
+        if self.final is not None:
+            answer["message"] = self.final
+        answer["usage"] = self.usage
+        return answer
+
+
+async def _oldest_pending_ask(asks: dict[str, LoggedEvent]) -> dict[str, Any] | None:
+    """The pending frame of the oldest ask the interactions record still holds pending, or ``None``."""
+    if not asks:
+        return None
+    settings = interactions_settings()
+    store = InteractionStore(settings.key_prefix)
+    async with client_ctx(RedisClient, settings.redis) as r:
+        for ask_id in sorted(asks, key=lambda found: asks[found].seq or 0):
+            state = await store.get_state(r, ask_id)
+            if state is not None and state.status == "pending":
+                return pending_frame(state.request)
+    return None
+
+
+async def _reached_input(session_id: str, input_id: str) -> None:
+    """Refuse an input that is not of ``session_id``, or, for a restricted key, not its own."""
+    try:
+        record = await read_input(input_id)
+    except LookupError as exc:
+        raise input_not_yours(input_id) from exc
+    key = restricted_identity()
+    if record.session_id != session_id or (key is not None and record.key != key):
+        raise input_not_yours(input_id)
+
+
+async def wait_for_input_turn(session_id: str, input_id: str) -> dict[str, Any]:
+    """The state of the turn ``input_id`` started: its end, ``{turn, ask}``, or the input's drop as a refusal."""
+    await reached_session(session_id, delivering=True)
+    asker = current_session_asker()
+    if asker is not None and asker.session_id == session_id:
+        raise BadRequestError("a session cannot wait on its own turn")
+    await _reached_input(session_id, input_id)
+    bound = sessions_settings().input_wait_max_seconds
+    deadline = time.monotonic() + bound
+    stream = events_key(session_id)
+    position = await stream_position(stream)
+    read = _TurnRead(session_id, input_id)
+    while True:
+        await read.read_log()
+        if read.dropped is not None:
+            raise ConflictError(f"input {input_id} was dropped: {read.dropped}")
+        if read.ended is not None:
+            return read.end()
+        ask = await _oldest_pending_ask(read.asks)
+        if ask is not None:
+            return {"turn": read.turn, "ask": ask}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            state = "queued" if read.turn is None else "running"
+            raise TurnWaitBoundError(f"the turn did not end within {bound} seconds; input {input_id} is {state}")
+        entries = await read_stream(stream, position, min(sessions_settings().stream_block_seconds, remaining))
+        if entries:
+            position = entries[-1][0]
+
+
+__all__ = ["TurnWaitBoundError", "input_not_yours", "wait_for_input_turn"]

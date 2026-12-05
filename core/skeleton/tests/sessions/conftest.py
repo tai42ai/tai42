@@ -654,6 +654,7 @@ def holding_the_bridge_call(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Ev
 class _NoAsker:
     """The asker of a call that asks nothing: an ask through it is the test's failure."""
 
+    session_id = "no-session"
     owner = "nobody"
 
     def __init__(self, call_id: str) -> None:

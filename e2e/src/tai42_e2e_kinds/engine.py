@@ -2,32 +2,31 @@
 
 ``build`` writes the template's agent file at the workspace's root; a turn answers its input's text back as one
 message — streamed word by word as deltas before it where the script says —, then its usage. The script
-(:class:`ScriptSettings`) makes a turn hold until it is stopped, call a tool through the bridge, read the reach,
-report its credentials — each under its name, with a connection's way —, start a work the session's next turn
-finishes first — its result past the runtime's bound written whole to a workspace file —, await a tool of its own to
-its end, record each start, placement, fork and shutdown of its engine, report the template version it runs, or emit an
-event the platform refuses; it makes a step raise or fail on the kind's own terms — at every call of that step, or
-at the calls it numbers, its ``rt.fail`` called from a task of the engine's own where the script says —, a shutdown
-report its failure or raise it, an interrupt take its time, and the first ``attach``, ``start`` or ``fork`` it names
-hold until the test releases it through a host directory (``host_signals``) — a ``start`` failed before its hold where
-the script says —, and a held turn ended with its hold call ``fail`` and ``open_turn``, writing what each raised to
-that directory; and it makes the engine open a turn of its own once it is up — at its start, or while the holder
-waits on its rewind, its shutdown or a fork of the session, held there until the test releases it, the event itself
-held before its ``open_turn`` until the test lets it there and presented twice where the script says, the engine
-failing the session in that window where the script says —, and act through that turn after its end, writing what
-each act raised to the workspace. It names the image its environment
-is prepared from and the state its engine reports at a take-over, and it can end its own worker at a point it names:
-the engine keeps its state in the workspace and presents to the next holder what the log has not acknowledged. A turn
-can ask its person a question through ``rt.ask`` before it answers, its reply then the ask's end as the kind was handed
-it, and the engine can lose its worker as an ask's end is handed to it, before it reads it. A turn can call a tool
-through the bridge while its own ask waits, the ask kept in the workspace so the next holder's kind takes the turn up
-after a lost worker, presenting the call again and waiting on the same ask. A turn's tool can be called
-through the bridge several times side by side, its reply then each call's result in order; and the work a turn
-started — one work or several — can, once that turn ended, ask through the work and call a tool through the work's
-bridge, writing what each raised or returned to the workspace, and the next turn finishes every open work first or
-the oldest of them the script numbers. Every event the script does not malform carries the engine's own frame id,
-unique per session across workers.
-"""
+(:class:`ScriptSettings`) makes a turn hold until it is stopped, call a tool through the bridge — its own session's id
+among the arguments where the script names the argument —, read the reach, report its credentials — each under its
+name, with a connection's way —, start a work the session's next turn finishes first — its result past the runtime's
+bound written whole to a workspace file —, await a tool of its own to its end, record each start, placement, fork and
+shutdown of its engine, report the template version it runs, or emit an event the platform refuses; it makes a step
+raise or fail on the kind's own terms — at every call of that step, or at the calls it numbers, its ``rt.fail`` called
+from a task of the engine's own where the script says —, a shutdown report its failure or raise it, an interrupt take
+its time, and the first ``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host
+directory (``host_signals``) — a ``start`` failed before its hold where the script says —, and a held turn ended with
+its hold call ``fail`` and ``open_turn``, writing what each raised to that directory; and it makes the engine open a
+turn of its own once it is up — at its start, or while the holder waits on its rewind, its shutdown or a fork of the
+session, held there until the test releases it, the event itself held before its ``open_turn`` until the test lets it
+there and presented twice where the script says, the engine failing the session in that window where the script says
+—, and act through that turn after its end, writing what each act raised to the workspace. It names the image its
+environment is prepared from and the state its engine reports at a take-over, and it can end its own worker at a point
+it names: the engine keeps its state in the workspace and presents to the next holder what the log has not
+acknowledged. A turn can ask its person a question through ``rt.ask`` before it answers, its reply then the ask's end
+as the kind was handed it, and the engine can lose its worker as an ask's end is handed to it, before it reads it. A
+turn can call a tool through the bridge while its own ask waits, the ask kept in the workspace so the next holder's
+kind takes the turn up after a lost worker, presenting the call again and waiting on the same ask. A turn's tool can
+be called through the bridge several times side by side, its reply then each call's result in order; and the work a
+turn started — one work or several — can, once that turn ended, ask through the work and call a tool through the
+work's bridge, writing what each raised or returned to the workspace, and the next turn finishes every open work first
+or the oldest of them the script numbers. Every event the script does not malform carries the engine's own frame id,
+unique per session across workers."""
 
 from __future__ import annotations
 
@@ -177,6 +176,7 @@ class ScriptSettings(BaseModel):
     hold: bool = False
     call_tool: str | None = None
     call_arguments: dict[str, Any] = Field(default_factory=dict)
+    own_session_argument: str | None = None
     call_arguments_each: list[dict[str, Any]] | None = None
     list_reach: bool = False
     search_reach: str | None = None
@@ -466,7 +466,10 @@ class ScriptedKind:
             calls = [rt.bridge.call(self._frame(rt), script.call_tool, each) for each in script.call_arguments_each]
             return json.dumps([_call_result(result) for result in await asyncio.gather(*calls)])
         if script.call_tool is not None:
-            result = await rt.bridge.call(self._frame(rt), script.call_tool, script.call_arguments)
+            arguments = dict(script.call_arguments)
+            if script.own_session_argument is not None:
+                arguments[script.own_session_argument] = rt.session.id
+            result = await rt.bridge.call(self._frame(rt), script.call_tool, arguments)
             return json.dumps(_call_result(result))
         if script.list_reach:
             return ",".join(tool.name for tool in await rt.bridge.list())

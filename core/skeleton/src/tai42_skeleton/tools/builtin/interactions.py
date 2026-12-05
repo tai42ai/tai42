@@ -1,6 +1,7 @@
-"""The builtin interactions tools: the ``ask`` shim and the generic parked-run tools.
+"""The builtin interactions tools: the ``ask`` shim, the answer door's tool face and the generic parked-run tools.
 
-The parked-run tools are ``list_parked`` / ``resume_parked`` / ``cancel_parked``.
+The parked-run tools are ``list_parked`` / ``resume_parked`` / ``cancel_parked``. ``interaction_answer`` is the
+answer door's one operation called under the run's bound identity, its gates and texts the door's.
 
 ``ask`` lets an agent pause mid-run to ask a human a question — in ``mode="sync"`` it blocks
 until the answer (or a timeout) returns; in ``mode="async"`` it PARKS, returning a
@@ -17,6 +18,8 @@ from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, Suspend
 from tai42_contract.tools import TOOL_META_PAUSES
 
 from tai42_skeleton.interactions import ask as _ask
+from tai42_skeleton.operations.errors import refusals_as_tool_errors
+from tai42_skeleton.operations.interactions import answer_interaction
 
 # A sync ask returns the ``AskAnswer`` JSON ``{answer, reply_to, params}``, the object a parked
 # ask's driver hands back too, so the tool declares that object's schema. An async ask's park
@@ -230,6 +233,24 @@ async def ask(
     if isinstance(result, SuspendedInteraction):
         return result
     return result.model_dump(mode="json")
+
+
+@tai42_app.tools.tool(tags={"interactions"}, tier="write")
+async def interaction_answer(interaction_id: str, answer: Any) -> dict[str, Any]:
+    """Answer a pending question addressed to you, as its card or its answer route answers it.
+
+    The answer is the value as given: a ``free`` question's answer is the structured value itself. A question the
+    person completes at a link is not answered here. A refusal leaves the question as it was.
+
+    Args:
+        interaction_id: The question to answer (a session read's ``ask``, or a pending question's id).
+        answer: The answer, in the question's format.
+
+    Returns:
+        ``{interaction_id, status}``, the answer door's answer.
+    """
+    with refusals_as_tool_errors():
+        return await answer_interaction(interaction_id, answer)
 
 
 @tai42_app.tools.tool(tags={"interactions"})

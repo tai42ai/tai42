@@ -141,6 +141,17 @@ _SEAMS_TOOLS_ENTRY = {
 _INTERACTIONS_ENTRY = {"title": "builtin-interactions", "module": "tai42_skeleton.tools.builtin.interactions"}
 
 
+# The builtin session tools a run drives a session with (``session_input`` / ``session_wait``), ``session_input``
+# branched into ``session_input_schedule_task`` so a schedule's fire writes an input, and the session tool a session's
+# engine asks its owner to connect a service with (``connection_request``).
+_SESSIONS_TOOLS_ENTRY = {
+    "title": "builtin-sessions",
+    "module": "tai42_skeleton.tools.builtin.sessions",
+    "extensions": {"session_input": [["schedule_task"]]},
+}
+_CONNECTIONS_TOOLS_ENTRY = {"title": "builtin-connections", "module": "tai42_skeleton.tools.builtin.connections"}
+
+
 # The builtin subject-state tools (state_read / state_replace / state_merge /
 # state_apply): the module registers all four, so no ``include`` filter is needed. They
 # resolve their subject from the ambient door context and write through the

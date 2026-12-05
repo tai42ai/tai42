@@ -31,7 +31,7 @@ from tai42_skeleton.interactions.store import (
     as_str,
 )
 from tai42_skeleton.interactions.store.address import AskAddress
-from tai42_skeleton.operations.interactions import _add_data
+from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR
 
 if TYPE_CHECKING:
@@ -184,7 +184,7 @@ async def _frame_for_event(
             return None
         if not reader.reads(AskAddress.of_request(state.request)):
             return None
-        return _frame(ADD_EVENT, _add_data(state.request), cursor)
+        return _frame(ADD_EVENT, pending_frame(state.request), cursor)
     if event_type in (ANSWERED_EVENT, REMOVED_EVENT):
         if not reader.reads(AskAddress.of_fields(fields)):
             return None

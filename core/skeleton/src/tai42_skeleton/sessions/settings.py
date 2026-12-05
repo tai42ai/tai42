@@ -51,6 +51,11 @@ class SessionsSettings(TaiBaseSettings):
     ask_expiry_seconds: int = Field(
         default=86400, gt=0, description="How long a session's ask waits where its raiser names no expiry, in seconds."
     )
+    input_wait_max_seconds: int = Field(
+        default=3600,
+        gt=0,
+        description="The longest a run's read of the turn its input started waits for the turn's state, in seconds.",
+    )
     redis: SessionsRedisSettings = Field(default_factory=SessionsRedisSettings)
 
 

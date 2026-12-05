@@ -13,7 +13,7 @@ from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequ
 
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
-from tai42_skeleton.operations.interactions import _add_data, _reply_ttl
+from tai42_skeleton.operations.interactions import _reply_ttl, pending_frame
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.callback import _POST_ONLY_EMPTY_BODY_DENY
 from tai42_skeleton.routers.interactions.callback_envelope import callback_post_size_guard
@@ -700,13 +700,13 @@ async def test_callback_post_only_signed_body_accepted(wired, verifier_registry)
 
 def test_add_frame_strips_verifier_and_flags_server_verified(wired):
     req = _external_request(wired.store, "iv", "gv", verifier=_BINDING)
-    data = _add_data(req)
+    data = pending_frame(req)
     # The verifier config is stripped from the client frame...
     assert "verifier" not in (data["format_payload"] or {})
     # ...and replaced with a server_verified flag.
     assert data["server_verified"] is True
     # A non-verified external question carries no server_verified key.
-    plain = _add_data(_external_request(wired.store, "ip", "gp"))
+    plain = pending_frame(_external_request(wired.store, "ip", "gp"))
     assert "server_verified" not in plain
 
 
@@ -936,20 +936,20 @@ async def test_get_awaiting_page_draws_the_caller_copy(wired):
     assert "<p>Responde en el canal</p>" in body
 
 
-async def test_add_data_channel_is_conditional(wired):
+async def test_pending_frame_channel_is_conditional(wired):
     # The add frame carries ``channel`` when the request has one and omits the
     # key otherwise — the exact ``server_verified`` conditional-key shape.
     with_channel = _typed_request(wired.store, AnswerFormat.TEXT)
-    assert _add_data(with_channel)["channel"] == "chan"
+    assert pending_frame(with_channel)["channel"] == "chan"
     without_channel = _external_request(wired.store)
-    assert "channel" not in _add_data(without_channel)
+    assert "channel" not in pending_frame(without_channel)
 
 
-def test_add_data_attribution_is_conditional(wired):
+def test_pending_frame_attribution_is_conditional(wired):
     # recipient/origin/audience each ride the add frame when set and are ABSENT
     # (no key, not null) when None — the additive channel/media idiom.
     base = _plain_request(wired.store, AnswerFormat.TEXT)
-    bare = _add_data(base)
+    bare = pending_frame(base)
     assert "recipient" not in bare
     assert "origin" not in bare
     assert "audience" not in bare
@@ -957,20 +957,20 @@ def test_add_data_attribution_is_conditional(wired):
     attributed = base.model_copy(
         update={"recipient": "+15550001111", "origin": "run-xyz", "audience": "alice", "audience_kind": "human"}
     )
-    data = _add_data(attributed)
+    data = pending_frame(attributed)
     # A delivery address rides as-is, unmasked, on this authed operator feed.
     assert data["recipient"] == "+15550001111"
     assert data["origin"] == "run-xyz"
     assert data["audience"] == "alice"
 
 
-def test_add_data_attribution_leaves_verifier_strip_intact(wired):
+def test_pending_frame_attribution_leaves_verifier_strip_intact(wired):
     # Attribution keys are additive: a verifier-bound external question still
     # strips its verifier and flags server_verified alongside the audience key.
     req = _external_request(wired.store, "iva", "gva", verifier=_BINDING).model_copy(
         update={"audience": "alice", "audience_kind": "human"}
     )
-    data = _add_data(req)
+    data = pending_frame(req)
     assert "verifier" not in (data["format_payload"] or {})
     assert data["server_verified"] is True
     assert data["audience"] == "alice"

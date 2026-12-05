@@ -13,7 +13,7 @@ from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequ
 
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.operations import interactions as ops
-from tai42_skeleton.operations.interactions import _add_data
+from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.operations.response_models.interactions import InteractionWindow
 from tai42_skeleton.routers import interactions as router
 
@@ -160,12 +160,12 @@ async def test_list_add_without_media_omits_key(wired):
     assert "media" not in page["items"][0]
 
 
-def test_add_data_media_is_conditional(wired):
+def test_pending_frame_media_is_conditional(wired):
     # The add frame carries ``media`` when the request has it and omits the key otherwise.
     with_media = _media_request(wired.store, media=_MEDIA_ITEMS)
-    assert _add_data(with_media)["media"] == _EXPECTED_MEDIA_FRAME
+    assert pending_frame(with_media)["media"] == _EXPECTED_MEDIA_FRAME
     without_media = _media_request(wired.store)
-    assert "media" not in _add_data(without_media)
+    assert "media" not in pending_frame(without_media)
 
 
 async def test_ask_invalid_media_raises_before_persist(wired):
@@ -187,7 +187,7 @@ async def test_ask_media_persists_and_frame_carries_it(wired):
         iid, gid = await await_add_event(wired.fake, wired.store)
         state = await wired.store.get_state(wired.fake, iid)
         assert state is not None
-        captured["frame"] = _add_data(state.request)
+        captured["frame"] = pending_frame(state.request)
         response = InteractionResponse(
             interaction_id=iid, answer="chosen", answered_by="tester", answered_at=datetime.now(UTC)
         )

@@ -429,11 +429,8 @@ async def _refuse_lost_claim(store: InteractionStore, r: Any, interaction_id: st
     raise ConflictError(withdrawn if withdrawn is not None else "Interaction already answered")
 
 
-def _add_data(request: InteractionRequest) -> dict:
-    """The add-frame shape shared by the paged list door and the live stream tail.
-
-    The client shape of one pending question.
-    """
+def pending_frame(request: InteractionRequest) -> dict:
+    """The pending frame: the client shape of one pending question, every reader of a pending ask's."""
     # A verifier config rides ``format_payload`` server-side; STRIP it from the
     # client frame (the browser never needs the verifier name / secret_env) and
     # in its place emit ``server_verified`` so the UI renders a non-actionable
@@ -548,7 +545,7 @@ async def list_interactions(page: int = 1, page_size: int = 50) -> dict:
     total = len(pending)
     window = pending[offset : offset + limit]
     return {
-        "items": [_add_data(req) for req in window],
+        "items": [pending_frame(req) for req in window],
         "total": total,
         "page": page,
         "page_size": limit,

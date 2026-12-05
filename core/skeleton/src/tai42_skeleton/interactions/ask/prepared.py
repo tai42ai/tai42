@@ -28,7 +28,10 @@ from tai42_skeleton.interactions.store import InteractionStore
 
 @dataclass(frozen=True)
 class AskShape:
-    """What an ask asks and how: the question, its format's arguments and its display, as its raiser passed them."""
+    """What an ask asks and how: the question, its format's arguments and its display, as its raiser passed them.
+
+    ``interaction_id`` is the id a raiser names for its ask where its link carries it; else the draft mints one.
+    """
 
     question: str
     options: list[str] | None = None
@@ -43,6 +46,7 @@ class AskShape:
     sensitive: bool = False
     media: list[MediaItem | dict[str, Any]] | None = None
     payload: dict[str, Any] | None = None
+    interaction_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -251,7 +255,7 @@ async def draft_ask(
         validation=validation,
         shape=shape,
         park_binding=park_binding,
-        interaction_id=str(uuid.uuid4()),
+        interaction_id=shape.interaction_id or str(uuid.uuid4()),
         group=shape.group_id or str(uuid.uuid4()),
         format_payload=format_payload,
         window=window,

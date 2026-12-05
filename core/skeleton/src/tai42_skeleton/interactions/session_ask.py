@@ -34,7 +34,12 @@ SESSION_ANSWER_TOOL: Final = "session_answer"
 
 
 class SessionAsker(Protocol):
-    """What a session hands the machinery's ``ask`` inside it: its owner, and the raise that waits for the answer."""
+    """What a session hands the machinery's ``ask`` inside it: its id, its owner, and the raise that waits for it."""
+
+    @property
+    def session_id(self) -> str:
+        """The session the running act belongs to."""
+        ...
 
     @property
     def owner(self) -> str:

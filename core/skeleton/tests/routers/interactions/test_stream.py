@@ -13,7 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.interactions import AnswerFormat, InteractionResponse
 
-from tai42_skeleton.operations.interactions import _add_data
+from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, _stream_events
 
@@ -532,8 +532,8 @@ async def test_stream_add_frame_carries_no_ticket_field(wired):
     # The ticket-containment invariant: no add frame carries a ticket for ANY caller,
     # so a restricted caller consuming the stream can never obtain one — the callback
     # door (channel-only ticket delivery) stays the sole ticket-bearing surface.
-    assert "ticket" not in _add_data(_external_request(wired.store))
-    assert "ticket" not in _add_data(_plain_request(wired.store, AnswerFormat.TEXT, audience="alice"))
+    assert "ticket" not in pending_frame(_external_request(wired.store))
+    assert "ticket" not in pending_frame(_plain_request(wired.store, AnswerFormat.TEXT, audience="alice"))
 
 
 async def test_stream_off_when_store_unconfigured_returns_501(wired):

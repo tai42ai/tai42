@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.agent_templates import agent_kind_row, build_agent_templates_stack
+from tai42_e2e.manifests.tool_entries import _CONNECTIONS_TOOLS_ENTRY, _SESSIONS_TOOLS_ENTRY
 from tai42_e2e_kinds.names import DECLARING_KINDS_MODULE, TRANSIENT_KIND_MODULE
 
 if TYPE_CHECKING:
@@ -61,6 +62,9 @@ SESSIONS_FAST_WALK_SECONDS = 1
 #: How long a worker's stop on the take-over stack waits for its holders before it ends their tasks.
 SESSIONS_SHORT_STOP_SECONDS = 3.0
 
+#: The longest a run's read of its input's turn waits on the sessions stack, in seconds.
+SESSIONS_INPUT_WAIT_MAX_SECONDS = 5
+
 
 def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The template family's stack with the sessions family mounted over the fake sandbox provider.
@@ -70,9 +74,11 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     undeclared door, and the managed MCP server over stdio as the outside entry ``SESSIONS_MOUNTED_MCP_TITLE``.
     Access control is on, so a session is its opener's; the network ceiling is ``egress``, a work's result is
     bounded at ``SESSIONS_EVENT_RESULT_MAX_BYTES``, a file transfer at ``SESSIONS_PUT_FILE_MAX_BYTES`` and a
-    document through the media door at ``SESSIONS_MEDIA_DOCUMENT_MAX_BYTES``. The connections and marketplace
-    routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in through the
-    stack's stub sign-in service where it has one."""
+    document through the media door at ``SESSIONS_MEDIA_DOCUMENT_MAX_BYTES``, and a run's read of its input's turn
+    at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the builtin session tools, ``session_input`` schedulable, and
+    ``connection_request`` load. The connections
+    and marketplace routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
+    through the stack's stub sign-in service where it has one."""
     base = build_agent_templates_stack(res, variants)
     manifest = {
         **base.manifest,
@@ -90,6 +96,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
             agent_kind_row(TRANSIENT_KIND_MODULE),
         ],
         "sandbox_module": SANDBOX_FAKE_MODULE,
+        "tools": [*base.manifest["tools"], _SESSIONS_TOOLS_ENTRY, _CONNECTIONS_TOOLS_ENTRY],
         "mcp": [
             *base.manifest.get("mcp", []),
             {
@@ -104,6 +111,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
         "TAI_SESSIONS_EVENT_RESULT_MAX_BYTES": str(SESSIONS_EVENT_RESULT_MAX_BYTES),
         "TAI_SANDBOX_PUT_FILE_MAX_BYTES": str(SESSIONS_PUT_FILE_MAX_BYTES),
         "MEDIA_INGEST_MAX_DOCUMENT_BYTES": str(SESSIONS_MEDIA_DOCUMENT_MAX_BYTES),
+        "TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS": str(SESSIONS_INPUT_WAIT_MAX_SECONDS),
     }
     if res.connectors_kek is not None:
         env["CONNECTORS_KEK"] = res.connectors_kek
@@ -165,6 +173,7 @@ __all__ = [
     "SESSIONS_CLOCK_LIFETIME_SECONDS",
     "SESSIONS_EVENT_RESULT_MAX_BYTES",
     "SESSIONS_FAST_WALK_SECONDS",
+    "SESSIONS_INPUT_WAIT_MAX_SECONDS",
     "SESSIONS_MEDIA_DOCUMENT_MAX_BYTES",
     "SESSIONS_MEDIA_REAPER_INTERVAL_SECONDS",
     "SESSIONS_MOUNTED_MCP_TITLE",

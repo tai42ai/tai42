@@ -220,6 +220,11 @@ class CallAsker:
     call_id: str
 
     @property
+    def session_id(self) -> str:
+        """The session the call belongs to."""
+        return self.holder.held.session_id
+
+    @property
     def owner(self) -> str:
         """The session owner's principal."""
         return self.holder.held.record.owner

@@ -17,6 +17,7 @@ from tai42_skeleton.interactions.session_ask import session_asker
 class _Asker:
     """A session's asker that keeps every ask it is handed and answers ``"ok"``."""
 
+    session_id = "session-1"
     owner = "alice"
 
     def __init__(self) -> None:

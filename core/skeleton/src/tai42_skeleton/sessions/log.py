@@ -29,6 +29,12 @@ _AFTER_SQL: Final = (
     "ORDER BY seq LIMIT %s"
 )
 
+# An input's events and, once its turn is known, that turn's: the input's own carry its id, as its turn's start does.
+_INPUT_AFTER_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND seq > %s "  # noqa: S608 -- constant fragment
+    "AND (turn = %s OR data ->> 'input_id' = %s) ORDER BY seq LIMIT %s"
+)
+
 _HOLDS_SQL: Final = "SELECT 1 FROM session_events WHERE session_id = %s AND seq = %s"
 
 _NEWEST_SQL: Final = (
@@ -155,6 +161,18 @@ async def read_events_after(session_id: str, after: int, *, limit: int = 500) ->
         return [_event_of(row) for row in await cursor.fetchall()]
 
 
+async def read_input_events_after(
+    session_id: str, input_id: str, turn: int | None, after: int, *, limit: int = 500
+) -> list[LoggedEvent]:
+    """The input ``input_id``'s events after ``seq`` ``after`` and its turn ``turn``'s, oldest first, at most ``limit``.
+
+    ``turn`` ``None`` reads the input's own events alone, its turn's ``turn.started`` among them.
+    """
+    async with sessions_read() as conn:
+        cursor = await conn.execute(_INPUT_AFTER_SQL, (session_id, after, turn, input_id, limit))
+        return [_event_of(row) for row in await cursor.fetchall()]
+
+
 async def _first(sql: str, params: Sequence[Any]) -> Sequence[Any] | None:
     async with sessions_read() as conn:
         cursor = await conn.execute(sql, params)
@@ -258,6 +276,7 @@ __all__ = [
     "pending_asks",
     "pending_turn_asks",
     "read_events_after",
+    "read_input_events_after",
     "rewind_dropping",
     "unanswered_bridge_calls",
     "unhanded_asks",

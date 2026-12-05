@@ -95,11 +95,13 @@ _CORE_ROUTERS = (
 
 # Every builtin tool module the skeleton ships, so a consumer composing a core tool finds it served.
 _CORE_TOOLS = (
+    "tai42_skeleton.tools.builtin.connections",
     "tai42_skeleton.tools.builtin.doors",
     "tai42_skeleton.tools.builtin.file_loader",
     "tai42_skeleton.tools.builtin.get_pairing_code",
     "tai42_skeleton.tools.builtin.interactions",
     "tai42_skeleton.tools.builtin.sandbox_exec",
+    "tai42_skeleton.tools.builtin.sessions",
     "tai42_skeleton.tools.builtin.set_conversation_mode",
     "tai42_skeleton.tools.builtin.states",
 )

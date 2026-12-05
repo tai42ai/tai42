@@ -1,5 +1,5 @@
-"""Detached tool runs as a caller drives them over HTTP: one submitted, and its run view waited for to a status, to a
-terminal, or to its result."""
+"""Tool runs as a caller drives them over HTTP: one run at ``api:tools`` to its result or its refusal, and a detached
+one submitted, its run view waited for to a status, to a terminal, or to its result."""
 
 from __future__ import annotations
 
@@ -8,6 +8,21 @@ from typing import Any
 from tai42_e2e.waiting import wait_for_async
 
 _TERMINAL = {"succeeded", "failed"}
+
+_RUN_TOOL = "/api/run-tool"
+
+
+async def run_now(api: Any, tool_name: str, **arguments: Any) -> Any:
+    """Run ``tool_name`` at ``api:tools`` and return its result."""
+    outcome = await api.post(_RUN_TOOL, json={"tool_name": tool_name, "arguments": arguments})
+    assert outcome["kind"] == "result", outcome
+    return outcome["result"]
+
+
+async def run_refused(api: Any, tool_name: str, **arguments: Any) -> tuple[int, str]:
+    """The status and the text ``api:tools`` answers a run of ``tool_name`` with."""
+    answer = await api.request_raw("POST", _RUN_TOOL, json={"tool_name": tool_name, "arguments": arguments})
+    return answer.status_code, answer.json()["error"]
 
 
 async def submit(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> str:
@@ -56,4 +71,4 @@ async def await_result(api: Any, run_id: str, *, deadline: float = 20.0) -> Any:
     return view["result"]
 
 
-__all__ = ["await_result", "await_status", "await_succeeded", "await_terminal", "submit"]
+__all__ = ["await_result", "await_status", "await_succeeded", "await_terminal", "run_now", "run_refused", "submit"]
