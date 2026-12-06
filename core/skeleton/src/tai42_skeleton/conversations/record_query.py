@@ -72,26 +72,20 @@ class RecordQueryMixin(RecordStoreBase):
         depth = self.settings.thread_queue_depth
         records: list[ConversationRecord] = []
         counted = 0
-        start = 0
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            while counted < depth:
-                members = await awaited(r.zrangebyscore(thread_key, f"({created_at}", "+inf", start=start, num=depth))
-                start += len(members)
-                for member in members:
-                    record = await self._load_searched_record(r, _member(member))
-                    if record is not None and record.origin == "send":
-                        continue
-                    counted += 1
-                    if (
-                        record is not None
-                        and record.delivery_status is DeliveryStatus.ACCEPTED
-                        and record.inbound_kind == kind
-                        and record.origin == origin
-                    ):
-                        records.append(record)
-                    if counted == depth:
-                        break
-                if len(members) < depth:
+            async for position in walk_members(r, thread_key, descending=False, window=depth, after=created_at):
+                record = await self._load_searched_record(r, position.member)
+                if record is not None and record.origin == "send":
+                    continue
+                counted += 1
+                if (
+                    record is not None
+                    and record.delivery_status is DeliveryStatus.ACCEPTED
+                    and record.inbound_kind == kind
+                    and record.origin == origin
+                ):
+                    records.append(record)
+                if counted == depth:
                     break
         return records
 

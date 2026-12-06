@@ -382,11 +382,11 @@ async def detach_state_template(name: str, template: str) -> dict[str, Any]:
     response_model=StateSubjectsPage,
 )
 async def list_state_subjects(
-    name: str, kind: str | None = None, limit: int | None = None, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int | None = None, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the subjects holding a record for the state, optionally one ``kind``."""
     with _states_door():
-        return await _states().list_subjects(name, kind=kind, limit=limit, cursor=cursor)
+        return await _states().list_subjects(name, kind=kind, limit=page_size, cursor=cursor)
 
 
 @operation(
@@ -396,11 +396,11 @@ async def list_state_subjects(
     response_model=StateSearchPage,
 )
 async def search_state_records(
-    name: str, filters: dict[str, Any], limit: int | None = None, cursor: str | None = None
+    name: str, filters: dict[str, Any], page_size: int | None = None, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of records whose document contains ``filters`` (a JSON containment match)."""
     with _states_door():
-        return await _states().search(name, filters, limit=limit, cursor=cursor)
+        return await _states().search(name, filters, limit=page_size, cursor=cursor)
 
 
 @operation(
@@ -428,7 +428,7 @@ async def validate_state_record(name: str, data: Any) -> dict[str, Any]:
     response_model=RecordCheckPage,
 )
 async def check_state_records(
-    name: str, kind: str | None = None, limit: int | None = None, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int | None = None, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the stored records that do NOT fit the state's current effective schema.
 
@@ -437,7 +437,7 @@ async def check_state_records(
     saves held by a failed pending save that the page skipped.
     """
     with _states_door():
-        page = await _states().check_records(name, kind=kind, limit=limit, cursor=cursor)
+        page = await _states().check_records(name, kind=kind, limit=page_size, cursor=cursor)
     return page.model_dump(mode="json")
 
 
@@ -647,7 +647,7 @@ async def list_state_writes(
     target_name: str,
     kind: str,
     key: str,
-    limit: int | None = None,
+    page_size: int | None = None,
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """One keyset page of a subject's write ledger.
@@ -658,7 +658,7 @@ async def list_state_writes(
     """
     subject = _subject(target_kind, target_name, kind, key)
     with _states_door():
-        page = await _states().writes(name, subject, limit=limit, cursor=cursor)
+        page = await _states().writes(name, subject, limit=page_size, cursor=cursor)
     return page.model_dump(mode="json")
 
 

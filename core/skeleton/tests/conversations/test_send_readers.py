@@ -103,6 +103,33 @@ async def test_accepted_after_returns_the_turns_behind_a_run_of_sends(world):
     assert [record.message_id for record in followers] == ["f1", "f2"]
 
 
+async def test_accepted_after_skips_no_turn_when_a_read_member_leaves_the_index_during_the_read(world, monkeypatch):
+    await world.routes(LINE)
+    store = world.lua_env.store
+    thread = route_thread_id(LINE.route_name, _X)
+    now = time.time()
+    lead = _inbound("lead", LINE, thread, _X, now - 100)
+    await create_record(store, lead, route=LINE, intake_token="w")
+    sends = await _sends(world, _X)
+    for index in (1, 2):
+        await create_record(
+            store, _inbound(f"f{index}", LINE, thread, _X, now + 100 + index), route=LINE, intake_token="w"
+        )
+    thread_key = world.settings.keyspace.thread_index_key(LINE.route_name, thread)
+    load = store._load_searched_record
+
+    async def load_while_a_send_leaves(r, message_id):
+        if message_id == "f1":
+            await world.redis.zrem(thread_key, sends[0])
+        return await load(r, message_id)
+
+    monkeypatch.setattr(store, "_load_searched_record", load_while_a_send_leaves)
+
+    followers = await store.accepted_after(LINE.route_name, thread, lead.created_at)
+
+    assert [record.message_id for record in followers] == ["f1", "f2"]
+
+
 async def test_the_superseded_gather_finds_the_record_behind_a_run_of_newer_sends(world):
     await world.routes(LINE)
     store = world.lua_env.store

@@ -197,7 +197,7 @@ async def _extract_attach_declarations(request: Request) -> dict[str, Any]:
 async def _extract_subjects_query(request: Request) -> dict[str, Any]:
     return {
         "kind": request.query_params.get("kind"),
-        "limit": _optional_int(request, "limit"),
+        "page_size": _optional_int(request, "pageSize"),
         "cursor": request.query_params.get("cursor"),
     }
 
@@ -207,13 +207,13 @@ async def _extract_search(request: Request) -> dict[str, Any]:
     filters = body.get("filters", {})
     if not isinstance(filters, dict):
         raise BadRequestError("'filters' must be a JSON object")
-    limit = body.get("limit")
-    if limit is not None and not isinstance(limit, int):
-        raise BadRequestError("'limit' must be an integer")
+    page_size = body.get("pageSize")
+    if page_size is not None and not isinstance(page_size, int):
+        raise BadRequestError("'pageSize' must be an integer")
     cursor = body.get("cursor")
     if cursor is not None and not isinstance(cursor, str):
         raise BadRequestError("'cursor' must be a string")
-    return {"filters": filters, "limit": limit, "cursor": cursor}
+    return {"filters": filters, "page_size": page_size, "cursor": cursor}
 
 
 async def _extract_validate_body(request: Request) -> dict[str, Any]:
@@ -279,7 +279,7 @@ async def _extract_fold(request: Request) -> dict[str, Any]:
 
 
 async def _extract_writes_query(request: Request) -> dict[str, Any]:
-    return {"limit": _optional_int(request, "limit"), "cursor": request.query_params.get("cursor")}
+    return {"page_size": _optional_int(request, "pageSize"), "cursor": request.query_params.get("cursor")}
 
 
 async def _extract_template_document(request: Request) -> dict[str, Any]:
@@ -288,9 +288,9 @@ async def _extract_template_document(request: Request) -> dict[str, Any]:
 
 async def _extract_pending_saves_query(request: Request) -> dict[str, Any]:
     ctx: dict[str, Any] = {"status": request.query_params.get("status"), "cursor": request.query_params.get("cursor")}
-    limit = _optional_int(request, "limit")
-    if limit is not None:
-        ctx["limit"] = limit
+    page_size = _optional_int(request, "pageSize")
+    if page_size is not None:
+        ctx["page_size"] = page_size
     return ctx
 
 

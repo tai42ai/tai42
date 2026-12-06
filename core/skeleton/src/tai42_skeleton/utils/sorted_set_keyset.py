@@ -61,38 +61,47 @@ def _text(member: str | bytes) -> str:
     return member.decode() if isinstance(member, bytes) else member
 
 
-async def members_after(
-    r: Any, key: str, after: SortedSetPosition | None, count: int, *, descending: bool
-) -> list[SortedSetPosition]:
-    """Up to ``count`` members of ``key`` in its order, past ``after`` (from the first without one).
+def _positions(window: list[tuple[str | bytes, float]]) -> list[SortedSetPosition]:
+    return [SortedSetPosition(score=float(score), member=_text(member)) for member, score in window]
 
-    The read starts at the cursor's score and steps over the members at that score on its near side.
+
+def _read_at_score(target: Any, key: str, score: float, *, descending: bool) -> Any:
+    read = target.zrevrangebyscore if descending else target.zrangebyscore
+    return read(key, score, score, withscores=True)
+
+
+def _read_past_score(target: Any, key: str, score: float, count: int, *, descending: bool) -> Any:
+    read = target.zrevrangebyscore if descending else target.zrangebyscore
+    return read(key, f"({score!r}", "-inf" if descending else "+inf", start=0, num=count, withscores=True)
+
+
+async def members_after(
+    r: Any, key: str, after: SortedSetPosition | float | None, count: int, *, descending: bool
+) -> list[SortedSetPosition]:
+    """Up to ``count`` members of ``key`` in its order past ``after``, from the first without one.
+
+    ``after`` is a member's position, or a score all of whose members lie behind the read. Past a
+    position the read is two score ranges, never a rank window, because a rank inside a live range
+    moves when a member is written or removed there: the members tied at the position's score that
+    follow it, then the members strictly past that score.
     """
     if after is None:
         read = r.zrevrange if descending else r.zrange
-        window = await awaited(read(key, 0, count - 1, withscores=True))
-        return [SortedSetPosition(score=float(score), member=_text(member)) for member, score in window]
-    found: list[SortedSetPosition] = []
-    # One more than ``count``: the cursor's own member, still in the set, is the window's first.
-    size = count + 1
-    start = 0
-    while len(found) < count:
-        if descending:
-            window = await awaited(r.zrevrangebyscore(key, after.score, "-inf", start=start, num=size, withscores=True))
-        else:
-            window = await awaited(r.zrangebyscore(key, after.score, "+inf", start=start, num=size, withscores=True))
-        positions = (SortedSetPosition(score=float(score), member=_text(member)) for member, score in window)
-        found += [position for position in positions if position.follows(after, descending=descending)]
-        if len(window) < size:
-            break
-        start += size
-    return found[:count]
+        return _positions(await awaited(read(key, 0, count - 1, withscores=True)))
+    if not isinstance(after, SortedSetPosition):
+        return _positions(await awaited(_read_past_score(r, key, after, count, descending=descending)))
+    pipe = r.pipeline(transaction=False)
+    _read_at_score(pipe, key, after.score, descending=descending)
+    _read_past_score(pipe, key, after.score, count, descending=descending)
+    tied, beyond = await awaited(pipe.execute())
+    remainder = [position for position in _positions(tied) if position.follows(after, descending=descending)]
+    return (remainder + _positions(beyond))[:count]
 
 
 async def walk_members(
-    r: Any, key: str, *, descending: bool, window: int, after: SortedSetPosition | None = None
+    r: Any, key: str, *, descending: bool, window: int, after: SortedSetPosition | float | None = None
 ) -> AsyncIterator[SortedSetPosition]:
-    """Every member of ``key`` past ``after`` in its order, read ``window`` at a time, each window past the last.
+    """Every member of ``key`` past ``after`` (a position or a score), ``window`` at a time, each window past the last.
 
     A member added or removed between two windows neither repeats nor hides another, as a read by rank would.
     """

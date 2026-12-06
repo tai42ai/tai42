@@ -56,9 +56,9 @@ async def test_list_filters_pages_and_never_shows_the_payload(backend, world, ho
     assert failed[0]["last_error"] is not None
     assert "tool down" in failed[0]["last_error"]
 
-    first = await ops.list_hook_runs(status="outstanding", limit=2)
+    first = await ops.list_hook_runs(status="outstanding", page_size=2)
     assert [item["id"] for item in first["items"]] == pending[:2]
-    rest = await ops.list_hook_runs(status="outstanding", limit=2, cursor=first["next_cursor"])
+    rest = await ops.list_hook_runs(status="outstanding", page_size=2, cursor=first["next_cursor"])
     assert [item["id"] for item in rest["items"]] == pending[2:]
     assert rest["next_cursor"] is None
 
@@ -73,10 +73,10 @@ async def test_a_run_listed_ahead_between_pages_repeats_no_run_and_skips_none(
         clock.advance(1)
         failed.append(await _failed_after_start(manager, world, hook_runs))
     ops = operator(monkeypatch, manager)
-    first = await ops.list_hook_runs(status="failed", limit=2)
+    first = await ops.list_hook_runs(status="failed", page_size=2)
     clock.advance(1)
     await _failed_after_start(manager, world, hook_runs)
-    second = await ops.list_hook_runs(status="failed", limit=2, cursor=first["next_cursor"])
+    second = await ops.list_hook_runs(status="failed", page_size=2, cursor=first["next_cursor"])
     assert [item["id"] for item in first["items"]] == [failed[2], failed[1]]
     assert [item["id"] for item in second["items"]] == [failed[0]]
     assert second["next_cursor"] is None
@@ -92,8 +92,8 @@ async def test_a_listing_of_both_sections_walks_from_the_outstanding_into_the_fa
     clock.advance(1)
     pending_id = (await manager.on_event("t", {"n": 1})).run_ids[0]
     ops = operator(monkeypatch, manager)
-    first = await ops.list_hook_runs(limit=1)
-    second = await ops.list_hook_runs(limit=1, cursor=first["next_cursor"])
+    first = await ops.list_hook_runs(page_size=1)
+    second = await ops.list_hook_runs(page_size=1, cursor=first["next_cursor"])
     assert [item["id"] for item in first["items"] + second["items"]] == [pending_id, failed_id]
     assert second["next_cursor"] is None
 
@@ -106,14 +106,14 @@ async def test_a_cursor_of_the_other_section_is_refused(backend, world, hook_run
         clock.advance(1)
         await manager.on_event("t", {"n": i})
     ops = operator(monkeypatch, manager)
-    outstanding = await ops.list_hook_runs(status="outstanding", limit=1)
+    outstanding = await ops.list_hook_runs(status="outstanding", page_size=1)
     with pytest.raises(BadRequestError) as refused:
         await ops.list_hook_runs(status="failed", cursor=outstanding["next_cursor"])
     assert refused.value.status == 400
     assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"
 
 
-@pytest.mark.parametrize("kwargs", [{"status": "pending"}, {"limit": 0}, {"limit": 201}])
+@pytest.mark.parametrize("kwargs", [{"status": "pending"}, {"page_size": 0}, {"page_size": 201}])
 async def test_list_rejects_a_bad_query(kwargs, backend, world, hook_runs, monkeypatch) -> None:
     ops = operator(monkeypatch, hook_runs.use(backend.manager()))
     with pytest.raises(ValidationRejectedError):

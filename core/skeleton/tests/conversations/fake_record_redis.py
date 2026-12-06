@@ -2,9 +2,9 @@
 
 Covers the HASH + STRING commands the record store calls, the LIST commands the send
 ledger calls, the ZSET commands the status and thread record indexes use, plus the record
-Lua scripts (dispatched by marker comment, re-implemented here), and the pub/sub the thread
-lease's release announcement travels on. Single-threaded async, so each faked ``eval`` runs
-atomically.
+Lua scripts (dispatched by marker comment, re-implemented here), a non-transactional pipeline
+over those commands, and the pub/sub the thread lease's release announcement travels on.
+Single-threaded async, so each faked ``eval`` runs atomically.
 
 ``ttl_ms`` records the expiry each command applied, so a test can assert the retention
 TTL lands only on a terminal record.
@@ -118,6 +118,25 @@ class _Writers:
                 if row is not None and row.get("writer") == door:
                     row["writer"] = person_id
         self._fake._drop(held)
+
+
+class FakeRecordPipeline:
+    """A non-transactional pipeline: each queued command runs on ``execute``, in order."""
+
+    def __init__(self, fake: FakeRecordRedis) -> None:
+        self._fake = fake
+        self._queued: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def __getattr__(self, command: str) -> Callable[..., FakeRecordPipeline]:
+        def queue(*args: Any, **kwargs: Any) -> FakeRecordPipeline:
+            self._queued.append((command, args, kwargs))
+            return self
+
+        return queue
+
+    async def execute(self) -> list[Any]:
+        queued, self._queued = self._queued, []
+        return [await getattr(self._fake, command)(*args, **kwargs) for command, args, kwargs in queued]
 
 
 class FakeRecordRedis:
@@ -283,6 +302,9 @@ class FakeRecordRedis:
         for receiver in receivers:
             receiver.deliver({"type": "message", "pattern": None, "channel": channel, "data": message})
         return len(receivers)
+
+    def pipeline(self, transaction: bool = True) -> FakeRecordPipeline:
+        return FakeRecordPipeline(self)
 
     async def zadd(self, key: str, mapping: dict[str, float]) -> int:
         target = self._zsets.setdefault(key, {})

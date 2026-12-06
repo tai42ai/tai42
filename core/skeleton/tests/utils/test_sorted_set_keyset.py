@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from typing import Any
+
 import pytest
 from fakeredis import aioredis
 from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
@@ -48,6 +51,74 @@ async def test_a_read_past_a_removed_cursor_member_goes_on_from_its_place(redis)
     await redis.zrem("k", "c")
     after = SortedSetPosition(score=2.0, member="c")
     assert [p.member for p in await members_after(redis, "k", after, 5, descending=False)] == ["d", "e"]
+
+
+class _WriteBetweenReads(aioredis.FakeRedis):
+    """A client on which another client's write lands once, just before the page's second range read.
+
+    Its pipeline runs each queued command on its own, in order, as the server may interleave a
+    non-transactional pipeline with another client's commands.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.between: Callable[[], Awaitable[Any]] | None = None
+        self._range_reads = 0
+
+    async def _range_read(self, command: str, *args: Any, **kwargs: Any) -> Any:
+        self._range_reads += 1
+        if self._range_reads == 2 and self.between is not None:
+            await self.between()
+        return await getattr(super(), command)(*args, **kwargs)
+
+    async def zrangebyscore(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._range_read("zrangebyscore", *args, **kwargs)
+
+    async def zrevrangebyscore(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._range_read("zrevrangebyscore", *args, **kwargs)
+
+    def pipeline(self, transaction: bool = True, shard_hint: Any = None) -> _CommandByCommand:
+        return _CommandByCommand(self)
+
+
+class _CommandByCommand:
+    def __init__(self, client: _WriteBetweenReads) -> None:
+        self._client = client
+        self._queued: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def __getattr__(self, command: str) -> Callable[..., _CommandByCommand]:
+        def queue(*args: Any, **kwargs: Any) -> _CommandByCommand:
+            self._queued.append((command, args, kwargs))
+            return self
+
+        return queue
+
+    async def execute(self) -> list[Any]:
+        return [await getattr(self._client, command)(*args, **kwargs) for command, args, kwargs in self._queued]
+
+
+@pytest.fixture
+async def tied():
+    """``d, c, b, a`` tied at 1.0, then ``x5 … x2`` below; a page that ended at ``b``, inside the tie."""
+    client = _WriteBetweenReads(decode_responses=True)
+    await client.zadd("k", {"d": 1.0, "c": 1.0, "b": 1.0, "a": 1.0, "x5": 0.5, "x4": 0.4, "x3": 0.3, "x2": 0.2})
+    yield client
+    await client.aclose()
+
+
+_INSIDE_THE_TIE = SortedSetPosition(score=1.0, member="b")
+
+
+async def test_a_tied_member_written_on_the_near_side_during_a_page_repeats_no_member(tied) -> None:
+    tied.between = lambda: tied.zadd("k", {"e": 1.0})
+    page = await members_after(tied, "k", _INSIDE_THE_TIE, 3, descending=True)
+    assert [p.member for p in page] == ["a", "x5", "x4"]
+
+
+async def test_a_near_side_member_removed_during_a_page_skips_no_member(tied) -> None:
+    tied.between = lambda: tied.zrem("k", "d")
+    page = await members_after(tied, "k", _INSIDE_THE_TIE, 3, descending=True)
+    assert [p.member for p in page] == ["a", "x5", "x4"]
 
 
 def test_the_cursor_parts_round_trip_a_score_exactly() -> None:

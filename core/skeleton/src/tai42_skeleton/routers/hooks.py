@@ -61,7 +61,7 @@ The management doors are the ones the Studio's hooks UI consumes.
   ``rejected``; the topic follows the ingress door's rule above), and every attempt of each
   run is gated on the link's runs_as key; each fired hook's tool call is authorized against the HOOK's key.
 - ``GET /api/hook-runs`` (AUTHED, ``read``) — list the kept hook runs
-  (``?status=outstanding|failed``, ``?limit=``, ``?cursor=``) with their totals, never their
+  (``?status=outstanding|failed``, ``?pageSize=``, ``?cursor=``) with their totals, never their
   payloads.
 - ``POST /api/hook-runs/{id}/retry`` (AUTHED, ``write``) — re-queue a failed hook run.
 - ``DELETE /api/hook-runs/{id}`` (AUTHED, ``write``) — discard a failed hook run.
@@ -454,17 +454,17 @@ async def _extract_list_query(request: Request) -> dict:
 
 
 async def _extract_hook_runs_query(request: Request) -> dict:
-    """The ``?status=``, ``?limit=`` and ``?cursor=`` of the hook-runs listing as the operation's arguments.
+    """The ``?status=``, ``?pageSize=`` and ``?cursor=`` of the hook-runs listing as the operation's arguments.
 
-    A ``limit`` that is not an integer is a 400 here; the operation owns the range check.
+    A ``pageSize`` that is not an integer is a 400 here; the operation owns the range check.
     """
     ctx: dict = {"status": request.query_params.get("status"), "cursor": request.query_params.get("cursor")}
-    raw_limit = request.query_params.get("limit")
-    if raw_limit is not None:
+    raw_page_size = request.query_params.get("pageSize")
+    if raw_page_size is not None:
         try:
-            ctx["limit"] = int(raw_limit)
+            ctx["page_size"] = int(raw_page_size)
         except ValueError as exc:
-            raise BadRequestError("'limit' must be an integer") from exc
+            raise BadRequestError("'pageSize' must be an integer") from exc
     return ctx
 
 

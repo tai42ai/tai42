@@ -31,7 +31,7 @@ from tai42_skeleton.operations.states import _states_door
 from tai42_skeleton.states.outbox.models import OutboxRow
 from tai42_skeleton.states.store import make_row_cursor, split_row_cursor
 
-_MAX_LIMIT = 200
+_MAX_PAGE_SIZE = 200
 
 
 def _states() -> Any:
@@ -81,24 +81,24 @@ async def _failed_or_raise(row_id: int) -> NoReturn:
     response_model=StatePendingSavesPage,
 )
 async def list_state_pending_saves(
-    status: Literal["outstanding", "failed"] | None = None, limit: int = 50, cursor: str | None = None
+    status: Literal["outstanding", "failed"] | None = None, page_size: int = 50, cursor: str | None = None
 ) -> dict[str, Any]:
     """Outstanding pending state saves newest first, with the outstanding and failed totals.
 
     ``status`` ``failed`` lists the failed saves only; ``outstanding`` (or none) lists every save
-    still outstanding. A page holds at most ``limit`` saves; ``cursor`` continues from a page's
+    still outstanding. A page holds at most ``page_size`` saves; ``cursor`` continues from a page's
     ``next_cursor``.
     """
     if status not in (None, "outstanding", "failed"):
         raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
-    if not 1 <= limit <= _MAX_LIMIT:
-        raise ValidationRejectedError(f"limit is between 1 and {_MAX_LIMIT}, got {limit}")
+    if not 1 <= page_size <= _MAX_PAGE_SIZE:
+        raise ValidationRejectedError(f"page_size is between 1 and {_MAX_PAGE_SIZE}, got {page_size}")
     before = read_cursor(cursor, split_row_cursor)
     with _states_door():
-        rows, counts = await _states().list_pending_saves(status=status, limit=limit, before=before)
+        rows, counts = await _states().list_pending_saves(status=status, limit=page_size, before=before)
     return {
         "items": [pending_save_view(row) for row in rows],
-        "next_cursor": make_row_cursor(rows[-1].id) if len(rows) == limit else None,
+        "next_cursor": make_row_cursor(rows[-1].id) if len(rows) == page_size else None,
         "outstanding": sum(counts.values()),
         "failed": counts.get("failed", 0),
     }

@@ -165,13 +165,20 @@ async def test_a_filter_scan_reads_the_route_index_in_bounded_windows(
     first_window = line_record_redis.zrevrange
     next_window = line_record_redis.zrevrangebyscore
 
-    async def _first(key, start, end, withscores=False):
+    async def _first(key: str, start: int, end: int, withscores: bool = False) -> list:
         if key == route_key:
             windows.append(end - start + 1)
         return await first_window(key, start, end, withscores)
 
-    async def _next(key, maximum, minimum, start=None, num=None, withscores=False):
-        if key == route_key:
+    async def _next(
+        key: str,
+        maximum: str | float,
+        minimum: str | float,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+    ) -> list:
+        if key == route_key and num is not None:
             windows.append(num)
         return await next_window(key, maximum, minimum, start=start, num=num, withscores=withscores)
 
@@ -181,8 +188,8 @@ async def test_a_filter_scan_reads_the_route_index_in_bounded_windows(
     page, _ = await line_record_store.list_route_threads(_ROUTE, limit=10, address="100")
 
     assert len(page.threads) == 5
-    # The first window reads 2; each later one reads 2 past the last read member, plus that member itself.
-    assert windows == [2, 3, 3]
+    # Every window reads 2: the first from the top, each later one past the last read member's score.
+    assert windows == [2, 2, 2]
 
 
 # -- transcript q search -----------------------------------------------------

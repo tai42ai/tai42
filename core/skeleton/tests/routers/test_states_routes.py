@@ -41,6 +41,7 @@ from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._http_requests import json_request
 from .._http_responses import response_data, response_json
+from ._json_body_stand_in import json_body_stand_in
 
 tai42_app.bind(instance.build_app())
 
@@ -191,7 +192,7 @@ def test_validate_record_door_maps_a_non_object_to_422(monkeypatch: pytest.Monke
 
 def test_check_records_door_dumps_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ops, "_states", lambda: _ValidatorStates())
-    out = asyncio.run(ops.check_state_records("alerts", kind="thread", limit=2))
+    out = asyncio.run(ops.check_state_records("alerts", kind="thread", page_size=2))
     assert out["checked"] == 2
     assert out["next_cursor"] == "cur"
     assert out["items"][0]["reasons"] == [{"path": "$", "message": "x"}]
@@ -294,8 +295,8 @@ def test_malformed_record_path_segment_is_422(monkeypatch: pytest.MonkeyPatch) -
 
 def test_writes_listing_pages_through_the_fake(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _install_fake_states(monkeypatch)
-    out = asyncio.run(ops.list_state_writes("alerts", "agent", "a", "person", "p-1", limit=2, cursor="c-0"))
-    # The keyset page's limit/cursor reach the facet unchanged.
+    out = asyncio.run(ops.list_state_writes("alerts", "agent", "a", "person", "p-1", page_size=2, cursor="c-0"))
+    # The keyset page's size and cursor reach the facet unchanged.
     assert fake.writes_calls == [{"limit": 2, "cursor": "c-0"}]
     # The page wraps the serialized items (newest first) and the next keyset cursor.
     assert out["next_cursor"] == "17"
@@ -731,3 +732,22 @@ def test_a_malformed_states_cursor_is_refused_as_every_paged_door_does(monkeypat
         asyncio.run(ops.list_state_subjects("alerts", cursor="not-a-cursor"))
     assert refused.value.status == 400
     assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"
+
+
+@pytest.mark.parametrize(
+    "extract", [router._extract_subjects_query, router._extract_writes_query, router._extract_pending_saves_query]
+)
+def test_a_paged_states_door_reads_its_page_size_from_the_page_size_query(extract) -> None:
+    context = _run(extract(json_body_stand_in(query_params={"pageSize": "7", "cursor": "c-1"})))
+    assert context["page_size"] == 7
+    assert context["cursor"] == "c-1"
+
+
+def test_the_states_search_door_reads_its_page_size_from_the_body() -> None:
+    context = _run(router._extract_search(json_body_stand_in({"filters": {"n": 1}, "pageSize": 7, "cursor": "c-1"})))
+    assert context == {"filters": {"n": 1}, "page_size": 7, "cursor": "c-1"}
+
+
+def test_a_page_size_that_is_not_an_integer_is_refused_at_the_states_search_door() -> None:
+    with pytest.raises(BadRequestError, match=r"^'pageSize' must be an integer$"):
+        _run(router._extract_search(json_body_stand_in({"filters": {}, "pageSize": "7"})))

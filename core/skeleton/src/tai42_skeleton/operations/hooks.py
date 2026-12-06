@@ -452,7 +452,7 @@ async def delete_topic_verifier(topic: str) -> dict[str, Any]:
 
 # -- hook runs: the operator doors over failed and outstanding runs ------------
 
-_MAX_RUNS_LIMIT = 200
+_MAX_RUNS_PAGE_SIZE = 200
 
 
 def _run_time(value: float) -> datetime:
@@ -508,22 +508,22 @@ def _refuse_absent(run_id: str, outcome: str) -> NoReturn:
     response_model=HookRunsPage,
 )
 async def list_hook_runs(
-    status: Literal["outstanding", "failed"] | None = None, limit: int = 50, cursor: str | None = None
+    status: Literal["outstanding", "failed"] | None = None, page_size: int = 50, cursor: str | None = None
 ) -> dict[str, Any]:
     """Kept hook runs, with the outstanding and failed totals; never their payloads.
 
     ``status`` ``outstanding`` lists the pending and running runs, the soonest due first;
     ``failed`` the failed runs, the most recently failed first; none lists both, outstanding
-    first. A page holds at most ``limit`` runs; ``cursor`` continues from a page's ``next_cursor``.
+    first. A page holds at most ``page_size`` runs; ``cursor`` continues from a page's ``next_cursor``.
     """
     if status not in (None, "outstanding", "failed"):
         raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
-    if not 1 <= limit <= _MAX_RUNS_LIMIT:
-        raise ValidationRejectedError(f"limit is between 1 and {_MAX_RUNS_LIMIT}, got {limit}")
+    if not 1 <= page_size <= _MAX_RUNS_PAGE_SIZE:
+        raise ValidationRejectedError(f"page_size is between 1 and {_MAX_RUNS_PAGE_SIZE}, got {page_size}")
     sections = listed_sections(status)
     after = read_cursor(cursor, lambda token: HookRunsCursor.from_token(token, sections))
     manager = get_hooks_manager()
-    page = await manager.list_hook_runs(status, limit, after)
+    page = await manager.list_hook_runs(status, page_size, after)
     counts = await manager.count_hook_runs()
     return {
         "items": [hook_run_view(run) for run in page.items],

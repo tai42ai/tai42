@@ -24,6 +24,7 @@ from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksM
 from tai42_skeleton.hooks.runs.models import AcceptResult, DispatchKey, ReplayClaim
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.hooks.trigger_links import ListedTriggerLink, TriggerLinkRecord
+from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import trigger_links as trigger_link_ops
 from tai42_skeleton.routers import hooks
@@ -33,6 +34,7 @@ from .._fakes.recording_storage import MappedStorage
 from .._fakes.webhook_verifier import RecordingVerifier
 from .._http_responses import response_data, response_error, response_json
 from ..hooks._multipart_bodies import MULTIPART_CONTENT_TYPE, MULTIPART_WITH_FILE
+from ._json_body_stand_in import json_body_stand_in
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
 
@@ -1358,3 +1360,14 @@ async def test_a_trigger_link_whose_topic_fires_a_hook_is_accepted_over_the_topi
     assert response_json(resp) == {"status": "accepted"}
     assert manager.fire_checks == [("secret-topic", hooks.TRIGGER_LINK_DOOR.name)]
     assert [event[0] for event in manager.events] == ["secret-topic"]
+
+
+async def test_the_hook_runs_door_reads_its_page_size_from_the_page_size_query() -> None:
+    query = {"status": "failed", "pageSize": "7", "cursor": "c-1"}
+    context = await hooks._extract_hook_runs_query(json_body_stand_in(query_params=query))
+    assert context == {"status": "failed", "page_size": 7, "cursor": "c-1"}
+
+
+async def test_a_page_size_that_is_not_an_integer_is_refused_at_the_hook_runs_door() -> None:
+    with pytest.raises(BadRequestError, match=r"^'pageSize' must be an integer$"):
+        await hooks._extract_hook_runs_query(json_body_stand_in(query_params={"pageSize": "many"}))

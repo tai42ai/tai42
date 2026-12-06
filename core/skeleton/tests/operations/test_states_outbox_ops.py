@@ -102,7 +102,7 @@ def facet(monkeypatch: pytest.MonkeyPatch) -> _Facet:
 async def test_the_list_serves_the_view_and_the_totals(facet: _Facet) -> None:
     facet.rows = [_row(9), _row(8, status="calls", last_error=None)]
     facet.counts = {"failed": 1, "calls": 3, "pending": 2}
-    page = await ops.list_state_pending_saves(status=None, limit=2, cursor=pack_cursor("12"))
+    page = await ops.list_state_pending_saves(status=None, page_size=2, cursor=pack_cursor("12"))
     assert facet.listed == [{"status": None, "limit": 2, "before": 12}]
     assert page["outstanding"] == 6
     assert page["failed"] == 1
@@ -127,7 +127,7 @@ async def test_the_list_serves_the_view_and_the_totals(facet: _Facet) -> None:
 
 async def test_a_short_page_is_the_last(facet: _Facet) -> None:
     facet.rows = [_row(3)]
-    page = await ops.list_state_pending_saves(status="failed", limit=50)
+    page = await ops.list_state_pending_saves(status="failed", page_size=50)
     assert page["next_cursor"] is None
     assert page["failed"] == 0
     assert facet.listed == [{"status": "failed", "limit": 50, "before": None}]
@@ -137,8 +137,8 @@ async def test_a_short_page_is_the_last(facet: _Facet) -> None:
     ("kwargs", "message"),
     [
         ({"status": "held"}, "status is 'outstanding' or 'failed'"),
-        ({"limit": 0}, "limit is between 1 and 200"),
-        ({"limit": 201}, "limit is between 1 and 200"),
+        ({"page_size": 0}, "page_size is between 1 and 200"),
+        ({"page_size": 201}, "page_size is between 1 and 200"),
     ],
 )
 async def test_the_list_refuses_bad_input_loudly(facet: _Facet, kwargs: dict[str, Any], message: str) -> None:
