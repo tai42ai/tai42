@@ -35,11 +35,9 @@ test('rename preflight lists holders and disables submit', async ({ page, reques
   await seedCredential(page);
   await createEchoPreset(page, base, uniq('payload'));
 
-  // Seed the referee: an authored-agent preset whose composition names `base` as a
-  // tool. Composing agents through the UI is covered by authored_agent.spec.ts; here
-  // the referee is only the fixture the rename PREFLIGHT is about, so it is created
-  // through the same door the compose UI calls — a deterministic setup, not a second
-  // exercise of the (long-option-list) compose picker.
+  // Seed the referee: a preset over `tools_agent` whose fixed kwargs name `base` as a
+  // tool. The referee is only the fixture the rename PREFLIGHT is about, so it is
+  // created through the presets create door — a deterministic setup.
   const created = await request.post('/api/presets', {
     headers: apiHeaders(),
     data: {

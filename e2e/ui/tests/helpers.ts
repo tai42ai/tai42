@@ -31,9 +31,6 @@ export const IDP_PORT = Number(process.env.TAI_E2E_UI_IDP_PORT ?? 8772);
 export const API_KEY =
   TARGET?.key ?? process.env.TAI_E2E_UI_API_KEY ?? 'sk-e2e-ui-DO-NOT-USE-IN-PRODUCTION-000';
 
-/** The scripted-LLM control origin the authored-agent spec drives over HTTP. */
-export const LLM_CONTROL_URL = `http://127.0.0.1:${String(LLM_PORT)}`;
-
 /** The stub OAuth IdP control origin the connectors spec flips its denial knob on. */
 export const IDP_CONTROL_URL = `http://127.0.0.1:${String(IDP_PORT)}`;
 

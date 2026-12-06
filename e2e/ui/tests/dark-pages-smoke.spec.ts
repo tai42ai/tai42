@@ -47,16 +47,17 @@ const NAV_PAGES: ReadonlyArray<{ readonly navLabel: string; readonly heading: st
   { navLabel: 'Presets', heading: 'Presets' },
   // Connections. The MCP config editor lives on the Manifest screen (its secret-ref flow is
   // covered by mcp-secret-ref.spec.ts); sub-MCP is the Served endpoints page.
-  { navLabel: 'Connectors', heading: 'Connectors' },
-  // Doors.
+  { navLabel: 'Connections', heading: 'Connectors' },
+  // Doors: the Doors page, then the pages the door registry names.
+  { navLabel: 'Doors', heading: 'Doors' },
   { navLabel: 'Conversations', heading: 'Conversations' },
-  { navLabel: 'Hooks', heading: 'Hooks' },
   { navLabel: 'Scheduling', heading: 'Scheduling' },
   { navLabel: 'Served endpoints', heading: 'Served endpoints' },
-  { navLabel: 'States', heading: 'States' },
+  { navLabel: 'Hooks', heading: 'Hooks' },
   // Activity.
   { navLabel: 'Interactions', heading: 'Interactions' },
   { navLabel: 'Notifications', heading: 'Notifications' },
+  { navLabel: 'States', heading: 'States' },
   // Administration.
   { navLabel: 'Members', heading: 'Members' },
   { navLabel: 'Settings', heading: 'Settings' },
