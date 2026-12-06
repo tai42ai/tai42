@@ -557,6 +557,9 @@ def pending_frame(request: InteractionRequest) -> dict:
 #: valid data, not an error — so one read can never ask for an unbounded slice.
 MAX_INTERACTIONS_PAGE_SIZE = 200
 
+#: The page the pending-list door serves when a caller names no ``page_size``.
+DEFAULT_INTERACTIONS_PAGE_SIZE = 50
+
 
 class InteractionWindowQuery(BaseModel):
     """The ``?cursor=``/``?page_size=`` window the pending-list door takes.
@@ -566,7 +569,7 @@ class InteractionWindowQuery(BaseModel):
 
     cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
-        default=50,
+        default=DEFAULT_INTERACTIONS_PAGE_SIZE,
         ge=1,
         description=f"Items per page. A larger value is capped to {MAX_INTERACTIONS_PAGE_SIZE}, never refused.",
     )
@@ -580,7 +583,7 @@ class InteractionWindowQuery(BaseModel):
     request_model=InteractionWindowQuery,
     response_model=InteractionWindow,
 )
-async def list_interactions(cursor: str | None = None, page_size: int = 50) -> dict:
+async def list_interactions(cursor: str | None = None, page_size: int = DEFAULT_INTERACTIONS_PAGE_SIZE) -> dict:
     """The pending questions the inbox shows, one page at a time.
 
     The initial-load surface a client reads BEFORE applying the live stream

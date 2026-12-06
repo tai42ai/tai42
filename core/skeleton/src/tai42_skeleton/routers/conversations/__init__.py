@@ -80,7 +80,6 @@ from tai42_contract.access_control import get_current_user_id
 
 from .extractors import (
     _extract_message_search_query,
-    _extract_page_window,
     _extract_paging,
     _extract_person_locale_body,
     _extract_route_create,
@@ -126,7 +125,6 @@ __all__ = [
     "_delete_conversation_person_op",
     "_delete_conversation_thread_op",
     "_extract_message_search_query",
-    "_extract_page_window",
     "_extract_paging",
     "_extract_person_locale_body",
     "_extract_route_create",

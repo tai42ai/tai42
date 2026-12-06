@@ -36,6 +36,9 @@ from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunOutcom
 from tai42_skeleton.runs.settings import run_index_settings, runs_export_settings
 from tai42_skeleton.runs.store import get_run_index_store
 
+#: The page the list door serves when a caller names no ``page_size``.
+DEFAULT_RUNS_PAGE_SIZE = 50
+
 
 class RunsFilterQuery(BaseModel):
     """The runs-index filters the list and the export both take.
@@ -71,7 +74,9 @@ class RunsListQuery(RunsFilterQuery):
 
     cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
-        default=50, ge=1, description="Items per page; clamped to the deployment cap, never refused."
+        default=DEFAULT_RUNS_PAGE_SIZE,
+        ge=1,
+        description="Items per page; clamped to the deployment cap, never refused.",
     )
 
 
@@ -182,16 +187,17 @@ async def list_runs(
     t0: datetime | None,
     t1: datetime | None,
     cursor: RunIndexCursor | None,
-    page_size: int = 50,
+    page_size: int = DEFAULT_RUNS_PAGE_SIZE,
 ) -> dict:
     """A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.
 
-    ``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.
+    ``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page;
+    a ``page_size`` below 1 is a 400 either way.
     """
+    limit = page_limit(page_size, max_page_size=run_index_settings().max_page_size)
     if not component_store_configured(SKELETON_COMPONENT):
         return {"items": [], "next_cursor": None}
 
-    limit = page_limit(page_size, max_page_size=run_index_settings().max_page_size)
     run_filter = _run_filter(preset, version, principal, session, interaction, outcome, t0, t1)
     page = await get_run_index_store().list(await _list_scope(), run_filter, limit=limit, after=cursor)
     return {

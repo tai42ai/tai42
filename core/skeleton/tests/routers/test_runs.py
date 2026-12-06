@@ -283,6 +283,14 @@ async def test_list_store_off_is_empty_page(monkeypatch):
     assert data == {"items": [], "next_cursor": None}
 
 
+@pytest.mark.parametrize("page_size", ["0", "-5"])
+async def test_with_the_store_off_a_page_size_below_one_is_still_400(monkeypatch, page_size):
+    monkeypatch.setattr(ops, "component_store_configured", lambda _c: False)
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size=page_size)))
+    assert resp.status_code == 400
+    assert response_error(resp) == f"page_size must be >= 1, got page_size={page_size}"
+
+
 # -- trace check -------------------------------------------------------------
 
 

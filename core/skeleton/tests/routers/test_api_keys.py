@@ -313,13 +313,10 @@ async def test_create_claim_link_over_ceiling_ttl_is_400(store: _Fakes) -> None:
 
 @pytest.mark.parametrize("ttl", [True, "30"])
 async def test_create_claim_link_non_integer_ttl_is_400(store: _Fakes, ttl: Any) -> None:
-    # ``ttl_seconds`` is guarded at the HTTP edge by ``_opt_int``: a bool (``true`` — an
-    # ``int`` subclass, so it would otherwise coerce silently to 1) and a non-int string are
-    # both loud 400s carrying an "integer" message, never a silently coerced lifetime. The
-    # extractor rejects before the operation runs (so ``api_key`` need not be a live key),
-    # mirroring the sibling optional-field guards' negative tests
-    # (``_opt_str`` -> test_add_scope_url_non_string_pattern_400; ``_opt_dict`` ->
-    # test_create_non_dict_policy_data_400).
+    # A bool (an ``int`` subclass, so it would otherwise coerce silently to 1) and a non-int
+    # string are both loud 400s carrying an "integer" message, never a silently coerced
+    # lifetime. The extractor rejects before the operation runs (so ``api_key`` need not be a
+    # live key).
     resp = await api_keys.create_claim_link(_req(body={"api_key": "sk-anything", "ttl_seconds": ttl}))
     assert resp.status_code == 400
     assert "integer" in response_error(resp)

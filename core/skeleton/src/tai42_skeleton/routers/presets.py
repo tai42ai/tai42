@@ -48,7 +48,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields
+from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields, require_body_int
 from tai42_skeleton.operations.presets import (
     PresetCreate,
     PresetVersionSave,
@@ -226,10 +226,7 @@ async def _extract_save_version(request: Request) -> dict[str, Any]:
 
 async def _extract_rollback(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
-    version = body.get("version")
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise BadRequestError("body must contain an integer 'version'")
-    return {"version": version}
+    return {"version": require_body_int(body, "version")}
 
 
 async def _extract_rename(request: Request) -> dict[str, Any]:

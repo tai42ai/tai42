@@ -62,7 +62,7 @@ from tai42_kit.doors import register_door
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_body_int, read_json_object, require_body_int
 from tai42_skeleton.operations.api_keys import add_scope_url as _add_scope_url_op
 from tai42_skeleton.operations.api_keys import create_api_key as _create_api_key_op
 from tai42_skeleton.operations.api_keys import create_claim_link as _create_claim_link_op
@@ -149,17 +149,6 @@ def _opt_templated_text(body: dict, key: str) -> TemplatedText | None:
         raise BadRequestError(f"{key} is not a valid templated text: {exc}") from exc
 
 
-def _opt_int(body: dict, key: str) -> int | None:
-    value = body.get(key)
-    if value is None:
-        return None
-    # A bool is an ``int`` subclass in Python; reject it explicitly so ``true`` is a
-    # loud 400, not a silent 1.
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise BadRequestError(f"{key} must be an integer")
-    return value
-
-
 # -- Extractors: raw request -> the operation's flat kwargs -------------------
 
 
@@ -235,7 +224,7 @@ async def _extract_key_scopes(request: Request) -> dict:
 
 async def _extract_create_claim_link(request: Request) -> dict:
     body = await read_json_object(request)
-    return {"api_key": _require_str(body, "api_key"), "ttl_seconds": _opt_int(body, "ttl_seconds")}
+    return {"api_key": _require_str(body, "api_key"), "ttl_seconds": read_body_int(body, "ttl_seconds")}
 
 
 async def _extract_validate_condition(request: Request) -> dict:
@@ -248,12 +237,7 @@ async def _extract_validate_condition(request: Request) -> dict:
 
 async def _extract_rollback_policy(request: Request) -> dict:
     body = await read_json_object(request)
-    version = body.get("version")
-    # A bool is an ``int`` subclass in Python; reject it explicitly so ``true`` is a
-    # loud 400, not a silent version 1.
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise BadRequestError("version must be an integer")
-    return {"version": version}
+    return {"version": require_body_int(body, "version")}
 
 
 async def _extract_me(request: Request) -> dict:

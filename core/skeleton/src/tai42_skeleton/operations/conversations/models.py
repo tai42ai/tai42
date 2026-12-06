@@ -22,6 +22,9 @@ _SECTIONS_ADAPTER = TypeAdapter(list[OptionSection])
 #: valid data, not an error — so one read can never ask for an unbounded slice.
 MAX_THREAD_PAGE_SIZE = 200
 
+#: The page every thread read door serves when a caller names no ``page_size``.
+DEFAULT_THREAD_PAGE_SIZE = 50
+
 
 class ThreadWindowQuery(BaseModel):
     """The ``?cursor=``/``?page_size=`` window every thread read door takes.
@@ -31,7 +34,7 @@ class ThreadWindowQuery(BaseModel):
 
     cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
-        default=50,
+        default=DEFAULT_THREAD_PAGE_SIZE,
         ge=1,
         description=f"Items per page. A larger value is capped to {MAX_THREAD_PAGE_SIZE}, never refused.",
     )

@@ -90,7 +90,7 @@ async def _extract_runs_query(request: Request) -> dict[str, Any]:
 
     Raises the door's explicit 400 on a malformed filter, cursor, page size or time bound.
     """
-    window = read_page_window(request)
+    window = await read_page_window(request)
     window["cursor"] = read_cursor(window["cursor"], RunIndexCursor.from_token)
     return {**_extract_runs_filter(request), **window}
 

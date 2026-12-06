@@ -27,6 +27,7 @@ from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 from .backend import _require_backend, _require_route, _thread_not_found
 from .models import (
+    DEFAULT_THREAD_PAGE_SIZE,
     MAX_THREAD_PAGE_SIZE,
     MessageSearchQuery,
     ThreadListQuery,
@@ -85,7 +86,7 @@ def _parse_address_filter(address: str | None) -> str | None:
 async def list_conversation_threads(
     route_name: str,
     cursor: str | None = None,
-    page_size: int = 50,
+    page_size: int = DEFAULT_THREAD_PAGE_SIZE,
     status: str | None = None,
     address: str | None = None,
 ) -> dict[str, Any]:
@@ -157,7 +158,7 @@ async def get_conversation_thread(
     route_name: str,
     thread_id: str,
     cursor: str | None = None,
-    page_size: int = 50,
+    page_size: int = DEFAULT_THREAD_PAGE_SIZE,
     order: str = "asc",
     q: str | None = None,
 ) -> dict[str, Any]:
@@ -303,7 +304,7 @@ async def _read_person_thread(
     response_model=MessageSearchEnvelope,
 )
 async def search_conversation_messages(
-    route_name: str, q: str, cursor: str | None = None, page_size: int = 50
+    route_name: str, q: str, cursor: str | None = None, page_size: int = DEFAULT_THREAD_PAGE_SIZE
 ) -> dict[str, Any]:
     """Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.
 

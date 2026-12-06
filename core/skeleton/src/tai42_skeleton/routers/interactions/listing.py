@@ -15,22 +15,13 @@ from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOO
 register_door(API_INTERACTIONS_DOOR)
 
 
-async def _extract_page_window(request: Request) -> dict:
-    """The ``?cursor=`` / ``?page_size=`` window as the list door's flat arguments.
-
-    A GET reads its parameters from the query string, never a body. A non-integer page size
-    is a loud 400 here; the operation unpacks the cursor, range-checks the size and caps it.
-    """
-    return read_page_window(request)
-
-
 list_interactions = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_interactions_op),
     door=API_INTERACTIONS_DOOR.name,
     path="/api/interactions",
     method="GET",
-    context_extractor=_extract_page_window,
+    context_extractor=read_page_window,
     action="read",
 )
 

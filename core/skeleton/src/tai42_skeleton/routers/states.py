@@ -25,7 +25,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_json_object, read_page_window
+from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_body_int, read_json_object, read_page_window
 from tai42_skeleton.operations.states import (
     apply_state_record as _apply_state_record_op,
 )
@@ -185,7 +185,7 @@ async def _extract_attach_declarations(request: Request) -> dict[str, Any]:
 
 
 async def _extract_subjects_query(request: Request) -> dict[str, Any]:
-    return {"kind": request.query_params.get("kind"), **read_page_window(request)}
+    return {"kind": request.query_params.get("kind"), **await read_page_window(request)}
 
 
 async def _extract_search(request: Request) -> dict[str, Any]:
@@ -197,10 +197,8 @@ async def _extract_search(request: Request) -> dict[str, Any]:
     if cursor is not None and not isinstance(cursor, str):
         raise BadRequestError("'cursor' must be a string")
     ctx: dict[str, Any] = {"filters": filters, "cursor": cursor}
-    page_size = body.get("page_size")
+    page_size = read_body_int(body, "page_size")
     if page_size is not None:
-        if isinstance(page_size, bool) or not isinstance(page_size, int):
-            raise BadRequestError("'page_size' must be an integer")
         ctx["page_size"] = page_size
     return ctx
 
@@ -267,16 +265,12 @@ async def _extract_fold(request: Request) -> dict[str, Any]:
     return {"into": _require_object(body, "into"), "mode": _require_str(body, "mode")}
 
 
-async def _extract_writes_query(request: Request) -> dict[str, Any]:
-    return read_page_window(request)
-
-
 async def _extract_template_document(request: Request) -> dict[str, Any]:
     return {"document": await read_json_object(request), "replace": _query_bool(request, "replace")}
 
 
 async def _extract_pending_saves_query(request: Request) -> dict[str, Any]:
-    return {"status": request.query_params.get("status"), **read_page_window(request)}
+    return {"status": request.query_params.get("status"), **await read_page_window(request)}
 
 
 # -- route registrations (literal siblings + retention FIRST) -----------------
@@ -549,7 +543,7 @@ list_state_writes = register_operation_route(
     door=API_STATES_DOOR.name,
     path=f"{_RECORD_PATH}/writes",
     method="GET",
-    context_extractor=_extract_writes_query,
+    context_extractor=read_page_window,
     action="read",
 )
 # The template_jq sub-actions on a record. Registered BEFORE ``use_raw_path_key``

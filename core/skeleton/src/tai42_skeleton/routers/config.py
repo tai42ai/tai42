@@ -32,7 +32,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_json_object, require_body_int
 from tai42_skeleton.operations.config import read_env as _read_env_op
 from tai42_skeleton.operations.config import read_mode as _read_mode_op
 from tai42_skeleton.operations.config import read_settings_schema as _read_settings_schema_op
@@ -107,10 +107,7 @@ async def _extract_profile_rollback(request: Request) -> dict[str, Any]:
     A missing or non-integer ``version`` is a loud 400.
     """
     body = await read_json_object(request)
-    version = body.get("version")
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise BadRequestError("body must contain an integer 'version'")
-    return {"version": version}
+    return {"version": require_body_int(body, "version")}
 
 
 read_env = register_operation_route(

@@ -452,9 +452,9 @@ async def _extract_list_query(request: Request) -> dict:
 async def _extract_hook_runs_query(request: Request) -> dict:
     """The ``?status=``, ``?page_size=`` and ``?cursor=`` of the hook-runs listing as the operation's arguments.
 
-    A ``page_size`` that is not an integer is a 400 here; the operation owns the range check.
+    The window is :func:`read_page_window`'s; the operation owns the range check.
     """
-    return {"status": request.query_params.get("status"), **read_page_window(request)}
+    return {"status": request.query_params.get("status"), **await read_page_window(request)}
 
 
 async def _extract_hook_params(request: Request) -> dict:

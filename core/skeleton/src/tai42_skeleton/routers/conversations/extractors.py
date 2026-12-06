@@ -56,15 +56,6 @@ async def _extract_route_create(request: Request) -> dict:
     return validate_body(ConversationRouteCreateBody, body, "conversation route").root.model_dump()
 
 
-async def _extract_page_window(request: Request) -> dict:
-    """The ``?cursor=`` / ``?page_size=`` window as the thread read doors' flat arguments.
-
-    A GET reads its parameters from the query string, never a body. A non-integer page size is a
-    loud 400 here; the operation unpacks the cursor, range-checks the size and caps it.
-    """
-    return read_page_window(request)
-
-
 async def _extract_message_search_query(request: Request) -> dict:
     """The route message-search door's REQUIRED ``?q=`` on top of the shared window.
 
@@ -73,7 +64,7 @@ async def _extract_message_search_query(request: Request) -> dict:
     q = request.query_params.get("q")
     if q is None:
         raise BadRequestError("q is required: GET /api/conversations/{route_name}/messages/search?q=...")
-    return {**await _extract_page_window(request), "q": q}
+    return {**await read_page_window(request), "q": q}
 
 
 async def _extract_paging(request: Request) -> dict:
@@ -82,12 +73,10 @@ async def _extract_paging(request: Request) -> dict:
     Adds the optional ``?status=`` / ``?address=`` filters (a GET reads its parameters
     from the query string). The two filters are passed through raw — the operation
     validates ``status`` against the delivery-status vocabulary (400 on unknown) and treats
-    a blank filter as absent. The other read doors that only take the window parse it
-    through :func:`_extract_page_window` directly, so they never inherit these filter
-    kwargs.
+    a blank filter as absent.
     """
     return {
-        **await _extract_page_window(request),
+        **await read_page_window(request),
         "status": request.query_params.get("status"),
         "address": request.query_params.get("address"),
     }
@@ -107,7 +96,7 @@ async def _extract_transcript_query(request: Request) -> dict:
     if thread_id is None:
         raise BadRequestError("thread_id is required: GET /api/conversations/{route_name}/transcript?thread_id=...")
     return {
-        **await _extract_page_window(request),
+        **await read_page_window(request),
         "thread_id": thread_id,
         "order": request.query_params.get("order", "asc"),
         "q": request.query_params.get("q"),
