@@ -2,10 +2,8 @@
 
 Two stand-ins, no real backends:
 
-* :class:`FakeRedis` — the plain-Redis operations the access_control modules and the
-  Redis identity provider call, installed behind a module's ``client_ctx`` seam (for
-  the policy, API-key lifecycle, policy-version and identity-provider modules by
-  :func:`install_access_control_redis`).
+* :class:`FakeRedis` — an in-memory plain Redis of string and hash keys, installed by
+  :func:`install_access_control_redis`.
 * :class:`FakeAccessControlPg` — a stateful in-memory Postgres modelling the two
   policy tables (``access_control_policies`` + ``access_control_routes``), mirroring
   ``tests/versioning/conftest.py``'s ``FakeVersioningPg``: it interprets the store's
@@ -55,25 +53,23 @@ def _default_database(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeRedis:
-    """Matches exactly the redis operations the access_control modules and the Redis identity provider call."""
+    """An in-memory plain Redis of string and hash keys. Expiry applies to string keys only, on a fake clock
+    that only :meth:`advance` moves."""
 
     def __init__(
         self,
         *,
         strings: dict | None = None,
         hashes: dict | None = None,
-        sets: dict | None = None,
         raise_get: Exception | None = None,
         raise_hgetall: Exception | None = None,
     ) -> None:
         self._strings = strings or {}
         self._hashes = hashes or {}
-        self._sets: dict[str, set[str]] = sets or {}
         self._raise_get = raise_get
         self._raise_hgetall = raise_hgetall
 
-        # TTL modelling for the claim-link store's ``SET ... EX`` / ``GETDEL``: a
-        # per-key deadline against a test-driven clock (``advance`` moves it forward),
+        # A per-key deadline against a test-driven clock (``advance`` moves it forward),
         # so ``EX`` is honored deterministically without wall-clock sleeps.
         self._expiry: dict[str, float] = {}
         self._now: float = 0.0
@@ -100,7 +96,7 @@ class FakeRedis:
 
     def advance(self, seconds: float) -> None:
         """Move the fake clock forward, so a key past its ``EX`` deadline reads as
-        expired — the claim-link TTL time-travel helper."""
+        expired."""
         self._now += seconds
 
     def _purge_if_expired(self, key: str) -> None:
@@ -126,8 +122,8 @@ class FakeRedis:
         return value
 
     async def getdel(self, key):
-        """Atomic read-and-delete — the claim-link single-use burn. Returns the value
-        and removes the key, or ``None`` when absent/expired."""
+        """Atomic read-and-delete: returns the value and removes the key, or ``None``
+        when absent/expired."""
         self._purge_if_expired(key)
         value = self._strings.pop(key, None)
         if value is not None:
@@ -140,10 +136,10 @@ class FakeRedis:
             raise self._raise_hgetall
         return dict(self._hashes.get(key, {}))
 
-    # -- write / scan surface (the provisioning module's mutations) ----------
+    # -- write / scan surface ------------------------------------------------
 
     async def set(self, key, value, *, ex=None, nx=False):
-        # ``nx``: only write when the key is absent (claim-link create), returning
+        # ``nx``: only write when the key is absent, returning
         # ``None`` on a collision as redis does. ``ex``: an expiry in seconds against the
         # fake clock.
         self._purge_if_expired(key)
@@ -157,9 +153,6 @@ class FakeRedis:
         self._touch(key)
         return True
 
-    async def mget(self, keys):
-        return [self._strings.get(k) for k in keys]
-
     async def incr(self, key):
         value = int(self._strings.get(key, "0")) + 1
         self._strings[key] = str(value)
@@ -169,10 +162,9 @@ class FakeRedis:
     async def delete(self, *keys):
         removed = 0
         for key in keys:
-            present = any(key in store for store in (self._strings, self._hashes, self._sets))
+            present = any(key in store for store in (self._strings, self._hashes))
             self._strings.pop(key, None)
             self._hashes.pop(key, None)
-            self._sets.pop(key, None)
             self._expiry.pop(key, None)
             # Redis marks a key modified (invalidating a WATCH) only when DEL
             # actually removes something; a DEL of an absent key dirties nothing.
@@ -189,63 +181,12 @@ class FakeRedis:
         self._touch(key)
         return new_fields
 
-    async def hget(self, key, field):
-        return self._hashes.get(key, {}).get(field)
-
-    async def hdel(self, key, *fields):
-        h = self._hashes.get(key, {})
-        removed = sum(1 for f in fields if h.pop(f, None) is not None)
-        # Redis marks a key modified (invalidating a WATCH) only when HDEL actually
-        # removes a field; an HDEL of an absent field is a no-op that must NOT bump
-        # the key's watch revision, or an unrelated writer would spuriously abort a
-        # concurrent transaction watching this key.
-        if removed:
-            self._touch(key)
-        return removed
-
-    # -- set surface (per-scope ``scope_urls`` aggregate) --------------------
-    #
-    # SADD/SREM only bump the key's watch revision when they actually change the
-    # set — matching redis, which marks a key dirty (and so invalidates a WATCH)
-    # only on a real mutation. An empty set is deleted, as redis does, so an
-    # existing ``scope_urls`` key always holds at least one url.
-
-    async def sadd(self, key, *members):
-        members = {str(m) for m in members}
-        s = self._sets.setdefault(key, set())
-        added = len(members - s)
-        if added:
-            s |= members
-            self._touch(key)
-        return added
-
-    async def srem(self, key, *members):
-        s = self._sets.get(key)
-        if not s:
-            return 0
-        removed = len(s & {str(m) for m in members})
-        if removed:
-            s -= {str(m) for m in members}
-            if not s:
-                del self._sets[key]
-            self._touch(key)
-        return removed
-
-    async def smembers(self, key):
-        return set(self._sets.get(key, set()))
-
-    async def scard(self, key):
-        return len(self._sets.get(key, set()))
-
-    async def sismember(self, key, member):
-        return str(member) in self._sets.get(key, set())
-
     async def scan_iter(self, match):
         # Redis SCAN matches keys across every value type with GLOB semantics, so
         # ``fnmatch`` is the faithful stand-in: a metacharacter mid-``match`` (``*``,
         # ``?``, ``[``) matches exactly as redis would, not merely as a prefix.
         seen: set[str] = set()
-        for store in (self._strings, self._hashes, self._sets):
+        for store in (self._strings, self._hashes):
             for key in list(store):
                 if key not in seen and fnmatch.fnmatchcase(key, match):
                     seen.add(key)
@@ -298,23 +239,8 @@ class _FakePipeline:
     async def get(self, key):
         return await self._fake.get(key)
 
-    async def hget(self, key, field):
-        return await self._fake.hget(key, field)
-
     async def hgetall(self, key):
         return await self._fake.hgetall(key)
-
-    async def mget(self, keys):
-        return await self._fake.mget(keys)
-
-    async def smembers(self, key):
-        return await self._fake.smembers(key)
-
-    async def scard(self, key):
-        return await self._fake.scard(key)
-
-    async def sismember(self, key, member):
-        return await self._fake.sismember(key, member)
 
     # -- queued writes (after MULTI) -----------------------------------------
 
@@ -328,18 +254,6 @@ class _FakePipeline:
 
     def hset(self, key, mapping) -> _FakePipeline:
         self._queue.append(("hset", (key, mapping)))
-        return self
-
-    def hdel(self, key, *fields) -> _FakePipeline:
-        self._queue.append(("hdel", (key, fields)))
-        return self
-
-    def sadd(self, key, *members) -> _FakePipeline:
-        self._queue.append(("sadd", (key, members)))
-        return self
-
-    def srem(self, key, *members) -> _FakePipeline:
-        self._queue.append(("srem", (key, members)))
         return self
 
     async def execute(self, raise_on_error: bool = True) -> list:
@@ -366,15 +280,6 @@ class _FakePipeline:
             return await self._fake.delete(*args)
         if op == "hset":
             return await self._fake.hset(*args)
-        if op == "hdel":
-            key, fields = args
-            return await self._fake.hdel(key, *fields)
-        if op == "sadd":
-            key, members = args
-            return await self._fake.sadd(key, *members)
-        if op == "srem":
-            key, members = args
-            return await self._fake.srem(key, *members)
         raise AssertionError(f"unhandled queued op {op!r}")
 
 
