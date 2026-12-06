@@ -4,7 +4,8 @@ It reads the door context the request entered under — none is an internal erro
 class, a door the registry does not hold is refused in the door's own form — and nothing else of
 the door; refuses an empty input, an ended session and an image a kind cannot read; writes the
 input record and its command; and tries the hold. Its answer is ``{input_id, turn}``, ``turn`` the
-number of the turn the route's worker started at once, else ``None``: the input is queued.
+number of the turn the route's worker started at once, else ``None``: the input is queued. Once the
+write commits the session holds the input: a failure after it is raised as ``InputAcceptedError``.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from tai42_skeleton.operations.sessions.session_views import reached_session
 from tai42_skeleton.sessions.actor.started_turns import expect_started, forget_started
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail
-from tai42_skeleton.sessions.inputs import insert_input, unbind_input_media
+from tai42_skeleton.sessions.inputs import find_input, insert_input, unbind_input_media
 from tai42_skeleton.sessions.writes import session_write
 from tai42_skeleton.states.context import current_state_context
 
@@ -42,6 +43,16 @@ class InputDoorNotHeldError(OperationError):
         """Name the door the registry does not hold."""
         super().__init__(f"input through door {door}, which the registry does not hold")
         self.door = door
+
+
+class InputAcceptedError(RuntimeError):
+    """A failure after the input's write committed: the session holds the input, and its next holder runs it."""
+
+    def __init__(self, session_id: str, input_id: str) -> None:
+        """Name the session and the input it holds."""
+        super().__init__(f"session {session_id} holds input {input_id}; a step after its write failed")
+        self.session_id = session_id
+        self.input_id = input_id
 
 
 def ended_refusal(detail: str) -> ConflictError:
@@ -114,9 +125,12 @@ async def _log_queued(session_id: str, command_id: int, echo: dict[str, Any]) ->
 
 
 async def deliver_input(
-    session_id: str, body: SessionInput, *, reply_to: dict[str, Any] | None = None
+    session_id: str, body: SessionInput, *, reply_to: dict[str, Any] | None = None, input_id: str | None = None
 ) -> dict[str, Any]:
-    """Write ``body`` as an input of ``session_id`` through the request's door; ``{input_id, turn}``."""
+    """Write ``body`` as an input of ``session_id`` through the request's door; ``{input_id, turn}``.
+
+    ``input_id`` is the input's id where the caller names it, else a new one.
+    """
     door = _input_door(session_id)
     if body.is_empty:
         raise BadRequestError("empty input")
@@ -124,17 +138,26 @@ async def deliver_input(
     detail = ended_detail(record, datetime.now(UTC))
     if detail is not None:
         raise ended_refusal(detail)
-    input_id = str(uuid.uuid4())
+    input_id = input_id or str(uuid.uuid4())
     try:
         await bind_input_media(record, input_id, body.attachments, route_delivered=reply_to is not None)
         command_id, echo, started = await _write_input(session_id, input_id, body, door, reply_to)
     except BaseException:
         await unbind_input_media(input_id, body.attachments)
         raise
-    turn = await _turn_started_here(session_id, command_id, started)
-    if turn is None:
-        await _log_queued(session_id, command_id, echo)
+    try:
+        turn = await _turn_started_here(session_id, command_id, started)
+        if turn is None:
+            await _log_queued(session_id, command_id, echo)
+    except Exception as exc:
+        raise InputAcceptedError(session_id, input_id) from exc
     return {"input_id": input_id, "turn": turn}
 
 
-__all__ = ["InputDoorNotHeldError", "deliver_input", "ended_refusal"]
+async def input_session(input_id: str) -> str | None:
+    """The session holding input ``input_id``, ``None`` where no write of it committed."""
+    row = await find_input(input_id)
+    return None if row is None else row.session_id
+
+
+__all__ = ["InputAcceptedError", "InputDoorNotHeldError", "deliver_input", "ended_refusal", "input_session"]

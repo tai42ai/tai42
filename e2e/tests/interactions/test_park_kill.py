@@ -46,6 +46,7 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.probe_records import first_record, record_values, single_record
+from tai42_e2e.session_driving import ERROR_ANSWER_TEXT
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import await_result, await_status, submit
 from tai42_e2e.webchat import WebChatClient
@@ -56,11 +57,6 @@ pytestmark = [
     pytest.mark.backendless,
     pytest.mark.needs("probe-tools", "topology:replicas"),
 ]
-
-# The client-safe text a killed run's door FAILED delivers back into the transcript (mirrors the
-# turn engine's own constant); an expiry kill leg matches the delivered notice against it, and a
-# withdrawal leg proves it is never delivered.
-_ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
 
 # How long a withdrawal leg reads the transcript after the kill returned, proving no notice arrives.
 _QUIET_WINDOW_SECONDS = 5.0
@@ -265,14 +261,14 @@ async def _assert_door_failed_once(web: WebChatClient, *, deadline: float = 40.0
     assert it is delivered EXACTLY ONCE — the run's single door FAILED, never one per interaction."""
     delivered = await web.frames(
         until=lambda event, data: (
-            event == "chat.message" and data["direction"] == "out" and _ERROR_ANSWER_TEXT in data["text"]
+            event == "chat.message" and data["direction"] == "out" and ERROR_ANSWER_TEXT in data["text"]
         ),
         deadline=deadline,
     )
     notices = [
         data["text"]
         for event, data in delivered
-        if event == "chat.message" and data["direction"] == "out" and _ERROR_ANSWER_TEXT in data["text"]
+        if event == "chat.message" and data["direction"] == "out" and ERROR_ANSWER_TEXT in data["text"]
     ]
     assert len(notices) == 1, f"the door FAILED must be delivered exactly once, saw {notices!r}"
 
@@ -285,7 +281,7 @@ async def _assert_no_door_notice(web: WebChatClient) -> None:
         return [
             data["text"]
             for event, data in await web.frames()
-            if event == "chat.message" and data["direction"] == "out" and _ERROR_ANSWER_TEXT in data["text"]
+            if event == "chat.message" and data["direction"] == "out" and ERROR_ANSWER_TEXT in data["text"]
         ]
 
     await wait_absent_async(

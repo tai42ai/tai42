@@ -17,12 +17,16 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import (
+    ERROR_ANSWER_TEXT,
     SESSION_DEADLINE,
+    UNAVAILABLE_TEXT,
+    api_route,
     close,
     event,
     events_named,
     opened,
     person_key,
+    route_message,
     route_opened_session,
     state,
     template,
@@ -34,23 +38,15 @@ pytestmark = pytest.mark.needs(
     "kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:redis", "setting:conversations:redis"
 )
 
-#: The catalogue's built-in texts the session's answers and the route's refusals read.
-_UNAVAILABLE = "This line is not available right now."
-_ERROR = "Sorry, something went wrong handling your message. Please try again."
+#: The catalogue's built-in text a message refused for its content reads.
 _UNSUPPORTED = "This content type is not supported here."
 
 
 async def _route(api: ApiClient, uniq: Callable[[str], str], runs_as: str, target_kind: str, target: str) -> str:
     """A poll-only api route of the caller's to ``target``, its turn run as ``runs_as``; its name."""
     name = uniq("route-answers").replace("_", "-")
-    body = {"door": "api:conversations-messages", "target_kind": target_kind, "target_name": target, "runs_as": runs_as}
-    await api.post(f"/api/conversations/{name}", json=body)
+    await api_route(api, name, target_kind, target, runs_as)
     return name
-
-
-async def _send(api: ApiClient, route: str, user: str, text: str, **more: Any) -> dict[str, Any]:
-    body = {"external_user_id": user, "text": text, "wait_seconds": 20, **more}
-    return await api.post(f"/api/conversations/{route}/messages", json=body)
 
 
 async def _reply(api: ApiClient, route: str, reply_id: str) -> dict[str, Any]:
@@ -99,17 +95,17 @@ async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_
     api = key.api(ownership_stack.base_url())
     route = await _route(api, uniq, key.key_id, "agent", await template(api, uniq, kind_settings={"hold": True}))
     user = uniq("end-user")
-    await _send(api, route, user, "held")
+    await route_message(api, route, user, "held", wait_seconds=20)
     session_id = await route_opened_session(api, route)
     await event(api, session_id, "turn.started")
-    await _send(api, route, user, "queued")
+    await route_message(api, route, user, "queued", wait_seconds=20)
     inputs = await _input_ids(api, session_id, 2)
 
     await close(api, session_id)
 
     stopped = await _reply(api, route, f"session-{session_id}-input-{inputs['held']}")
     dropped = await _reply(api, route, f"session-{session_id}-input-{inputs['queued']}")
-    assert (stopped["answer"], dropped["answer"]) == (_ERROR, _UNAVAILABLE)
+    assert (stopped["answer"], dropped["answer"]) == (ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT)
     origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
     assert stopped["client_address"] == dropped["client_address"] == origin["address"]
 
@@ -120,12 +116,12 @@ async def test_a_turn_that_fails_answers_error(ownership_stack: TaiStack, uniq: 
     agent = await template(api, uniq, kind_settings={"malformed": "frameless"})
     route = await _route(api, uniq, key.key_id, "agent", agent)
 
-    await _send(api, route, uniq("end-user"), "fails")
+    await route_message(api, route, uniq("end-user"), "fails", wait_seconds=20)
 
     session_id = await route_opened_session(api, route)
     inputs = await _input_ids(api, session_id, 1)
     failed = await _reply(api, route, f"session-{session_id}-input-{inputs['fails']}")
-    assert failed["answer"] == _ERROR
+    assert failed["answer"] == ERROR_ANSWER_TEXT
     (refused,) = await events_named(api, session_id, "error")
     assert refused["data"]["code"] == "event_refused"
     assert await events_named(api, session_id, "message.final") == []
@@ -140,14 +136,19 @@ async def test_a_closed_session_s_route_and_an_unserved_attachment_are_refused_f
     route = await _route(api, uniq, key.key_id, "session", session_id)
     user = uniq("end-user")
 
-    unserved = await _send(
-        api, route, user, "a picture", attachments=[{"kind": "image", "url": "https://example.com/picture.png"}]
+    unserved = await route_message(
+        api,
+        route,
+        user,
+        "a picture",
+        wait_seconds=20,
+        attachments=[{"kind": "image", "url": "https://example.com/picture.png"}],
     )
     await close(api, session_id)
     await state(api, session_id, "closed")
-    closed = await _send(api, route, user, "after the close")
+    closed = await route_message(api, route, user, "after the close", wait_seconds=20)
 
-    for sent, text in ((unserved, _UNSUPPORTED), (closed, _UNAVAILABLE)):
+    for sent, text in ((unserved, _UNSUPPORTED), (closed, UNAVAILABLE_TEXT)):
         record = await api.get(f"/api/conversations/{route}/messages/{sent['message_id']}")
         assert (record["answer_status"], record["answer"]) == ("error", text), record
     assert await events_named(api, session_id, "input.received") == []
@@ -162,7 +163,7 @@ async def test_an_engine_turn_of_a_route_opened_session_answers_to_its_origin(
     route = await _route(api, uniq, key.key_id, "agent", agent)
     user = uniq("end-user")
 
-    await _send(api, route, user, "wake")
+    await route_message(api, route, user, "wake", wait_seconds=20)
 
     session_id = await route_opened_session(api, route)
     final = await _engine_turn_final(api, session_id)

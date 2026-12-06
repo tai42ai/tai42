@@ -4,13 +4,12 @@ the reaction handlers those forms run while they are open. Each registers at imp
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 from tai42_contract.app import tai42_app
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked
 from tai42_e2e_fixtures.tools.driving import driving_as
 
@@ -143,15 +142,8 @@ async def e2e_form_reaction(interaction_id: str, event: dict[str, Any], values: 
     the field's error, and a pick of :data:`FORM_REACTION_CLEARING_TIER`, which clears ``label``;
     every other event gets an empty update.
     """
-    from collections.abc import Awaitable
-    from typing import cast
 
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
-
-    record = json.dumps({"event": event, "values": values, "pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:form_reaction:{interaction_id}", record))
+    await push_probe_record(f"form_reaction:{interaction_id}", {"event": event, "values": values, "pid": os.getpid()})
     if event.get("kind") == "field_changed" and event.get("field") == "tier":
         if values.get("tier") == FORM_REACTION_FAILING_TIER:
             raise RuntimeError(f"the e2e reaction refuses the {FORM_REACTION_FAILING_TIER} tier")

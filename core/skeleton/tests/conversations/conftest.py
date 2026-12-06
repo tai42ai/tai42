@@ -334,9 +334,6 @@ class _AskingAgent(MemorylessTestAgent):
     async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
         return ""
 
-    async def append_thread_messages(self, *, thread_id, messages, **kwargs) -> None:
-        return None
-
 
 class _FakeAgents:
     def __init__(self, agents: dict[str, Agent]) -> None:

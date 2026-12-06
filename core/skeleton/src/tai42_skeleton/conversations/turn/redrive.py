@@ -2,7 +2,8 @@
 
 An interrupted commit or a worker that died leaves a record at intake; the in-process
 watcher and the periodic re-drive both arbitrate such a record against its inbound claim
-and give it the error outcome its turn never produced.
+and give it the error outcome its turn never produced — or, where a session holds the input
+its message was delivered as, the session's outcome: the session answers the sender.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
+from tai42_skeleton.conversations.turn.session_turn import session_took
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -54,7 +56,7 @@ async def _arbitrate_stranded_intake(store: ConversationRecordStore, record: Con
     to another attempt owns nothing and is discarded.
     """
     if await _owns_inbound_claim(store, record):
-        await _fail_stranded_turn(store, record)
+        await _complete_stranded_turn(store, record)
         return
     await store.delete_record(record)
     if record.inbound_kind == "event":
@@ -131,14 +133,16 @@ async def _owns_inbound_claim(store: ConversationRecordStore, record: Conversati
     return owner == record.message_id
 
 
-async def _fail_stranded_turn(store: ConversationRecordStore, record: ConversationRecord) -> None:
-    """Give an intake record the error outcome its interrupted turn never produced, and deliver its line.
+async def _complete_stranded_turn(store: ConversationRecordStore, record: ConversationRecord) -> None:
+    """Give an intake record the outcome its interrupted turn never produced, and deliver it.
 
     The one resolution both the in-process watcher and the periodic re-drive apply; the turn is
-    never re-run. Losing the guarded transition leaves the existing outcome standing.
+    never re-run. Losing the guarded transition leaves the existing outcome standing. A record of a
+    route whose target is an agent or a session, whose message a session holds as an input, takes the
+    session's outcome (:func:`session_took`); any other takes the error outcome.
 
-    The outcome goes through the same seam a live failed turn takes (:func:`_outcome_record`), so
-    a turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
+    The outcome goes through the same seam a live turn takes (:func:`_outcome_record`), so
+    a failed turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
     and an event turn delivers nothing, its failure kept on the record and in the ERROR log. Either
     way the stored failure is announced (:func:`announce_failed_turn`), and a re-drive that lost the
     guard announces nothing. The
@@ -150,25 +154,35 @@ async def _fail_stranded_turn(store: ConversationRecordStore, record: Conversati
         route = await cache.get_conversations_manager().get_route(record.route_name)
     except Exception:
         route = None
-    completed = _outcome_record(
-        record, _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None), route
-    )
-    outcome = await store.complete_record(completed)
-    if outcome != 1:
+    taken = None if route is None or route.target_kind == "tool" else await session_took(record)
+    outcome = taken or _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
+    completed = _outcome_record(record, outcome, route)
+    landed = await store.complete_record(completed)
+    if landed != 1:
         logger.warning(
             "conversations: intake record %s left intake while it was being re-driven (complete_record answered %d); "
             "its outcome stands as written",
             record.message_id,
-            outcome,
+            landed,
         )
         return
-    await announce_failed_turn(completed)
-    logger.error(
-        "conversations: %s record %s on route %r was stranded mid-turn; the turn is NOT re-run and it takes "
-        "an error outcome instead",
-        record.inbound_kind,
-        record.message_id,
-        record.route_name,
-    )
+    if taken is not None:
+        logger.error(
+            "conversations: %s record %s on route %r was stranded after its message was delivered; %s, and the "
+            "session answers it",
+            record.inbound_kind,
+            record.message_id,
+            record.route_name,
+            taken.note,
+        )
+    else:
+        await announce_failed_turn(completed)
+        logger.error(
+            "conversations: %s record %s on route %r was stranded mid-turn; the turn is NOT re-run and it takes "
+            "an error outcome instead",
+            record.inbound_kind,
+            record.message_id,
+            record.route_name,
+        )
     if completed.delivery_status is not DeliveryStatus.SILENT:
         spawn_delivery(record.message_id)

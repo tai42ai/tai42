@@ -84,14 +84,20 @@ def _record_of(row: Any) -> InputRecord:
     return InputRecord(input_id, session_id, received_at, text, list(attachments), door, key, reply_to, turn)
 
 
-async def read_input(input_id: str) -> InputRecord:
-    """The input record ``input_id``; one that is not there raises."""
+async def find_input(input_id: str) -> InputRecord | None:
+    """The input record ``input_id``, ``None`` where it is not there."""
     async with sessions_read() as conn:
         cursor = await conn.execute(_GET_SQL, (input_id,))
         row = await cursor.fetchone()
+    return None if row is None else _record_of(row)
+
+
+async def read_input(input_id: str) -> InputRecord:
+    """The input record ``input_id``; one that is not there raises."""
+    row = await find_input(input_id)
     if row is None:
         raise LookupError(f"input {input_id} does not exist")
-    return _record_of(row)
+    return row
 
 
 async def input_of_turn(session_id: str, turn: int) -> InputRecord | None:
@@ -123,6 +129,7 @@ async def unbind_input_media(input_id: str, media_ids: Sequence[str]) -> None:
 
 __all__ = [
     "InputRecord",
+    "find_input",
     "inputs_with_attachments",
     "insert_input",
     "read_input",

@@ -6,7 +6,8 @@ to no address. The command of an input with a ``reply_to``, and of an engine tur
 what it owes the address is sent: its dropped input's ``unavailable`` line, or each of its turn's own finals and, for an
 input whose turn sent none, the ``error`` line — an engine turn owes nothing where it sends none. A command taken and
 not done once its turn ended or its input was dropped is finished so: by the holder that ran the turn, with what is
-still owed, or by the next one, every reply of it sent again — a reply's delivery already made is read as made.
+still owed, or by the next one, every reply of it sent again — a reply's delivery already made is read as made. A
+turn the next holder takes up still running has each final it wrote sent again before its events are read on.
 """
 
 from __future__ import annotations
@@ -67,10 +68,24 @@ async def _send_final(session_id: str, address: TurnAddress, event: LoggedEvent)
         await _send(f"session-{session_id}-{event.seq}", address, text=text)
 
 
+async def _send_turn_finals(session_id: str, address: TurnAddress, turn: int) -> bool:
+    """Send again each own final of ``turn`` the log holds with a text, oldest first; whether there was one."""
+    finals = [final for final in await turn_finals(session_id, turn) if _final_text(final) is not None]
+    for final in finals:
+        await _send_final(session_id, address, final)
+    return bool(finals)
+
+
 async def send_turn_final(held: HeldSession, turn: RunningTurn, event: LoggedEvent) -> None:
     """Send the running turn's own ``message.final`` ``event`` to the address it answers to, where it has one."""
     if turn.address is not None and _final_text(event) is not None:
         await _send_final(held.session_id, turn.address, event)
+        turn.answered = True
+
+
+async def resend_resumed_finals(held: HeldSession, turn: RunningTurn) -> None:
+    """Send again each own final a lost holder committed of the turn taken up, before its events are read on."""
+    if turn.address is not None and await _send_turn_finals(held.session_id, turn.address, turn.number):
         turn.answered = True
 
 
@@ -89,11 +104,7 @@ async def _answer_input(session_id: str, row: InputRecord, finals_sent: bool | N
         await _send_line(session_id, row, address, "unavailable")
         return
     if finals_sent is None:
-        finals = [] if row.turn is None else await turn_finals(session_id, row.turn)
-        sent = [final for final in finals if _final_text(final) is not None]
-        for final in sent:
-            await _send_final(session_id, address, final)
-        finals_sent = bool(sent)
+        finals_sent = row.turn is not None and await _send_turn_finals(session_id, address, row.turn)
     if not finals_sent:
         await _send_line(session_id, row, address, "error")
 
@@ -106,8 +117,7 @@ async def _answer_engine_turn(held: HeldSession, command: Command) -> None:
     started = await newest_event(held.session_id, "turn.started", frame_id=str(command.payload["frame_id"]))
     if started is None:
         return
-    for final in await turn_finals(held.session_id, started.turn):
-        await _send_final(held.session_id, address, final)
+    await _send_turn_finals(held.session_id, address, started.turn)
 
 
 async def finish_answered(holder: Holder, command_id: int, *, finals_sent: bool | None = None) -> None:
@@ -133,5 +143,6 @@ __all__ = [
     "finish_answered",
     "input_address",
     "origin_address",
+    "resend_resumed_finals",
     "send_turn_final",
 ]

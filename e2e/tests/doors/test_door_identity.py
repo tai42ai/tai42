@@ -31,6 +31,7 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.seeding import SeededKey, remint_key, seed_editor_principal
+from tai42_e2e.session_driving import UNAVAILABLE_TEXT
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.tool_runs import submit
@@ -394,5 +395,5 @@ async def test_a_tool_route_whose_key_cannot_be_bound_answers_unavailable_with_i
     )
 
     record = await stack.api().get(f"/api/conversations/{route_name}/messages/{sent['message_id']}")
-    assert (record["answer_status"], record["answer"]) == ("error", "This line is not available right now.")
+    assert (record["answer_status"], record["answer"]) == ("error", UNAVAILABLE_TEXT)
     assert record["error"].startswith("turn denied: the api:conversations-messages door's identity cannot be bound")

@@ -53,6 +53,7 @@ from .conftest import (
     the_first_append_of_fails,
     turn_held_open,
     turn_row,
+    until_commands_done,
     wrap_the_run_index_store,
 )
 
@@ -312,10 +313,12 @@ async def _engine_turn_whose_end_fails(world: SessionWorld, session_id: str) -> 
 
 
 async def _engine_turn_ended_worker_lost(world: SessionWorld, session_id: str, number: int) -> None:
-    """Engine turn ``number`` ended ``worker lost``, its command done, its row aborted; every turn before it ended."""
+    """Engine turn ``number`` ended ``worker lost``, the drain's done on its command, its row aborted; each turn before
+    it ended."""
     ends = await world.until_event(session_id, "turn.ended", count=number)
     (ended,) = [event for event in ends if event.turn == number]
     assert ended.data == _WORKER_LOST
+    await until_commands_done(world, session_id, "engine_turn")
     assert await commands_taken_and_done(session_id, "engine_turn") == [(True, True)]
     assert (await turn_row(session_id, number)).outcome == "aborted"
 

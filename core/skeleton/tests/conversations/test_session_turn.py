@@ -3,11 +3,14 @@
 An ``agent`` target's address goes to the session the address -> session map gives it (a linked person's addresses
 to one), a ``session`` target's every address to the one session it names; the input carries the route's door and
 key and the route and the sender's address as its ``reply_to``. A message no session took is the route's failed turn
-of the address: ``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal.
+of the address: ``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal. A message a
+session holds as its input is the session's turn, whatever fails after the input's write — live or on a re-drive.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -18,10 +21,13 @@ from tai42_contract.sessions import SessionInput, SessionOrigin
 
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, LimitReachedError, NotFoundError
+from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.address_sessions import AddressClaim
+from tai42_skeleton.operations.sessions.input_seam import InputDoorNotHeldError
 from tai42_skeleton.states.context import current_state_context
 
 from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire, denying_bind
@@ -40,6 +46,7 @@ class _Sessions:
     def __init__(self, *, opened: list[Any] | None = None, delivered: list[Any] | None = None) -> None:
         self.claims: list[tuple[str, AddressClaim]] = []
         self.inputs: list[tuple[str, SessionInput, dict[str, Any] | None, str | None]] = []
+        self.held: dict[str, str] = {}
         self._opened = opened or ["s-1"]
         self._delivered = delivered or [{"input_id": "in-1", "turn": None}]
 
@@ -51,7 +58,12 @@ class _Sessions:
         return answer
 
     async def deliver_input(
-        self, session_id: str, body: SessionInput, *, reply_to: dict[str, Any] | None = None
+        self,
+        session_id: str,
+        body: SessionInput,
+        *,
+        reply_to: dict[str, Any] | None = None,
+        input_id: str | None = None,
     ) -> dict[str, Any]:
         context = current_state_context()
         self.inputs.append((session_id, body, reply_to, None if context is None else context.door))
@@ -60,10 +72,14 @@ class _Sessions:
             raise answer
         return answer
 
+    async def input_session(self, input_id: str) -> str | None:
+        return self.held.get(input_id)
+
 
 def _serve(monkeypatch: pytest.MonkeyPatch, sessions: _Sessions) -> _Sessions:
     monkeypatch.setattr(session_turn_module, "address_session_opened", sessions.address_session_opened)
     monkeypatch.setattr(session_turn_module, "deliver_input", sessions.deliver_input)
+    monkeypatch.setattr(session_turn_module, "input_session", sessions.input_session)
     return sessions
 
 
@@ -224,3 +240,90 @@ async def test_a_route_whose_key_cannot_be_bound_answers_unavailable_and_deliver
     assert record is not None
     assert record.error == "turn denied: the key carries no authority"
     assert [sent.message for sent in channel.sends] == [_UNAVAILABLE]
+
+
+def _committed_then(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> dict[str, str]:
+    """The input seam writes each input as committed — kept by id, its session's — then its hold's try raises."""
+    held: dict[str, str] = {}
+
+    async def reached(session_id: str, *, delivering: bool = False) -> Any:
+        return None
+
+    async def bound(record: Any, input_id: str, media: Any, *, route_delivered: bool) -> None:
+        return None
+
+    async def written(
+        session_id: str, input_id: str, body: SessionInput, door: str, reply_to: dict[str, Any] | None
+    ) -> tuple[int, dict[str, Any], asyncio.Future[int | None]]:
+        held[input_id] = session_id
+        return 1, {}, asyncio.get_running_loop().create_future()
+
+    async def hold_tried(session_id: str) -> None:
+        raise failure
+
+    monkeypatch.setattr(input_seam, "lookup_door", lambda name: None)
+    monkeypatch.setattr(input_seam, "reached_session", reached)
+    monkeypatch.setattr(input_seam, "ended_detail", lambda record, now: None)
+    monkeypatch.setattr(input_seam, "bind_input_media", bound)
+    monkeypatch.setattr(input_seam, "_write_input", written)
+    monkeypatch.setattr(input_seam, "hold_and_serve", hold_tried)
+    return held
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(InputDoorNotHeldError("api:sessions"), id="internal-operation-error"),
+        pytest.param(NotFoundError("agent echo is not yours or does not exist"), id="refusing-operation-error"),
+        pytest.param(ConnectionError("the database went away"), id="other-error"),
+    ],
+)
+async def test_a_failure_after_the_input_s_write_leaves_the_turn_the_session_s(monkeypatch, caplog, failure):
+    channel = FakeChannel()
+    route = _channel_route(target_kind="session").model_copy(update={"target_name": "s-9"})
+    _wire(monkeypatch, FakeManager(route), channel)
+    held = _committed_then(monkeypatch, failure)
+
+    message_id = await _accept()
+
+    ((input_id, session_id),) = held.items()
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.SILENT
+    assert record.error == f"delivered to session s-9 as input {input_id}"
+    assert session_id == "s-9"
+    assert channel.sends == []
+    (logged,) = [entry for entry in caplog.records if entry.levelno == logging.ERROR and entry.exc_info]
+    assert logged.getMessage() == (
+        f"conversations: route 'line''s message {message_id} is its session's; a step after its delivery failed"
+    )
+    assert logged.exc_info[1].__cause__ is failure
+
+
+async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_session_s_turn(monkeypatch):
+    channel = FakeChannel()
+    route = _channel_route(target_kind="session").model_copy(update={"target_name": "s-9"})
+    _wire(monkeypatch, FakeManager(route), channel)
+    sessions = _serve(monkeypatch, _Sessions(delivered=[asyncio.CancelledError()]))
+    delivered = sessions.deliver_input
+
+    async def committed_then_lost(session_id: str, body: SessionInput, **seam: Any) -> dict[str, Any]:
+        sessions.held[seam["input_id"]] = session_id
+        return await delivered(session_id, body, **seam)
+
+    monkeypatch.setattr(session_turn_module, "deliver_input", committed_then_lost)
+
+    message_id = await _accept()
+    stranded = await _store().get_record(message_id)
+    assert stranded is not None
+    assert stranded.delivery_status is DeliveryStatus.ACCEPTED
+
+    await redrive_module._resolve_stranded_intake(message_id)
+    await _settle()
+
+    (input_id,) = sessions.held
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.SILENT
+    assert record.error == f"delivered to session s-9 as input {input_id}"
+    assert channel.sends == []

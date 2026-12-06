@@ -4,14 +4,13 @@ deferred outcome back into the conversation. Registers at import via ``@tai42_ap
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.driving import driving_as
 from tai42_e2e_fixtures.tools.park import _on_expiry_policy
@@ -73,13 +72,9 @@ async def e2e_tool_target_park(
     RPUSHes the parked interaction id onto ``e2e:rec:tool_target_park:{marker}`` (so a spec that
     minted ``marker`` reads back which interaction this turn parked on, and that the turn ran to
     the park at all — the silent turn's completion barrier)."""
-    from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
     from tai42_contract.interactions import get_park_completion
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_kit.utils.state_context import current_state_context
     from tai42_skeleton.interactions import ask
 
@@ -108,9 +103,9 @@ async def e2e_tool_target_park(
             )
         )
 
-    park_record = json.dumps({"interaction_id": suspended.interaction_id, "pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:tool_target_park:{marker}", park_record))
+    await push_probe_record(
+        f"tool_target_park:{marker}", {"interaction_id": suspended.interaction_id, "pid": os.getpid()}
+    )
     return suspended
 
 
@@ -138,8 +133,6 @@ async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any, answered
     ``e2e:rec:tool_target_deliver:{interaction_id}`` so a spec reads that the resume fired, through
     which terminal, and what the answer, its quoted message and its params were; the platform keys delivery on the run's
     completion id, so a redelivery of the same terminal lands once."""
-    from collections.abc import Awaitable
-    from typing import cast
 
     from tai42_contract.interactions import (
         EXPIRY_ANSWER,
@@ -147,24 +140,21 @@ async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any, answered
         PARK_COMPLETION_SUCCEEDED,
         RunTerminalFailed,
     )
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
 
     resumed = resumed_with(ask_result)
     answer = resumed.answer
     non_success = answer in (EXPIRY_ANSWER, _TOOL_TARGET_ABORT_ANSWER, _TOOL_TARGET_ABORT_REPLY_ANSWER)
     status = PARK_COMPLETION_FAILED if non_success else PARK_COMPLETION_SUCCEEDED
-    record = json.dumps(
+    await push_probe_record(
+        f"tool_target_deliver:{interaction_id}",
         {
             "status": status,
             "answer": answer,
             "reply_to": None if resumed.reply_to is None else resumed.reply_to.model_dump(mode="json"),
             "params": resumed.params,
             "pid": os.getpid(),
-        }
+        },
     )
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:tool_target_deliver:{interaction_id}", record))
 
     if non_success:
         # A FAILED terminal is signalled by RAISING the typed run failure — a return is always a

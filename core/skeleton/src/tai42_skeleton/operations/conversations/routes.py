@@ -244,8 +244,9 @@ async def create_conversation_route(
     ``turns_per_hour_override`` runs this route's per-address buckets at that rate instead
     of the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.
     A ``reply_texts`` catalogue carries the route's own words for the platform's fixed
-    participant replies (a failed turn, the slow-down line, the pairing replies, the inbound
-    refusal notices), in the line's language; ``None`` or an unset member sends the built-in
+    participant replies (a failed turn, the line a session-kind route's refused or dropped message
+    gets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),
+    in the line's language; ``None`` or an unset member sends the built-in
     English reply.
     A ``locale`` is the operator-declared default language templated reply parts render in when
     a turn supplies none; it is the last fallback under a per-turn or stored-contact locale and

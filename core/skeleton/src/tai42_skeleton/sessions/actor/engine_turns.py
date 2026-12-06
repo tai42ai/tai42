@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, kind_event_refusal
 
-from tai42_skeleton.sessions.actor.address_replies import origin_address
+from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
@@ -272,6 +272,7 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
         started_at=_now(),
         address=origin_address(held.record),
     )
+    await resend_resumed_finals(held, turn)
     held.turn = turn
 
 

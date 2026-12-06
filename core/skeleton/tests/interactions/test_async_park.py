@@ -34,6 +34,7 @@ from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import park as park_module
@@ -247,7 +248,7 @@ async def test_a_park_under_a_plain_delivery_binding_notifies_nothing(
     _wire(monkeypatch, fake_client_ctx)
     # The conversation door's own binding is not a chain: its delivery tool has no horizon to
     # refresh, so it is never fired with a notice it cannot answer.
-    completion = set_park_completion("deliver_agent_completion")
+    completion = set_park_completion(DELIVER_TOOL_COMPLETION_NAME)
     try:
         await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
     finally:

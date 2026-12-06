@@ -21,7 +21,7 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.driving import driving_as
 from tai42_e2e_fixtures.tools.park import _on_expiry_policy
@@ -55,12 +55,8 @@ async def held_route_park(marker: str) -> object:
     keys) a later door addresses to resume it cross-door. The turn runs under the route's bound
     execution identity, which the park stores as its continuation identity.
     """
-    from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_kit.utils.state_context import current_state_context
     from tai42_skeleton.interactions import ask
 
@@ -77,9 +73,10 @@ async def held_route_park(marker: str) -> object:
     with driving_as(continuation="held_run_resume"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=3600)
         suspended = parked(await ask(marker, to="caller", mode="async", expiry_at=expiry_at, payload={"reask": False}))
-    record = json.dumps({"interaction_id": suspended.interaction_id, "subject": subject, "pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as probe:
-        await cast(Awaitable[int], probe.rpush(f"e2e:rec:held_route_park:{marker}", record))
+    await push_probe_record(
+        f"held_route_park:{marker}",
+        {"interaction_id": suspended.interaction_id, "subject": subject, "pid": os.getpid()},
+    )
     return suspended
 
 

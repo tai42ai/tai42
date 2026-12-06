@@ -176,6 +176,19 @@ def test_a_door_starting_nothing_declares_its_row(
     assert declared[name] == _declaration(name, identity, owner)
 
 
+def test_the_agents_door_continues_no_thread_and_starts_nothing(declared: dict[str, DoorDeclaration]) -> None:
+    assert declared["api:agents"] == DoorDeclaration.model_validate(
+        {
+            "name": "api:agents",
+            "identity": "caller",
+            "thread": "none",
+            "may_start": (),
+            "studio_page": "agents",
+            "owner": "tai42_skeleton.operations.sessions.doors",
+        }
+    )
+
+
 @pytest.mark.parametrize(
     "name",
     ["api:tools", "mcp", "sub-mcp", "api:conversations-messages", "schedule", "hook", "trigger-link", "continuation"],

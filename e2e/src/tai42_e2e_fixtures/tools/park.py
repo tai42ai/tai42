@@ -13,7 +13,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import ResumeBuffered
 from tai42_contract.tools import TOOL_META_PAUSES
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.driving import driving_as
 
@@ -122,12 +122,8 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any, answered_by: st
     through, the quoted message and the params the answer carried, in which process, AND under
     which identity — proving the fire rebound the STORED park identity, not the answerer's
     or reaper's (``None`` when the rebind is dropped)."""
-    from collections.abc import Awaitable
-    from typing import cast
 
     from tai42_contract.interactions import EXPIRY_ANSWER
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
     resumed = resumed_with(ask_result)
@@ -136,7 +132,8 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any, answered_by: st
     value = "expired" if expired else json.dumps(resumed.answer)
     bound_identity = get_execution_identity()
     identity = bound_identity.user_id if bound_identity is not None else None
-    record = json.dumps(
+    await push_probe_record(
+        f"async_resume:{interaction_id}",
         {
             "branch": branch,
             "value": value,
@@ -145,10 +142,8 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any, answered_by: st
             "answered_by": answered_by,
             "pid": os.getpid(),
             "identity": identity,
-        }
+        },
     )
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:async_resume:{interaction_id}", record))
     return {"branch": branch}
 
 
@@ -304,19 +299,13 @@ async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: s
     the ask ran EXACTLY ONCE (a resume substitutes the answer, never re-runs this tool).
     Returns the ``SuspendedInteraction`` so the tool seam converts it to the reserved park
     marker."""
-    from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.interactions import ask
 
     expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
     suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, on_expiry=_on_expiry_policy(on_expiry)))
-    record = json.dumps({"pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:agent_async_ask:{suspended.interaction_id}", record))
+    await push_probe_record(f"agent_async_ask:{suspended.interaction_id}", {"pid": os.getpid()})
     return suspended
 
 
@@ -329,14 +318,10 @@ async def e2e_undeclared_park(question: str, expiry_seconds: float) -> object:
     none is bound (a direct run-tool or MCP call), so the ask parks on every door.
     RPUSHes ``{pid}`` onto ``e2e:rec:undeclared_park:{question}`` so a spec reads that the ask
     fired exactly once, and returns the ``SuspendedInteraction`` the platform refuses by name."""
-    from collections.abc import Awaitable
     from contextlib import AbstractContextManager, nullcontext
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
     from tai42_contract.interactions import get_resume_continuation_tool
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.interactions import ask
 
     binding: AbstractContextManager[None] = (
@@ -345,10 +330,7 @@ async def e2e_undeclared_park(question: str, expiry_seconds: float) -> object:
     with binding:
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         suspended = parked(await ask(question, mode="async", expiry_at=expiry_at))
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(
-            Awaitable[int], client.rpush(f"e2e:rec:undeclared_park:{question}", json.dumps({"pid": os.getpid()}))
-        )
+    await push_probe_record(f"undeclared_park:{question}", {"pid": os.getpid()})
     return suspended
 
 
@@ -375,18 +357,12 @@ async def e2e_record_identity(thread_id: str) -> dict:
     resume drove REBOUND to the STORED park identity (never the answerer's or reaper's)
     and that the run advanced past the park. The resuming pid is recorded
     too, for the cross-worker read."""
-    from collections.abc import Awaitable
-    from typing import cast
 
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
     bound_identity = get_execution_identity()
     identity = bound_identity.user_id if bound_identity is not None else None
-    record = json.dumps({"identity": identity, "pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:agent_resume:{thread_id}", record))
+    await push_probe_record(f"agent_resume:{thread_id}", {"identity": identity, "pid": os.getpid()})
     return {"recorded": True}
 
 

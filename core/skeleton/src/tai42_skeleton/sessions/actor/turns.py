@@ -29,7 +29,12 @@ from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnre
 from tai42_skeleton.authz.execution import rebuild_execution_identity
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.runs.store import get_run_index_store
-from tai42_skeleton.sessions.actor.address_replies import finish_answered, input_address, send_turn_final
+from tai42_skeleton.sessions.actor.address_replies import (
+    finish_answered,
+    input_address,
+    resend_resumed_finals,
+    send_turn_final,
+)
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
 from tai42_skeleton.sessions.actor.bridge import (
     ActingTurn,
@@ -316,7 +321,12 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
     await held.reread()
     running = held.turn
     if event.event == "message.final" and work_id is None and running is not None and running.number == turn:
-        await send_turn_final(held, running, logged)
+        try:
+            await send_turn_final(held, running, logged)
+        except Exception as exc:
+            # The final is committed: the next holder takes the turn up and sends it again.
+            fail_turn(holder, running, exc)
+            raise
     if event.event == "background.finished":
         holder.poke()
     return reported_usage(data) if event.event == "usage" else None
@@ -383,6 +393,7 @@ async def resume_turn(holder: Holder, number: int) -> None:
         started_at=_now(),
         address=input_address(row),
     )
+    await resend_resumed_finals(held, turn)
     held.turn = turn
     _launch_turn(holder, turn, ResolvedInput(text=row.text) if row.text is not None else ResolvedInput(text=""))
 

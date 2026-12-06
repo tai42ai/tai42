@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 from tai42_contract.agent import AddressedMemory, Agent
 from tai42_contract.agent.events import MessageFinal, StreamEvent
 from tai42_contract.app import tai42_app
@@ -61,18 +61,6 @@ class _AuthorableInput(BaseModel):
     # bare annotation), so it pins that ``fixed_kwargs`` validation honors declared
     # pydantic constraints, not just the field type.
     bounded: int = Field(default=1, ge=0)
-
-    @model_validator(mode="after")
-    def _reject_sentinel(self) -> _AuthorableInput:
-        """A cross-field (model-level) rejection: a model-level ``ValidationError``
-        carries the WHOLE combined input as its ``input_value`` (including the baked
-        ``fixed_kwargs``), so a run over this sentinel pins that the authored-run 400
-        surfaces the failure WITHOUT echoing that input — otherwise a baked secret
-        would leak to the runner. Fires only on a unique sentinel ``user_message``, so
-        it never trips the other authoring/run tests."""
-        if self.user_message == "boom-model-error":
-            raise ValueError("model-level rejection for the sentinel user_message")
-        return self
 
 
 @tai42_app.agents.agent("authorable_agent")

@@ -16,7 +16,18 @@ from urllib.parse import urlencode
 import pytest
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
-from tai42_e2e.session_driving import SESSION_DEADLINE, event, events_named, person_key, state, template
+from tai42_e2e.session_driving import (
+    SESSION_DEADLINE,
+    api_route,
+    api_route_body,
+    event,
+    events_named,
+    person_key,
+    route_message,
+    route_opened_row,
+    state,
+    template,
+)
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -25,34 +36,8 @@ pytestmark = pytest.mark.needs(
 )
 
 
-async def _route(api: ApiClient, name: str, *, runs_as: str, target_kind: str, target_name: str) -> Any:
-    """A poll-only api route of the caller's, its turn run as ``runs_as``."""
-    body = {
-        "door": "api:conversations-messages",
-        "target_kind": target_kind,
-        "target_name": target_name,
-        "runs_as": runs_as,
-    }
-    return await api.post(f"/api/conversations/{name}", json=body)
-
-
-async def _send(api: ApiClient, route: str, user: str, text: str) -> dict[str, Any]:
-    return await api.post(
-        f"/api/conversations/{route}/messages", json={"external_user_id": user, "text": text, "wait_seconds": 0}
-    )
-
-
 async def _sessions(api: ApiClient) -> list[dict[str, Any]]:
     return (await api.get("/api/sessions"))["items"]
-
-
-async def _route_opened(api: ApiClient, route: str) -> list[dict[str, Any]]:
-    """The caller's sessions the route opened, once one is listed."""
-
-    async def opened() -> list[dict[str, Any]]:
-        return [row for row in await _sessions(api) if (row.get("origin") or {}).get("route") == route]
-
-    return await wait_for_async(opened, deadline=SESSION_DEADLINE, message=f"no session of route {route} was listed")
 
 
 async def _received(api: ApiClient, session_id: str, count: int) -> list[dict[str, Any]]:
@@ -74,12 +59,14 @@ async def test_a_route_opened_session_and_two_first_messages_at_once(
     api = key.api(ownership_stack.base_url())
     agent = await template(api, uniq)
     route = uniq("route-line").replace("_", "-")
-    await _route(api, route, runs_as=key.key_id, target_kind="agent", target_name=agent)
+    await api_route(api, route, "agent", agent, key.key_id)
     user = uniq("end-user")
 
-    await asyncio.gather(_send(api, route, user, "one"), _send(api, route, user, "two"))
+    await asyncio.gather(
+        route_message(api, route, user, "one", wait_seconds=0), route_message(api, route, user, "two", wait_seconds=0)
+    )
 
-    (opened,) = await _route_opened(api, route)
+    opened = await route_opened_row(api, route)
     assert opened["origin"]["route"] == route
     assert opened["origin"]["address"].endswith(f"/{user}")
     detail = await api.get(f"/api/sessions/{opened['id']}")
@@ -97,11 +84,11 @@ async def test_a_route_opened_session_s_reply_is_read_back_from_the_route(
     api = key.api(ownership_stack.base_url())
     agent = await template(api, uniq)
     route = uniq("route-reply").replace("_", "-")
-    await _route(api, route, runs_as=key.key_id, target_kind="agent", target_name=agent)
+    await api_route(api, route, "agent", agent, key.key_id)
 
-    await _send(api, route, uniq("end-user"), "hello")
+    await route_message(api, route, uniq("end-user"), "hello", wait_seconds=0)
 
-    (opened,) = await _route_opened(api, route)
+    opened = await route_opened_row(api, route)
     await event(api, opened["id"], "turn.ended")
     (final,) = await events_named(api, opened["id"], "message.final")
     reply = await api.get(f"/api/conversations/{route}/messages/session-{opened['id']}-{final['seq']}")
@@ -117,9 +104,9 @@ async def test_a_route_targeting_a_session_of_its_owner_and_one_of_another_s(
     session = await api.post("/api/sessions", json={"agent": agent})
     await state(api, session["id"], "idle")
     route = uniq("route-session").replace("_", "-")
-    await _route(api, route, runs_as=key.key_id, target_kind="session", target_name=session["id"])
+    await api_route(api, route, "session", session["id"], key.key_id)
 
-    await _send(api, route, uniq("end-user"), "to the session")
+    await route_message(api, route, uniq("end-user"), "to the session", wait_seconds=0)
 
     (received,) = await _received(api, session["id"], 1)
     assert received["data"]["text"] == "to the session"
@@ -129,12 +116,7 @@ async def test_a_route_targeting_a_session_of_its_owner_and_one_of_another_s(
         other_api,
         "POST",
         f"/api/conversations/{uniq('route-other').replace('_', '-')}",
-        json={
-            "door": "api:conversations-messages",
-            "target_kind": "session",
-            "target_name": session["id"],
-            "runs_as": other.key_id,
-        },
+        json=api_route_body("session", session["id"], other.key_id),
     )
     assert refused == (400, f"session {session['id']} is not yours")
 
@@ -150,7 +132,7 @@ async def test_an_event_posted_to_an_agent_or_a_session_route_is_refused(
     if target_kind == "session":
         target = (await api.post("/api/sessions", json={"agent": agent}))["id"]
     route = uniq("route-events").replace("_", "-")
-    await _route(api, route, runs_as=key.key_id, target_kind=target_kind, target_name=target)
+    await api_route(api, route, target_kind, target, key.key_id)
 
     refused = await refusal_of(
         api,
@@ -170,9 +152,9 @@ async def test_a_thread_delete_closes_the_address_s_session(
     api = key.api(ownership_stack.base_url())
     agent = await template(api, uniq)
     route = uniq("route-delete").replace("_", "-")
-    await _route(api, route, runs_as=key.key_id, target_kind="agent", target_name=agent)
-    sent = await _send(api, route, uniq("end-user"), "hi")
-    (opened,) = await _route_opened(api, route)
+    await api_route(api, route, "agent", agent, key.key_id)
+    sent = await route_message(api, route, uniq("end-user"), "hi", wait_seconds=0)
+    opened = await route_opened_row(api, route)
 
     query = urlencode({"thread_id": sent["thread_id"], "force": "true"})
     await api.delete(f"/api/conversations/{route}/thread?{query}")

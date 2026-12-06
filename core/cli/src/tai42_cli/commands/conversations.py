@@ -66,7 +66,7 @@ def create_route(
             "'channel:<name>' (see `tai channels list`).",
         ),
     ],
-    target_name: Annotated[str, typer.Option("--target-name", help="The agent or tool the turn runs (must exist).")],
+    target_name: Annotated[str, typer.Option("--target-name", help="The agent, tool or session (must exist).")],
     runs_as: Annotated[
         str | None,
         typer.Option(
@@ -78,7 +78,7 @@ def create_route(
             metavar="KEY",
         ),
     ] = None,
-    target_kind: Annotated[str, typer.Option("--target-kind", help="What the turn runs: 'agent' or 'tool'.")] = "agent",
+    target_kind: Annotated[str, typer.Option("--target-kind", help="Target: 'agent', 'tool' or 'session'.")] = "agent",
     start_expr: Annotated[
         str | None,
         typer.Option("--start-expr", help="jq mapping the inbound turn payload to the started run's kwargs."),
@@ -714,8 +714,8 @@ def list_configs(ctx: typer.Context) -> None:
 @covers(("GET", "/api/conversation-configs/{target_kind}/{target_name}"))
 def get_config(
     ctx: typer.Context,
-    target_kind: Annotated[str, typer.Argument(help="Target kind: 'agent' or 'tool'.")],
-    target_name: Annotated[str, typer.Argument(help="The agent or tool name.")],
+    target_kind: Annotated[str, typer.Argument(help="Target kind: 'agent', 'tool' or 'session'.")],
+    target_name: Annotated[str, typer.Argument(help="The agent, tool or session name.")],
 ) -> None:
     """Show one per-target conversation config by (target_kind, target_name).
 
@@ -731,8 +731,8 @@ def get_config(
 @covers(("PUT", "/api/conversation-configs/{target_kind}/{target_name}"))
 def set_config(
     ctx: typer.Context,
-    target_kind: Annotated[str, typer.Argument(help="Target kind: 'agent' or 'tool' (must exist).")],
-    target_name: Annotated[str, typer.Argument(help="The agent or tool name (must exist).")],
+    target_kind: Annotated[str, typer.Argument(help="Target kind: 'agent', 'tool' or 'session' (must exist).")],
+    target_name: Annotated[str, typer.Argument(help="The agent, tool or session name (must exist).")],
     multichannel: Annotated[
         bool, typer.Option("--multichannel/--no-multichannel", help="Opt the target into person linking.")
     ] = False,
@@ -767,8 +767,8 @@ def set_config(
 @covers(("DELETE", "/api/conversation-configs/{target_kind}/{target_name}"))
 def delete_config(
     ctx: typer.Context,
-    target_kind: Annotated[str, typer.Argument(help="Target kind: 'agent' or 'tool'.")],
-    target_name: Annotated[str, typer.Argument(help="The agent or tool name.")],
+    target_kind: Annotated[str, typer.Argument(help="Target kind: 'agent', 'tool' or 'session'.")],
+    target_name: Annotated[str, typer.Argument(help="The agent, tool or session name.")],
 ) -> None:
     """Delete a per-target conversation config by (target_kind, target_name).
 

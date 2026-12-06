@@ -24,7 +24,6 @@ from tai42_contract.states import StateContext
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.routers import presets as presets_router
 from tai42_skeleton.states.context import state_context
 
@@ -60,9 +59,9 @@ def _manifest() -> Manifest:
 
 
 @pytest.fixture(autouse=True)
-def _entered_through_the_agents_door(as_the_platform: None) -> Iterator[None]:
-    """A door context deposited, as a route's entry deposits it."""
-    with state_context(StateContext(door=agents_router.API_AGENTS_DOOR.name, candidates=None, thread=None)):
+def _entered_through_the_presets_door(as_the_platform: None) -> Iterator[None]:
+    """The presets door's context, as its route's entry deposits it: the authoring and its runs start there."""
+    with state_context(StateContext(door=presets_router.API_PRESETS_DOOR.name, candidates=None, thread=None)):
         yield
 
 

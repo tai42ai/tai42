@@ -1,7 +1,8 @@
 """What the e2e sets drive a session with: a person's client, a template of the fake kind, the log's reads, its row in
 the sessions index and a turn's row in the runs index, the log, the commands written for it and its state as the stack's
-store holds them, the fake engine's refused turn, the loss and the graceful stop of the worker holding a session, and
-the sandbox probe's acts on its compute."""
+store holds them, the fake engine's refused turn, the loss and the graceful stop of the worker holding a session, the
+sandbox probe's acts on its compute, and an api conversation route that delivers to a session, its messages and the
+built-in lines a refused or failed message reads."""
 
 from __future__ import annotations
 
@@ -49,6 +50,12 @@ ACCOUNT_PASSWORD = "session-owner-password-1"
 
 #: The fake kind's script that makes a turn answer the names of the credentials it was handed, each with its way.
 REPORT_CREDENTIALS = {"report_credentials": True}
+
+#: The built-in ``reply_texts.unavailable``: a message refused for the state of its session, its route or its key.
+UNAVAILABLE_TEXT = "This line is not available right now."
+
+#: The built-in ``reply_texts.error``: a turn the participant sent that failed with no reply.
+ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
 
 
 def person_key(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
@@ -262,15 +269,43 @@ async def left_the_inbox(api: ApiClient, ask_id: str, *, deadline: float = SESSI
     await wait_for_async(gone, deadline=deadline, message=f"ask {ask_id} never left the pending list")
 
 
+def api_route_body(target_kind: str, target_name: str, runs_as: str) -> dict[str, Any]:
+    """A poll-only api conversation route to ``target_name``, its turn run as the key ``runs_as``."""
+    return {
+        "door": "api:conversations-messages",
+        "target_kind": target_kind,
+        "target_name": target_name,
+        "runs_as": runs_as,
+    }
+
+
+async def api_route(api: ApiClient, name: str, target_kind: str, target_name: str, runs_as: str) -> Any:
+    """Write the caller's poll-only api route ``name`` (:func:`api_route_body`); the write's answer."""
+    return await api.post(f"/api/conversations/{name}", json=api_route_body(target_kind, target_name, runs_as))
+
+
+async def route_message(
+    api: ApiClient, route: str, user: str, text: str, *, wait_seconds: float, **more: Any
+) -> dict[str, Any]:
+    """Post ``text`` from ``user`` on ``route``, its answer waited for up to ``wait_seconds`` within the call."""
+    body = {"external_user_id": user, "text": text, "wait_seconds": wait_seconds, **more}
+    return await api.post(f"/api/conversations/{route}/messages", json=body)
+
+
+async def route_opened_row(api: ApiClient, route: str) -> dict[str, Any]:
+    """The listed row of the one session of the caller's that ``route`` opened, once it is listed."""
+
+    async def listed() -> list[dict[str, Any]]:
+        rows = (await api.get("/api/sessions"))["items"]
+        return [row for row in rows if (row.get("origin") or {}).get("route") == route]
+
+    (row,) = await wait_for_async(listed, deadline=SESSION_DEADLINE, message=f"route {route} opened nothing")
+    return row
+
+
 async def route_opened_session(api: ApiClient, route: str) -> str:
     """The id of the one session of the caller's that ``route`` opened, once it is listed."""
-
-    async def listed() -> list[str]:
-        rows = (await api.get("/api/sessions"))["items"]
-        return [row["id"] for row in rows if (row.get("origin") or {}).get("route") == route]
-
-    (session_id,) = await wait_for_async(listed, deadline=SESSION_DEADLINE, message=f"route {route} opened nothing")
-    return session_id
+    return str((await route_opened_row(api, route))["id"])
 
 
 async def send_abandoned(sending: asyncio.Future[Any]) -> None:
@@ -420,13 +455,17 @@ def respawn_after_the_engine_ended_it(stack: TaiStack) -> None:
 __all__ = [
     "ACCOUNT_PASSWORD",
     "APP_STOP_LINE",
+    "ERROR_ANSWER_TEXT",
     "FIRST_REPLICA",
     "REPORT_CREDENTIALS",
     "SESSION_DEADLINE",
     "STOP_GRACE",
     "TAKE_OVER_DEADLINE",
+    "UNAVAILABLE_TEXT",
     "WORKER",
     "account",
+    "api_route",
+    "api_route_body",
     "attach_acknowledged",
     "begin_the_worker_s_stop",
     "close",
@@ -451,6 +490,8 @@ __all__ = [
     "person_key",
     "respawn_after_the_engine_ended_it",
     "respawn_the_worker",
+    "route_message",
+    "route_opened_row",
     "route_opened_session",
     "sandbox_probe",
     "send_abandoned",

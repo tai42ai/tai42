@@ -21,10 +21,10 @@ from urllib.parse import urlencode
 import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.session_driving import ERROR_ANSWER_TEXT
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
-    ERROR_ANSWER_TEXT,
     BridgeHarness,
     open_tool_target_web_visitor,
     outbound_message,

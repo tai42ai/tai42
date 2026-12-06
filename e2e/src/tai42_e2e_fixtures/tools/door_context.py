@@ -16,14 +16,13 @@ stores.
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.driving import driving_as
 
@@ -49,17 +48,6 @@ def _observed_context() -> dict[str, Any]:
     }
 
 
-async def _record(key: str, entry: dict[str, Any]) -> None:
-    from collections.abc import Awaitable
-    from typing import cast
-
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
-
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", json.dumps(entry)))
-
-
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_door_context(record_key: str) -> dict:
     """Record the door name, thread and acting identity the run carries onto ``e2e:rec:door_context:{record_key}``.
@@ -67,7 +55,7 @@ async def e2e_door_context(record_key: str) -> dict:
     Returns the same entry it recorded, so a door that answers inline shows it too.
     """
     observed = _observed_context()
-    await _record(f"door_context:{record_key}", observed)
+    await push_probe_record(f"door_context:{record_key}", observed)
     return observed
 
 
@@ -88,7 +76,7 @@ async def e2e_door_context_park(record_key: str) -> object:
     with driving_as(continuation="e2e_door_context_resume"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=_PARK_EXPIRY_SECONDS)
         suspended = parked(await ask(record_key, mode="async", expiry_at=expiry_at))
-    await _record(f"door_context_park:{record_key}", {**observed, "interaction_id": suspended.interaction_id})
+    await push_probe_record(f"door_context_park:{record_key}", {**observed, "interaction_id": suspended.interaction_id})
     return suspended
 
 
@@ -100,7 +88,7 @@ async def e2e_door_context_resume(interaction_id: str, ask_result: Any, answered
     ``e2e:rec:door_context_resume:{interaction_id}`` and returns ``{answer}`` as the resumed run's
     terminal.
     """
-    await _record(f"door_context_resume:{interaction_id}", _observed_context())
+    await push_probe_record(f"door_context_resume:{interaction_id}", _observed_context())
     return {"answer": resumed_with(ask_result).answer}
 
 
@@ -116,7 +104,7 @@ def _observed_run() -> str | None:
 async def e2e_door_context_model_call(record_key: str) -> dict:
     """Declare ``model-call``; record the door reading and the run's row under ``door_context_model_call:<key>``."""
     observed = {**_observed_context(), "run": _observed_run()}
-    await _record(f"door_context_model_call:{record_key}", observed)
+    await push_probe_record(f"door_context_model_call:{record_key}", observed)
     return observed
 
 
@@ -133,7 +121,7 @@ async def e2e_door_context_park_model_call(record_key: str) -> object:
     with driving_as(continuation="e2e_door_context_resume_model_call"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=_PARK_EXPIRY_SECONDS)
         suspended = parked(await ask(record_key, mode="async", expiry_at=expiry_at))
-    await _record(f"door_context_park_model_call:{record_key}", {"interaction_id": suspended.interaction_id})
+    await push_probe_record(f"door_context_park_model_call:{record_key}", {"interaction_id": suspended.interaction_id})
     return suspended
 
 
@@ -144,5 +132,5 @@ async def e2e_door_context_resume_model_call(interaction_id: str, ask_result: An
     RPUSHes onto ``e2e:rec:door_context_resume_model_call:{interaction_id}``.
     """
     observed = {**_observed_context(), "run": _observed_run()}
-    await _record(f"door_context_resume_model_call:{interaction_id}", observed)
+    await push_probe_record(f"door_context_resume_model_call:{interaction_id}", observed)
     return {"answer": resumed_with(ask_result).answer}

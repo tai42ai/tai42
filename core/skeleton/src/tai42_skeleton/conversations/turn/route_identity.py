@@ -1,16 +1,21 @@
-"""The identity a conversation route's turn runs as, and the turn's use of the route."""
+"""The identity a conversation route's turn runs as, the turn's use of the route, and a refused bind's failed turn."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from tai42_contract.conversations import ConversationRoute
-from tai42_contract.ownership import OwnershipAct
+from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
 
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _tool_error, _ToolOutcome
+from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.ownership import check_act
+
+logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
 #: The role-gated feature the conversation routes' doors sit under.
 ROUTE_FEATURE = "conversations"
@@ -28,3 +33,18 @@ async def route_turn_identity(route: ConversationRoute) -> AsyncIterator[CallerI
     ) as identity:
         await check_act(route, OwnershipAct.USE, name=route.route_name, feature=ROUTE_FEATURE)
         yield identity
+
+
+async def bind_route_turn(stack: AsyncExitStack, route: ConversationRoute) -> CallerIdentity | _ToolOutcome:
+    """Enter the route's turn identity on ``stack`` and answer it.
+
+    A refused bind or use — a key that cannot be bound or is not the owner's, a disabled route — is the turn's failure
+    owed the ``unavailable`` line; any other failure of the bind is its ``error`` outcome.
+    """
+    try:
+        return await stack.enter_async_context(route_turn_identity(route))
+    except (PermissionDeniedError, RecordDisabledError, RecordOutOfReachError) as exc:
+        return _FailedOutcome(error=f"turn denied: {exc}", reply=None, owed="unavailable")
+    except Exception as exc:
+        logger.exception("conversations: binding the turn of route %r failed", route.route_name, exc_info=exc)
+        return _tool_error(f"turn error: {exc}")

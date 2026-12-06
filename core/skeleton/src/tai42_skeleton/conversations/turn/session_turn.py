@@ -5,12 +5,14 @@ opened by the principal of the route's key on the address's first message. A ``s
 session every address goes to. The input is written through the one input seam under the route's door and key,
 its ``reply_to`` the route and the sender's address: the session answers there. A message the turn cannot deliver is
 the route's failed turn of the address with its cause, its sender answered from the route's catalogue —
-``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal.
+``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal. A message is delivered as the
+input its record's id names, so once a session holds that input the turn is the session's, whatever fails after.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from contextlib import AsyncExitStack
 from typing import Final
 
@@ -23,16 +25,36 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.thread_ids import thread_address
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _SilentOutcome, _ToolOutcome
-from tai42_skeleton.conversations.turn.tool_turn import _bind_route_turn
+from tai42_skeleton.conversations.turn.route_identity import bind_route_turn
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.sessions.address_sessions import AddressClaim
-from tai42_skeleton.operations.sessions.input_seam import deliver_input
+from tai42_skeleton.operations.sessions.input_seam import InputAcceptedError, deliver_input, input_session
 from tai42_skeleton.operations.sessions.session_open import address_session_opened
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
 #: The status of an operation failure that is the platform's own fault, never a refusal the sender is answered.
 _INTERNAL: Final = 500
+
+
+#: The namespace of the ids a route's messages are delivered as: one record, one input.
+_MESSAGE_INPUTS: Final = uuid.UUID("5d8f0c1e-6a43-4b8e-9a0b-2f6c7e31d4a9")
+
+
+def _input_id(record: ConversationRecord) -> str:
+    return str(uuid.uuid5(_MESSAGE_INPUTS, record.message_id))
+
+
+def _taken_by_session(session_id: str, input_id: str) -> _SilentOutcome:
+    """The turn a session took as its input: the session answers the sender."""
+    return _SilentOutcome(note=f"delivered to session {session_id} as input {input_id}")
+
+
+async def session_took(record: ConversationRecord) -> _SilentOutcome | None:
+    """The session's turn where a session holds the input ``record``'s message was delivered as, else ``None``."""
+    input_id = _input_id(record)
+    session_id = await input_session(input_id)
+    return None if session_id is None else _taken_by_session(session_id, input_id)
 
 
 def _unavailable(cause: str) -> _FailedOutcome:
@@ -78,7 +100,10 @@ async def _delivered_once(
         return _unavailable(f"session refused: {exc}")
     try:
         answer = await deliver_input(
-            session_id, body, reply_to={"route": route.route_name, "address": record.client_address}
+            session_id,
+            body,
+            reply_to={"route": route.route_name, "address": record.client_address},
+            input_id=_input_id(record),
         )
     except ConflictError as exc:
         return exc
@@ -86,7 +111,7 @@ async def _delivered_once(
         if exc.status == _INTERNAL:
             raise
         return _refusal(exc)
-    return _SilentOutcome(note=f"delivered to session {session_id} as input {answer['input_id']}")
+    return _taken_by_session(session_id, answer["input_id"])
 
 
 async def _delivered(route: ConversationRoute, record: ConversationRecord, body: SessionInput) -> _ToolOutcome:
@@ -111,14 +136,21 @@ async def _run_session_turn(
             owed="rejected_unsupported_type",
         )
     async with AsyncExitStack() as turn_bind:
-        bound = await _bind_route_turn(turn_bind, route)
+        bound = await bind_route_turn(turn_bind, route)
         if not isinstance(bound, CallerIdentity):
             return bound
         try:
             return await _delivered(route, record, body)
+        except InputAcceptedError as exc:
+            logger.exception(
+                "conversations: route %r's message %s is its session's; a step after its delivery failed",
+                route.route_name,
+                record.message_id,
+            )
+            return _taken_by_session(exc.session_id, exc.input_id)
         except Exception as exc:
             logger.exception("conversations: delivering the message of route %r failed", route.route_name)
             return _FailedOutcome(error=f"turn error: {exc}", reply=None)
 
 
-__all__ = ["_run_session_turn"]
+__all__ = ["_run_session_turn", "session_took"]

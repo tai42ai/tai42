@@ -13,13 +13,23 @@ administrator to another:
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient, refusal_of
-from tai42_e2e.session_driving import SESSION_DEADLINE, events_named, opened, state, template
+from tai42_e2e.session_driving import (
+    SESSION_DEADLINE,
+    UNAVAILABLE_TEXT,
+    api_route,
+    api_route_body,
+    events_named,
+    opened,
+    route_message,
+    route_opened_session,
+    state,
+    template,
+)
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
 
@@ -34,37 +44,6 @@ pytestmark = pytest.mark.needs(
     "store:redis",
     "setting:conversations:redis",
 )
-
-#: The built-in ``reply_texts.unavailable``.
-_UNAVAILABLE = "This line is not available right now."
-
-
-def _route_body(person: SignedInPerson, target_kind: str, target_name: str) -> dict[str, Any]:
-    """A poll-only api route of ``person``'s, run as their key."""
-    return {
-        "door": "api:conversations-messages",
-        "target_kind": target_kind,
-        "target_name": target_name,
-        "runs_as": person.key_id,
-    }
-
-
-async def _send(root: ApiClient, route: str, user: str, text: str) -> dict[str, Any]:
-    """Post ``text`` from ``user`` on ``route``, answered within the call where the turn answers at once."""
-    return await root.post(
-        f"/api/conversations/{route}/messages", json={"external_user_id": user, "text": text, "wait_seconds": 20}
-    )
-
-
-async def _route_opened(api: ApiClient, route: str) -> dict[str, Any]:
-    """The one session of the caller's that ``route`` opened, once it is listed."""
-
-    async def listed() -> list[dict[str, Any]]:
-        rows = (await api.get("/api/sessions"))["items"]
-        return [row for row in rows if (row.get("origin") or {}).get("route") == route]
-
-    (row,) = await wait_for_async(listed, deadline=SESSION_DEADLINE, message=f"no session of route {route} listed")
-    return row
 
 
 async def _inputs(api: ApiClient, session_id: str, count: int) -> list[str]:
@@ -92,23 +71,23 @@ async def test_an_agent_routes_address_opens_a_session_of_the_new_owner_and_leav
     agent = await template(maker.key, uniq)
     await maker.key.post(f"/api/agents/{agent}/share", json={"with": [receiver.principal]})
     route = slug(uniq, "moved-agent-route")
-    await maker.key.post(f"/api/conversations/{route}", json=_route_body(maker, "agent", agent))
+    await api_route(maker.key, route, "agent", agent, maker.key_id)
     user = uniq("end-user")
-    await _send(root, route, user, "before")
-    before = await _route_opened(maker.key, route)
-    assert await _inputs(maker.key, before["id"], 1) == ["before"]
+    await route_message(root, route, user, "before", wait_seconds=20)
+    before = await route_opened_session(maker.key, route)
+    assert await _inputs(maker.key, before, 1) == ["before"]
 
     await _transfer(stack, uniq, route, receiver)
-    await receiver.key.post(f"/api/conversations/{route}", json=_route_body(receiver, "agent", agent))
-    await _send(root, route, user, "after")
+    await api_route(receiver.key, route, "agent", agent, receiver.key_id)
+    await route_message(root, route, user, "after", wait_seconds=20)
 
-    after = await _route_opened(receiver.key, route)
-    assert after["id"] != before["id"]
-    assert await _inputs(receiver.key, after["id"], 1) == ["after"]
-    kept = await maker.key.get(f"/api/sessions/{before['id']}")
+    after = await route_opened_session(receiver.key, route)
+    assert after != before
+    assert await _inputs(receiver.key, after, 1) == ["after"]
+    kept = await maker.key.get(f"/api/sessions/{before}")
     assert kept["owner"] == maker.principal
     assert kept["state"] not in ("closing", "closed", "expired", "failed"), kept["state"]
-    assert await _inputs(maker.key, before["id"], 1) == ["before"]
+    assert await _inputs(maker.key, before, 1) == ["before"]
 
 
 async def test_a_session_route_answers_unavailable_until_its_new_owner_retargets_and_rekeys_it(
@@ -120,24 +99,24 @@ async def test_a_session_route_answers_unavailable_until_its_new_owner_retargets
     receiver = await sign_in_person(stack, uniq, role="editor")
     previous = await opened(maker.key, await template(maker.key, uniq))
     route = slug(uniq, "moved-session-route")
-    await maker.key.post(f"/api/conversations/{route}", json=_route_body(maker, "session", previous))
+    await api_route(maker.key, route, "session", previous, maker.key_id)
     user = uniq("end-user")
 
     await _transfer(stack, uniq, route, receiver)
-    refused = await _send(root, route, user, "while moved")
+    refused = await route_message(root, route, user, "while moved", wait_seconds=20)
 
     record = await root.get(f"/api/conversations/{route}/messages/{refused['message_id']}")
-    assert (record["answer_status"], record["answer"]) == ("error", _UNAVAILABLE)
+    assert (record["answer_status"], record["answer"]) == ("error", UNAVAILABLE_TEXT)
     assert await events_named(maker.key, previous, "input.received") == []
     rekeyed_only = await refusal_of(
-        receiver.key, "POST", f"/api/conversations/{route}", json=_route_body(receiver, "session", previous)
+        receiver.key, "POST", f"/api/conversations/{route}", json=api_route_body("session", previous, receiver.key_id)
     )
     assert rekeyed_only == (400, f"session {previous} is not yours")
 
     own = await opened(receiver.key, await template(receiver.key, uniq))
     await state(receiver.key, own, "idle")
-    await receiver.key.post(f"/api/conversations/{route}", json=_route_body(receiver, "session", own))
-    await _send(root, route, user, "retargeted")
+    await api_route(receiver.key, route, "session", own, receiver.key_id)
+    await route_message(root, route, user, "retargeted", wait_seconds=20)
 
     assert await _inputs(receiver.key, own, 1) == ["retargeted"]
     assert await events_named(maker.key, previous, "input.received") == []

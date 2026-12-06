@@ -19,7 +19,7 @@ from tai42_contract.tools import ToolRetryPolicy
 from tai42_kit.clients import current_client_epoch
 from tai42_kit.settings import KeyMaterial, TaiBaseSettings
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
 from tai42_e2e_fixtures.tool_display import E2E_ECHO_ANNOTATIONS, E2E_ECHO_TITLE
 
 
@@ -191,18 +191,8 @@ async def e2e_settings_snapshot() -> dict:
 
 
 async def _push_marker(key: str, value: object) -> None:
-    """RPUSH ``{"value", "pid"}`` (this process's pid) onto ``e2e:rec:{key}``, the list the
-    harness reads, under a ``RedisClient`` lease taken for this write alone."""
-    from collections.abc import Awaitable
-    from typing import cast
-
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
-
-    record = json.dumps({"value": value, "pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        # The pooled client yields an async Redis; rpush returns an awaitable.
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", record))
+    """Push ``{"value", "pid"}`` (this process's pid) onto the probe list the harness reads as ``key``."""
+    await push_probe_record(key, {"value": value, "pid": os.getpid()})
 
 
 _HOLD_BOUND_SECONDS = 300

@@ -78,6 +78,22 @@ async def _thread_delete_routes(thread_id: str, route_name: str) -> list[str]:
     return sorted(routes)
 
 
+async def _close_thread_sessions(route_names: list[str], thread_id: str, *, force: bool) -> None:
+    """Close the session the thread's address goes to on each agent-targeted route of ``route_names``.
+
+    Each is closed through the one close operation; a refused close is raised.
+    """
+    manager = _require_backend()
+    address = thread_address(thread_id)
+    for name in route_names:
+        route = await manager.get_route(name)
+        if route is None or route.target_kind != "agent":
+            continue
+        session_id = await address_entry(name, address)
+        if session_id is not None:
+            await close_session(session_id, force)
+
+
 async def _clear_subjects(targets: list[tuple[str, str]], subjects: list[tuple[str, str]]) -> int:
     """Erase ``subjects`` across ``targets`` through the states service; the records erased.
 
@@ -234,8 +250,8 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     person's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it
     spans.
 
-    On a route whose ``agent`` target opens a session per address, the delete is first the close of
-    the session the thread's address goes to, through the one close operation — the session's
+    On each route the thread spans whose ``agent`` target opens a session per address, the delete is
+    first the close of the session the thread's address goes to, through the one close operation — the session's
     owner's act: ``404 session <id> is not yours or does not exist`` to every other caller, the close's
     ``409`` while a turn runs or waits or work is open unless ``force`` —, its workspace removed with
     it; nothing is forgotten where the close is refused. The session holds that thread's memory,
@@ -295,10 +311,7 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
         raise ConflictError(in_flight_409)
     route = await _require_backend().get_route(route_name)
     session_kind = route is not None and route.target_kind != "tool"
-    if route is not None and route.target_kind == "agent":
-        session_id = await address_entry(route_name, thread_address(thread_id))
-        if session_id is not None:
-            await close_session(session_id, force)
+    await _close_thread_sessions(route_names, thread_id, force=force)
     caps = get_turn_caps()
     caps.reserve_thread_slot(thread_id)
     async with caps.run_reserved(thread_id, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
@@ -374,6 +387,7 @@ async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[
     async with caps.hold_thread(thread, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
         if await store.thread_has_live_intake(thread):
             raise _thread_in_flight(person_id, thread)
+        await _close_thread_sessions(routes, thread, force=False)
         await cancel_parks_for_thread(thread, also_subjects=[(PERSON_KIND, absorbed_id)], reason="person_erased")
         await _delete_thread_checkpoint(thread)
         for name in routes:
@@ -388,8 +402,8 @@ async def _clear_route_thread(person: Person, erased: set[str], thread: str, cap
     outside ``erased`` keeps standing is left (``None``) with nothing written to it. Every erase
     sets its mark before it decides on any thread, so of two erases that look at a thread both
     their persons wrote in, the one that looks second sees the other marked and clears it. A thread
-    nothing keeps standing is checked for a live intake before the hold and again under it, then
-    torn down with the teardown a thread delete runs.
+    nothing keeps standing is checked for a live intake before the hold and again under it, then its
+    sessions closed and the thread torn down as a thread delete does.
     """
     manager = _require_backend()
     store, persons = manager.records, manager.persons
@@ -400,6 +414,7 @@ async def _clear_route_thread(person: Person, erased: set[str], thread: str, cap
             return None
         if await store.thread_has_live_intake(thread):
             raise _thread_in_flight(person.person_id, thread)
+        await _close_thread_sessions([_route_of(thread)], thread, force=False)
         return await _tear_down_thread(
             [_route_of(thread)],
             thread,
@@ -484,6 +499,7 @@ async def _erase_marked(person_id: str, caps: Any) -> dict[str, Any]:
         )
     visited: list[str] = []
     try:
+        await _close_thread_sessions(read.thread_routes[person_id], thread_id, force=False)
         removed, states_erased = await _clear_before_teardown(person, read, caps, visited)
     except Exception:
         # The person's own thread and its registry entries still stand: give the person back before
@@ -527,6 +543,9 @@ async def _erase_marked(person_id: str, caps: Any) -> dict[str, Any]:
 async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     """Erase a LINKED person and every person it absorbed by a link from the bridge's stores.
 
+    - the session the person's address goes to on each of its routes whose ``agent`` target opens a
+      session per address, and on each route of every thread below, closed first through the one close
+      operation — its ``409`` while a turn runs or waits or work is open is a refusal before the teardown;
     - the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,
       and across EVERY route the person wrote under (its addresses' routes and the routes its
       thread's writes recorded) its answer records, per-thread transcript indexes, route-thread

@@ -30,9 +30,10 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.session_driving import ERROR_ANSWER_TEXT
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import ERROR_ANSWER_TEXT, TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_record_status
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_record_status
 
 # An https callback URL with no server behind it — the delivery POST connection-refuses, so
 # an api-door async record exhausts its (shortened) attempts and lands terminal ``failed``.

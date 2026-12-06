@@ -6,14 +6,13 @@ return value or an ``e2e_record`` Redis side effect), never a mock."""
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
-from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
 from tai42_e2e_fixtures.tools.driving import driving_as
 
@@ -31,19 +30,13 @@ async def e2e_caller_ask(question: str, expiry_seconds: float) -> object:
     EXACTLY ONCE (a resume substitutes the answer, never re-runs this tool). Returns the
     ``SuspendedInteraction`` the tool seam stamps into the park marker.
     """
-    from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.interactions import ask
 
     expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
     suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, to="caller"))
-    record = json.dumps({"pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:caller_ask:{suspended.interaction_id}", record))
+    await push_probe_record(f"caller_ask:{suspended.interaction_id}", {"pid": os.getpid()})
     return suspended
 
 
@@ -60,12 +53,8 @@ async def e2e_schedule_park(question: str, expiry_seconds: float, record_key: st
     that the fire's run reached the park and under which identity. Returns the
     ``SuspendedInteraction`` the tool seam stamps into the park marker.
     """
-    from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.authz.execution_identity import get_execution_identity
     from tai42_skeleton.interactions import ask
 
@@ -74,9 +63,9 @@ async def e2e_schedule_park(question: str, expiry_seconds: float, record_key: st
     with driving_as(continuation="e2e_schedule_park_deliver"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         suspended = parked(await ask(question, mode="async", expiry_at=expiry_at))
-    record = json.dumps({"identity": identity, "interaction_id": suspended.interaction_id, "pid": os.getpid()})
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:{record_key}", record))
+    await push_probe_record(
+        record_key, {"identity": identity, "interaction_id": suspended.interaction_id, "pid": os.getpid()}
+    )
     return suspended
 
 
@@ -136,14 +125,9 @@ async def e2e_extras_probe(marker: str) -> dict:
     is ALSO RPUSHed onto ``e2e:rec:extras:{marker}`` so a receiver-less door (a hook, a schedule)
     that discards the return is still observable.
     """
-    from collections.abc import Awaitable
-    from typing import cast
 
     from tai42_contract.tools import current_extras
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
 
     result = {"marker": marker, "extras": dict(current_extras())}
-    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:extras:{marker}", json.dumps(result)))
+    await push_probe_record(f"extras:{marker}", result)
     return result

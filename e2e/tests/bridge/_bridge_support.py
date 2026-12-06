@@ -40,12 +40,6 @@ TELEGRAM_INBOUND_PATH = "/api/channels/telegram/inbound"
 SLACK_INBOUND_PATH = "/api/channels/slack/inbound"
 SLACK_INTERACTIVE_PATH = "/api/channels/slack/interactive"
 
-# The client-safe text a failed or denied turn delivers (mirrors the turn engine's constant);
-# a leg asserting an error outcome matches the answer against this.
-ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
-# The built-in ``reply_texts.unavailable``: a message refused for the state of its session, its
-# route or its key.
-UNAVAILABLE_TEXT = "This line is not available right now."
 SLOW_DOWN_TEXT = "You are sending messages faster than I can answer. Please wait a moment and try again."
 
 # The echo tool a tool route answers its message back through, and the start that hands it the
