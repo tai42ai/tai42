@@ -49,7 +49,8 @@ from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from .._real_pg_opt_in import require_real_pg
 
-pytestmark = pytest.mark.integration
+# Presets seeded over a real Postgres; access control is not these tests' to exercise.
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("access_control_off")]
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
