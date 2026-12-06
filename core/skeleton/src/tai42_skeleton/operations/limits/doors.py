@@ -8,6 +8,7 @@ from tai42_contract.errors import UnavailableError
 
 from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.adapter import is_json_integer
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import (
     BadRequestError,
@@ -50,7 +51,7 @@ def _checked_patch(patch: dict[str, Any]) -> dict[str, Any]:
         if field in _COUNT_FIELDS:
             if value is None:
                 continue
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            if not is_json_integer(value) or value <= 0:
                 raise BadRequestError(f"{field} must be a positive integer")
             if value > LIMIT_VALUE_MAX:
                 raise BadRequestError(f"{field} must be at most {LIMIT_VALUE_MAX}")

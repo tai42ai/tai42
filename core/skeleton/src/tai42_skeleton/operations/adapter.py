@@ -99,7 +99,7 @@ def read_query_int(request: Request, key: str) -> int | None:
         raise BadRequestError(f"{key!r} must be an integer") from exc
 
 
-def _is_json_integer(value: object) -> TypeGuard[int]:
+def is_json_integer(value: object) -> TypeGuard[int]:
     """Whether a decoded JSON value is an integer; ``true`` and ``false`` are not, though a ``bool`` is an ``int``."""
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -112,7 +112,7 @@ def read_body_int(body: dict[str, Any], key: str) -> int | None:
     value = body.get(key)
     if value is None:
         return None
-    if not _is_json_integer(value):
+    if not is_json_integer(value):
         raise BadRequestError(f"{key!r} must be an integer")
     return value
 
@@ -120,16 +120,15 @@ def read_body_int(body: dict[str, Any], key: str) -> int | None:
 def require_body_int(body: dict[str, Any], key: str) -> int:
     """The integer the JSON body's ``key`` holds; one missing or not an integer is a ``BadRequestError``."""
     value = body.get(key)
-    if not _is_json_integer(value):
+    if not is_json_integer(value):
         raise BadRequestError(f"body must contain an integer {key!r}")
     return value
 
 
 async def read_page_window(request: Request) -> dict[str, Any]:
-    """A paged door's ``?cursor=`` and, only when the query carries it, its integer ``?page_size=``.
+    """A paged door's raw ``?cursor=`` and, only when the query carries it, its integer ``?page_size=``.
 
-    An absent page size leaves the operation its own default; one that is not an integer is
-    :func:`read_query_int`'s 400. The operation range-checks and caps the size and unpacks the cursor.
+    An absent page size is left out of the window; one that is not an integer is :func:`read_query_int`'s 400.
     """
     window: dict[str, Any] = {"cursor": request.query_params.get("cursor")}
     page_size = read_query_int(request, "page_size")

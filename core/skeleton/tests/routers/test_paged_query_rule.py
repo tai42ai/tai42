@@ -1,4 +1,4 @@
-"""Every paged door reads its page size from the one ``?page_size=`` query key, by the one integer rule.
+"""The paged doors this table names read the page size from the one ``?page_size=`` query key by the one integer rule.
 
 A key the query carries reaches the operation as an integer; an absent one leaves the operation its own
 default; a value that is not an integer is a ``400`` naming the key, never the value.

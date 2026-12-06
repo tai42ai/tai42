@@ -1,4 +1,4 @@
-"""Every door that reads an integer from its JSON body reads it by the one rule.
+"""The doors this table names read an integer from their JSON body by the one rule.
 
 An optional key the body carries reaches the operation as the integer; an absent or ``null`` one leaves
 the operation its own default; a value that is not an integer, ``true`` and ``false`` among them, is a
