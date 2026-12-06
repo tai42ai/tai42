@@ -39,6 +39,17 @@ def door_for_request(path: str, method: str) -> str | None:
     return matcher.payload if matcher is not None else None
 
 
+def request_door(scope: Scope) -> str:
+    """The door of the registered route the request addresses, or ``caller`` when no route covers it."""
+    method = scope.get("method")
+    door = (
+        door_for_request(strip_root_path(scope["path"], scope.get("root_path", "")), method.upper())
+        if method is not None
+        else None
+    )
+    return door if door is not None else "caller"
+
+
 class DoorDepositMiddleware:
     """Deposit the matched route's door as the request's state context."""
 

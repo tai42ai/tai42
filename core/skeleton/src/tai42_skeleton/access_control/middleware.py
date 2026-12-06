@@ -23,6 +23,7 @@ from tai42_skeleton.access_control.role_gate import declares_any_authenticated, 
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz.execution import deployment_identity_scope
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
+from tai42_skeleton.middleware.door_deposit import request_door
 from tai42_skeleton.settings.audit_log import audit_log_settings
 
 logger = logging.getLogger(__name__)
@@ -331,5 +332,5 @@ class DeploymentPrincipalMiddleware:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        with deployment_identity_scope():
+        async with deployment_identity_scope(request_door(scope)):
             await self.app(scope, receive, send)

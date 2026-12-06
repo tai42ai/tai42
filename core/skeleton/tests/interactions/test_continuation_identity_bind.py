@@ -33,6 +33,9 @@ from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.interactions import park_giveup, park_kill
 from tai42_kit.interactions.park_kill import register_park_kill_handler
 
+import tai42_skeleton.versioning as versioning_module
+from tai42_skeleton.access_control import policy_version, roles
+from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import IdentityBindError, KeyAuthorityError, bind_execution_identity
@@ -45,8 +48,11 @@ from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
 
-from .._fakes.access_control_gate import set_execution_gate
+from .._fakes.access_control_gate import set_access_control, set_execution_gate
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._interactions_store import configure_interactions_store
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_stores
+from ..access_control.conftest import FakeRedis as AccessControlRedis
 from ._continuation_support import make_wired, seed_due
 
 _OWNER = "acct-owner"
@@ -410,3 +416,68 @@ async def test_a_park_captured_with_access_control_off_rebinds_as_the_deployment
     assert [(c["key"], c["principal"], c["pair"]) for c in tools.calls] == [
         ("resume_tool", DEPLOYMENT_PRINCIPAL, (DEPLOYMENT_PRINCIPAL, ""))
     ]
+
+
+# --- access control on: a park captured with it off rebinds under the deployment's own live grant ---
+
+
+@pytest.fixture
+async def deployment_grant(monkeypatch) -> FakeAccessControlPg:
+    """Access control on over a faked store holding the deployment's own principal, created as setup creates it."""
+    set_access_control(monkeypatch, enable=True)
+    pg = FakeAccessControlPg()
+    install_access_control_stores(monkeypatch, pg, AccessControlRedis())
+    roles_store = MemoryVersionedStore()
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: roles_store)
+    await roles.seed_default_roles()
+    await roles.create_deployment_principal(roles.EDITOR_ROLE)
+    return pg
+
+
+async def _drive_inline_as_the_deployment(wired) -> Any:
+    return await continuation_module.drive_and_deliver(
+        wired.store,
+        identity=DEPLOYMENT_PRINCIPAL,
+        fingerprint="",
+        tool="resume_tool",
+        interaction_id="iid-dep",
+        answer={"a": 1},
+        answered_by="alice",
+        reply_to_medium_message_id=None,
+        medium_message_id=None,
+        params=None,
+        park_context=None,
+        park_asked_by=(),
+        delivery=None,
+        run_delivery_id="rd-dep",
+        candidates=None,
+        receives_outcome=True,
+    )
+
+
+async def test_with_access_control_on_a_deployment_park_rebinds_under_its_live_grant(
+    wired, monkeypatch, deployment_grant
+):
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 1}})
+
+    assert await _drive_inline_as_the_deployment(wired) == {"ok": 1}
+
+    assert [(c["key"], c["principal"], c["pair"]) for c in tools.calls] == [
+        ("resume_tool", DEPLOYMENT_PRINCIPAL, (DEPLOYMENT_PRINCIPAL, ""))
+    ]
+
+
+async def test_with_access_control_on_a_deployment_park_is_refused_once_its_principal_is_disabled(
+    wired, monkeypatch, deployment_grant
+):
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 1}})
+    async with access_control_store().principal_guard_txn() as guard:
+        await guard.set_disabled(DEPLOYMENT_PRINCIPAL, True)
+    await policy_version.bump_policy_version()
+
+    with pytest.raises(IdentityBindError) as refused:
+        await _drive_inline_as_the_deployment(wired)
+
+    assert str(refused.value) == "the continuation door's identity cannot be bound: its key is disabled"
+
+    assert tools.calls == []

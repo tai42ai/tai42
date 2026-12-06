@@ -16,9 +16,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.middleware import deny_request
-from tai42_skeleton.access_control.path_canon import strip_root_path
 from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope, rebuild_execution_identity
-from tai42_skeleton.middleware.door_deposit import door_for_request
+from tai42_skeleton.middleware.door_deposit import request_door
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +63,7 @@ class AccessDecisionMiddleware:
         user_id = caller.user.token.client_id
         identity = await rebuild_execution_identity(user_id)
         if identity is None:
-            refusal = IdentityBindError(door=_request_door(scope), cause="its grants no longer carry authority")
+            refusal = IdentityBindError(door=request_door(scope), cause="its grants no longer carry authority")
             logger.warning("access_control: denied %s — %s", user_id, refusal)
             await deny_request(scope, receive, send, 503, str(refusal), _REASON_IDENTITY_UNBOUND)
             return
@@ -84,14 +83,3 @@ class AccessDecisionMiddleware:
             await send({"type": "websocket.close", "code": 1000})
             return
         await response(scope, receive, send)
-
-
-def _request_door(scope: Scope) -> str:
-    """The door of the registered route the request addresses, or ``caller`` when no route covers it."""
-    method = scope.get("method")
-    door = (
-        door_for_request(strip_root_path(scope["path"], scope.get("root_path", "")), method.upper())
-        if method is not None
-        else None
-    )
-    return door if door is not None else "caller"

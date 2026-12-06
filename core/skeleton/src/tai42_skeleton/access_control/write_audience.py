@@ -11,11 +11,8 @@ from dataclasses import dataclass
 
 from tai42_contract.access_control.models import PrincipalKind
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, bound_identity
+from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL, bound_identity
 from tai42_skeleton.operations.accounts_members import member_claiming
-
-# With access control off the one principal there is; it is no service principal.
-_DEPLOYMENT_KIND: PrincipalKind = "human"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +49,7 @@ async def _resolve(principal: str) -> Addressee:
     if not access_control_settings().enable:
         if principal != DEPLOYMENT_PRINCIPAL:
             raise UnknownAudienceError(principal)
-        return Addressee(principal=DEPLOYMENT_PRINCIPAL, kind=_DEPLOYMENT_KIND)
+        return Addressee(principal=DEPLOYMENT_PRINCIPAL, kind=DEPLOYMENT_KIND)
     row = await management.get_principal(principal)
     if row is None:
         raise UnknownAudienceError(principal)

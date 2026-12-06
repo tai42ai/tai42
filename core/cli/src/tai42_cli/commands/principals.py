@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import typer
-from tai42_contract.access_control import PrincipalKind
+from tai42_contract.access_control import AddedPrincipalKind
 
 from tai42_cli.commands._common import (
     app_context,
@@ -45,7 +45,7 @@ def list_principals(ctx: typer.Context) -> None:
 @covers(("POST", "/api/auth/principals"))
 def create_principal(
     ctx: typer.Context,
-    kind: Annotated[PrincipalKind, typer.Option("--kind", help="The principal's kind.")],
+    kind: Annotated[AddedPrincipalKind, typer.Option("--kind", help="The principal's kind.")],
     display_name: Annotated[str, typer.Option("--display-name", help="How the principal appears in listings.")],
     role: Annotated[
         str, typer.Option("--role", help="The role template the principal's keys inherit (see `tai roles`).")

@@ -19,6 +19,7 @@ _ALICES = AskAddress(audience="alice", audience_kind="human", key=None)
 _ALICES_KEY_A = AskAddress(audience="alice", audience_kind="human", key="keyA")
 _UNADDRESSED = AskAddress(audience=None, audience_kind=None, key=None)
 _SERVICE = AskAddress(audience="svc", audience_kind="service", key="svc-key")
+_DEPLOYMENTS = AskAddress(audience="deployment", audience_kind="deployment", key=None)
 
 _MEMBER_ALICE = AskReader(principal="alice", restricted_key=None, is_admin=False)
 _MEMBER_BOB = AskReader(principal="bob", restricted_key=None, is_admin=False)
@@ -27,6 +28,7 @@ _KEY_A = AskReader(principal="alice", restricted_key="keyA", is_admin=False)
 _KEY_B = AskReader(principal="alice", restricted_key="keyB", is_admin=False)
 _SERVICE_KEY = AskReader(principal="svc", restricted_key="svc-key", is_admin=False)
 _NOBODY = AskReader(principal=None, restricted_key=None, is_admin=False)
+_DEPLOYMENT = AskReader(principal="deployment", restricted_key=None, is_admin=False)
 
 
 @pytest.mark.parametrize(
@@ -48,6 +50,8 @@ _NOBODY = AskReader(principal=None, restricted_key=None, is_admin=False)
         (_KEY_A, _SERVICE, False),
         (_NOBODY, _ALICES, False),
         (_NOBODY, _UNADDRESSED, False),
+        (_DEPLOYMENT, _DEPLOYMENTS, True),
+        (_ADMIN, _DEPLOYMENTS, False),
     ],
     ids=[
         "owner-account",
@@ -66,6 +70,8 @@ _NOBODY = AskReader(principal=None, restricted_key=None, is_admin=False)
         "another-key-of-a-service-principal-s-ask",
         "no-caller-of-an-addressed-ask",
         "no-caller-of-an-unaddressed-ask",
+        "the-deployment-s-own-principal-of-its-ask",
+        "an-administrator-of-the-deployment-s-own-ask",
     ],
 )
 def test_reader_reads_an_ask_by_its_address(reader: AskReader, address: AskAddress, reads: bool) -> None:

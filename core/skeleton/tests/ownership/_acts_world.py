@@ -31,6 +31,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.access_control import policy_version, roles
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -89,6 +90,12 @@ async def add_principal(user_id: str, *, kind: str = "human", admin: bool = Fals
     await execute_store_sql(
         "INSERT INTO access_control_policies (user_id, scopes) VALUES (%s, %s)", (user_id, ["*"] if admin else [])
     )
+
+
+async def add_deployment_principal() -> None:
+    """The deployment's own principal, created as the setup door creates it: under the seeded editor role."""
+    await roles.seed_default_roles()
+    await roles.create_deployment_principal(roles.EDITOR_ROLE)
 
 
 async def add_session(owner: str, *, ended: bool = False) -> str:
@@ -268,7 +275,7 @@ async def acts_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ActsWorld
     await add_principal(world.service, kind="service", name="nightly-bot")
     _install(monkeypatch, world)
     yield world
-    everyone = [world.admin, world.second_admin, world.maker, world.service]
+    everyone = [world.admin, world.second_admin, world.maker, world.service, DEPLOYMENT_PRINCIPAL]
     await execute_store_sql("DELETE FROM principal_ends WHERE principal = ANY(%s)", (everyone,))
     await execute_store_sql("DELETE FROM owner_transfers WHERE former_owner = ANY(%s)", (everyone,))
     await execute_store_sql("DELETE FROM sessions WHERE owner = ANY(%s)", (everyone,))
@@ -297,6 +304,7 @@ __all__ = [
     "Keepsake",
     "acting_as",
     "acts_world",
+    "add_deployment_principal",
     "add_principal",
     "add_session",
     "column",

@@ -21,8 +21,9 @@ from tests._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, management
+from tai42_skeleton.access_control import api_key_lifecycle, management, roles
 from tai42_skeleton.access_control.roles import seed_default_roles
+from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
 from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -452,6 +453,30 @@ async def test_delete_service_principal_revokes_owned_keys(
     assert "a-key" not in provider.identities  # owned key revoked
     assert pg.principal("a") is None
     assert pg.policy("a") is None
+
+
+async def test_delete_the_deployment_s_own_principal_is_409_and_removes_nothing(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    # Nothing recreates the deployment's own principal: its removal would leave the stdio transport unservable.
+    await _seed_roles(pg)
+    await roles.create_deployment_principal("editor")
+    with pytest.raises(ConflictError) as exc:
+        await principals_ops.delete_principal(user_id="deployment")
+    assert exc.value.message == "principal 'deployment' is the deployment's own and cannot be removed"
+    assert pg.principal("deployment") is not None
+    assert pg.policy("deployment") is not None
+
+
+async def test_an_accounts_provider_s_removal_of_the_deployment_s_own_principal_is_refused(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+) -> None:
+    await _seed_roles(pg)
+    await roles.create_deployment_principal("editor")
+    with pytest.raises(DeploymentPrincipalRemovalError):
+        await roles.SkeletonAccountsAdminServices().remove_policy("deployment")
+    assert pg.principal("deployment") is not None
+    assert pg.policy("deployment") is not None
 
 
 async def test_delete_missing_principal_is_404(

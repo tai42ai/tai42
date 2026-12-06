@@ -9,7 +9,7 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel
 
 from tai42_contract.access_control.identity import IdentityProvider
-from tai42_contract.access_control.models import PrincipalKind
+from tai42_contract.access_control.models import AddedPrincipalKind
 from tai42_contract.accounts.models import (
     LoginAttachment,
     LoginCredential,
@@ -37,7 +37,7 @@ class AccountsAdminServices(Protocol):
         self,
         user_id: str,
         *,
-        kind: PrincipalKind,
+        kind: AddedPrincipalKind,
         display_name: str,
         created_by: str | None,
         role: str,

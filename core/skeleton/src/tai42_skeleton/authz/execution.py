@@ -14,7 +14,7 @@ owner lands on the very next fire.
   secret-read capability rebound, which :func:`bind_execution_identity` (a door's
   ``runs_as``), :func:`bind_job_identity` (the identity a worker job carries),
   :func:`bind_internal_identity` (the platform acting for itself),
-  :func:`deployment_identity_scope` (the deployment's own, with access control off) and the
+  :func:`deployment_identity_scope` (the deployment's own, in both modes) and the
   HTTP guard bind through. The crash-resume re-drive and the tool-run supervisor's rebind of a
   captured identity set the contextvar and the capability themselves.
 * :func:`runs_as_to_bind` — the ``runs_as`` write rule both write doors of a fire-later
@@ -240,17 +240,21 @@ def execution_identity_scope(identity: CallerIdentity) -> Iterator[CallerIdentit
         reset_execution_identity(token)
 
 
-@contextmanager
-def deployment_identity_scope() -> Iterator[CallerIdentity]:
-    """Bind the deployment's own identity, as the caller id and the execution identity, for the ``with`` body.
+@asynccontextmanager
+async def deployment_identity_scope(door: str) -> AsyncIterator[CallerIdentity]:
+    """Bind the deployment's own identity, as the caller id and the execution identity, for ``door``'s body.
 
-    Entered only with access control off, where the deployment is the one principal; with it on
-    the deployment is no principal at all. A task created inside the body inherits the bind, so a
-    serve loop opened inside it binds every request it handles.
+    Entered by every door that serves as the deployment's own: the HTTP transports with access
+    control off, the stdio transport in both modes. With access control on the identity is the one
+    built from the deployment's own live grant, refused as :func:`bind_execution_identity` refuses
+    a bind, body never entered. A task created inside the body inherits the bind, so a serve loop
+    opened inside it binds every request it handles.
     """
     token = set_request_user_id(DEPLOYMENT_PRINCIPAL)
     try:
-        with execution_identity_scope(DEPLOYMENT_IDENTITY) as identity:
+        async with bind_execution_identity(
+            DEPLOYMENT_PRINCIPAL, bound_fingerprint="", door=door, owner=None
+        ) as identity:
             yield identity
     finally:
         reset_request_user_id(token)

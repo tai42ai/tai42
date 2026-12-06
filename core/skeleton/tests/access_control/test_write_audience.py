@@ -172,6 +172,6 @@ async def test_with_access_control_off_the_deployment_principal_is_the_one_audie
     monkeypatch.setattr(settings_module, "access_control_settings", lambda: SimpleNamespace(enable=False))
     with executing_as(DEPLOYMENT_IDENTITY):
         assert await clamp_write_audience(None) is None
-        assert await clamp_write_audience("deployment") == Addressee(principal="deployment", kind="human")
+        assert await clamp_write_audience("deployment") == Addressee(principal="deployment", kind="deployment")
         with pytest.raises(UnknownAudienceError, match="audience alice names no principal"):
             await clamp_write_audience("alice")

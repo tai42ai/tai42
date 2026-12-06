@@ -8,7 +8,6 @@ import socket
 import stat
 import sys
 import uuid
-from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, cast
 
 import click
@@ -22,6 +21,8 @@ from tai42_skeleton import asgi
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR, require_bus_for_shared_config
 from tai42_skeleton.app.serve_exit import arm_serve_exit
+from tai42_skeleton.app.serving_core import MCP_DOOR
+from tai42_skeleton.authz.execution import IdentityBindError, deployment_identity_scope
 from tai42_skeleton.cli.worker_supervisor import run_workers
 from tai42_skeleton.config.config_mode import ConfigMode, config_mode
 from tai42_skeleton.connectors.meta_log_redactor import register_connector_log_redaction
@@ -153,15 +154,14 @@ async def run_stdio():
 async def serve_stdio(app: "TaiMCP", manifest: "Manifest") -> None:
     """Serve ``app`` started with ``manifest`` over the stdio transport until its client closes the pipes.
 
-    No guard fronts stdio, so no request binds an identity: with access control off the serve binds
-    the deployment's own once, and every request it handles inherits it; with it on nothing is bound.
+    No guard fronts stdio, so no request binds an identity: the serve binds the deployment's own once,
+    and every request it handles inherits it — with access control off the one principal there is,
+    with it on the identity its live grant builds. A deployment's own that cannot carry authority
+    (not set up, disabled) raises :class:`~tai42_skeleton.authz.execution.IdentityBindError` before
+    any request is served.
     """
-    from tai42_skeleton.access_control.settings import access_control_settings
-    from tai42_skeleton.authz.execution import deployment_identity_scope
-
-    async with app.app_context(manifest):
-        with nullcontext() if access_control_settings().enable else deployment_identity_scope():
-            await app.run_async(transport="stdio")
+    async with app.app_context(manifest), deployment_identity_scope(MCP_DOOR.name):
+        await app.run_async(transport="stdio")
 
 
 async def run_debug(config_kwargs: dict[str, Any]) -> int:
@@ -555,7 +555,15 @@ def cli(
     except KeyboardInterrupt:
         logger.info("KeyboardInterrupt")
         sys.exit(130)
-    except (TaiValidationError, FileNotFoundError, RuntimeError, TimeoutError, OSError, ImportError) as e:
+    except (
+        TaiValidationError,
+        IdentityBindError,
+        FileNotFoundError,
+        RuntimeError,
+        TimeoutError,
+        OSError,
+        ImportError,
+    ) as e:
         logger.exception("MCP app command failed")
         raise click.ClickException(str(e)) from e
 

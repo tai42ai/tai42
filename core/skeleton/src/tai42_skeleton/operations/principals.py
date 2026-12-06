@@ -29,13 +29,14 @@ from secrets import token_urlsafe
 from typing import Any
 
 from pydantic import BaseModel, Field, RootModel
-from tai42_contract.access_control.models import Principal, PrincipalKind
+from tai42_contract.access_control.models import AddedPrincipalKind, Principal
 from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.errors import CompletionOwedError
 
 from tai42_skeleton.access_control import management, roles
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
@@ -49,7 +50,7 @@ class PrincipalCreate(BaseModel):
     """
 
     user_id: str | None = None
-    kind: PrincipalKind
+    kind: AddedPrincipalKind
     display_name: str = Field(min_length=1)
     role: str = Field(min_length=1)
 
@@ -104,12 +105,12 @@ _LAST_ADMIN_CONFLICT = "the last enabled admin principal cannot be disabled or d
 
 @contextmanager
 def _guarded_act_refusals_answered(user_id: str) -> Iterator[None]:
-    """Answer a guarded act's refusals on ``user_id``: the guard's as 409, a missing principal as 404."""
+    """Answer a guarded act's refusals on ``user_id`` as 409, a missing principal as 404."""
     try:
         yield
     except LastAdminError as exc:
         raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
-    except PrincipalEndRefusedError as exc:
+    except (PrincipalEndRefusedError, DeploymentPrincipalRemovalError) as exc:
         raise ConflictError(str(exc)) from exc
     except KeyError as exc:
         raise NotFoundError(f"principal not found: {user_id!r}") from exc
@@ -137,7 +138,7 @@ async def list_principals() -> PrincipalListing:
     request_model=PrincipalCreate,
     response_model=Principal,
 )
-async def create_principal(user_id: str | None, kind: str, display_name: str, role: str) -> Principal:
+async def create_principal(user_id: str | None, kind: AddedPrincipalKind, display_name: str, role: str) -> Principal:
     """Create a ``human`` or ``service`` principal and apply its role (admin only).
 
     The door mints a ``user_id`` when absent. A duplicate id, the deployment's own id, and an id in the
@@ -232,12 +233,13 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     together, so the record never outlives the principal. A principal no provider claims
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
-    things nobody can receive. A removal that landed whose completion is owed — its owned keys'
-    revocation, its enforcement refresh, its end's step or notification — answers 503 with the
-    principal removed, the error naming what landed and what is owed; what stands then, and what
-    finishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A missing
-    principal is a 404. A ``human`` principal no provider claims is its own person: its
-    per-person settings override goes with it.
+    things nobody can receive, and so is the deployment's own principal, which nothing recreates.
+    A removal that landed whose completion is owed — its owned keys' revocation, its enforcement
+    refresh, its end's step or notification — answers 503 with the principal removed, the error
+    naming what landed and what is owed; what stands then, and what finishes it, each kind of
+    :class:`~tai42_contract.errors.CompletionOwedError` states. A missing principal is a 404. A
+    ``human`` principal no provider claims is its own person: its per-person settings override
+    goes with it.
     """
     caller = await resolve_caller()
     require_admin(caller)

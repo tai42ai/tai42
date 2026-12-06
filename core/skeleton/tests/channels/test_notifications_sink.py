@@ -115,6 +115,14 @@ async def test_a_record_addressed_to_a_service_principal_lands_deployment_wide_i
     assert set(fake_redis._lists) == {_DEPLOYMENT_FEED}
 
 
+async def test_a_record_addressed_to_the_deployment_s_own_principal_lands_on_its_own_feed(fake_redis) -> None:
+    sink = _sink()
+    record = await sink.record(fake_redis, "for the deployment", None, address=Addressee("deployment", "deployment"))
+
+    assert record["audience"] == "deployment"
+    assert set(fake_redis._lists) == {_feed("deployment")}
+
+
 async def test_the_platform_s_notice_about_a_thing_lands_deployment_wide_and_on_its_owner_s_feed(fake_redis) -> None:
     sink = _sink()
     subject = NotificationSubject.record("hooks", "nightly", owner="carol")

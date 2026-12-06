@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
+from tai42_contract.access_control.models import reads_its_own_feed
 from tai42_contract.channels import ChannelTemplate, Option, OptionSection
 from tai42_contract.interactions.models import FormData, FormPage, LocationElement, MediaItem, Wording
 from tai42_kit.clients import client_ctx
@@ -118,7 +119,7 @@ class NotificationSink:
         self, address: Addressee | None, owner: str | None, key: str | None, subject: NotificationSubject | None
     ) -> tuple[list[str], bool]:
         """The per-identity feed keys a record lands on, each once, and whether it lands deployment-wide."""
-        deployment_wide = address is None or address.kind == "service"
+        deployment_wide = address is None or not reads_its_own_feed(address.kind)
         readers = [owner, None if deployment_wide or address is None else address.principal, key]
         if subject is not None:
             readers += [subject.owner, subject.key]

@@ -6,7 +6,8 @@ configured; refuses with a 409 once any principal exists; serializes concurrent 
 exactly one initializes; refuses a wrong/absent token with a 403 before revealing the
 initialized state; backs off a wrong-token flood per IP; refuses with a 501 when the gate
 is off or no mint provider is configured; ``TAI_SETUP_OPEN`` skips the gate; compensates a
-failure past the owner-create) and the gate lifecycle.
+failure past the owner-create; creates the deployment's own principal under the editor role) and
+the gate lifecycle.
 """
 
 from __future__ import annotations
@@ -29,9 +30,11 @@ from tai42_contract.accounts.models import (
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.access_control import api_key_lifecycle
 from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
+from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 from tai42_skeleton.operations import setup as setup_ops
 from tai42_skeleton.operations.setup import setup_deployment
@@ -135,8 +138,9 @@ def setup_redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
 
 
 @pytest.fixture
-def role_spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """Record ``apply_role`` calls without the versioned role store."""
+async def role_spy(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg) -> list[tuple[str, str]]:
+    """Record ``apply_role`` calls; the seeded roles stand for the deployment's own create."""
+    await roles_module.seed_default_roles()
     calls: list[tuple[str, str]] = []
 
     async def _apply(user_id: str, role: str) -> None:
@@ -155,6 +159,7 @@ def _no_login_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_setup_creates_owner_principal_key_and_role(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
 ) -> None:
+    assert await access_control_store().any_principal_exists() is False
     result = await setup_deployment(
         setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner", key_user_id="owner-key"
     )
@@ -174,6 +179,22 @@ async def test_setup_creates_owner_principal_key_and_role(
     assert provider.provision_owners["owner-key"] == "owner"
     assert pg.policy_body("owner-key")["policy_data"][OWNER_USER_ID_CLAIM] == "owner"
     assert pg.policy_body("owner-key")["policy_data"][KEY_FINGERPRINT_CLAIM] == result["key_fingerprint"]
+    assert await access_control_store().any_principal_exists() is True
+
+
+async def test_setup_creates_the_deployment_s_own_principal_under_the_editor_role(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
+) -> None:
+    await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner")
+
+    deployment = pg.principal("deployment")
+    assert (deployment["kind"], deployment["display_name"], deployment["created_by"]) == (
+        "deployment",
+        "deployment",
+        None,
+    )
+    assert deployment["disabled"] is False
+    assert (await roles_module.principal_roles(["deployment"]))["deployment"] == "editor"
 
 
 async def test_setup_mints_ids_when_absent(
@@ -399,6 +420,26 @@ async def test_setup_compensates_a_failure_past_the_owner_create(
     # The owner principal is torn down, so setup stays retriable.
     assert pg.principal("owner") is None
     assert pg.policy("owner") is None
+
+
+async def test_setup_compensates_a_failure_past_the_deployment_s_own_create(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    role_spy,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("key mint failed")
+
+    monkeypatch.setattr(api_key_lifecycle, "add_user_api_key", _boom)
+    with pytest.raises(RuntimeError, match="key mint failed"):
+        await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner")
+    # Both principals and both policies are torn down, so setup stays retriable.
+    assert [pg.principal("owner"), pg.policy("owner")] == [None, None]
+    assert [pg.principal("deployment"), pg.policy("deployment")] == [None, None]
+    assert await access_control_store().any_principal_exists() is False
 
 
 async def test_setup_lock_is_mutually_exclusive(setup_redis: FakeRedis) -> None:

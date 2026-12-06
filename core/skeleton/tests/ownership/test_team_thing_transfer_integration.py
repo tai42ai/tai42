@@ -19,7 +19,7 @@ from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_refusals import PrincipalMissingError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
-from ._acts_world import ActsWorld, acts_world, column, gadget
+from ._acts_world import ActsWorld, acts_world, add_deployment_principal, column, gadget
 
 pytestmark = pytest.mark.integration
 
@@ -154,3 +154,27 @@ async def test_a_service_principal_s_transfer_is_addressed_to_its_kind(receivers
     assert told[0]["message"] == (
         f"Ada transferred nightly-bot's gadget g-bot to Ada at {moved.transferred_at.isoformat()}."
     )
+
+
+async def test_a_deployment_owned_record_is_listed_and_transferred_naming_the_deployment_as_its_former_owner(
+    receivers: ActsWorld,
+) -> None:
+    world = receivers
+    await add_deployment_principal()
+    world.gadgets.records["g-seeded"] = gadget("deployment")
+
+    page = await team_things.list_team_things(world.admin, owners=["deployment"], kind="gadgets", after=None)
+    moved = await transfer_team_thing(world.admin, "gadgets", "g-seeded", None)
+
+    assert [(row.name, row.owner) for row in page.items] == [("g-seeded", "deployment")]
+    assert (moved.owner, world.gadgets.records["g-seeded"].owner) == (world.admin, world.admin)
+    assert (
+        await column(
+            "SELECT former_owner || '/' || former_owner_name || '/' || former_owner_kind FROM owner_transfers "
+            "WHERE name = 'g-seeded'"
+        )
+        == "deployment/deployment/deployment"
+    )
+    told = [call for call in world.told if call["address"].principal == "deployment"]
+    assert [call["address"].kind for call in told] == ["deployment"]
+    assert told[0]["message"] == (f"Ada transferred your gadget g-seeded to Ada at {moved.transferred_at.isoformat()}.")

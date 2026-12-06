@@ -275,6 +275,7 @@ async def test_slashed_key_record_door_is_gated_like_a_plain_key_never_public(mo
         assert _status(sent) == 403, f"scopeless non-admin not denied on {key}: {_status(sent)}"
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_and_resets_after():
     """With access control disabled no ResourceGuard runs, so the gate-off entry binds the
     deployment principal — its caller id and its execution identity, which opens the
@@ -291,6 +292,7 @@ async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_an
     assert caller_may_read_secrets() is False
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_gate_off_middleware_resets_its_binds_when_downstream_raises():
     async def raising_app(scope, receive, send):
         raise RuntimeError("downstream boom")

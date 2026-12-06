@@ -27,11 +27,13 @@ from tai42_contract.access_control.models import (
     UNIVERSAL_SCOPE,
     AccessCondition,
     AccessPolicy,
+    AddedPrincipalKind,
     IdentityRecord,
     JqAuthContext,
     Principal,
     PrincipalKind,
     RoleDefinition,
+    reads_its_own_feed,
 )
 from tai42_contract.access_control.verifier import Verifier
 
@@ -43,6 +45,7 @@ __all__ = [
     "UNIVERSAL_SCOPE",
     "AccessCondition",
     "AccessPolicy",
+    "AddedPrincipalKind",
     "ApiKeyIdentityProvider",
     "AuthIdentity",
     "IdentityProvider",
@@ -56,6 +59,7 @@ __all__ = [
     "caller_may_read_secrets",
     "get_current_user_id",
     "get_request_resource",
+    "reads_its_own_feed",
     "reset_request_resource",
     "reset_request_secret_capability",
     "reset_request_user_id",

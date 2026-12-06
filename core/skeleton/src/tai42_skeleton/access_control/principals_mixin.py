@@ -40,7 +40,12 @@ from tai42_skeleton.access_control.policy_rows import (
     resolve_policy_update,
     write_policy_body,
 )
-from tai42_skeleton.access_control.user import is_admin_policy, refuse_reserved_principal_id
+from tai42_skeleton.access_control.user import (
+    DEPLOYMENT_KIND,
+    DEPLOYMENT_PRINCIPAL,
+    is_admin_policy,
+    refuse_reserved_principal_id,
+)
 from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY
 
 # The refusal every guarded door raises when a change would leave no enabled admin principal.
@@ -247,6 +252,12 @@ class PrincipalGuard:
         """
         refuse_reserved_principal_id(user_id)
         return await _insert_principal_on_cursor(self._cur, user_id, kind, display_name, created_by)
+
+    async def create_deployment_principal(self) -> dict[str, Any]:
+        """Insert the deployment's own principal row under the guard and return it; a second raises ``ValueError``."""
+        return await _insert_principal_on_cursor(
+            self._cur, DEPLOYMENT_PRINCIPAL, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL, None
+        )
 
     async def read(self, user_id: str) -> dict[str, Any] | None:
         """The target principal row locked ``FOR UPDATE`` under the guard, or ``None`` when absent.

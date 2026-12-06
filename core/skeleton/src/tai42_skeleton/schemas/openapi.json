@@ -14764,7 +14764,7 @@
       },
       "Principal": {
         "additionalProperties": false,
-        "description": "A principal: the unit of identity and authority every credential belongs to.\n\n``user_id`` is the id the access-control policy row is keyed by. ``kind`` is\n``human`` (authenticates through an accounts provider) or ``service`` (holds\nkeys only, never logs in interactively). ``display_name`` is the operator-\nfacing label. ``created_by`` is the principal id that created this one, or\n``None`` for the owner the setup door mints. ``disabled`` turns off every\ncredential the principal owns. ``created_at`` is timezone-aware (UTC).",
+        "description": "A principal: the unit of identity and authority every credential belongs to.\n\n``user_id`` is the id the access-control policy row is keyed by. ``kind`` is\n``human`` (authenticates through an accounts provider), ``service`` (holds\nkeys only, never logs in interactively) or ``deployment`` (the deployment's\nown, which the stdio transport serves as). ``display_name`` is the operator-\nfacing label. ``created_by`` is the principal id that created this one, or\n``None`` for the two principals the setup door creates: the owner and the\ndeployment's own. ``disabled`` turns off every credential the principal owns.\n``created_at`` is timezone-aware (UTC).",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -14795,7 +14795,8 @@
           "kind": {
             "enum": [
               "human",
-              "service"
+              "service",
+              "deployment"
             ],
             "title": "Kind",
             "type": "string"
@@ -14893,7 +14894,8 @@
           "kind": {
             "enum": [
               "human",
-              "service"
+              "service",
+              "deployment"
             ],
             "title": "Kind",
             "type": "string"
@@ -28801,7 +28803,7 @@
     },
     "/api/auth/principals/{user_id}": {
       "delete": {
-        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive. A removal that landed whose completion is owed — its owned keys'\nrevocation, its enforcement refresh, its end's step or notification — answers 503 with the\nprincipal removed, the error naming what landed and what is owed; what stands then, and what\nfinishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A missing\nprincipal is a 404. A ``human`` principal no provider claims is its own person: its\nper-person settings override goes with it.",
+        "description": "Delete a principal, revoking every key it owns plus its policy row (admin only).\n\nRefused (409) when a login-owning accounts provider keeps a login record for the principal\n— that provider's member actions on the Members page remove the principal and the record\ntogether, so the record never outlives the principal. A principal no provider claims\n(service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last\nenabled admin principal is refused (409) by the last-admin guard, and so is an end that holds\nthings nobody can receive, and so is the deployment's own principal, which nothing recreates.\nA removal that landed whose completion is owed — its owned keys' revocation, its enforcement\nrefresh, its end's step or notification — answers 503 with the principal removed, the error\nnaming what landed and what is owed; what stands then, and what finishes it, each kind of\n:class:`~tai42_contract.errors.CompletionOwedError` states. A missing principal is a 404. A\n``human`` principal no provider claims is its own person: its per-person settings override\ngoes with it.",
         "operationId": "delete_api_auth_principals_user_id",
         "parameters": [
           {
@@ -46575,7 +46577,7 @@
     },
     "/api/setup": {
       "post": {
-        "description": "Initialize the deployment once behind the secure-by-default setup-token gate.\n\nOnly meaningful on a serviceable access-controlled install: it refuses loudly with a\n501 when the door cannot initialize — access control off, no configured key-minting\nidentity provider, or the access-control Redis unset. The per-IP backoff is consulted\nBEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away\nwithout ever comparing; a wrong/absent token is a generic 403 (no oracle for the\ninitialized state). Under one mint mutex: 409 \"Already initialized\" when ANY principal\nexists, 409 for an owner id that is the deployment's own or lies in the platform's reserved\n``system:`` namespace, and 409 for a ``key_user_id`` in that namespace (the owner created\nbefore it is compensated); else the owner principal\n(``kind=human``) is created, granted the admin role,\nits first key (owned by the owner) is minted and returned ONCE, and — when a configured\naccounts provider can attach a login and the request carries one — the owner's login is\nattached (a password set now, or an invite whose one-time link is returned). A failure\npast the owner create is compensated so setup stays retriable; a correctable login\ncredential is compensated then mapped to the caller (a too-short password → 400, a\nlogin/email collision → 409) rather than surfaced as a 500.",
+        "description": "Initialize the deployment once behind the secure-by-default setup-token gate.\n\nOnly meaningful on a serviceable access-controlled install: it refuses loudly with a\n501 when the door cannot initialize — access control off, no configured key-minting\nidentity provider, or the access-control Redis unset. The per-IP backoff is consulted\nBEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away\nwithout ever comparing; a wrong/absent token is a generic 403 (no oracle for the\ninitialized state). Under one mint mutex: 409 \"Already initialized\" when ANY principal\nexists, 409 for an owner id that is the deployment's own or lies in the platform's reserved\n``system:`` namespace, and 409 for a ``key_user_id`` in that namespace (the owner created\nbefore it is compensated); else the owner principal (``kind=human``) is created, granted the\nadmin role, the deployment's own principal (``kind=deployment``, the identity the stdio\ntransport serves as) is created under the editor role, the owner's first key (owned by the\nowner) is minted and returned ONCE, and — when a configured\naccounts provider can attach a login and the request carries one — the owner's login is\nattached (a password set now, or an invite whose one-time link is returned). A failure\npast the owner create is compensated so setup stays retriable; a correctable login\ncredential is compensated then mapped to the caller (a too-short password → 400, a\nlogin/email collision → 409) rather than surfaced as a 500.",
         "operationId": "post_api_setup",
         "requestBody": {
           "content": {

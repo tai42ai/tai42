@@ -432,19 +432,33 @@ CREATE TABLE IF NOT EXISTS access_control_policies (
 -- cache and reads a single row by `user_id` only on a miss).
 
 -- ------------------------------------------------------------
+-- principal_kind — the one domain of a principal's kind, every column holding one
+-- typed by it: `human` (authenticates through an accounts provider), `service`
+-- (holds keys only, never logs in) or `deployment` (the deployment's own, which
+-- the stdio transport serves as). CREATE DOMAIN has no IF NOT EXISTS; the guard
+-- keeps a replay inert.
+DO $$
+BEGIN
+    IF to_regtype('principal_kind') IS NULL THEN
+        CREATE DOMAIN principal_kind AS TEXT CHECK (VALUE IN ('human', 'service', 'deployment'));
+    END IF;
+END
+$$;
+
+-- ------------------------------------------------------------
 -- access_control_principals — one row per PRINCIPAL: the unit of identity and
--- authority every credential belongs to. `kind` is `human` (authenticates through
--- an accounts provider) or `service` (holds keys only, never logs in). `created_by`
--- is the principal id that created this one, or NULL for the owner the setup door
--- mints. `disabled` is the AUTHORITATIVE off-switch; its enforcement projection is
+-- authority every credential belongs to. `kind` is one of `principal_kind`.
+-- `created_by` is the principal id that created this one, or NULL for the two the
+-- setup door creates: the owner and the deployment's own. `disabled` is the
+-- AUTHORITATIVE off-switch; its enforcement projection is
 -- `access_control_policies.policy_data->'disabled'` on the principal's own policy
 -- row, written in the same transaction by the single disabled writer. A principals
--- row exists for the owner, for every human, and for every service principal; an
--- api key's own policy row is a CREDENTIAL of the principal named by its owner
--- claim and never gets a principals row.
+-- row exists for the owner, for the deployment's own, for every human, and for
+-- every service principal; an api key's own policy row is a CREDENTIAL of the
+-- principal named by its owner claim and never gets a principals row.
 CREATE TABLE IF NOT EXISTS access_control_principals (
     user_id      TEXT         NOT NULL,
-    kind         TEXT         NOT NULL CHECK (kind IN ('human', 'service')),
+    kind         principal_kind NOT NULL,
     display_name TEXT         NOT NULL,
     created_by   TEXT,
     disabled     BOOLEAN      NOT NULL DEFAULT FALSE,
@@ -578,7 +592,7 @@ CREATE TABLE IF NOT EXISTS owner_transfers (
     name                TEXT         NOT NULL,
     former_owner        TEXT         NOT NULL,
     former_owner_name   TEXT         NOT NULL,
-    former_owner_kind   TEXT         NOT NULL CHECK (former_owner_kind IN ('human', 'service')),
+    former_owner_kind   principal_kind NOT NULL,
     owner               TEXT         NOT NULL,
     owner_name          TEXT         NOT NULL,
     transferred_by      TEXT         NOT NULL,
@@ -595,12 +609,12 @@ CREATE TABLE IF NOT EXISTS principal_ends (
     id                    UUID         NOT NULL,
     principal             TEXT         NOT NULL,
     principal_name        TEXT         NOT NULL,
-    principal_kind        TEXT         NOT NULL CHECK (principal_kind IN ('human', 'service')),
+    principal_kind        principal_kind NOT NULL,
     performed_by          TEXT         NOT NULL,
     performed_by_name     TEXT         NOT NULL,
     administrator         TEXT         NOT NULL,
     administrator_name    TEXT         NOT NULL,
-    administrator_kind    TEXT         NOT NULL CHECK (administrator_kind IN ('human', 'service')),
+    administrator_kind    principal_kind NOT NULL,
     kind                  TEXT         NOT NULL CHECK (kind IN ('disabled', 'removed')),
     works_on              JSONB        NOT NULL,
     expired               JSONB        NOT NULL DEFAULT '[]'::jsonb,

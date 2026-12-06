@@ -2,7 +2,9 @@
 
 The real app is served through :func:`serve_stdio` and FastMCP's stdio transport; only the process's
 pipes are replaced by in-memory streams an MCP client session drives. Each outermost run's row is
-captured at the runs-index chokepoint with the door's deposited context.
+captured at the runs-index chokepoint with the door's deposited context. With access control on the
+access-control store and its Redis are fakes, and the deployment's own principal is created as the
+setup door creates it.
 """
 
 from __future__ import annotations
@@ -20,11 +22,18 @@ from mcp.types import CallToolResult, TextContent
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.cli.mcp_app as mcp_app
+import tai42_skeleton.versioning as versioning_module
+from tai42_skeleton.access_control import policy_version, roles
+from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
+
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 _TOOL = "shout"
 
@@ -48,12 +57,22 @@ def access_control_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-def access_control_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def access_control_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
+    """Access control on over a faked access-control store, its roles seeded as a fresh deployment's are."""
+    roles_store = MemoryVersionedStore()
     with monkeypatch.context() as patched:
         patched.setenv("ACCESS_CONTROL_ENABLE", "true")
         reset_all_settings()
-        yield
+        pg = FakeAccessControlPg()
+        install_access_control_stores(patched, pg, FakeRedis())
+        patched.setattr(versioning_module, "versioned_store", lambda: roles_store)
+        yield pg
     reset_all_settings()
+
+
+async def _create_the_deployment_s_own() -> None:
+    await roles.seed_default_roles()
+    await roles.create_deployment_principal(roles.EDITOR_ROLE)
 
 
 @pytest.fixture
@@ -71,8 +90,9 @@ def recorded_runs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return rows
 
 
-async def _call_over_stdio(monkeypatch: pytest.MonkeyPatch, name: str, arguments: dict[str, Any]) -> CallToolResult:
-    """Serve the app over stdio, call ``name`` from a client on its pipes, then close the pipes."""
+@asynccontextmanager
+async def _stdio_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ClientSession]:
+    """Serve the app over stdio and yield an initialized client on its pipes; the pipes close on exit."""
     async with create_client_server_memory_streams() as (client_streams, server_streams):
 
         @asynccontextmanager
@@ -84,9 +104,20 @@ async def _call_over_stdio(monkeypatch: pytest.MonkeyPatch, name: str, arguments
             serving.start_soon(mcp_app.serve_stdio, app, _manifest())
             async with ClientSession(*client_streams) as client:
                 await client.initialize()
-                result = await client.call_tool(name, arguments)
+                yield client
             await client_streams[1].aclose()
-    return result
+
+
+async def _call_over_stdio(monkeypatch: pytest.MonkeyPatch, name: str, arguments: dict[str, Any]) -> CallToolResult:
+    """Serve the app over stdio, call ``name`` from a client on its pipes, then close the pipes."""
+    async with _stdio_client(monkeypatch) as client:
+        return await client.call_tool(name, arguments)
+
+
+async def _disable_the_deployment_s_own() -> None:
+    async with access_control_store().principal_guard_txn() as guard:
+        await guard.set_disabled("deployment", True)
+    await policy_version.bump_policy_version()
 
 
 @pytest.mark.usefixtures("access_control_off")
@@ -100,14 +131,53 @@ async def test_with_access_control_off_a_stdio_call_runs_as_the_deployment(
     assert (row["door"], row["principal"], row["key"], row["actor"]) == ("mcp", "deployment", None, "deployment")
 
 
-@pytest.mark.usefixtures("access_control_on")
-async def test_with_access_control_on_a_stdio_call_binds_nothing_and_is_refused(
-    monkeypatch: pytest.MonkeyPatch, recorded_runs: list[dict[str, Any]]
+async def test_with_access_control_on_a_stdio_call_runs_as_the_deployment_s_own_principal(
+    monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
+    await _create_the_deployment_s_own()
+
     result = await _call_over_stdio(monkeypatch, _TOOL, {"text": "hi"})
 
-    assert result.isError
-    [text] = result.content
-    assert isinstance(text, TextContent)
-    assert text.text == "access denied: no caller identity for an external tool dispatch"
+    assert not result.isError, result.content
+    [row] = recorded_runs
+    assert (row["door"], row["principal"], row["key"], row["actor"]) == ("mcp", "deployment", None, "deployment")
+
+
+async def test_with_access_control_on_a_deployment_not_set_up_refuses_the_serve(
+    monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
+) -> None:
+    with pytest.raises(IdentityBindError) as refused:
+        await mcp_app.serve_stdio(app, _manifest())
+
+    assert str(refused.value) == "the mcp door's identity cannot be bound: its key has no policy"
     assert recorded_runs == []
+
+
+async def test_with_access_control_on_a_disabled_deployment_s_own_principal_refuses_the_serve(
+    monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
+) -> None:
+    await _create_the_deployment_s_own()
+    await _disable_the_deployment_s_own()
+
+    with pytest.raises(IdentityBindError) as refused:
+        await mcp_app.serve_stdio(app, _manifest())
+
+    assert str(refused.value) == "the mcp door's identity cannot be bound: its key is disabled"
+    assert recorded_runs == []
+
+
+async def test_with_access_control_on_a_disable_mid_serve_refuses_the_next_stdio_call(
+    monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
+) -> None:
+    await _create_the_deployment_s_own()
+
+    async with _stdio_client(monkeypatch) as client:
+        served = await client.call_tool(_TOOL, {"text": "hi"})
+        await _disable_the_deployment_s_own()
+        refused = await client.call_tool(_TOOL, {"text": "hi"})
+
+    assert not served.isError, served.content
+    assert refused.isError
+    [text] = refused.content
+    assert isinstance(text, TextContent)
+    assert text.text == "access denied: key 'deployment' is disabled"

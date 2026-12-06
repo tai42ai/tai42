@@ -51,12 +51,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.models import AccessPolicy, RoleDefinition
+from tai42_contract.access_control.models import AccessPolicy, AddedPrincipalKind, RoleDefinition
 from tai42_contract.errors import CompletionOwedError
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
@@ -67,7 +67,7 @@ from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import is_admin_policy
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, DeploymentPrincipalRemovalError, is_admin_policy
 from tai42_skeleton.operations.limits.store import person_limits_store
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
@@ -83,6 +83,9 @@ _KIND = "role"
 # base stays ``None`` and it is ``allow_all`` (the per-tag pass skipped), so an admin can
 # never be locked out of the control plane from either direction.
 RESERVED_ADMIN_ROLE = "admin"
+
+# The seeded role the setup door creates the deployment's own principal under: never an administrator.
+EDITOR_ROLE = "editor"
 
 # The policy_data key holding a user's LIVE role pointer — the role NAME whose CURRENT
 # grant map governs the user, resolved per request. It is orthogonal metadata read ONLY
@@ -224,7 +227,7 @@ def _seeded_roles() -> list[dict[str, Any]]:
             condition=None,
         ).model_dump(),
         RoleDefinition(
-            name="editor",
+            name=EDITOR_ROLE,
             description="Everything except access-control administration; may manage own API keys.",
             base_tier="editor",
             grants=dict.fromkeys(grantable, "write"),
@@ -528,26 +531,20 @@ async def principal_roles(user_ids: Sequence[str]) -> dict[str, str | None]:
     return result
 
 
-async def create_principal(
-    user_id: str,
-    *,
-    kind: str,
-    display_name: str,
-    created_by: str | None,
-    role: str,
+async def _create_under_role(
+    user_id: str, role: str, create: Callable[[PrincipalGuard], Awaitable[dict[str, Any]]]
 ) -> dict[str, Any]:
-    """Create a principal row and apply its role in one guarded transaction: both land or neither.
+    """Insert ``user_id``'s principal row with ``create`` and apply ``role`` in one guarded transaction.
 
-    The role is read and refused as :func:`apply_role` refuses it before any write; a duplicate
-    ``user_id`` raises ``ValueError`` and rolls the transaction back. A raise after the commit —
-    the hold's release, the version bump, the version-history write — propagates with both
-    landed. Returns the created principal row.
+    The role is read and refused as :func:`apply_role` refuses it before any write; a raise inside
+    the transaction rolls both back. A raise after the commit — the hold's release, the version
+    bump, the version-history write — propagates with both landed. Returns the created row.
     """
     first_read = await _active_role_body(role)
     _assignable_role(role, first_read)
 
     async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> tuple[dict[str, Any], dict[str, Any]]:
-        principal = await guard.create_principal(user_id, kind, display_name, created_by)
+        principal = await create(guard)
         return principal, await _assign_role(guard, holds, user_id, role, first_read)
 
     principal, committed = await management.write_principal_policy_held(
@@ -555,6 +552,34 @@ async def create_principal(
     )
     await ac_policy_store().write(user_id, committed)
     return principal
+
+
+async def create_principal(
+    user_id: str,
+    *,
+    kind: AddedPrincipalKind,
+    display_name: str,
+    created_by: str | None,
+    role: str,
+) -> dict[str, Any]:
+    """Create a principal row and apply its role in one guarded transaction: both land or neither.
+
+    A duplicate ``user_id`` raises ``ValueError``; the rest as :func:`_create_under_role`.
+    Returns the created principal row.
+    """
+
+    async def create(guard: PrincipalGuard) -> dict[str, Any]:
+        return await guard.create_principal(user_id, kind, display_name, created_by)
+
+    return await _create_under_role(user_id, role, create)
+
+
+async def create_deployment_principal(role: str) -> dict[str, Any]:
+    """Create the deployment's own principal row under ``role`` in one guarded transaction: both land or neither.
+
+    A second create raises ``ValueError``; the rest as :func:`_create_under_role`. Returns the row.
+    """
+    return await _create_under_role(DEPLOYMENT_PRINCIPAL, role, lambda guard: guard.create_deployment_principal())
 
 
 class EnforcementNotRefreshedError(CompletionOwedError):
@@ -680,12 +705,15 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
     bump as :class:`EnforcementNotRefreshedError`, the end's completion as ``complete_end`` names it,
     the end left to the ownership completer. The principal is expected to EXIST: a missing policy row
     or principal row is an invariant breach and raises ``KeyError`` (loud) rather than proceeding
-    silently.
+    silently. The deployment's own principal is never removed: nothing recreates it, so its removal
+    raises :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalRemovalError`, nothing written.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import complete_end
     from tai42_skeleton.ownership.principal_end import list_principal_end, record_principal_end
 
+    if user_id == DEPLOYMENT_PRINCIPAL:
+        raise DeploymentPrincipalRemovalError
     async with access_control_store().principal_guard_txn() as guard:
         await guard.refuse_if_last_admin(user_id)
         listed = await list_principal_end(guard, user_id, "removed")
@@ -723,7 +751,7 @@ class SkeletonAccountsAdminServices:
         self,
         user_id: str,
         *,
-        kind: str,
+        kind: AddedPrincipalKind,
         display_name: str,
         created_by: str | None,
         role: str,

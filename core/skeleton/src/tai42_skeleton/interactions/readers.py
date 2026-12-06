@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from tai42_contract.access_control.models import reads_its_own_feed
+
 from tai42_skeleton.access_control.user import bound_identity, restricted_identity
 from tai42_skeleton.interactions.store.address import AskAddress
 
@@ -31,7 +33,7 @@ class AskReader:
         """Whether this caller sees and answers the ask at ``address``."""
         if self.restricted_key is not None:
             return address.key == self.restricted_key
-        if address.audience is None or address.audience_kind == "service":
+        if address.audience_kind is None or not reads_its_own_feed(address.audience_kind):
             return self.is_admin
         return self.principal is not None and self.principal == address.audience
 

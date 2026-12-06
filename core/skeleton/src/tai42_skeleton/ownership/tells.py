@@ -8,7 +8,7 @@ same notification to the read.
 
 from __future__ import annotations
 
-from tai42_contract.access_control.models import PrincipalKind
+from tai42_contract.access_control.models import PrincipalKind, reads_its_own_feed
 
 from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.channels.notifications_sink import notification_id, record_notification
@@ -23,7 +23,7 @@ _NEEDS_KEY_TAIL = (
 
 def transfer_text(row: TransferRow, noun: str) -> str:
     """The former owner's notification of ``row``, ``noun`` the kind's one-form noun."""
-    whose = "your" if row.former_owner_kind == "human" else f"{row.former_owner_name}'s"
+    whose = "your" if reads_its_own_feed(row.former_owner_kind) else f"{row.former_owner_name}'s"
     return (
         f"{row.transferred_by_name} transferred {whose} {noun} {row.name} to {row.owner_name} "
         f"at {row.transferred_at.isoformat()}."
@@ -61,12 +61,12 @@ def administrator_text(row: EndRow) -> str:
 
 def owner_text(row: EndRow) -> str:
     """The re-enabled principal's notification of its end ``row``: who disabled it and what passed to whom."""
-    person = row.principal_kind == "human"
-    account = "your account" if person else f"{row.principal_name}'s account"
+    own_feed = reads_its_own_feed(row.principal_kind)
+    account = "your account" if own_feed else f"{row.principal_name}'s account"
     opening = f"{row.performed_by_name} disabled {account} at {row.written_at.isoformat()}."
     passed = _groups(row.passed)
     if not passed:
-        whose = "yours" if person else f"{row.principal_name}'s"
+        whose = "yours" if own_feed else f"{row.principal_name}'s"
         return f"{opening} Nothing of {whose} passed to {row.administrator_name}."
     listed = ", ".join(f"{len(group.names)} {group.noun} ({', '.join(group.names)})" for group in passed)
     return f"{opening} Passed to {row.administrator_name}: {listed}."

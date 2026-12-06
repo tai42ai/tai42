@@ -251,6 +251,7 @@ async def test_dispatch_service_unavailable_before_init(patch_app_seam, monkeypa
 # --- run_stdio / run_debug ------------------------------------------------
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_enters_context_and_runs(patch_app_seam) -> None:
     app = patch_app_seam(_FakeApp(_FakeInnerApp()))
 
@@ -260,6 +261,7 @@ async def test_run_stdio_enters_context_and_runs(patch_app_seam) -> None:
     assert app.run_async_transport == "stdio"
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_refuses_profile_apply_loudly(patch_app_seam) -> None:
     """stdio has no swappable serving surface and no fleet, so a profile apply /
     config reload is refused loudly. run_stdio wires the refusal as a reload handler;
@@ -391,6 +393,7 @@ async def test_run_debug_arms_the_serve_exit_inside_the_server(
     assert serve_exit_arms == [(app.exit_drain, app.stop_began)]
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_registers_cli_logging(patch_app_seam) -> None:
     app = patch_app_seam(_FakeApp(_FakeInnerApp()))
 
@@ -425,6 +428,7 @@ def test_wrapper_installs_process_scope_redactor(
     assert scopes == ["process"]
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_installs_process_scope_redactor(patch_app_seam, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_app_seam(_FakeApp(_FakeInnerApp()))
     scopes: list[object] = []

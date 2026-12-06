@@ -5,13 +5,15 @@ from typing import TYPE_CHECKING
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from tai42_contract.access_control import UNIVERSAL_SCOPE
-from tai42_contract.access_control.models import AccessPolicy
+from tai42_contract.access_control.models import AccessPolicy, PrincipalKind
 
 if TYPE_CHECKING:
     from tai42_skeleton.authz.identity import CallerIdentity
 
-# The one principal with access control off: the deployment's own account.
+# The deployment's own principal, in both modes: the one principal with access control off; with it on, a
+# principal row the setup door creates beside the owner.
 DEPLOYMENT_PRINCIPAL = "deployment"
+DEPLOYMENT_KIND: PrincipalKind = "deployment"
 
 # Every id the platform itself writes into a field that otherwise holds a principal's or a key's id lies in this
 # namespace, and no principal or key id does.
@@ -20,6 +22,14 @@ PLATFORM_PROVENANCE_PREFIX = "system:"
 
 class ReservedPrincipalIdError(ValueError):
     """A create naming the deployment's own principal id, or a user id in the platform's provenance namespace."""
+
+
+class DeploymentPrincipalRemovalError(Exception):
+    """A removal naming the deployment's own principal: nothing recreates it, so it is never removed."""
+
+    def __init__(self) -> None:
+        """Carry the one refusal text."""
+        super().__init__(f"principal {DEPLOYMENT_PRINCIPAL!r} is the deployment's own and cannot be removed")
 
 
 def refuse_provenance_user_id(user_id: str) -> None:

@@ -55,7 +55,8 @@ def _caller_row(principals: dict[str, dict[str, Any]], caller: str) -> dict[str,
 async def _former_owner(conn: Any, principals: dict[str, dict[str, Any]], principal: str) -> EndParty:
     """The former owner as its row names it under the share, or, its row removed, as its newest end's record does.
 
-    A former owner with neither raises ``LookupError``.
+    A former owner with neither breaks an invariant — the deployment's own has its row from setup and
+    every other row is removed with an end recorded — and raises ``LookupError``.
     """
     row = principals.get(principal)
     if row is None:
