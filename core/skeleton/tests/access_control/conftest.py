@@ -5,9 +5,8 @@ Two stand-ins, no real backends:
 * :class:`FakeRedis` — an in-memory plain Redis of string and hash keys, installed by
   :func:`install_access_control_redis`.
 * :class:`FakeAccessControlPg` — a stateful in-memory Postgres modelling the two
-  policy tables (``access_control_policies`` + ``access_control_routes``), mirroring
-  ``tests/versioning/conftest.py``'s ``FakeVersioningPg``: it interprets the store's
-  SQL by normalized prefix, snapshots/restores the tables on a transaction rollback,
+  policy tables (``access_control_policies`` + ``access_control_routes``): it
+  interprets the store's SQL by normalized prefix, snapshots/restores the tables on a transaction rollback,
   enforces the ``UNIQUE`` constraints, and takes an injectable ``fault``. Installed as
   both of the store's pools by :func:`install_access_control_pg`.
 """
