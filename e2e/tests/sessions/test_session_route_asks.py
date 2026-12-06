@@ -6,7 +6,9 @@ channel that delivers forms goes as its form. A form the channel refuses at its 
 delivery, both attempts on the ask's one send record; the link refused too prunes the ask, withdrawn ``failed``. Each
 is raised unrefused, the session ``waiting``, and answered on the answer door as the question card answers it, the turn
 going on. The channel is handed one ``settle`` once the answer lands — the ask's id, its address, its deadline,
-``answered`` —, ``withdrawn`` for a cancel, and nothing for an expiry.
+``answered`` —, ``withdrawn`` for a cancel, and nothing for an expiry. A caller ask a nested tool's run raises
+through the session's bridge, carrying a ``payload``, goes as its text form — the question, then the payload's JSON
+text. A route-delivered turn's ask is answered by the route's key and by the session's owner alike.
 
 Every route of the module takes the recording channels' own identity, which an ask's send resolves to, one route at a
 time.
@@ -25,8 +27,10 @@ import pytest
 
 from tai42_e2e.channel_recordings import channel_acts, post_channel_message, recording_route, wait_channel_acts
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import mint_owned
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
+    account,
     close,
     event,
     left_the_inbox,
@@ -54,6 +58,11 @@ pytestmark = pytest.mark.needs(
 )
 
 _FLAT = {"type": "object", "properties": {"name": {"type": "string"}}}
+#: The probe tool the fake kind's bridge call starts, and the tool one frame down it runs, whose caller ask carries a
+#: ``payload``.
+_NESTED_RUN = "held_run"
+_NESTED_ASK = "held_ask"
+
 _NESTED = {"type": "object", "properties": {"inner": {"type": "object", "properties": {"x": {"type": "string"}}}}}
 
 
@@ -77,13 +86,19 @@ async def _asked(
     channel: str,
     ask: dict[str, Any],
     sender_mark: str = "",
+    nested: bool = False,
 ) -> AsyncIterator[_Asked]:
-    """A route on ``channel`` whose session's first turn asks ``ask``, the sender's message in: the session waiting
-    on the ask once it is logged. The route is deleted and the session closed on exit."""
+    """A route on ``channel`` whose session's first turn asks ``ask`` — the fake kind itself, or, ``nested``, the
+    caller ask of the nested tool run its bridge call starts —, the sender's message in: the session waiting on the
+    ask once it is logged. The route is deleted and the session closed on exit."""
     key = person_key(stack, uniq)
     api = key.api(stack.base_url())
     question = uniq("route-question")
-    agent = await template(api, uniq, kind_settings={"ask": {"question": question, **ask}})
+    if nested:
+        script = {"call_tool": _NESTED_RUN, "call_arguments": {"marker": question, **ask}}
+        agent = await template(api, uniq, tools=[_NESTED_RUN, _NESTED_ASK], kind_settings=script)
+    else:
+        agent = await template(api, uniq, kind_settings={"ask": {"question": question, **ask}})
     sender = f"{uniq('sender')}-{sender_mark}" if sender_mark else uniq("sender")
     name = uniq("route-ask").replace("_", "-")
     async with recording_route(
@@ -219,3 +234,56 @@ async def test_an_expired_ask_settles_nothing(session_routes_stack: TaiStack, un
         await event(asked.api, asked.session_id, "turn.ended")
 
         assert channel_acts(stack, asked.sender, "settle") == []
+
+
+async def test_a_nested_tool_s_payload_ask_goes_as_its_text_form(
+    session_routes_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = session_routes_stack
+    free = {"answer_format": "free", "schema": {"type": "integer"}}
+    async with _asked(stack, uniq, channel=RECORDING_CHANNEL, ask=free, nested=True) as asked:
+        logged = (await event(asked.api, asked.session_id, "ask"))["data"]
+        (delivered,) = await wait_channel_acts(stack, asked.sender, "deliver")
+
+        assert delivered["interaction_id"] == asked.ask_id
+        assert delivered["answer_format"] == "free"
+        question, payload_text = delivered["question"].split("\n\n", 1)
+        assert (question, json.loads(payload_text)) == (asked.question, logged["payload"])
+        await asked.api.post(f"/api/interactions/{asked.ask_id}/answer", json={"answer": 7})
+        reply = json.loads(await turn_reply(asked.api, asked.session_id))
+        assert reply["result"]["answer"] == 7
+
+
+async def test_a_route_delivered_turn_s_ask_is_answered_by_the_route_s_key_and_by_the_owner(
+    session_routes_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = session_routes_stack
+    _, owner = await account(stack, uniq)
+    key_id, raw = await mint_owned(owner, uniq)
+    keyed = stack.api().with_token(raw)
+    agent = await template(owner, uniq, kind_settings={"ask": {"question": uniq("route-question")}})
+    sender = uniq("sender")
+    async with recording_route(
+        owner,
+        uniq("route-answerers").replace("_", "-"),
+        channel=RECORDING_CHANNEL,
+        our_identity=STUB_DEFAULT_IDENTITY,
+        target_kind="agent",
+        target_name=agent,
+        runs_as=key_id,
+    ) as route:
+        answered_by: list[str] = []
+        for number, (text, answerer) in enumerate((("one", keyed), ("two", owner)), start=1):
+            await post_channel_message(
+                stack, RECORDING_CHANNEL, our_identity=STUB_DEFAULT_IDENTITY, client_address=sender, text=text
+            )
+            session_id = await route_opened_session(owner, route)
+            ask_id = (await event(owner, session_id, "ask", count=number))["data"]["ask_id"]
+            await answerer.post(f"/api/interactions/{ask_id}/answer", json={"answer": text})
+            answered = (await event(owner, session_id, "ask.answered", count=number))["data"]
+            assert answered["ask_id"] == ask_id
+            answered_by.append(str(answered["by"]))
+            reply = json.loads((await turn_reply(owner, session_id, count=number)).removeprefix("echo: "))
+            assert (reply["outcome"], reply["answer"]["answer"]) == ("answered", text)
+        assert answered_by[0] != answered_by[1]
+        await close(owner, session_id)
