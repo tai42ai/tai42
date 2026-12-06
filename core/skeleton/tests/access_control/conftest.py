@@ -361,8 +361,8 @@ def _principal_tuple(row: dict) -> tuple:
 
 class _PolicyUserViolation(UniqueViolation):
     """A UniqueViolation carrying the ``user_id`` unique-constraint name, as psycopg
-    reports a duplicate policy row (``diag`` is a read-only property, so — like
-    ``FakeVersioningPg`` — the name is a class attribute)."""
+    reports a duplicate policy row (``diag`` is a read-only property, so the name is a
+    class attribute)."""
 
     diag: Any = SimpleNamespace(constraint_name=_POLICY_USER_UNIQUE)
 
@@ -662,7 +662,7 @@ class _PgConn:
 
 
 class FakeAccessControlPg:
-    """In-memory stand-in for the two access-control policy tables."""
+    """In-memory stand-in for the access-control policies, routes and principals tables."""
 
     def __init__(self) -> None:
         self.policies: list[dict] = []
