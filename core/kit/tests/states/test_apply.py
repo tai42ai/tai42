@@ -1,15 +1,16 @@
 """The path-op apply engine: set/remove/append semantics, the keyed-op apply, guard
-short-circuiting, and copy-on-write purity. This ONE apply backs both the persisted
-store and any in-run view over the same document, so its behaviour is pinned
-exhaustively here; the pure op vocabulary it applies is tested in the contract's
-``test_ops`` beside :mod:`tai42_contract.states.ops`."""
+short-circuiting and its skip rows, and copy-on-write purity. This ONE apply backs the
+persisted store, the in-run view and every stand-in over the same document, so its
+behaviour is pinned exhaustively here; the pure op vocabulary it applies is tested in
+the contract's ``test_ops`` beside :mod:`tai42_contract.states.ops`."""
 
 from __future__ import annotations
 
 import pytest
 from tai42_contract.states.errors import InvalidPathError
+from tai42_contract.states.ops import validate_op
 
-from tai42_skeleton.states.paths import apply_op, apply_ops, guard_passes, validate_op
+from tai42_kit.states.apply import apply_op, apply_ops, guard_passes, guard_skip_rows, partition_guarded
 
 
 def _set(path: list, value) -> dict:
@@ -65,6 +66,30 @@ def test_set_index_through_object_is_loud():
 def test_set_through_scalar_is_loud():
     with pytest.raises(InvalidPathError, match="requires an object"):
         apply_ops({"budget": 42}, [_set(["budget", "cents"], 1)])
+
+
+def test_set_existing_final_index_replaces_the_item():
+    assert apply_ops({"xs": ["a", "b"]}, [_set(["xs", 1], "B")]) == {"xs": ["a", "B"]}
+
+
+def test_set_append_mid_path_on_object_is_loud():
+    with pytest.raises(InvalidPathError, match="'-' \\(append\\) requires a list"):
+        apply_ops({"quest": {}}, [_set(["quest", "-", "city"], "x")])
+
+
+def test_set_key_mid_path_through_list_is_loud():
+    with pytest.raises(InvalidPathError, match="requires an object"):
+        apply_ops({"xs": []}, [_set(["xs", "k", "city"], "x")])
+
+
+def test_set_index_mid_path_through_object_is_loud():
+    with pytest.raises(InvalidPathError, match="requires a list"):
+        apply_ops({"quest": {}}, [_set(["quest", 0, "city"], "x")])
+
+
+def test_set_index_mid_path_past_end_is_loud():
+    with pytest.raises(InvalidPathError, match="use '-' to append"):
+        apply_ops({"xs": []}, [_set(["xs", 3, "city"], "x")])
 
 
 # --------------------------------------------------------------------------- #
@@ -135,6 +160,15 @@ def test_remove_nested_key():
 def test_remove_through_wrong_container_is_loud():
     with pytest.raises(InvalidPathError, match="requires a list"):
         apply_ops({"quest": {}}, [_remove(["quest", 0])])
+
+
+def test_remove_key_through_scalar_is_loud():
+    with pytest.raises(InvalidPathError, match="requires an object"):
+        apply_ops({"budget": 42}, [_remove(["budget", "cents"])])
+
+
+def test_remove_through_index_mid_path_past_end_is_a_noop():
+    assert apply_ops({"xs": []}, [_remove(["xs", 3, "city"])]) == {"xs": []}
 
 
 def test_remove_with_append_token_is_refused():
@@ -213,6 +247,28 @@ def test_apply_op_ignores_the_guard_key():
     assert apply_op({}, {"op": "set", "path": ["x"], "value": 1, "guard": {"path": ["w"], "expected": "t"}}) == {"x": 1}
 
 
+def test_partition_guarded_skips_a_failing_guard_and_strips_the_guard_from_the_rest() -> None:
+    passing = {"op": "set", "path": ["a"], "value": 1, "guard": {"path": ["w"], "expected": "t"}}
+    failing = {"op": "set", "path": ["b"], "value": 2, "guard": {"path": ["w"], "expected": "other"}}
+    unguarded = {"op": "remove", "path": ["c"]}
+    applied, skipped = partition_guarded({"w": "t"}, [passing, failing, unguarded])
+    assert applied == [{"op": "set", "path": ["a"], "value": 1}, unguarded]
+    assert skipped == [failing]
+    assert "guard" in passing
+
+
+def test_guard_skip_rows_name_each_skipped_op_and_the_guard() -> None:
+    ops = [
+        {"op": "set", "path": ["a"], "value": 1, "guard": {"absent": ["a"]}},
+        {"op": "remove", "path": ["b"]},
+    ]
+    assert guard_skip_rows(ops) == [
+        {"op": "set", "path": ["a"], "reason": "guard"},
+        {"op": "remove", "path": ["b"], "reason": "guard"},
+    ]
+    assert guard_skip_rows([]) == []
+
+
 # --------------------------------------------------------------------------- #
 # keyed list ops — set_by_key / remove_by_key                                 #
 # --------------------------------------------------------------------------- #
@@ -265,6 +321,30 @@ def test_set_by_key_int_key_matches():
 def test_set_by_key_non_list_at_path_is_loud():
     with pytest.raises(InvalidPathError, match="requires a list"):
         apply_ops({"items": {"not": "a list"}}, [_set_by_key(["items"], "id", {"id": "a"})])
+
+
+def test_set_by_key_key_segment_into_a_list_is_loud():
+    with pytest.raises(InvalidPathError, match="requires an object"):
+        apply_ops({"xs": []}, [_set_by_key(["xs", "items"], "id", {"id": "a"})])
+
+
+def test_set_by_key_at_an_existing_index_upserts_into_that_list():
+    out = apply_ops({"lists": [[]]}, [_set_by_key(["lists", 0], "id", {"id": "a"})])
+    assert out == {"lists": [[{"id": "a"}]]}
+
+
+def test_set_by_key_index_into_an_object_is_loud():
+    with pytest.raises(InvalidPathError, match="requires a list"):
+        apply_ops({"quest": {}}, [_set_by_key(["quest", 0], "id", {"id": "a"})])
+
+
+def test_set_by_key_index_past_end_is_loud():
+    with pytest.raises(InvalidPathError, match="use '-' to append"):
+        apply_ops({"lists": []}, [_set_by_key(["lists", 0], "id", {"id": "a"})])
+
+
+def test_remove_by_key_index_past_end_is_a_noop():
+    assert apply_ops({"lists": []}, [_remove_by_key(["lists", 0], "id", "a")]) == {"lists": []}
 
 
 def test_set_by_key_json_equal_strictness_no_bool_int_cross_match():

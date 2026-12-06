@@ -3,8 +3,8 @@
 This is the dependency-free half of the state store: the op-name constants, the
 resource caps, ``validate_op``/``validate_path``/``validate_guard`` (the loud
 structural validators), and the pure read helpers ``value_at_path``, ``json_equal``,
-``keyed_op_match_counts`` and ``path_overlaps``. It carries NO apply/fold engine — that persisted-store
-machinery lives in the skeleton, importing this vocabulary so the wire grammar the
+``item_matches``, ``keyed_op_match_counts`` and ``path_overlaps``. It carries NO apply engine — that
+lives in :mod:`tai42_kit.states.apply`, importing this vocabulary so the wire grammar the
 platform validates and the grammar a consumer builds against can never drift.
 
 A **path** is a list of segments addressing a location in the record's JSON document:
@@ -593,7 +593,7 @@ def json_equal(a: Any, b: Any) -> bool:
     return a == b
 
 
-def _item_matches(item: Any, key_field: str, key: Any) -> bool:
+def item_matches(item: Any, key_field: str, key: Any) -> bool:
     """Whether a list ``item`` is a JSON object carrying ``key_field`` that JSON-equals ``key``.
 
     A non-object item, or an object MISSING ``key_field``, never matches (never an
@@ -651,14 +651,14 @@ def keyed_op_match_counts(result_doc: Any, op: dict[str, Any]) -> dict[str, int]
             item_list: list[Any] = items
             supplied += len(item_list)
             matched += sum(
-                1 for e in item_list if any(_item_matches(item, key_field, e[key_field]) for item in present_fanned)
+                1 for e in item_list if any(item_matches(item, key_field, e[key_field]) for item in present_fanned)
             )
         return {"supplied": supplied, "matched": matched}
     result_list = value_at_path(result_doc, op["path"])
     present = cast("list[Any]", result_list) if isinstance(result_list, list) else []
 
     def _in_result(k: Any) -> bool:
-        return any(_item_matches(item, key_field, k) for item in present)
+        return any(item_matches(item, key_field, k) for item in present)
 
     if kind == "remove_by_key":
         raw_key = op["key"]

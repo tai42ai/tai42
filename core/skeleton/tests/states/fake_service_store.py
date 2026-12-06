@@ -19,6 +19,7 @@ import pytest
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
+from tai42_kit.states.apply import apply_ops as apply_path_ops
 
 from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
@@ -316,11 +317,9 @@ class FakeStatesStore:
         traced = _traced_paths(attach_rows)
         if traced:
             stamp_trace(ops, traced, trace_stamp(origin))
-        doc: dict[str, Any] = {}
-        for op in ops:
-            if op["op"] == "set":
-                doc[op["path"][0]] = op["value"]
-        self.records[(state, subject.target_kind, subject.target_name, subject.kind, subject.key)] = doc
+        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
+        doc = apply_path_ops(self.records.get(key, {}), ops)
+        self.records[key] = doc
         return (True, doc, 1.0, [])
 
     async def restore_records(self, state, rows, *, origin, catalog, admit_persons_in_txn):

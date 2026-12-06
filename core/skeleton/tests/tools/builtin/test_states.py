@@ -30,6 +30,7 @@ from tai42_contract.tools import (
     reset_current_tool_invocation,
     set_current_tool_invocation,
 )
+from tai42_kit.states.apply import apply_ops as apply_path_ops
 
 from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
 from tai42_skeleton.states import service as service_mod
@@ -106,17 +107,9 @@ class _FakeStore:
         await validate_subject_in_txn(list(decl["subject_kinds"]), subject)
         self._seq += 1
         key = self._key(state, subject)
-        doc = dict(self.records.get(key, {"data": {}})["data"])
-        paths: list[list[Any]] = []
-        for op in ops:
-            paths.append(list(op["path"]))
-            if op["op"] == "set":
-                target = doc
-                for segment in op["path"][:-1]:
-                    target = target.setdefault(segment, {})
-                target[op["path"][-1]] = op["value"]
+        doc = apply_path_ops(self.records.get(key, {"data": {}})["data"], ops)
         self.records[key] = {"data": doc, "seq": self._seq}
-        self._append_write(state, subject, origin, paths)
+        self._append_write(state, subject, origin, [list(op["path"]) for op in ops])
         return (True, doc, self._seq, [])
 
     def _append_write(self, state, subject, origin, paths) -> None:

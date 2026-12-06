@@ -39,18 +39,19 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states.errors import InvalidPathError
 from tai42_contract.states.models import ApplyResult, StateSubject, UnitCommitResult
+from tai42_contract.states.ops import validate_op
 from tai42_contract.states.unit import StateUnitClosedError
+from tai42_kit.states.apply import apply_ops as apply_path_ops
+from tai42_kit.states.apply import guard_skip_rows, partition_guarded
 
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxPending, OutboxSubject
-from tai42_skeleton.states.paths import apply_ops as apply_path_ops
-from tai42_skeleton.states.paths import partition_guarded, validate_op
 from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.staging import StagedItemRecord, StagedReplace, outbox_item
-from tai42_skeleton.states.store.trace import _refuse_composing_shape, guard_skip_rows, stamp_trace, trace_stamp
+from tai42_skeleton.states.store.trace import _refuse_composing_shape, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.writes import ProjectedWrite
 
 if TYPE_CHECKING:

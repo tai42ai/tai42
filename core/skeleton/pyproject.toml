@@ -31,9 +31,10 @@ dependencies = [
     # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. The floor
     # names the first release carrying `tai42_kit.fork_gate`, which the reload gate
     # holds around every reload body, `tai42_kit.process_lock`, the lock the reload
-    # gate and the config-write lock hold, and `tai42_kit.signals` +
+    # gate and the config-write lock hold, `tai42_kit.signals` +
     # `tai42_kit.backend` (signal_chain, BackendDispatchSettings), which the backend
-    # CLI and the dispatch settings use.
+    # CLI and the dispatch settings use, and `tai42_kit.states.apply`, the op apply
+    # the states store and service run.
     "tai42-kit[llm,jq,uvicorn,redis,postgres]>=24.1,<25",
     # The `tai` command client. The server owns no console script; it contributes
     # its local/runtime commands to the CLI through the `tai.commands` entry point.

@@ -1,15 +1,8 @@
-"""The apply/fold engine for a state record document.
+"""The apply engine for a state record document, and the guard that gates each op.
 
-The ONE ``apply`` used by BOTH the persisted store and the in-run engine view, so
-the two can never drift.
-
-The op/path *vocabulary* it applies — the op-name constants, the resource caps, the
-loud validators (:func:`validate_op`/:func:`validate_path`/:func:`validate_guard`)
-and the pure read helpers (:func:`value_at_path`, :func:`json_equal`,
-:func:`keyed_op_match_counts`) — lives in the dependency-free
-:mod:`tai42_contract.states.ops`; this module imports it (and re-exports it, so the
-store and service reach the whole grammar through one import) and adds the mutating
-apply here. The op catalog is documented on that contract module.
+This is the one apply the persisted store, the in-run view and every stand-in of the
+store replay, so none of them can drift from another. The op vocabulary it applies
+lives in :mod:`tai42_contract.states.ops`.
 
 ``apply_ops`` is pure: the input document is never mutated (copy-on-write along the
 touched path only, so untouched subtrees are shared, not copied). All structural
@@ -26,40 +19,11 @@ from tai42_contract.states.ops import (
     APPEND,
     KEYED_OPS,
     MAX_OPS_PER_BATCH,
-    MAX_PATH_SEGMENTS,
-    MAX_REMOVE_KEYS,
-    OPS,
-    _item_matches,
+    item_matches,
     json_equal,
-    keyed_op_match_counts,
-    validate_guard,
     validate_op,
-    validate_path,
     value_at_path,
 )
-
-# The op vocabulary (``APPEND``…``value_at_path``) is re-exported from the contract so
-# a store/service caller reaches the whole grammar plus the apply engine
-# (``apply_op``/``apply_ops``/``guard_passes``/``path_str``) through this one module.
-__all__ = [
-    "APPEND",
-    "KEYED_OPS",
-    "MAX_OPS_PER_BATCH",
-    "MAX_PATH_SEGMENTS",
-    "MAX_REMOVE_KEYS",
-    "OPS",
-    "apply_op",
-    "apply_ops",
-    "guard_passes",
-    "json_equal",
-    "keyed_op_match_counts",
-    "partition_guarded",
-    "path_str",
-    "validate_guard",
-    "validate_op",
-    "validate_path",
-    "value_at_path",
-]
 
 
 def guard_passes(doc: dict[str, Any], guard: dict[str, Any]) -> bool:
@@ -93,6 +57,11 @@ def partition_guarded(
     return applied, guard_skipped
 
 
+def guard_skip_rows(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``skipped`` rows a write reports for the ops its guards skipped: ``{op, path, reason: "guard"}``."""
+    return [{"op": op.get("op"), "path": op.get("path"), "reason": "guard"} for op in ops]
+
+
 class _Absent:
     """Sentinel: the addressed location does not exist in the document."""
 
@@ -101,15 +70,8 @@ _ABSENT = _Absent()
 
 
 def path_str(path: list[str | int]) -> str:
-    """The human-readable ``/a/0/b`` form of a path.
-
-    Error messages and the path-overlap refusal both name paths this way.
-    """
+    """The human-readable ``/a/0/b`` form of a path, as the apply's error messages name it."""
     return "/" + "/".join(str(s) for s in path)
-
-
-# Internal alias for the apply walk.
-_path_str = path_str
 
 
 def _fresh_for(next_seg: str | int | None) -> dict[str, Any] | list[Any]:
@@ -161,7 +123,7 @@ def _step(node: Any, seg: str | int, nxt: str | int | None, *, create: bool, p: 
 
 
 def _item_matches_any(item: Any, key_field: str, keys: list[Any]) -> bool:
-    """The list-key form of :func:`_item_matches`.
+    """The list-key form of :func:`~tai42_contract.states.ops.item_matches`.
 
     Whether ``item`` is a JSON object carrying ``key_field`` that JSON-equals ANY
     key in ``keys`` (``remove_by_key``'s ``$pull`` + ``$in`` set-membership).
@@ -179,7 +141,7 @@ def _shallow_merge(existing: dict[str, Any], partial: dict[str, Any]) -> dict[st
     wholesale, it never deep-merges. ``null`` NEVER deletes (a dropped null leaves
     the existing field as-is) — a merge only ever WRITES fields; deleting fields by
     key is ``unset_by_key``'s job. ``existing`` is always a dict (it matched via
-    :func:`_item_matches`); ``partial`` was validated to carry a scalar
+    :func:`~tai42_contract.states.ops.item_matches`); ``partial`` was validated to carry a scalar
     ``key_field``, so the key survives the merge unchanged.
     """
     return {**existing, **{k: v for k, v in partial.items() if v is not None}}
@@ -252,7 +214,7 @@ def _upsert_by_key(current: Any, items: list[dict[str, Any]], key_field: str) ->
     for entry in items:
         match_key = entry[key_field]
         for idx, item in enumerate(new_list):
-            if _item_matches(item, key_field, match_key):
+            if item_matches(item, key_field, match_key):
                 new_list[idx] = entry  # replace the FIRST match, in list order
                 break
         else:
@@ -281,7 +243,7 @@ def _apply_set_by_key_each(node: Any, last: str | int, op: dict[str, Any], p: st
         fanned = new_container.get(name, _ABSENT)
         if fanned is not _ABSENT and not isinstance(fanned, list):
             raise InvalidPathError(
-                f"path {_path_str([*op['path'], name])}: set_by_key_each requires a list at the fan-out key, "
+                f"path {path_str([*op['path'], name])}: set_by_key_each requires a list at the fan-out key, "
                 f"found {type(fanned).__name__}"
             )
         new_container[name] = _upsert_by_key(fanned, items, key_field)
@@ -311,7 +273,7 @@ def _apply_merge_by_key(node: Any, last: str | int, current: Any, op: dict[str, 
     for partial in op["value"]:
         match_key = partial[key_field]
         for idx, item in enumerate(new_list):
-            if _item_matches(item, key_field, match_key):
+            if item_matches(item, key_field, match_key):
                 new_list[idx] = _shallow_merge(item, partial)
                 break
         # no else — a partial matching nothing is skipped, never upserted
@@ -332,7 +294,7 @@ def _apply_unset_by_key(node: Any, last: str | int, current: Any, op: dict[str, 
     for entry in op["value"]:
         match_key = entry[key_field]
         for idx, item in enumerate(new_list):
-            if _item_matches(item, key_field, match_key):
+            if item_matches(item, key_field, match_key):
                 new_list[idx] = {k: v for k, v in item.items() if k not in entry["fields"]}
                 break
         # no else — an entry matching nothing is skipped, never inserted
@@ -351,7 +313,7 @@ def _apply_remove_by_key(node: Any, last: str | int, current: Any, op: dict[str,
     if isinstance(key, list):
         node[last] = [item for item in current if not _item_matches_any(item, key_field, key)]
     else:
-        node[last] = [item for item in current if not _item_matches(item, key_field, key)]
+        node[last] = [item for item in current if not item_matches(item, key_field, key)]
 
 
 def _apply_keyed_op(node: Any, last: str | int, op: dict[str, Any], p: str) -> None:
@@ -423,7 +385,7 @@ def apply_op(doc: dict[str, Any], op: dict[str, Any]) -> dict[str, Any]:
     """
     kind = op["op"]
     path: list[str | int] = op["path"]
-    p = _path_str(path)
+    p = path_str(path)
     # An empty keyed LIST payload is a well-defined no-op for ALL keyed ops — return
     # the doc unchanged (copy-on-write safe) WITHOUT walking, so an empty merge / set /
     # remove list neither creates intermediates nor leaves an empty [] at the path.

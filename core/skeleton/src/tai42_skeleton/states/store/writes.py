@@ -17,10 +17,10 @@ from psycopg.types.json import Jsonb
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states.errors import StateNotFoundError, SubjectFoldError
 from tai42_contract.states.models import CompletedOrigin, StateSubject
+from tai42_kit.states.apply import apply_ops as apply_path_ops
+from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.states.outbox.keys import record_key
-from tai42_skeleton.states.paths import apply_ops as apply_path_ops
-from tai42_skeleton.states.paths import partition_guarded
 from tai42_skeleton.states.schema import validate_document
 
 from .base import ApplyEntry, ApplyEntrySource, _StoreBase

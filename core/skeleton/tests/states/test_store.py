@@ -26,7 +26,6 @@ from tai42_skeleton.states.store.trace import (
     _abs_regime_paths,
     _refuse_composing_shape,
     _traced_paths,
-    guard_skip_rows,
     trace_stamp,
 )
 from tai42_skeleton.states.templates.trace import inject_trace
@@ -147,18 +146,6 @@ def test_trace_stamp_carries_the_origin_in_the_traced_shape(origin: CompletedOri
         origin.inbound_id,
     )
     assert datetime.fromisoformat(stamp["at"]).tzinfo is not None
-
-
-def test_guard_skip_rows_name_each_skipped_op_and_the_guard() -> None:
-    ops = [
-        {"op": "set", "path": ["a"], "value": 1, "guard": {"absent": ["a"]}},
-        {"op": "remove", "path": ["b"]},
-    ]
-    assert guard_skip_rows(ops) == [
-        {"op": "set", "path": ["a"], "reason": "guard"},
-        {"op": "remove", "path": ["b"], "reason": "guard"},
-    ]
-    assert guard_skip_rows([]) == []
 
 
 def test_store_settings_retention_validates(monkeypatch: pytest.MonkeyPatch) -> None:
