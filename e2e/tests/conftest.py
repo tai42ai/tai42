@@ -529,8 +529,8 @@ def bridge_stack(
     REPLICAS + backend + metrics, access control ON, the redis conversations backend, the
     memory checkpoint provider, the twilio + whatsapp + web channel plugins (twilio/whatsapp
     outbound pointed at their in-process stubs; web has no vendor — its public chat routes ARE
-    the medium), and the ``tools_agent`` + ``langchain_deep_agent`` agents on
-    the scripted LLM stub. Seeded BEFORE boot with a root ``*`` key and a route table that
+    the medium), and the fake agent kind, whose session's turn answers its input's text back.
+    Seeded BEFORE boot with a root ``*`` key and a route table that
     pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
     yield from _bridge_profile(
@@ -804,13 +804,11 @@ def agent_route_park_stack(
     tmp_path_factory: pytest.TempPathFactory,
     llm_stub: LlmStub,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """The bridge profile on DURABLE agent state, yielding ``(stack, root_token)`` — a
-    conversation AGENT route whose target async-parks and delivers its resumed answer back
-    through ``conversation_deliver``.
+    """The bridge profile on DURABLE agent state, yielding ``(stack, root_token)``: its web route
+    doors park caller asks in-process.
 
     Seeded before boot exactly like ``bridge_stack`` (access control is ON here too), and gated
-    on the module-capable checkpoint Redis like ``agent_async_park_stack``: an agent run is
-    park-capable only on a durable checkpoint provider."""
+    on the module-capable checkpoint Redis like ``agent_async_park_stack``."""
     if infra.checkpoint_redis is None:
         pytest.skip(
             "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "

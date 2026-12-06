@@ -23,21 +23,21 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, script_reply, transcript_path
+from ._bridge_support import ECHO_START, ECHO_TOOL, TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
 
+# The route targets the echo tool, whose answer is the message.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",
         "kind:identity",
-        "helper:llm",
+        "probe-tools",
         "helper:twilio",
-        "setting:agent",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
     pytest.mark.skipif(
-        HarnessSettings().is_real("llm") or HarnessSettings().is_real("twilio"),
-        reason="scripted-LLM + FakeTwilio are the 'llm'/'twilio' mock leg; real under TAI_E2E_REAL",
+        HarnessSettings().is_real("twilio"),
+        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
     ),
 ]
 
@@ -47,15 +47,19 @@ async def _channel_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> t
     runs_as = uniq("l14-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", runs_as=runs_as, channel="twilio", our_identity=identity
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool=ECHO_TOOL,
+        runs_as=runs_as,
+        channel="twilio",
+        our_identity=identity,
+        start_expr=ECHO_START,
     )
     return route_name, identity
 
 
 async def _two_exchanges(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> list[tuple[str, str]]:
-    exchanges = [(uniq("l14-in1"), uniq("l14-out1")), (uniq("l14-in2"), uniq("l14-out2"))]
-    script_reply(bridge.llm_stub, *[answer for _text, answer in exchanges])
+    exchanges = [(text, text) for text in (uniq("l14-in1"), uniq("l14-in2"))]
     port = bridge.stack.port_b
     for text, answer in exchanges:
         inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)

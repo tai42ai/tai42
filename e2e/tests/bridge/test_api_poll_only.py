@@ -7,9 +7,7 @@ completes. Its delivery record ends terminal ``delivered`` with NO callback atte
 (``attempts == 0``) — nothing is ever POSTed. A route that DOES declare a callback still
 requires an absolute https URL: a plain-http callback is refused ``400`` at create.
 
-The scripted-llm leg: ``build_bridge_stack`` wires the bridge LLM env, so a real
-``TAI_E2E_REAL=llm`` run sends the turn to the live provider and the scripting no longer
-holds — the module steps aside there, inert in the default mock run.
+The route targets the echo tool, whose answer is the message.
 """
 
 from __future__ import annotations
@@ -18,17 +16,9 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.settings import HarnessSettings
+from ._bridge_support import BridgeHarness, wait_record_status
 
-from ._bridge_support import BridgeHarness, script_reply, wait_record_status
-
-pytestmark = [
-    pytest.mark.needs("kind:identity", "setting:conversations"),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted llm_stub is the 'llm' mock leg (bridge LLM env); the real leg runs under TAI_E2E_REAL",
-    ),
-]
+pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations")
 
 # A plain-http callback url — refused at create even now that the callback is optional.
 _HTTP_CALLBACK = "http://127.0.0.1:9/callback"
@@ -44,9 +34,10 @@ async def _poll_only_route(bridge: BridgeHarness, uniq: Callable[[str], str]) ->
         f"/api/conversations/{route_name}",
         json={
             "door": "api:conversations-messages",
-            "target_kind": "agent",
-            "target_name": "tools_agent",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "runs_as": runs_as,
+            "start_expr": {"content": "{payload: .message}"},
         },
     )
     assert created["created"] is True
@@ -55,18 +46,17 @@ async def _poll_only_route(bridge: BridgeHarness, uniq: Callable[[str], str]) ->
     return route_name
 
 
-@pytest.mark.needs("helper:llm", "setting:agent", "setting:seeded-access-control")
+@pytest.mark.needs("setting:seeded-access-control")
 async def test_poll_only_answer_read_at_message_door(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     route_name = await _poll_only_route(bridge, uniq)
     answer = uniq("l28-poll")
-    script_reply(bridge.llm_stub, f"poll {answer}")
 
     caller_token = await bridge.mint_key(user_id=uniq("l28-caller"), scopes=["e2e-all"])
     # No ``wait_seconds`` (a 0-second wait the turn always outruns): the door answers 202
     # with the ids and no inline answer, and never suppresses a callback (there is none).
     accepted = await bridge.api(token=caller_token).post(
         f"/api/conversations/{route_name}/messages",
-        json={"external_user_id": uniq("l28-user"), "text": "hello"},
+        json={"external_user_id": uniq("l28-user"), "text": f"poll {answer}"},
         expect=202,
     )
     message_id = accepted["message_id"]
@@ -97,8 +87,8 @@ async def test_http_callback_still_refused(bridge: BridgeHarness, uniq: Callable
         f"/api/conversations/{route_name}",
         json={
             "door": "api:conversations-messages",
-            "target_kind": "agent",
-            "target_name": "tools_agent",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "runs_as": runs_as,
             "callback_url": _HTTP_CALLBACK,
         },

@@ -38,8 +38,6 @@ from ._bridge_support import (
     wait_record_status,
 )
 
-_AGENT = "tools_agent"
-
 _TURN_FAILED_TOPIC = "conversations_turn_failed"
 
 # The tool echoes the surfaced turn/event keys back as a JSON reply string. e2e_echo returns
@@ -243,7 +241,7 @@ async def test_event_runs_as_a_turn_and_surfaces_its_inbound_id_on_the_participa
     assert by_thread_reply["turn_id"] == by_thread["message_id"]
 
 
-@pytest.mark.needs("setting:agent")
+@pytest.mark.needs("setting:agent-kind:e2e-fake-kind")
 async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -258,15 +256,15 @@ async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
         expect=404,
     )
 
-    # An agent-target route is a 409 — an event carries no rendered text to hand an agent. The
-    # refusal precedes thread resolution, so it needs no composed thread.
+    # An agent-target route is a 409 — an event can only run a tool target. The refusal precedes
+    # thread resolution, so it needs no composed thread.
     agent_route = uniq("evt-agent-route").replace("_", "-")
     agent_identity = uniq("evt-agent-site").replace("_", "-")
     agent_exec = uniq("evt-agent-exec")
-    await bridge.mint_key(user_id=agent_exec, scopes=["e2e-all"])
+    agent = await bridge.session_target(agent_exec)
     await bridge.create_channel_route(
         route_name=agent_route,
-        agent=_AGENT,
+        agent=agent,
         runs_as=agent_exec,
         channel="web",
         our_identity=agent_identity,

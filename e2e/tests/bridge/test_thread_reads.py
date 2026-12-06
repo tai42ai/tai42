@@ -3,7 +3,7 @@
 Two turns on one routed pair leave a thread behind; the operator reads it back through
 ``GET /api/conversations/{route}/threads`` and
 ``GET /api/conversations/{route}/transcript?thread_id=``. The transcript must carry both
-halves of each exchange — the visitor's ``inbound_text`` and the agent's ``answer`` — in
+halves of each exchange — the visitor's ``inbound_text`` and the echo tool's ``answer`` — in
 the direction ``?order=`` asks for, with the paging window the doors advertise. The thread
 id rides the QUERY because an api-door id carries a percent-encoded principal that no path
 spelling round-trips.
@@ -34,18 +34,10 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, script_reply, transcript_path
+from ._bridge_support import ECHO_START, ECHO_TOOL, TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
 
-# Every leg scripts the LLM stub and asserts the scripted answer back, so the whole module
-# is the 'llm' mock leg; the twilio-driven ones additionally need FakeTwilio's signed
-# inbound. The real legs run under TAI_E2E_REAL, not in CI.
-pytestmark = [
-    pytest.mark.needs("kind:identity", "setting:conversations", "setting:seeded-access-control"),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted-LLM is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
-]
+# Every route targets the echo tool, whose answer is the message.
+pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control")
 MOCK_TWILIO_ONLY = pytest.mark.skipif(
     HarnessSettings().is_real("twilio"),
     reason="FakeTwilio inbound is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
@@ -66,12 +58,13 @@ async def _channel_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> t
     runs_as = uniq("l13-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
-    await bridge.create_channel_route(
+    await bridge.create_tool_channel_route(
         route_name=route_name,
-        agent="tools_agent",
+        tool=ECHO_TOOL,
         runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
+        start_expr=ECHO_START,
     )
     return route_name, identity
 
@@ -84,11 +77,12 @@ async def _api_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> str:
     route_name = uniq("l13-api").replace("_", "-")
     runs_as = uniq("l13-api-exec")
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
-    await bridge.create_api_route(
+    await bridge.create_tool_api_route(
         route_name=route_name,
-        agent="tools_agent",
+        tool=ECHO_TOOL,
         runs_as=runs_as,
         callback_url=_UNREACHABLE_CALLBACK,
+        start_expr=ECHO_START,
     )
     return route_name
 
@@ -96,8 +90,7 @@ async def _api_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> str:
 async def _two_exchanges(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> list[tuple[str, str]]:
     """Route two inbound messages through the bridge on one pair; return the
     ``(inbound text, answer)`` exchanges in the order they were sent."""
-    exchanges = [(uniq("l13-in1"), uniq("l13-out1")), (uniq("l13-in2"), uniq("l13-out2"))]
-    script_reply(bridge.llm_stub, *[answer for _text, answer in exchanges])
+    exchanges = [(text, text) for text in (uniq("l13-in1"), uniq("l13-in2"))]
     port = bridge.stack.port_b
     for text, answer in exchanges:
         inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)
@@ -110,7 +103,7 @@ async def _two_exchanges(bridge: BridgeHarness, uniq: Callable[[str], str], iden
 
 
 @MOCK_TWILIO_ONLY
-@pytest.mark.needs("kind:channels:twilio", "helper:llm", "helper:twilio", "setting:agent")
+@pytest.mark.needs("kind:channels:twilio", "helper:twilio")
 async def test_threads_and_transcript_read_back_a_bridge_conversation(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -185,7 +178,7 @@ async def test_unknown_route_and_thread_are_uniform_404s(bridge: BridgeHarness, 
 
 
 @MOCK_TWILIO_ONLY
-@pytest.mark.needs("kind:channels:twilio", "helper:llm", "helper:twilio", "setting:agent")
+@pytest.mark.needs("kind:channels:twilio", "helper:twilio")
 async def test_channel_listing_is_admin_only_and_transcript_reads_for_a_grant_holder(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -213,7 +206,6 @@ async def test_channel_listing_is_admin_only_and_transcript_reads_for_a_grant_ho
     assert (await bridge.api().get(transcript_path(route_name, thread_id)))["total"] == 2
 
 
-@pytest.mark.needs("helper:llm", "setting:agent")
 async def test_api_door_caller_reads_their_own_transcript(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     """A NON-admin grant-holder reads back an api-door thread through the transcript door.
 
@@ -229,8 +221,7 @@ async def test_api_door_caller_reads_their_own_transcript(bridge: BridgeHarness,
     caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))
     end_user = uniq("l13-enduser")
 
-    exchanges = [(uniq("l13-api-in1"), uniq("l13-api-out1")), (uniq("l13-api-in2"), uniq("l13-api-out2"))]
-    script_reply(bridge.llm_stub, *[answer for _text, answer in exchanges])
+    exchanges = [(text, text) for text in (uniq("l13-api-in1"), uniq("l13-api-in2"))]
     threads = set()
     for text, answer in exchanges:
         # A sync wait carries the answer inline, so the turn is finished — and the record

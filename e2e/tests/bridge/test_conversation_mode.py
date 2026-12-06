@@ -1,23 +1,22 @@
 """Per-thread conversation control mode over the public web chat round trip.
 
 A thread runs in one of two modes. In ``agent`` mode (the route default) an inbound client
-message buys a target turn whose answer is delivered back. In ``manual`` mode the target
-turn is SUPPRESSED: the inbound terminalizes ``silent`` on the channel door, no answer
-goes out, and — for an agent target — the inbound is appended to the agent's thread memory
-so a later agent turn reads it as prior context. Between the two an operator answers by
-hand: ``POST /thread/messages`` mints an ``operator`` record, delivers it into the same
-visitor surface as the route identity, and appends an ``assistant`` line to the thread's
-memory. It works in either mode and never flips the mode.
+message reaches the route's target, whose answer is delivered back. In ``manual`` mode the
+target is not reached: the inbound terminalizes ``silent`` on the channel door and no answer
+goes out. Between the two an operator answers by hand: ``POST /thread/messages`` mints an
+``operator`` record and delivers it into the same visitor surface as the route identity. It
+works in either mode and never flips the mode.
 
 The web channel is driven because it has no vendor: its own public routes ARE the medium, so
 the visitor's SSE stream is the client-side surface an answer either does or does not reach.
+The route's ``agent`` target names a template of the fake kind, whose session answers each
+input's text back.
 
-The full loop rides one route and one visitor: an agent baseline turn, a flip to manual with
-a suppressed turn, an operator send that surfaces, a flip back to agent whose turn's request
-carries the manual-period exchange (the scripted-LLM continuity read
-``test_web_public_chat``/``test_agent_thread_continuity`` use), with the
-mode door read at each stage for its ``mode`` and its ``source``. A second route boots
-``manual`` from the start, and the operator-send guards are asserted where cheap.
+The full loop rides one route and one visitor: a baseline answered message, a flip to manual
+with a suppressed message, an operator send that surfaces, a flip back to agent whose message
+is answered again, with the mode door read at each stage for its ``mode`` and its ``source``. A
+second route boots ``manual`` from the start, and the operator-send guards are asserted where
+cheap.
 """
 
 from __future__ import annotations
@@ -28,37 +27,25 @@ from collections.abc import Callable
 import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
     BridgeHarness,
     open_visitor,
-    request_mentions,
     route_thread_id,
-    script_reply,
     transcript_path,
     wait_record_status,
 )
 
-# The scripted-LLM turns are the 'llm' mock leg; a real LLM breaks the scripting. The web
-# channel itself has no vendor and so no real/mock split — it is always real.
-pytestmark = [
-    pytest.mark.needs(
-        "kind:channels:web",
-        "kind:identity",
-        "setting:agent",
-        "setting:conversations",
-        "setting:seeded-access-control",
-        "store:redis",
-    ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted-LLM turns are the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
-]
-
-_AGENT = "tools_agent"
+# The web channel has no vendor and so no real/mock split — it is always real.
+pytestmark = pytest.mark.needs(
+    "kind:channels:web",
+    "kind:identity",
+    "setting:agent-kind:e2e-fake-kind",
+    "setting:conversations",
+    "setting:seeded-access-control",
+    "store:redis",
+)
 
 
 def _outbound_message(text: str) -> Callable[[str, dict], bool]:
@@ -75,10 +62,10 @@ async def _web_route(
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
     runs_as = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
+    agent = await bridge.session_target(runs_as)
     await bridge.create_channel_route(
         route_name=route_name,
-        agent=_AGENT,
+        agent=agent,
         runs_as=runs_as,
         channel="web",
         our_identity=identity,
@@ -107,7 +94,6 @@ async def _replay_directions(web: WebChatClient) -> list[tuple[str, str]]:
     return [(data["direction"], data["text"]) for event, data in replayed if event == "chat.message"]
 
 
-@pytest.mark.needs("helper:llm")
 async def test_the_full_mode_loop_over_the_web_visitor_surface(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -118,20 +104,14 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     manual_text = uniq("l24-manual-in")
     operator_text = uniq("l24-operator")
     resumed_text = uniq("l24-resume-in")
-    baseline_answer = uniq("l24-base-ans")
-    resumed_answer = uniq("l24-resume-ans")
-    # Two agent turns consume one scripted answer each: the baseline and the resumed turn.
-    # The manual-period inbound and the operator send run no model turn, so they take none.
-    script_reply(bridge.llm_stub, baseline_answer, resumed_answer)
-
     # 1. Baseline — the route default is ``agent``, sourced from the route (no override yet),
-    #    and a client message buys a turn whose answer reaches the visitor's stream.
-    await _send_awaiting_out(web, baseline_text, baseline_answer)
+    #    and a client message reaches the session, whose answer reaches the visitor's stream.
+    await _send_awaiting_out(web, baseline_text, baseline_text)
     thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
     default = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
     assert default == {"mode": "agent", "source": "route"}
 
-    # 2. Flip to manual — the client message runs NO turn: its record terminalizes ``silent``
+    # 2. Flip to manual — the client message reaches no target: its record terminalizes ``silent``
     #    and no answer goes out, while the client message itself still shows in the transcript.
     flipped = await bridge.api().put(
         f"/api/conversations/{route_name}/thread/mode", json={"thread_id": thread_id, "mode": "manual"}
@@ -178,9 +158,7 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     assert operator_item["answer"] == operator_text
 
     # 4. Flip back to agent — the override now sources ``agent`` from the thread (not the
-    #    route), a client message buys a turn again, and that turn's request carries the whole
-    #    manual-period exchange: the suppressed inbound AND the operator's reply are in the
-    #    agent's memory. The scripted answer is fixed regardless, so the request is the proof.
+    #    route), and a client message reaches the session again.
     restored = await bridge.api().put(
         f"/api/conversations/{route_name}/thread/mode", json={"thread_id": thread_id, "mode": "agent"}
     )
@@ -188,19 +166,10 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     read_agent = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
     assert read_agent == {"mode": "agent", "source": "thread"}
 
-    await _send_awaiting_out(web, resumed_text, resumed_answer)
-    # Exactly two model turns ran — the baseline and this one — so the resumed turn is request
-    # index 1, and it saw both manual-period lines as prior context.
-    assert len(bridge.llm_stub.requests) == 2, bridge.llm_stub.requests
-    assert request_mentions(bridge.llm_stub, 1, manual_text), (
-        "the resumed agent turn did not see the manual-mode inbound; the suppressed message was not remembered"
-    )
-    assert request_mentions(bridge.llm_stub, 1, operator_text), (
-        "the resumed agent turn did not see the operator's reply; the operator send did not enter thread memory"
-    )
-    # The manual-period inbound was NOT answered by an agent (request index 0 is the baseline,
-    # which predates it), so the memory came from the append, not from a turn that ran.
-    assert not request_mentions(bridge.llm_stub, 0, manual_text)
+    await _send_awaiting_out(web, resumed_text, resumed_text)
+    # The manual-period message was never answered back: the session never received it.
+    answered = [text for direction, text in await _replay_directions(web) if direction == "out"]
+    assert manual_text not in answered
 
 
 async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(
@@ -208,8 +177,6 @@ async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(
 ) -> None:
     route_name, identity = await _web_route(bridge, uniq, "l24m", initial_mode="manual")
     web = await open_visitor(bridge, identity)
-    # No agent turn ever runs on this route, so the LLM script stays empty; an accidental turn
-    # would fault the stub loudly rather than be served a default reply.
 
     first_text = uniq("l24m-in")
     sent = await web.send(first_text)
@@ -229,16 +196,14 @@ async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(
     assert mode == {"mode": "manual", "source": "route"}
 
 
-@pytest.mark.needs("helper:llm")
 async def test_operator_send_guards(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     route_name, identity = await _web_route(bridge, uniq, "l24g")
     other_route, _other_identity = await _web_route(bridge, uniq, "l24g2")
     web = await open_visitor(bridge, identity)
 
-    # A real thread to send into, left behind by one baseline agent turn.
-    answer = uniq("l24g-ans")
-    script_reply(bridge.llm_stub, answer)
-    await _send_awaiting_out(web, uniq("l24g-in"), answer)
+    # A real thread to send into, left behind by one answered message.
+    text = uniq("l24g-in")
+    await _send_awaiting_out(web, text, text)
     thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
 
     # Blank text is a loud 400 — an operator send carries a message, never an empty one.

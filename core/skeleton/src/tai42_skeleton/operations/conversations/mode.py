@@ -65,9 +65,7 @@ async def set_conversation_thread_mode(route_name: str, thread_id: str, mode: st
     ``mode`` is one of ``agent``/``manual``. Returns ``{"route_name", "thread_id", "mode",
     "source"}`` with ``source`` always ``thread`` — a set writes an override.
 
-    This is the door an EXTERNAL/programmatic caller names a thread through; an agent flipping
-    its OWN live conversation uses the ``set_conversation_mode`` builtin instead, which reads
-    the current thread from the turn context rather than naming it.
+    This is the one way a thread's mode is set: the caller names the thread.
 
     Caller authority is the door's grantable ``write`` action. The thread-belongs-to-route
     guard is the thread delete's: a route-keyed id off the route is a 400, a person thread off

@@ -20,10 +20,11 @@ from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
+    ECHO_START,
+    ECHO_TOOL,
     TELEGRAM_INBOUND_PATH,
     BridgeHarness,
     post_inbound,
-    script_reply,
     tool_text,
     transcript_path,
     wait_channel_send_count,
@@ -33,9 +34,8 @@ pytestmark = [
     pytest.mark.needs(
         "kind:channels:telegram",
         "kind:identity",
-        "helper:llm",
         "helper:telegram",
-        "setting:agent",
+        "probe-tools",
         "setting:conversations",
         "setting:seeded-access-control",
         "setting:router:notifications",
@@ -43,8 +43,8 @@ pytestmark = [
         "store:redis",
     ),
     pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "llm")),
-        reason="FakeTelegram + scripted-LLM are the 'telegram'/'llm' mock leg",
+        HarnessSettings().is_real("telegram"),
+        reason="FakeTelegram is the 'telegram' mock leg",
     ),
 ]
 
@@ -58,12 +58,13 @@ async def test_a_notify_to_a_handle_is_recorded_under_the_numeric_chat(
     route_name = uniq("srtg-route").replace("_", "-")
     runs_as = uniq("srtg-exec")
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
-    await bridge.create_channel_route(
+    await bridge.create_tool_channel_route(
         route_name=route_name,
-        agent="tools_agent",
+        tool=ECHO_TOOL,
         runs_as=runs_as,
         channel="telegram",
         our_identity=identity,
+        start_expr=ECHO_START,
     )
     notice = uniq("srtg-notice")
 
@@ -85,8 +86,7 @@ async def test_a_notify_to_a_handle_is_recorded_under_the_numeric_chat(
     assert send["sends"] == [{"part": 0, "chars": len(notice), "provider_message_ids": [str(sent["message_id"])]}]
 
     answer = uniq("srtg-answer")
-    script_reply(bridge.llm_stub, answer)
-    inbound = bridge.telegram_inbound_text(chat_id=chat, text="thanks")
+    inbound = bridge.telegram_inbound_text(chat_id=chat, text=answer)
     assert (await post_inbound(bridge.stack, TELEGRAM_INBOUND_PATH, inbound)).status_code == 200
     await wait_channel_send_count(fake, answer, 1)
 

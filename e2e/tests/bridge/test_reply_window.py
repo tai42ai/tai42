@@ -9,8 +9,6 @@ channel the turn replies on:
 * Twilio opens the window for a ``whatsapp:`` pair at receive time; an SMS pair has no window
   (``none``).
 * A channel with no window (web) and the api door (no channel) read ``none``.
-* An agent route reads the window in its ``start_expr`` (``.turn.reply_window``) and the agent run
-  receives it.
 
 The tool routes run ``e2e_record`` with ``value`` = the turn's ``reply_window`` as JSON, so the
 recorded side effect is exactly what the route's jq saw.
@@ -28,7 +26,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
@@ -37,8 +34,6 @@ from ._bridge_support import (
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     post_inbound,
-    request_mentions,
-    script_reply,
     wait_probe_entries,
 )
 
@@ -47,10 +42,8 @@ _DAY = timedelta(hours=24)
 pytestmark = [
     pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control"),
     pytest.mark.skipif(
-        HarnessSettings().is_real("whatsapp")
-        or HarnessSettings().is_real("twilio")
-        or HarnessSettings().is_real("llm"),
-        reason="FakeWhatsApp + FakeTwilio + scripted-LLM is the mock leg; real legs under TAI_E2E_REAL",
+        HarnessSettings().is_real("whatsapp") or HarnessSettings().is_real("twilio"),
+        reason="FakeWhatsApp + FakeTwilio is the mock leg; real legs under TAI_E2E_REAL",
     ),
 ]
 
@@ -206,36 +199,3 @@ async def test_web_channel_and_api_door_turns_have_no_window(bridge: BridgeHarne
     )
     (entry,) = await wait_decoded_records(bridge.stack, api_probe, deadline=20.0)
     assert _window(entry) == {"state": "none", "closes_at": None}
-
-
-@pytest.mark.needs("kind:channels:whatsapp", "helper:llm", "helper:whatsapp", "setting:agent")
-async def test_agent_route_start_expr_hands_the_window_to_the_agent_run(
-    bridge: BridgeHarness, uniq: Callable[[str], str]
-) -> None:
-    identity = _fresh_phone_id()
-    wa_id = _fresh_wa_id()
-    exec_key = uniq("rwagent-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=uniq("rwagent-route").replace("_", "-"),
-        agent="tools_agent",
-        runs_as=exec_key,
-        channel="whatsapp",
-        our_identity=identity,
-        start_expr=(
-            '{user_message: {content: ("window " + .turn.reply_window.state'
-            ' + " until " + (.turn.reply_window.closes_at // "never"))}}'
-        ),
-    )
-    answer = uniq("rwagent-ans")
-    script_reply(bridge.llm_stub, answer)
-
-    sent_at = int(time.time()) - 60
-    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=wa_id, text="hello", timestamp=sent_at)
-    resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=bridge.stack.port_b)
-    assert resp.status_code == 200, resp.text
-    await wait_one_send(bridge.fake_whatsapp, answer)
-
-    # The agent's own LLM request carries the message the start_expr built from the window.
-    expected = _open_until(sent_at)
-    assert request_mentions(bridge.llm_stub, 0, f"window open until {expected['closes_at']}"), bridge.llm_stub.requests

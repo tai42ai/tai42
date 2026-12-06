@@ -102,7 +102,6 @@ _CORE_TOOLS = (
     "tai42_skeleton.tools.builtin.interactions",
     "tai42_skeleton.tools.builtin.sandbox_exec",
     "tai42_skeleton.tools.builtin.sessions",
-    "tai42_skeleton.tools.builtin.set_conversation_mode",
     "tai42_skeleton.tools.builtin.states",
 )
 

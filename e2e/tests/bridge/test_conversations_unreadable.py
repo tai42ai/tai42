@@ -33,27 +33,19 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, script_reply, transcript_path
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
 
-# Every leg scripts the LLM stub and asserts the scripted answer back, so the whole module is
-# the 'llm' mock leg; the twilio-driven inbound additionally needs FakeTwilio's signed inbound.
-pytestmark = [
-    pytest.mark.needs(
-        "kind:channels:twilio",
-        "kind:identity",
-        "probe-tools",
-        "helper:llm",
-        "helper:twilio",
-        "setting:agent",
-        "setting:conversations",
-        "setting:seeded-access-control",
-        "store:redis",
-    ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted-LLM is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
-]
+# The twilio-driven inbound needs FakeTwilio's signed inbound.
+pytestmark = pytest.mark.needs(
+    "kind:channels:twilio",
+    "kind:identity",
+    "probe-tools",
+    "helper:twilio",
+    "setting:agent-kind:e2e-fake-kind",
+    "setting:conversations",
+    "setting:seeded-access-control",
+    "store:redis",
+)
 MOCK_TWILIO_ONLY = pytest.mark.skipif(
     HarnessSettings().is_real("twilio"),
     reason="FakeTwilio inbound is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
@@ -86,10 +78,10 @@ async def _twilio_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tu
     route_name = uniq("a2-route").replace("_", "-")
     runs_as = uniq("a2-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
-    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
+    agent = await bridge.session_target(runs_as)
     await bridge.create_channel_route(
         route_name=route_name,
-        agent="tools_agent",
+        agent=agent,
         runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
@@ -97,18 +89,18 @@ async def _twilio_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tu
     return route_name, identity
 
 
-async def _two_records(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> int:
+async def _two_exchanges(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> int:
     """Route two inbound messages through the bridge on one pair, waiting for each answer to
-    leave before the next; returns the exchange count."""
-    exchanges = [(uniq("a2-in1"), uniq("a2-out1")), (uniq("a2-in2"), uniq("a2-out2"))]
-    script_reply(bridge.llm_stub, *[answer for _text, answer in exchanges])
+    leave before the next; returns the record count: each exchange the inbound's record and its
+    session's reply's."""
+    texts = [uniq("a2-in1"), uniq("a2-in2")]
     port = bridge.stack.port_b
-    for text, answer in exchanges:
+    for text in texts:
         inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)
         response = await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)
         assert response.status_code == 204, response.text
-        await wait_one_send(bridge.fake_twilio, answer)
-    return len(exchanges)
+        await wait_one_send(bridge.fake_twilio, text)
+    return 2 * len(texts)
 
 
 @MOCK_TWILIO_ONLY
@@ -117,17 +109,17 @@ async def test_corrupt_record_counts_unreadable_and_sweep_moves_it_to_failed(
 ) -> None:
     stack: TaiStack = bridge.stack
     route_name, identity = await _twilio_route(bridge, uniq)
-    count = await _two_records(bridge, uniq, identity)
+    count = await _two_exchanges(bridge, uniq, identity)
 
-    # The two records land in one thread; read it back admin-side to learn the ids, and confirm
-    # the all-clean transcript reports no unreadable member.
+    # The records land in one thread; read it back admin-side to learn the ids, and confirm the
+    # all-clean transcript reports no unreadable member.
     (thread,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
     thread_id = thread["thread_id"]
     clean = await bridge.api().get(transcript_path(route_name, thread_id))
     assert clean["unreadable"] == 0, clean
     message_ids = [item["message_id"] for item in clean["items"]]
-    assert len(message_ids) == count == 2, message_ids
-    corrupt_id, readable_id = message_ids[0], message_ids[1]
+    assert len(message_ids) == count == 4, message_ids
+    corrupt_id, readable_ids = message_ids[0], message_ids[1:]
 
     # Corrupt one record's stored blob and index it pending, the way the store unit tests do —
     # a live record whose row the sweep can no longer parse.
@@ -144,7 +136,7 @@ async def test_corrupt_record_counts_unreadable_and_sweep_moves_it_to_failed(
     # (a) The admin transcript now counts the corrupt member as unreadable, omitting ONLY it.
     corrupted = await bridge.api().get(transcript_path(route_name, thread_id))
     assert corrupted["unreadable"] == 1, corrupted
-    assert [item["message_id"] for item in corrupted["items"]] == [readable_id], corrupted
+    assert [item["message_id"] for item in corrupted["items"]] == readable_ids, corrupted
 
     # (b) Drive one delivery sweep pass inside the worker; the unreadable pending row is failed.
     async with stack.mcp(auth=bridge.root_token) as mcp:

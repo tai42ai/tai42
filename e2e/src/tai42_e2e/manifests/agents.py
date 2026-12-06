@@ -102,32 +102,19 @@ def build_agents_redis_stack(res: StackResources, variants: Variants) -> StackCo
 
 
 def build_agent_route_park_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The bridge profile on a DURABLE agent state — a conversation AGENT route whose target
-    async-parks and delivers its resumed answer back through ``conversation_deliver``.
+    """The bridge profile on a DURABLE agent state, its web route doors parking caller asks in-process.
 
-    The AGENT-direction mirror of the tool-target leg ``build_bridge_stack`` already carries.
-    Two things differ from that profile and both are load-bearing:
+    The one difference from ``build_bridge_stack`` the stack carries: the langgraph checkpoint and store
+    on the production ``redis`` provider on the module-capable checkpoint Redis, with the agents
+    plugin's durable park index (``TAI_AGENTS_REDIS_URL``).
 
-    * the langgraph checkpoint + store move to the production ``redis`` provider on the
-      module-capable checkpoint Redis, and the agents plugin's own durable park index is wired
-      (``TAI_AGENTS_REDIS_URL``). An agent run is park-capable ONLY on a durable checkpoint, so
-      the memory-provider bridge profile can never reach this path at all;
-    * ``e2e_park_agent`` is registered — a ``tools_agent`` carrying the async-ask probe tools
-      baked in. A conversation agent target is invoked as ``astream(user_message, thread_id)``,
-      so a bare ``tools_agent`` route reaches no parking tool; the baked registration is what
-      makes the route able to park. The park/resume/deliver machinery is the production one.
+    Only the ``web`` channel is carried: its public chat page + SSE stream ARE the medium a route's
+    notice is read back on. Access control stays ON, as on the bridge profile, so the turn runs AS the
+    route's runs_as key. The expiry reaper is pinned to 1s.
 
-    Only the ``web`` channel is carried: its public chat page + SSE stream ARE the medium the
-    delivered reply is read back on, and twilio/whatsapp add nothing to this leg. Access control
-    stays ON, as on the bridge profile, so the turn runs AS the route's runs_as key.
-
-    NO backend worker and NO metrics process, unlike the bridge profile this is otherwise shaped
-    after. Every moving part of this leg is in-process: the conversations package holds no backend
-    reference at all (the turn engine and the delivery machine are plain ``asyncio`` tasks), the
-    web channel's chat doors are the medium, the agents park index and its resume drive ride Redis
-    plus the expiry reaper, and the probe tools are entered with no backend branches. So the
-    module is honestly ``backendless`` — running it under every backend variant would buy
-    nothing — and the profile spawns two processes fewer per boot."""
+    NO backend worker and NO metrics process: the turn engine, the delivery machine and the expiry
+    reaper are plain ``asyncio`` tasks and the probe tools are entered with no backend branches, so
+    the module that drives it is ``backendless``."""
     if res.checkpoint_redis_url is None:
         raise RuntimeError(
             "build_agent_route_park_stack requires resources.checkpoint_redis_url; allocate_resources must run "
@@ -150,18 +137,6 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
         ],
         "agents": [
             {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
-            # The baked park-capable target the conversation route points at. It resolves its
-            # ``tools_agent`` delegate per call, so both entries are needed but their order is not.
-            {"title": "e2e-park-agent", "module": "tai42_e2e_fixtures.park_agent", "include": ["e2e_park_agent"]},
-            # The caller-ask target the door-contract route drives: its run parks a ``to="caller"``
-            # ask surfaced through ``reply_expr`` and resumed through ``resume_expr``. The
-            # extras-declaring target rides the same module so a route's ``extras_expr`` can reach an
-            # agent run that declares the keys.
-            {
-                "title": "e2e-door-agent",
-                "module": "tai42_e2e_fixtures.door_agent",
-                "include": ["e2e_door_agent", "e2e_extras_agent"],
-            },
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
@@ -230,9 +205,6 @@ def build_agent_async_park_stack(res: StackResources, variants: Variants) -> Sta
         ],
         "agents": [
             {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
-            # The caller-ask target: an SSE agent run that async-asks its caller parks and ends with
-            # the ASKS terminal frame.
-            {"title": "e2e-door-agent", "module": "tai42_e2e_fixtures.door_agent", "include": ["e2e_door_agent"]},
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],

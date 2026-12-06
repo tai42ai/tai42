@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from tai42_e2e.manifests.agent_templates import agent_kind_row
 from tai42_e2e.manifests.channels import (
     _require_stub,
     _slack_channel_env,
@@ -18,6 +19,7 @@ from tai42_e2e.manifests.channels import (
     _web_channel_env,
 )
 from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_agent_state_env, _switch
+from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -26,6 +28,7 @@ from tai42_e2e.manifests.tool_entries import (
     _probe_tools_entry,
 )
 from tai42_e2e.topology import StackConfig, StackResources, Topology
+from tai42_e2e_kinds.names import FAKE_KIND_MODULE
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -240,7 +243,10 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     key; the ``bridge_stack`` fixture seeds the root key + the public-channel-route
     table before boot. The backup router is mounted so a suite on this stack can read what the
     platform stored through a backup export: the ``versioned_documents`` section a preset save
-    leaves (exported and restored), and the ``storage`` section the media ingest writes."""
+    leaves (exported and restored), and the ``storage`` section the media ingest writes. The agents and
+    sessions families are mounted with the fake kind over the fake sandbox provider, so a route whose
+    ``agent`` target names a template of the fake kind opens a session per address, whose turn answers
+    its input's text back."""
     manifest = {
         "default_routers": "none",
         "lifecycle_modules": [variants.identity.lifecycle_module],
@@ -257,7 +263,11 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.api_keys",
             "tai42_skeleton.routers.notifications",
             "tai42_skeleton.routers.backup",
+            "tai42_skeleton.routers.agents",
+            "tai42_skeleton.routers.sessions",
         ],
+        "agents": [agent_kind_row(FAKE_KIND_MODULE)],
+        "sandbox_module": SANDBOX_FAKE_MODULE,
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,

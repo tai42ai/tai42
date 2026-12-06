@@ -28,24 +28,21 @@ from ._bridge_support import (
     BridgeHarness,
     drive_status_to_failed,
     post_inbound,
-    script_reply,
 )
 
-# One test drives the scripted-LLM + FakeTwilio flow, the other the scripted-LLM + FakeWhatsApp
-# flow, so this module is the mock leg for the 'twilio', 'whatsapp' AND 'llm' seams
-# (build_bridge_stack wires the LLM env too, so TAI_E2E_REAL=llm also sends the bridge LLM to
-# the live provider). Any of those selections real breaks the stub scripting, so the module
-# steps aside; the real legs run under TAI_E2E_REAL, not in CI. Inert
-# in the default mock run — every is_real check is False, so collection is byte-for-byte today's.
+# One test drives FakeTwilio, the other FakeWhatsApp, so this module is the mock leg for the
+# 'twilio' and 'whatsapp' seams; either selection real steps it aside, the real legs running under
+# TAI_E2E_REAL, not in CI.
 pytestmark = [
     pytest.mark.needs(
-        "kind:identity", "helper:llm", "setting:agent", "setting:conversations", "setting:seeded-access-control"
+        "kind:identity",
+        "setting:agent-kind:e2e-fake-kind",
+        "setting:conversations",
+        "setting:seeded-access-control",
     ),
     pytest.mark.skipif(
-        HarnessSettings().is_real("twilio")
-        or HarnessSettings().is_real("whatsapp")
-        or HarnessSettings().is_real("llm"),
-        reason="channel stubs + scripted-LLM are the 'twilio'/'whatsapp'/'llm' mock leg; real under TAI_E2E_REAL",
+        HarnessSettings().is_real("twilio") or HarnessSettings().is_real("whatsapp"),
+        reason="the channel stubs are the 'twilio'/'whatsapp' mock leg; real under TAI_E2E_REAL",
     ),
 ]
 
@@ -55,18 +52,17 @@ async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq
     identity = BRIDGE_TWILIO_FROM
     client = BRIDGE_TWILIO_CLIENT
     exec_key = uniq("l9-tw-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     route_name = uniq("l9-tw-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent=agent, runs_as=exec_key, channel="twilio", our_identity=identity
     )
     port = bridge.stack.port_b
 
     answer = uniq("l9-tw")
     # The test posts this send's status itself; an automatic ``delivered`` would settle it first.
     bridge.fake_twilio.receipts.withhold(answer)
-    script_reply(bridge.llm_stub, f"tw {answer}")
-    inbound = bridge.twilio_inbound(our_identity=identity, client=client, text="hello", port=port)
+    inbound = bridge.twilio_inbound(our_identity=identity, client=client, text=f"tw {answer}", port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
     send = await wait_one_send(bridge.fake_twilio, answer)
 
@@ -86,11 +82,11 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     identity = BRIDGE_WHATSAPP_PHONE_ID
     client = BRIDGE_WHATSAPP_CLIENT
     exec_key = uniq("l9-wa-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     route_name = uniq("l9-wa-route").replace("_", "-")
     await bridge.create_channel_route(
         route_name=route_name,
-        agent="tools_agent",
+        agent=agent,
         runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
@@ -100,8 +96,7 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     answer = uniq("l9-wa")
     # The test posts this send's status itself; an automatic ``delivered`` would settle it first.
     bridge.fake_whatsapp.receipts.withhold(answer)
-    script_reply(bridge.llm_stub, f"wa {answer}")
-    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=client, text="hello")
+    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=client, text=f"wa {answer}")
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
     send = await wait_one_send(bridge.fake_whatsapp, answer)
 

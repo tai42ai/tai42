@@ -35,28 +35,25 @@ from ._bridge_support import (
     TWILIO_STATUS_PATH,
     BridgeHarness,
     post_inbound,
-    script_reply,
     transcript_path,
     wait_channel_send_count,
 )
 
-# The scripted-LLM + FakeTwilio flow is the mock leg for the 'twilio' and 'llm' seams; either
-# selection real breaks the stub scripting, so the module steps aside. The reproduction leans on
-# the twilio stub's mid-send barrier: without a controllable hold on the send the sub-millisecond
+# FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL. The reproduction leans
+# on the twilio stub's mid-send barrier: without a controllable hold on the send the sub-millisecond
 # pending_delivery window cannot be hit deterministically.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",
         "kind:identity",
-        "helper:llm",
         "helper:twilio",
-        "setting:agent",
+        "setting:agent-kind:e2e-fake-kind",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
     pytest.mark.skipif(
-        HarnessSettings().is_real("twilio") or HarnessSettings().is_real("llm"),
-        reason="FakeTwilio + scripted-LLM is the 'twilio'/'llm' mock leg; real legs under TAI_E2E_REAL",
+        HarnessSettings().is_real("twilio"),
+        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
     ),
 ]
 
@@ -89,16 +86,15 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     identity = BRIDGE_TWILIO_FROM
     client = BRIDGE_TWILIO_CLIENT
     exec_key = uniq("rr-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     route_name = uniq("rr-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent=agent, runs_as=exec_key, channel="twilio", our_identity=identity
     )
     port = bridge.stack.port_b
 
     marker = uniq("rr-ans")
     answer = _long_answer(marker)
-    script_reply(bridge.llm_stub, answer)
 
     # The barrier fires after each recorded send; on the second chunk it posts the delivered
     # status for the first chunk's already-indexed sid (the record is still pending_delivery),
@@ -132,7 +128,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     bridge.fake_twilio.receipts.withhold(f"{marker}-0000")
     bridge.fake_twilio.send_barrier = barrier
     try:
-        inbound = bridge.twilio_inbound(our_identity=identity, client=client, text="hello", port=port)
+        inbound = bridge.twilio_inbound(our_identity=identity, client=client, text=answer, port=port)
         assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
 
         # Wait for the held send to capture the parked snapshot (or report a barrier fault). The

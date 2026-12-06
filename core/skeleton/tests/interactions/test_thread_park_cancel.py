@@ -32,7 +32,6 @@ from tai42_contract.tools import tool_call_frame
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -196,27 +195,6 @@ async def test_ask_captures_thread_from_a_tool_route_turns_door_context(monkeypa
             result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
     finally:
         reset_park_completion(completion_token)
-        reset_execution_identity(id_token)
-        reset_resume_continuation_tool(tool_token)
-
-    assert isinstance(result, SuspendedInteraction)
-    store = InteractionStore("interactions:")
-    assert await fake_redis.smembers(store.thread_parks_key(_THREAD)) == {result.interaction_id}
-
-
-async def test_ask_captures_thread_from_an_agent_route_turns_door_context(monkeypatch, fake_redis, fake_client_ctx):
-    _wire(monkeypatch, fake_client_ctx)
-    tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
-    # An AGENT route target runs inside a bridge turn context, nested in the turn's door context,
-    # whose thread the park records.
-    park_token = set_park_completion("agent_completion", {"message_id": "m-1"})
-    bridge = BridgeTurnContext(route_name="chat", channel="twilio", our_identity="+1", client_address="+15550001111")
-    try:
-        with tool_call_frame(), state_context(_turn_context(_THREAD)), bridge_turn_context(bridge):
-            result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
-    finally:
-        reset_park_completion(park_token)
         reset_execution_identity(id_token)
         reset_resume_continuation_tool(tool_token)
 

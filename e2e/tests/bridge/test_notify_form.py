@@ -46,7 +46,6 @@ from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
 from tai42_e2e.settings import HarnessSettings
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
@@ -55,6 +54,7 @@ from ._bridge_support import (
     flow_components_of_type,
     post_inbound,
     script_reply,
+    wait_failed_records,
     wait_send_to,
     whatsapp_flow_action_request,
 )
@@ -830,13 +830,7 @@ async def _refusing_reply_route(
 
 async def _assert_failed_on_route(bridge: BridgeHarness, route_name: str) -> None:
     """The route's one reply record is listed by the admin failed-delivery listing."""
-
-    async def probe() -> list[dict] | None:
-        failed = await bridge.list_failed()
-        mine = [item for item in failed["items"] if item["route_name"] == route_name]
-        return mine or None
-
-    (record,) = await wait_for_async(probe, deadline=12.0, message=f"no failed record on route {route_name!r}")
+    (record,) = await wait_failed_records(bridge, route_name)
     assert record["delivery_status"] == "failed"
 
 

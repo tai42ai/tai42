@@ -1,5 +1,5 @@
-"""The per-thread conversation-mode store, the effective-mode fold, the current-thread
-feature body (turn-context keyed), and the reclamation of a mode override with its thread.
+"""The per-thread conversation-mode store, the effective-mode fold, and the reclamation of a mode
+override with its thread.
 """
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ from tai42_contract.conversations import (
     ConversationMode,
     Person,
     PersonAddress,
-    channel_door,
 )
-from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import cache as cache_module
@@ -22,38 +20,16 @@ from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.mode import (
     ConversationModeStore,
-    NoBridgeTurnError,
     default_mode,
     effective_mode,
-    set_current_thread_mode,
 )
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
 from tai42_skeleton.operations.errors import NotSupportedError
-from tai42_skeleton.states.context import state_context
 
 from .conftest import FakeManager, _channel_route, create_record, serve_stores
 from .fake_record_redis import FakeRecordRedis
-
-
-def _turn_context() -> BridgeTurnContext:
-    return BridgeTurnContext(
-        route_name="line",
-        channel="twilio",
-        our_identity="+15550001111",
-        client_address="+15550002222",
-    )
-
-
-def _turn_door_context(thread_id: str) -> StateContext:
-    """The door context a turn on the ``line`` route deposits for ``thread_id``: no person resolved."""
-    return StateContext(
-        door=channel_door("twilio"),
-        candidates=SubjectCandidates(target_kind="agent", target_name="echo", by_kind={}),
-        thread=thread_id,
-    )
 
 
 @pytest.fixture
@@ -142,26 +118,6 @@ async def test_effective_mode_prefers_the_override_then_the_route_default(fake) 
     assert await effective_mode(route, "bridge:line:+1") == "manual"
     # A route defaulting to manual with no override reads manual.
     assert await effective_mode(_channel_route(initial_mode="manual"), "bridge:line:+other") == "manual"
-
-
-async def test_set_current_thread_mode_writes_the_turn_contexts_thread(fake, monkeypatch) -> None:
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: FakeManager(_channel_route()))
-    with bridge_turn_context(_turn_context()), state_context(_turn_door_context("bridge:line:+15550002222")):
-        stored = await set_current_thread_mode("manual")
-
-    assert stored == "manual"
-    assert await _store().get_mode("bridge:line:+15550002222") == "manual"
-
-
-async def test_set_current_thread_mode_outside_a_turn_raises(fake) -> None:
-    # No bridge context bound: the tool refuses loudly rather than acting on nothing.
-    with pytest.raises(NoBridgeTurnError, match="outside a bridge turn"):
-        await set_current_thread_mode("manual")
-
-
-async def test_set_current_thread_mode_validates_the_mode(fake) -> None:
-    with bridge_turn_context(_turn_context()), pytest.raises(ValueError, match="conversation mode must be one of"):
-        await set_current_thread_mode("auto")
 
 
 async def test_construction_refuses_without_the_backend(monkeypatch) -> None:

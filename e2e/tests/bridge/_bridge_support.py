@@ -1,11 +1,11 @@
 """Shared helpers for the messaging-bridge cross-repo suite.
 
 The bridge routes an inbound message — from an authed API caller or a registered channel
-adapter — to an agent turn whose answer is durably stored and delivered back. Every leg
+adapter — to its target's turn, whose answer is durably stored and delivered back. Every leg
 drives one seam of that path end to end over the live ``bridge_stack`` (access control ON,
 the redis conversations backend, the twilio + whatsapp + web channel plugins — twilio and
-whatsapp on their in-process stubs, web on its own public routes — and the scripted LLM
-stub).
+whatsapp on their in-process stubs, web on its own public routes —, the fake agent kind and
+the scripted LLM stub).
 
 Named ``_bridge_support`` (not ``_support``) so its module basename never collides with the
 channels suite's ``_support`` under pytest's prepend import mode.
@@ -27,6 +27,7 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.session_driving import template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
@@ -42,7 +43,15 @@ SLACK_INTERACTIVE_PATH = "/api/channels/slack/interactive"
 # The client-safe text a failed or denied turn delivers (mirrors the turn engine's constant);
 # a leg asserting an error outcome matches the answer against this.
 ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
+# The built-in ``reply_texts.unavailable``: a message refused for the state of its session, its
+# route or its key.
+UNAVAILABLE_TEXT = "This line is not available right now."
 SLOW_DOWN_TEXT = "You are sending messages faster than I can answer. Please wait a moment and try again."
+
+# The echo tool a tool route answers its message back through, and the start that hands it the
+# message as its payload.
+ECHO_TOOL = "e2e_echo"
+ECHO_START = "{payload: .message}"
 
 # Fixed, generic pairing-turn replies (each mirrors the turn engine's own constant); a
 # pairing leg matches the delivered answer against these. They carry no per-test marker, so a
@@ -222,6 +231,14 @@ class BridgeHarness:
         assert isinstance(raw, str), f"expected a raw token string, got {created!r}"
         assert raw.startswith("sk-")
         return raw
+
+    async def session_target(self, runs_as: str) -> str:
+        """Mint the key ``runs_as`` and a template of the fake kind it owns; the template's name.
+
+        A route whose ``agent`` target names it, run as ``runs_as``, opens a session of the template per
+        address, whose turn answers its input's text back."""
+        token = await self.mint_key(user_id=runs_as, scopes=["e2e-all"])
+        return await template(self.api(token=token), lambda prefix: f"{prefix}-{runs_as}")
 
     async def set_key_scopes(self, user_id: str, scopes: list[str]) -> None:
         """Rewrite a key's scopes in place (the de-scope arm of the auto-revocation leg)."""
@@ -831,6 +848,16 @@ async def wait_record_status(
         return record if record.get("delivery_status") in statuses else None
 
     return await wait_for_async(probe, deadline=deadline, message=f"record {message_id} never reached {statuses}")
+
+
+async def wait_failed_records(bridge: BridgeHarness, route_name: str, *, deadline: float = 12.0) -> list[dict]:
+    """The route's records the admin failed-delivery listing lists, once it lists one."""
+
+    async def probe() -> list[dict] | None:
+        failed = await bridge.list_failed()
+        return [item for item in failed["items"] if item["route_name"] == route_name] or None
+
+    return await wait_for_async(probe, deadline=deadline, message=f"no failed record on route {route_name!r}")
 
 
 async def drive_status_to_failed(

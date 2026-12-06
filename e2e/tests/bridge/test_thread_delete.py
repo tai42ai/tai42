@@ -1,12 +1,8 @@
 """Forgetting one conversation thread over a real bridge conversation.
 
-Two turns on one routed twilio pair leave a thread whose agent checkpoint holds the first
-turn's fact — proven the way test_agent_thread_continuity proves continuity: the SECOND turn's request to the model
-replays the first turn's history. The operator then forgets the thread through
-``DELETE /api/conversations/{route}/thread?thread_id=``, and the proof it worked is
-twofold: the transcript reads back the uniform 404 and the listing empties (the records and
-indexes are gone), and a THIRD turn on the same address no longer carries the fact (the
-agent checkpoint is gone, so memory restarts from empty).
+Two turns on one routed twilio pair leave a thread behind. The operator then forgets the
+thread through ``DELETE /api/conversations/{route}/thread?thread_id=``, and the transcript
+reads back the uniform 404 and the listing empties (the records and indexes are gone).
 
 Forgetting a thread forgets every message the platform sent into it too: a thread holding a
 participant's message and its reply, a ``notify_user`` made during that turn, and an ask with the
@@ -32,65 +28,52 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
+    ECHO_START,
+    ECHO_TOOL,
     BridgeHarness,
     post_twilio_text,
     redis_keys_naming,
-    request_mentions,
-    script_reply,
     thread_delete_path,
     transcript_path,
     twilio_turn,
 )
 
-# The scripted LLM turns are the 'llm' mock leg; the twilio signed inbound the 'twilio' one.
+# The twilio signed inbound is the 'twilio' mock leg.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",
         "kind:identity",
-        "helper:llm",
         "helper:twilio",
-        "setting:agent",
-        "setting:checkpoint:memory",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
     pytest.mark.skipif(
-        HarnessSettings().is_real("llm") or HarnessSettings().is_real("twilio"),
-        reason="scripted-LLM + twilio stub are the 'llm'/'twilio' mock leg; real under TAI_E2E_REAL",
+        HarnessSettings().is_real("twilio"),
+        reason="the twilio stub is the 'twilio' mock leg; real under TAI_E2E_REAL",
     ),
 ]
 
-_AGENT = "tools_agent"
 
-
-async def test_deleting_a_thread_forgets_its_memory_and_its_transcript(
-    bridge: BridgeHarness, uniq: Callable[[str], str]
-) -> None:
+@pytest.mark.needs("probe-tools")
+async def test_deleting_a_thread_forgets_its_transcript(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     port = bridge.stack.port_b
     route_name = uniq("l23-route").replace("_", "-")
     runs_as = uniq("l23-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=route_name, agent=_AGENT, runs_as=runs_as, channel="twilio", our_identity=identity
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool=ECHO_TOOL,
+        runs_as=runs_as,
+        channel="twilio",
+        our_identity=identity,
+        start_expr=ECHO_START,
     )
 
-    fact = uniq("l23-fact")
-    ans1 = uniq("l23-a1")
-    ans2 = uniq("l23-a2")
-    ans3 = uniq("l23-a3")
-    # Three AGENT turns, one scripted answer each, in order: state the fact, ask (holds it),
-    # ask again after the delete (no longer holds it).
-    script_reply(bridge.llm_stub, ans1, ans2, ans3)
-
-    # Turn 0 states the fact; turn 1 (LLM request 1) runs against the checkpoint that holds it.
-    await twilio_turn(
-        bridge, f"my secret is {fact}", ans1, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port
-    )
-    await twilio_turn(bridge, "what is my secret?", ans2, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port)
-    assert request_mentions(bridge.llm_stub, 1, fact), (
-        "the agent did not hold the fact across turns before the delete; there is no memory to forget"
-    )
+    first = uniq("l23-a1")
+    second = uniq("l23-a2")
+    await twilio_turn(bridge, first, first, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port)
+    await twilio_turn(bridge, second, second, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port)
 
     # The thread is real: it lists, and its transcript reads both exchanges back.
     (listed,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
@@ -99,7 +82,6 @@ async def test_deleting_a_thread_forgets_its_memory_and_its_transcript(
     transcript = await bridge.api().get(transcript_path(route_name, thread_id))
     assert transcript["total"] == 2
 
-    # Forget it — the memory delete door.
     removed = await bridge.api().delete(thread_delete_path(route_name, thread_id))
     assert removed["thread_id"] == thread_id
     assert removed["removed"] == 2
@@ -107,13 +89,6 @@ async def test_deleting_a_thread_forgets_its_memory_and_its_transcript(
     # The records and indexes are gone: the transcript is the uniform 404 and the listing empties.
     await bridge.api().get(transcript_path(route_name, thread_id), expect=404)
     assert (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["total"] == 0
-
-    # Turn 2 (LLM request 2) on the SAME address no longer carries the fact: the agent
-    # checkpoint was forgotten, so its memory restarts from empty.
-    await twilio_turn(bridge, "what is my secret?", ans3, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=port)
-    assert not request_mentions(bridge.llm_stub, 2, fact), (
-        "the deleted thread's memory survived into a new turn; the checkpoint was not forgotten"
-    )
 
 
 @pytest.mark.needs("probe-tools", "setting:router:notifications", "setting:tool:ask", "setting:tool:notify_user")

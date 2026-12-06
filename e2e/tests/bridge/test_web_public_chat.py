@@ -3,8 +3,8 @@
 A visitor opens the chat page and is minted a ``tai_web_session`` cookie holding a SECRET
 token; the server registers that token against an opaque ``visitor_id`` which is the
 conversation's durable address and is never sent to the client. A message POSTed to the
-public message route reaches to the bridge under that address, runs a deterministic agent
-turn, and the answer is delivered back into the same visitor transcript, where the
+public message route reaches to the bridge under that address, runs the turn of the address's
+session of the fake kind, and the answer is delivered back into the same visitor transcript, where the
 visitor's SSE stream receives it live. Reopening the stream replays the whole exchange in
 order — the reconnect a browser does on every navigation.
 
@@ -14,7 +14,7 @@ the bridged messages and is answered from the page's own answer door.
 
 The third leg is the spend fence: only the chat page mints AND registers a session, so a
 well-formed cookie value invented by a caller opens no conversation at all — it can never
-buy an agent turn.
+buy a turn.
 """
 
 from __future__ import annotations
@@ -28,27 +28,19 @@ import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import SESSION_COOKIE, WebChatClient, mint_unregistered_token, transcript_keys
 
-from ._bridge_support import BridgeHarness, request_mentions, script_reply
+from ._bridge_support import BridgeHarness
 
-# The scripted-LLM turns are the 'llm' mock leg; a real LLM breaks the scripting. The web
-# channel itself has no vendor and so no real/mock split — it is always real.
-pytestmark = [
-    pytest.mark.needs(
-        "kind:channels:web",
-        "kind:identity",
-        "setting:agent",
-        "setting:conversations",
-        "setting:seeded-access-control",
-        "store:redis",
-    ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted-LLM turns are the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
-]
+# The web channel has no vendor and so no real/mock split — it is always real.
+pytestmark = pytest.mark.needs(
+    "kind:channels:web",
+    "kind:identity",
+    "setting:agent-kind:e2e-fake-kind",
+    "setting:conversations",
+    "setting:seeded-access-control",
+    "store:redis",
+)
 
 # Room for the JSON envelope around a message text, so a body sized off the byte cap
 # below still arrives under it and is refused on the TEXT rule rather than the byte one.
@@ -63,7 +55,7 @@ def _body_cap(bridge: BridgeHarness) -> int:
 
 
 def _outbound_message(text: str) -> Callable[[str, dict], bool]:
-    """Predicate for the agent's answer arriving on the visitor's live stream."""
+    """Predicate for the session's answer arriving on the visitor's live stream."""
     return lambda event, data: event == "chat.message" and data["direction"] == "out" and text in data["text"]
 
 
@@ -72,10 +64,10 @@ async def _create_web_route(bridge: BridgeHarness, uniq: Callable[[str], str], t
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
     runs_as = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
+    agent = await bridge.session_target(runs_as)
     await bridge.create_channel_route(
         route_name=route_name,
-        agent="tools_agent",
+        agent=agent,
         runs_as=runs_as,
         channel="web",
         our_identity=identity,
@@ -107,47 +99,40 @@ async def _open_web_route(bridge: BridgeHarness, uniq: Callable[[str], str], tag
     return web
 
 
-@pytest.mark.needs("helper:llm", "setting:checkpoint:memory")
 async def test_web_visitor_message_round_trips_and_the_stream_replays_it(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     web = await _open_web_route(bridge, uniq, "l12")
 
-    marker = uniq("remember")
     answer1 = uniq("l12-ans1")
     answer2 = uniq("l12-ans2")
-    script_reply(bridge.llm_stub, f"Noted: {answer1}", f"Recalling {answer2}")
 
     # The page keeps its stream open across a send, exactly as the real one does. The open
     # and the send are started together and the reader judges the backlog as well as the
     # tail, so the answer is caught whichever side of the open it lands on.
     tail = asyncio.create_task(web.frames(until=_outbound_message(answer1), deadline=40.0))
     try:
-        sent = await web.send(f"my secret is {marker}")
+        sent = await web.send(f"Noted: {answer1}")
         assert sent.status_code == 200, sent.text
         assert sent.json()["data"]["message_id"]
         await asyncio.wait_for(tail, timeout=45.0)
     finally:
         await cancel_and_wait(tail)
 
-    # Fire 2 on the same visitor session: the turn answers from the restored history.
+    # Fire 2 on the same visitor session, answered the same way.
     tail2 = asyncio.create_task(web.frames(until=_outbound_message(answer2), deadline=40.0))
     try:
-        second = await web.send("what was my secret?")
+        second = await web.send(f"Recalling {answer2}")
         assert second.status_code == 200, second.text
         await asyncio.wait_for(tail2, timeout=45.0)
     finally:
         await cancel_and_wait(tail2)
 
-    assert request_mentions(bridge.llm_stub, 1, marker), (
-        "the second web turn did not see the first turn's history; checkpoint continuity broke"
-    )
-
     # Reconnect: a fresh stream replays the whole exchange, in order, from the backlog.
     replayed = await web.frames()
     exchange = [(data["direction"], data["text"]) for event, data in replayed if event == "chat.message"]
     assert [direction for direction, _text in exchange] == ["in", "out", "in", "out"]
-    assert marker in exchange[0][1]
+    assert answer1 in exchange[0][1]
     assert answer1 in exchange[1][1]
     assert answer2 in exchange[3][1]
 
@@ -204,7 +189,6 @@ async def test_ask_lands_in_the_live_web_conversation(bridge: BridgeHarness, uni
     assert any(event == "chat.answered" and data["answer"] == ask_answer for event, data in replayed)
 
 
-@pytest.mark.needs("helper:llm")
 async def test_an_invented_cookie_cannot_open_a_conversation(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     """The spend fence: only the chat page mints AND registers a session.
 
@@ -242,7 +226,6 @@ async def test_an_invented_cookie_cannot_open_a_conversation(bridge: BridgeHarne
 
     # Contrast: the page-minted, page-registered session on the same route does open one.
     visitor, _visitor_page = await _open_visitor(bridge, identity)
-    script_reply(bridge.llm_stub, uniq("l12-spend-ans"))
     accepted = await visitor.send(uniq("l12-spend-real"))
     assert accepted.status_code == 200, accepted.text
     assert transcript_keys(store_url, identity) == {visitor.transcript_key}
