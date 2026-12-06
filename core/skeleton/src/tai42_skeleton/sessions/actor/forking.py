@@ -30,7 +30,7 @@ from tai42_skeleton.sessions.actor.failure import (
     kind_step,
     nothing_more,
 )
-from tai42_skeleton.sessions.actor.held import HeldSession, Hold, read_held_record
+from tai42_skeleton.sessions.actor.held import HeldSession, read_held_record
 from tai42_skeleton.sessions.actor.opening import open_reach
 from tai42_skeleton.sessions.actor.running_holders import serve
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
@@ -145,10 +145,9 @@ async def execute_fork(source: Holder, command: Command) -> None:
     finally:
         source.held.partner_ids = ()
         forked.held.held_under = None
-    # From the fork's end the new session's hold is its own: released as any, its lease lapsing on its own. Every
-    # normal return of `_run_fork` follows a fenced write that landed; a fork that raised leaves its view on the
-    # source's ended hold.
-    forked.held.hold = Hold(forked.held.token)
+    # From the fork's end the new session's hold is its own: released as any, its lease lapsing on its own. A fork
+    # that raised leaves its view on the source's ended hold.
+    await forked.held.take_a_hold_of_its_own()
     serve(forked)
 
 

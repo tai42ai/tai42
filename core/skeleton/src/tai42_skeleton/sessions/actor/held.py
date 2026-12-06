@@ -110,7 +110,8 @@ class Hold:
     session's view shares its source's hold while the fork runs.
 
     Its writes and its lease's end never run at once: every fenced write of the hold runs in the hold's writes lock,
-    and the hold ends in the lock acquisition of the write that ended its lease, once that write committed.
+    and the hold ends in the lock acquisition of the write that ended its lease, once that write committed. A
+    fork-opened view's hold becomes its own in that lock of the hold it leaves.
     """
 
     token: str
@@ -263,6 +264,17 @@ class HeldSession:
                 yield locked
             if locked.ends_the_hold:
                 hold.ended = True
+        finally:
+            hold._writes.release()
+
+    async def take_a_hold_of_its_own(self) -> None:
+        """Make a fork-opened view's hold its own, under its token.
+
+        The hold changes in the writes lock of the hold it leaves, so no write of the view runs across the change.
+        """
+        hold = await self._writes_of_the_hold()
+        try:
+            self.hold = Hold(self.token)
         finally:
             hold._writes.release()
 
