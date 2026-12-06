@@ -12,15 +12,14 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 
 from .conftest import (
     _BASELINE_CHANNEL_PAYLOAD,
-    EchoAgent,
+    EchoTool,
     FakeChannel,
     FakeManager,
-    MemoryAgent,
+    MemoryTool,
     _accepting_callback,
     _all_record_ids,
     _channel_route,
@@ -31,14 +30,16 @@ from .conftest import (
     _tool_channel_route,
     _wire,
     _wire_tool,
+    echo,
+    serve_tool,
 )
 
 
 async def test_accept_channel_happy_path(conversations_env, monkeypatch):
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
 
     message_id = await turn_module.accept(
         "twilio",
@@ -66,10 +67,10 @@ async def test_accept_channel_happy_path(conversations_env, monkeypatch):
 
 
 async def test_accept_is_idempotent_on_provider_message_id(conversations_env, monkeypatch):
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
 
     first = await turn_module.accept(
         "twilio",
@@ -99,8 +100,8 @@ async def test_accept_is_idempotent_on_provider_message_id(conversations_env, mo
 
 
 async def test_no_matching_route_raises_loudly(conversations_env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_channel_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     with pytest.raises(turn_module.ConversationRouteResolutionError):
         await turn_module.accept(
             "twilio",
@@ -117,8 +118,11 @@ async def test_no_matching_route_raises_loudly(conversations_env, monkeypatch):
 async def test_two_routes_claiming_one_channel_identity_is_a_loud_corrupt_table(conversations_env, monkeypatch):
     # Two channel routes bound to the SAME (channel, our_identity) is a corrupt routing table:
     # the resolver refuses to pick one and raises rather than silently routing to either.
-    _wire(monkeypatch, FakeManager(_channel_route("line-a"), _channel_route("line-b")))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(
+        monkeypatch,
+        FakeManager(_channel_route("line-a", target_kind="tool"), _channel_route("line-b", target_kind="tool")),
+    )
+    _wire_tool(monkeypatch, echo)
     with pytest.raises(RuntimeError, match="routing table is inconsistent"):
         await turn_module.accept(
             "twilio",
@@ -135,8 +139,8 @@ async def test_two_routes_claiming_one_channel_identity_is_a_loud_corrupt_table(
 async def test_blank_inbound_text_is_refused_before_any_state(conversations_env, monkeypatch):
     from tai42_contract.conversations import BlankInboundTextError
 
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    _wire_tool(monkeypatch, echo)
 
     for blank in ("", "   ", "\t\n"):
         with pytest.raises(BlankInboundTextError):
@@ -158,8 +162,8 @@ async def test_blank_inbound_text_is_refused_before_any_state(conversations_env,
 async def test_a_blank_accountable_cap_key_is_refused_loudly(conversations_env, monkeypatch):
     # A door that omits the accountable key must fail at the seam, never fall back to
     # sharing one bucket — a blank cap_key raises rather than resolving.
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    _wire_tool(monkeypatch, echo)
 
     for blank in ("", "   ", "\t\n"):
         with pytest.raises(ValueError, match="non-blank"):
@@ -179,10 +183,10 @@ async def test_a_blank_accountable_cap_key_is_refused_loudly(conversations_env, 
 
 
 async def test_two_messages_from_one_address_remember_via_the_thread_id(conversations_env, monkeypatch):
-    agent = MemoryAgent()
+    agent = MemoryTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
 
     first = await turn_module.accept(
         "twilio",
@@ -220,10 +224,10 @@ async def test_two_messages_from_one_address_remember_via_the_thread_id(conversa
 async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     admitted = await turn_module.accept(
@@ -285,11 +289,13 @@ async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversation
 async def test_rate_shed_sends_the_route_slow_down_reply_when_set(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
     spanish = "Vas muy rápido. Espera un momento."
-    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=ReplyTexts(slow_down=spanish))), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(
+        monkeypatch, FakeManager(_channel_route(reply_texts=ReplyTexts(slow_down=spanish), target_kind="tool")), channel
+    )
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     await turn_module.accept(
@@ -325,10 +331,10 @@ async def test_a_blank_provider_message_id_is_refused_with_nothing_written(conve
     # A blank id is not a usable idempotency key: every blank id on the channel names the
     # SAME dedupe marker, so the first such message would swallow every later one as its
     # own redelivery. The door refuses loudly before it writes anything.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
 
     for blank in ("", "   "):
         with pytest.raises(ValueError, match="provider_message_id must be a non-blank string"):
@@ -355,10 +361,10 @@ async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(conv
     # no record a sweep could deliver for a message another attempt owns.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     first = await turn_module.accept(
@@ -460,10 +466,10 @@ async def test_accept_without_form_keeps_the_payload_byte_identical(conversation
 async def test_accept_form_reaches_an_agent_target_as_text_only(conversations_env, monkeypatch):
     # An agent target sees the RENDERED TEXT only — the structured submission stays on the
     # record (and on a tool payload), never in the agent's user message.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
 
     message_id = await turn_module.accept(
         "twilio",
@@ -672,10 +678,10 @@ async def test_accept_without_attachments_or_location_keeps_payload_byte_identic
 async def test_accept_attachments_reach_an_agent_target_as_text_only(conversations_env, monkeypatch):
     # An agent target sees the RENDERED TEXT only — the structured media/location stay on the
     # record (and a tool payload), never in the agent's user message.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
 
     message_id = await turn_module.accept(
         "twilio",

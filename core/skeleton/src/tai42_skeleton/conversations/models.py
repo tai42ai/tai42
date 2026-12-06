@@ -262,6 +262,10 @@ class ConversationRecord(BaseModel):
     # whether a reachable-channel refusal notifies the participant: a refused turn reply does, a
     # refused operator hand-send does not.
     operator_send: bool = False
+    # ``True`` only on an ``operator`` record carrying a reply of a session turn its engine opened (the turn's
+    # ``turn.started`` origin ``{source: "engine"}``): a turn the participant did not send, so a reachable channel's
+    # refusal of it earns no could-not-deliver notice.
+    engine_originated: bool = False
 
     # The inbound message this record answers, verbatim — nothing truncates or caps it
     # here, so its size is whatever the door that read it admitted on its own body. A
@@ -477,6 +481,8 @@ class ConversationRecord(BaseModel):
             or self.ask_reply is not None
         ):
             raise ValueError("only a send record carries sent_by, turn_message_id, ask or ask_reply")
+        if self.engine_originated and self.origin != "operator":
+            raise ValueError("only an operator record carries the reply of an engine-originated turn")
         if self.origin == "send":
             self._check_send_fields()
         elif self.origin == "operator":
@@ -516,6 +522,8 @@ class ConversationRecord(BaseModel):
         """
         if self.operator_send and self.inbound_kind != "message":
             raise ValueError("an operator hand send is a message send, never an event")
+        if self.operator_send and self.engine_originated:
+            raise ValueError("an operator hand send is no reply of an engine-originated turn")
         if self.operator_send and self.answer_status != "answered":
             raise ValueError(
                 f"an operator record is always answered when sent by hand, got answer_status {self.answer_status!r}"

@@ -174,6 +174,8 @@ class ReplyTexts(BaseModel):
     """The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.
 
     ``error`` is sent when a turn the participant sent fails and the target gave no reply;
+    ``unavailable`` when a message is refused for the state of its session, of its route or of its
+    route's key, or when a session took it and later dropped it;
     ``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was
     redeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the
     address; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;
@@ -196,6 +198,7 @@ class ReplyTexts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     error: ReplyText | None = None
+    unavailable: ReplyText | None = None
     slow_down: ReplyText | None = None
     pairing_linked: ReplyText | None = None
     pairing_unlinked: ReplyText | None = None

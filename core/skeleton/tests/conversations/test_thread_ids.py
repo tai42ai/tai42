@@ -20,6 +20,7 @@ from tai42_skeleton.conversations.thread_ids import (
     person_id_of,
     person_thread_id,
     route_thread_id,
+    thread_address,
 )
 
 
@@ -134,3 +135,10 @@ async def test_newest_person_thread_record_is_none_when_only_send_records_remain
 
 async def test_newest_person_thread_record_is_none_for_an_empty_thread() -> None:
     assert await newest_person_thread_record(_Store([]), _person(["a"]), "bridge:@person:p") is None  # type: ignore[arg-type]
+
+
+def test_a_thread_s_address_is_its_client_address_or_its_person_s_mark() -> None:
+    assert thread_address("bridge:line:+15550002222") == "+15550002222"
+    assert thread_address("bridge:@person:p1") == "@person:p1"
+    with pytest.raises(ThreadIdError):
+        thread_address("not-a-thread")

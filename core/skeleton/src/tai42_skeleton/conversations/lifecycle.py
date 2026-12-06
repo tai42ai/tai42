@@ -9,31 +9,16 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 
 
 async def register_conversation_completion_tools() -> None:
-    """Force-register the two hidden completion-delivery tools.
+    """Force-register the hidden completion-delivery tool ``deliver_tool_completion``.
 
-    The continuations a parked turn's resumed outcome is delivered through: ``conversation_deliver``
-    for a parked AGENT turn (the agent's own final answer) and ``deliver_tool_completion`` for a
-    parked TOOL turn (the terminal outcome mapped through the route's ``reply_expr``).
-
-    Both are mandatory bridge mechanisms (never operator-excludable catalog tools), so each is
-    registered ``force=True`` and ``TOOL_META_HIDDEN`` — never offered to a model, reached only
-    when a resumed run's resumer fires it. Registered in every epoch build, so the completion
-    continuation the turn engine binds always resolves.
+    The continuation a parked tool turn's resumed outcome is delivered through, mapped through the
+    route's ``reply_expr``. A mandatory bridge mechanism (never an operator-excludable catalog tool),
+    registered ``force=True`` and ``TOOL_META_HIDDEN`` — never offered to a model, reached only when a
+    resumed run's resumer fires it. Registered in every epoch build, so the completion continuation
+    the turn engine binds always resolves.
     """
-    from tai42_skeleton.conversations.turn import (
-        COMPLETION_TOOL_NAME,
-        DELIVER_TOOL_COMPLETION_NAME,
-        deliver_agent_completion,
-        deliver_tool_completion,
-    )
+    from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME, deliver_tool_completion
 
-    tai42_app.tools.tool(
-        deliver_agent_completion,
-        name=COMPLETION_TOOL_NAME,
-        tags={"conversations"},
-        meta={TOOL_META_HIDDEN: True},
-        force=True,
-    )
     tai42_app.tools.tool(
         deliver_tool_completion,
         name=DELIVER_TOOL_COMPLETION_NAME,

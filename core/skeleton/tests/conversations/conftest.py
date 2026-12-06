@@ -7,6 +7,7 @@ put/delete ``eval`` scripts. Single-threaded async, so each script runs atomical
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import sys
@@ -68,15 +69,16 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.ownership_check import admit_every_use
@@ -321,20 +323,6 @@ class _EchoInput(BaseModel):
     user_message: str = ""
 
 
-class _MemoryAgent(MemorylessTestAgent):
-    """An agent that holds thread memory — implements ``append_thread_messages``, so it can
-    serve manual mode."""
-
-    tool_name = "memory"
-    ToolInput = _EchoInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-    async def append_thread_messages(self, *, thread_id, messages, **kwargs) -> None:
-        return None
-
-
 class _AskingAgent(MemorylessTestAgent):
     """An agent whose declared ``tool_names`` include ``ask``, so it can ask its caller mid-run
     and the platform bind validator requires the route's reply/resume path."""
@@ -513,11 +501,31 @@ def record_redis(monkeypatch) -> FakeRecordRedis:
     return fake
 
 
+def _areturn(value: object) -> Callable[..., Awaitable[object]]:
+    """An async callable answering ``value`` whatever it is called with."""
+
+    async def answer(*_args: object, **_kwargs: object) -> object:
+        return value
+
+    return answer
+
+
+#: The agent templates the store holds for these tests: an ``agent``-kind route's targets.
+AGENT_TEMPLATES = frozenset({"relay", "mute", "asker", "echo", "assistant"})
+
+
+@pytest.fixture(autouse=True)
+def _templates_and_no_address_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The template store holds :data:`AGENT_TEMPLATES`, and no agent route's address has opened a session."""
+    monkeypatch.setattr(reference_check_module, "_agent_template_names", _areturn(set(AGENT_TEMPLATES)))
+    monkeypatch.setattr(threads_delete_module, "address_entry", _areturn(None))
+
+
 @pytest.fixture
 def wired(monkeypatch, record_redis):
     """Wire a dict-backed manager, a pass-role bind that returns a fingerprint, an agent
-    registry holding ``relay`` and a tool registry holding ``echo-tool`` — the standard
-    happy-path environment."""
+    registry holding the asking agent ``asker`` and a tool registry holding ``echo-tool`` — the
+    standard happy-path environment."""
     manager = _DictManager(record_redis)
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
@@ -549,7 +557,7 @@ def wired(monkeypatch, record_redis):
         **agent_run_tools,
     }
     app = _OpsFakeApp(
-        {"relay": _MemoryAgent(), "mute": EchoAgent(reply=""), "asker": _AskingAgent()},
+        {"asker": _AskingAgent()},
         tools,
         by_id={"route-payload": "{message: .message}", "route-reply": ".result.reply // null"},
     )
@@ -641,37 +649,27 @@ _TURN_LOGGER = "tai42_skeleton.conversations.turn"
 NO_REPLY_WINDOW = ReplyWindow(state="none", closes_at=None)
 
 
-class EchoAgent(MemorylessTestAgent):
-    """An agent that leaves ``append_thread_messages`` the ABC default, so it holds no thread memory
-    and cannot serve manual mode. Records each run in ``calls``; answers ``reply``, or echoes the
-    message when it is ``None``."""
-
-    tool_name = "echo"
-    ToolInput = _EchoInput
+class EchoTool:
+    """A tool registry whose tool records each dispatch as ``(message, thread)`` in ``calls`` — the thread its door
+    context carries — and answers ``reply``, or echoes the message when it is ``None``."""
 
     def __init__(self, *, reply: str | None = None) -> None:
         self.calls: list[tuple[str, str | None]] = []
         self._reply = reply
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        self.calls.append((text, thread_id))
-        return f"echo: {text}" if self._reply is None else self._reply
+    async def answer(self, message: str) -> str:
+        """The tool's answer to ``message``."""
+        return f"echo: {message}" if self._reply is None else self._reply
+
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        context = current_state_context()
+        self.calls.append((arguments["message"], context.thread if context is not None else None))
+        return await self.answer(arguments["message"])
 
 
-class ThreadAppendingAgent(EchoAgent):
-    """An :class:`EchoAgent` that also records each thread append; ``append_fails`` refuses every
-    append the way a checkpoint write does."""
-
-    def __init__(self, *, reply: str | None = None, append_fails: bool = False) -> None:
-        super().__init__(reply=reply)
-        self.appended: list[tuple[str, list[dict[str, str]]]] = []
-        self._append_fails = append_fails
-
-    async def append_thread_messages(self, *, thread_id: str, messages, **kwargs) -> None:
-        if self._append_fails:
-            raise RuntimeError("checkpoint write refused")
-        self.appended.append((thread_id, messages))
+def serve_tool(monkeypatch: pytest.MonkeyPatch, tools: object) -> None:
+    """Have every tool turn dispatch through ``tools``."""
+    monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
 
 
 class FakeManager(BaseConversationsManager):
@@ -775,6 +773,7 @@ def _channel_route(
 def _api_route(
     route_name: str = "chat",
     *,
+    target_kind: ConversationTargetKind = "agent",
     initial_mode: ConversationMode = "agent",
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
@@ -783,7 +782,7 @@ def _api_route(
         owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
-        target_kind="agent",
+        target_kind=target_kind,
         target_name="echo",
         runs_as="svc",
         callback_url="https://cb.example/x",
@@ -824,13 +823,13 @@ def conversations_router():
 
 
 def _api_route_no_callback(route_name: str = "chat") -> ConversationRoute:
-    """A poll-only api route: no callback declared, so it carries no signing secret and its
+    """A poll-only api route to the ``echo`` tool: no callback declared, so it carries no signing secret and its
     answer is read back from the poll door."""
     return ApiConversationRoute(
         owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
-        target_kind="agent",
+        target_kind="tool",
         target_name="echo",
         runs_as="svc",
         callback_url=None,
@@ -1023,7 +1022,7 @@ def _tool_api_route(
 
 class _FakeTools:
     """A tool registry whose ``run_tool`` returns whatever a supplied callable produces from
-    the dispatched kwargs — the stateless dispatch the tool-target turn drives."""
+    the dispatched kwargs, awaited where it is awaitable — the stateless dispatch the tool-target turn drives."""
 
     def __init__(self, fn) -> None:
         self.fn = fn
@@ -1034,7 +1033,13 @@ class _FakeTools:
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
         self.calls.append({"key": key, "arguments": arguments, "offload_sync": offload_sync})
         self.extras.append(extras)
-        return self.fn(arguments)
+        result = self.fn(arguments)
+        return await result if inspect.isawaitable(result) else result
+
+
+def echo(kwargs: dict) -> str:
+    """An echo tool's answer: the message echoed."""
+    return f"echo: {kwargs['message']}"
 
 
 def _wire_tool(monkeypatch, fn) -> _FakeTools:
@@ -1286,14 +1291,8 @@ def serve_conversations_from_fake_redis(monkeypatch: pytest.MonkeyPatch) -> Fake
     # The overlap-cancel marker read/write shares the record redis (its own client_ctx seam).
     monkeypatch.setattr(overlap_module, "client_ctx", client_ctx_yielding(fake))
     # Stub the execution-identity authorization seam so the bridge is tested in isolation.
-    # ``bind_execution_identity`` is read at call time by both the agent and tool turn modules.
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
-
-    async def _allow(identity, agent_name, **kwargs):
-        return None
-
-    monkeypatch.setattr(agent_turn_module, "authorize_execution_agent_run", _allow)
     return fake
 
 
@@ -1390,21 +1389,17 @@ def _completion_warnings(caplog, completion_id: str) -> list[str]:
     ]
 
 
-class MemoryAgent(MemorylessTestAgent):
-    """An agent that accumulates the messages it has seen per ``thread_id`` and answers
-    with the running history — so a second turn on the same thread proves the bridge
-    handed it the SAME ``thread_id`` (the memory key)."""
-
-    tool_name = "memo"
-    ToolInput = _EchoInput
+class MemoryTool:
+    """A tool registry whose tool accumulates the messages it has seen per thread and answers with the running
+    history — so a second turn on the same thread proves the turn ran under the SAME thread (its door context's)."""
 
     def __init__(self) -> None:
         self.threads: dict[str, list[str]] = {}
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        history = self.threads.setdefault(thread_id or "", [])
-        history.append(text)
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        context = current_state_context()
+        history = self.threads.setdefault(context.thread if context is not None and context.thread else "", [])
+        history.append(arguments["message"])
         return " | ".join(history)
 
 
@@ -1424,20 +1419,17 @@ _BASELINE_CHANNEL_PAYLOAD = {
 }
 
 
-class BlockingAgent(MemorylessTestAgent):
-    """An agent that holds its turn open until released, so a second message for the same
+class BlockingTool:
+    """A tool registry whose tool holds its turn open until released, so a second message for the same
     thread meets a genuinely full per-thread FIFO."""
-
-    tool_name = "block"
-    ToolInput = _EchoInput
 
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        text = arguments["message"]
         self.calls.append(text)
         self.entered.set()
         await self.release.wait()

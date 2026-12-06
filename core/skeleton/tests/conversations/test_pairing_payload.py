@@ -1,40 +1,31 @@
 """The pairing tool payload: the person id/addresses and thread key a linked person surfaces,
-over the channel and api doors, plus the agent-turn drain outcomes."""
+over the channel and api doors."""
 
 from __future__ import annotations
 
 import asyncio
 
-from tai42_contract.agent.events import InterruptFinal, StructuredFinal, SuspendedFinal
 from tai42_contract.conversations import (
     ApiConversationRoute,
 )
 from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import keys as keys_module
-from tai42_skeleton.conversations.turn import outcome as outcome_module
-from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
-from tai42_skeleton.conversations.turn import record as turn_record_module
 
 from .conftest import (
-    NO_REPLY_WINDOW,
     FakeChannel,
     FakeManager,
     _accepting_callback,
     _connected,
-    _EchoInput,
     _settle,
     _store,
     _wire_tool,
 )
 from .pairing_harness import (
-    AGENT_TARGET,
+    ASSISTANT_TARGET,
     LINK_CODE_RE,
     TOOL_TARGET,
     answer_of,
@@ -268,7 +259,7 @@ async def test_api_door_join_discovers_the_person_thread_key(conversations_env, 
     assert "linked" in (redeem.answer.answer or "").lower()
 
     person = await person_store().get_person(
-        AGENT_TARGET, door="api:conversations-messages", our_identity=None, address="alice/u7"
+        ASSISTANT_TARGET, door="api:conversations-messages", our_identity=None, address="alice/u7"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "alice/u7"}
@@ -302,112 +293,3 @@ async def test_api_door_concurrent_double_redeem_has_exactly_one_winner(conversa
     invalid = [a for a in answers if a == pairing_module._INVALID_CODE_TEXT]
     assert len(linked) == 1
     assert len(invalid) == 1
-
-
-class _StreamAgent(MemorylessTestAgent):
-    """An agent whose ``astream`` yields exactly the events a test hands it — so the drain's
-    structured/interrupt/empty branches are exercised directly."""
-
-    tool_name = "stream"
-    ToolInput = _EchoInput
-
-    def __init__(self, *events) -> None:
-        self._events = events
-
-    async def run(
-        self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs
-    ):  # pragma: no cover
-        raise NotImplementedError  # astream is overridden, so run is never reached
-
-    async def astream(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        for event in self._events:
-            yield event
-
-
-def _answered(outcome) -> str:
-    """Assert an answered outcome and return its joined answer text."""
-    assert isinstance(outcome, outcome_module._ResolvedOutcome), outcome
-    return outcome.answer
-
-
-def _failed(outcome) -> str:
-    """Assert a failed outcome the target gave no reply for and return its internal detail."""
-    assert isinstance(outcome, outcome_module._FailedOutcome), outcome
-    assert outcome.reply is None
-    return outcome.error
-
-
-def _agent_turn_args(route, thread_id="bridge:x:y"):
-    """The ``record``/``batch``/``reply_window`` an agent turn needs, for the drain tests that drive it directly."""
-    from tai42_skeleton.conversations.models import DeliveryStatus
-
-    record = turn_record_module._new_record(
-        route=route,
-        message_id="m-a",
-        thread_id=thread_id,
-        client_address="+client",
-        # The api door requires a caller principal; the channel door carries none.
-        caller_principal="caller-1" if route.door == "api:conversations-messages" else None,
-        provider_message_id="PID1",
-        inbound_text="hi",
-        delivery_status=DeliveryStatus.ACCEPTED,
-    )
-    return {
-        "record": record,
-        "batch": overlap_module.Batch(lead=record, members=[record]),
-        "reply_window": NO_REPLY_WINDOW,
-    }
-
-
-async def test_agent_drain_serializes_structured_finals(conversations_env, monkeypatch):
-    route = pairing_api_route()
-    cases = {
-        "raw string": StructuredFinal(data="raw string"),  # str passes through
-        '{"ok": true}': StructuredFinal(data={"ok": True}),  # json.dumps default
-        '{"user_message":"m"}': StructuredFinal(data=_EchoInput(user_message="m")),  # model_dump_json
-    }
-    for expected, event in cases.items():
-        monkeypatch.setattr(accessors_module, "_agent_registry", lambda event=event: {"assistant": _StreamAgent(event)})
-        answer = _answered(
-            await agent_turn_module._run_agent_turn(route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route))
-        )
-        assert answer == expected
-
-
-async def test_agent_drain_raises_on_an_interrupt_becoming_an_error_outcome(conversations_env, monkeypatch):
-    route = pairing_api_route()
-    agent = _StreamAgent(InterruptFinal(interrupt_id="i1", payload={"q": "?"}, reason="needs input"))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"assistant": agent})
-    error = _failed(
-        await agent_turn_module._run_agent_turn(route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route))
-    )
-    assert "interrupt" in error
-
-
-async def test_agent_drain_async_park_is_a_silent_outcome(conversations_env, monkeypatch):
-    # The conversation door binds a completion tool around the turn, so an async ask
-    # PARKS: the turn produces no reply now (a silent outcome) and the resumed answer is
-    # delivered out of band by the completion continuation.
-    route = pairing_api_route()
-    agent = _StreamAgent(SuspendedFinal(interaction_ids=["i1"], thread_id="t"))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"assistant": agent})
-    outcome = await agent_turn_module._run_agent_turn(route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route))
-    assert isinstance(outcome, outcome_module._SilentOutcome)
-
-
-async def test_agent_drain_empty_stream_is_an_empty_answer_error(conversations_env, monkeypatch):
-    route = pairing_api_route()
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"assistant": _StreamAgent()})  # no events
-    error = _failed(
-        await agent_turn_module._run_agent_turn(route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route))
-    )
-    assert error == "agent produced an empty answer"
-
-
-async def test_agent_turn_for_an_unregistered_agent_is_an_error(conversations_env, monkeypatch):
-    route = pairing_api_route()
-    monkeypatch.setattr(accessors_module, "_agent_registry", dict)
-    error = _failed(
-        await agent_turn_module._run_agent_turn(route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route))
-    )
-    assert "not registered" in error

@@ -25,7 +25,7 @@ from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.running_holders import held_here
 
-from .conftest import SESSIONS_DOOR, SessionWorld, bridge_call_ended, holding_the_bridge_call
+from .conftest import SESSIONS_DOOR, SentReplies, SessionWorld, bridge_call_ended, holding_the_bridge_call
 
 pytestmark = pytest.mark.integration
 
@@ -123,10 +123,13 @@ async def test_a_rewind_the_kind_refuses_brings_the_engine_down_before_the_hold_
     assert world.kind.calls[world.kind.calls.index("rewind 1") :] == ["rewind 1", "shutdown"]
 
 
-async def test_a_route_delivered_input_dropped_by_a_close_carries_its_reply_address(world: SessionWorld) -> None:
+async def test_a_route_delivered_input_dropped_by_a_close_carries_its_reply_address(
+    world: SessionWorld, replies: SentReplies
+) -> None:
     session_id = await world.opened()
+    replies.session_id = session_id
     await world.turn_held(session_id, "first")
-    reply_to = {"address": "alice"}
+    reply_to = {"route": "line", "address": "alice"}
     with state_context(SESSIONS_DOOR):
         queued = await deliver_input(session_id, SessionInput(text="second"), reply_to=reply_to)
     assert queued["turn"] is None

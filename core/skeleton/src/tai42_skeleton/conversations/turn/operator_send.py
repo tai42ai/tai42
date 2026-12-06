@@ -12,10 +12,7 @@ from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.caps import get_turn_caps
 from tai42_skeleton.conversations.delivery import spawn_delivery
-from tai42_skeleton.conversations.mode import supports_thread_append
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import accessors
-from tai42_skeleton.conversations.turn.errors import OperatorAppendError
 from tai42_skeleton.conversations.turn.record import _answer_fields, _new_record
 
 
@@ -60,22 +57,11 @@ async def operator_send(
     any state is
     written.
 
-    For an agent target that HOLDS thread memory (implements ``append_thread_messages``) the
-    text is appended to the thread's checkpoint as an ``assistant`` message BEFORE the record
-    is created, mirroring how an agent's own answer enters its memory, so a later agent turn
-    reads the operator's reply as prior context; a memoryless agent target (leaves the ABC
-    default), an unregistered agent and a tool target have no thread memory to feed, so nothing
-    is appended. The order is resolve → append → create + spawn: an append that fails raises
-    :class:`OperatorAppendError` and no record is created, and a create that fails after the
-    append also raises — leaving a duplicated memory line a retry would add again, which is
-    accepted over a phantom record with no memory behind it.
-
-    The whole append → create → spawn runs under the thread's per-thread FIFO
-    (:meth:`TurnCaps.run_reserved`), the same lock in-flight turns take, so the operator's
-    write never interleaves a turn's checkpoint and record writes; the HTTP call waits behind
-    an in-flight turn. ``run_reserved`` holds the cross-worker thread lease for its span, so an
-    operator send and an in-flight turn on the same thread serialize across workers too and
-    never fork its checkpoint. As a live-caller sync door the acquisition is bounded by
+    The create → spawn runs under the thread's per-thread FIFO (:meth:`TurnCaps.run_reserved`),
+    the same lock in-flight turns take, so the operator's write never interleaves a turn's record
+    writes; the HTTP call waits behind an in-flight turn. ``run_reserved`` holds the cross-worker
+    thread lease for its span, so an operator send and an in-flight turn on the same thread
+    serialize across workers too. As a live-caller sync door the acquisition is bounded by
     ``sync_door_wait_seconds``: a wait past it — behind a turn possibly HITL-paused on another
     worker — raises the loud, retriable :class:`ThreadBusyError` (503) rather than blocking the
     caller past the proxy timeout. A full FIFO raises the loud, retriable
@@ -118,18 +104,6 @@ async def operator_send(
     caps = get_turn_caps()
     caps.reserve_thread_slot(thread_id)
     async with caps.run_reserved(thread_id, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
-        if route.target_kind == "agent":
-            agent = accessors._agent_registry().get(route.target_name)
-            if agent is not None and supports_thread_append(agent):
-                try:
-                    await agent.append_thread_messages(
-                        thread_id=thread_id, messages=[{"role": "assistant", "content": text}]
-                    )
-                except Exception as exc:
-                    raise OperatorAppendError(
-                        f"appending the operator message to thread {thread_id!r} on route {route.route_name!r} "
-                        f"failed: {exc}"
-                    ) from exc
         record = _new_record(
             route=route,
             message_id=message_id,

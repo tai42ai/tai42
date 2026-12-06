@@ -1,0 +1,137 @@
+"""What a turn sends to the address it answers to, each sent after the event it answers is committed.
+
+An input's turn answers to its input's ``reply_to``; an engine-originated turn to the record's ``origin``; any other
+turn to no address. Each of the turn's own ``message.final`` events with a text is sent as it is written; a work's goes
+to no address. The command of an input with a ``reply_to``, and of an engine turn with an ``origin``, is done after
+what it owes the address is sent: its dropped input's ``unavailable`` line, or each of its turn's own finals and, for an
+input whose turn sent none, the ``error`` line — an engine turn owes nothing where it sends none. A command taken and
+not done once its turn ended or its input was dropped is finished so: by the holder that ran the turn, with what is
+still owed, or by the next one, every reply of it sent again — a reply's delivery already made is read as made.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Literal
+
+from tai42_contract.sessions import SessionRecord
+
+from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAddress
+from tai42_skeleton.sessions.inputs import InputRecord, read_input
+from tai42_skeleton.sessions.log import LoggedEvent, input_dropped, newest_event, turn_finals
+from tai42_skeleton.sessions.queue import Command, pending_command
+
+if TYPE_CHECKING:
+    from tai42_skeleton.sessions.actor.holder import Holder
+
+
+def input_address(row: InputRecord) -> TurnAddress | None:
+    """The address an input's turn answers to: its ``reply_to``, ``None`` for an input from no route."""
+    if row.reply_to is None:
+        return None
+    return TurnAddress(route=str(row.reply_to["route"]), address=str(row.reply_to["address"]))
+
+
+def origin_address(record: SessionRecord) -> TurnAddress | None:
+    """The address an engine-originated turn answers to: the record's ``origin``, ``None`` for none."""
+    if record.origin is None:
+        return None
+    return TurnAddress(route=record.origin.route, address=record.origin.address, engine=True)
+
+
+def _final_text(event: LoggedEvent) -> str | None:
+    text = event.data.get("text")
+    return text if isinstance(text, str) and text.strip() else None
+
+
+async def _send(
+    reply_id: str, address: TurnAddress, *, text: str | None, line: Literal["unavailable", "error"] | None = None
+) -> None:
+    # The conversations turn engine imports the session operations this module's holder serves.
+    from tai42_skeleton.conversations.session_replies import SessionReply, send_session_reply
+
+    await send_session_reply(
+        SessionReply(
+            reply_id=reply_id,
+            route_name=address.route,
+            address=address.address,
+            text=text,
+            line=line,
+            engine_originated=address.engine,
+        )
+    )
+
+
+async def _send_final(session_id: str, address: TurnAddress, event: LoggedEvent) -> None:
+    text = _final_text(event)
+    if text is not None:
+        await _send(f"session-{session_id}-{event.seq}", address, text=text)
+
+
+async def send_turn_final(held: HeldSession, turn: RunningTurn, event: LoggedEvent) -> None:
+    """Send the running turn's own ``message.final`` ``event`` to the address it answers to, where it has one."""
+    if turn.address is not None and _final_text(event) is not None:
+        await _send_final(held.session_id, turn.address, event)
+        turn.answered = True
+
+
+async def _send_line(
+    session_id: str, row: InputRecord, address: TurnAddress, line: Literal["unavailable", "error"]
+) -> None:
+    await _send(f"session-{session_id}-input-{row.input_id}", address, text=None, line=line)
+
+
+async def _answer_input(session_id: str, row: InputRecord, finals_sent: bool | None) -> None:
+    """Send what the input's command owes its address: the drop's line, or its turn's finals or the error line."""
+    address = input_address(row)
+    if address is None:
+        return
+    if await input_dropped(session_id, row.input_id) is not None:
+        await _send_line(session_id, row, address, "unavailable")
+        return
+    if finals_sent is None:
+        finals = [] if row.turn is None else await turn_finals(session_id, row.turn)
+        sent = [final for final in finals if _final_text(final) is not None]
+        for final in sent:
+            await _send_final(session_id, address, final)
+        finals_sent = bool(sent)
+    if not finals_sent:
+        await _send_line(session_id, row, address, "error")
+
+
+async def _answer_engine_turn(held: HeldSession, command: Command) -> None:
+    """Send again each own final of the engine turn the command opened, to the record's ``origin``."""
+    address = origin_address(held.record)
+    if address is None:
+        return
+    started = await newest_event(held.session_id, "turn.started", frame_id=str(command.payload["frame_id"]))
+    if started is None:
+        return
+    for final in await turn_finals(held.session_id, started.turn):
+        await _send_final(held.session_id, address, final)
+
+
+async def finish_answered(holder: Holder, command_id: int, *, finals_sent: bool | None = None) -> None:
+    """Send what the command's turn or dropped input owes its address, then mark the command done.
+
+    ``finals_sent`` is said by the holder that ran the turn, its finals sent as they were written: none is sent again,
+    and the error line only where none went. Unsaid — a lost holder's command —, each final is sent again. A command
+    already done is left as it is.
+    """
+    held = holder.held
+    command = await pending_command(held.session_id, command_id)
+    if command is None:
+        return
+    if command.kind == "input":
+        await _answer_input(held.session_id, await read_input(str(command.payload["input_id"])), finals_sent)
+    elif finals_sent is None:
+        await _answer_engine_turn(held, command)
+    async with held.fenced() as write:
+        await write.done(command.id)
+
+
+__all__ = [
+    "finish_answered",
+    "input_address",
+    "origin_address",
+    "send_turn_final",
+]

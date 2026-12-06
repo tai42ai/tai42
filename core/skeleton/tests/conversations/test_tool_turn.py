@@ -647,7 +647,7 @@ async def test_tool_target_reply_expr_non_string_is_an_error(conversations_env, 
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_tool_target_denied_dispatch_is_an_error(conversations_env, monkeypatch):
+async def test_tool_target_denied_bind_is_an_error_answered_unavailable(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: "unreachable")
@@ -673,7 +673,7 @@ async def test_tool_target_denied_dispatch_is_an_error(conversations_env, monkey
     assert record.answer_status == "error"
     assert record.error is not None
     assert "denied" in record.error
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [outcome_module.owed_line_text(None, "unavailable")]
 
 
 async def test_tool_target_dispatch_is_offloaded_off_the_event_loop(conversations_env, monkeypatch):

@@ -19,14 +19,13 @@ from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 
 from .conftest import (
-    BlockingAgent,
-    EchoAgent,
+    BlockingTool,
+    EchoTool,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -36,24 +35,27 @@ from .conftest import (
     _settle,
     _store,
     _wire,
+    _wire_tool,
     create_record,
+    echo,
     sent,
+    serve_tool,
 )
 from .fake_record_redis import FakeRecordRedis
 
 _PROBE: contextvars.ContextVar[str] = contextvars.ContextVar("turn_probe", default="default")
 
 
-class _RunContextProbeAgent(EchoAgent):
-    """An echo agent that records the run-delivery id ambient while it runs (inside the turn's frame)."""
+class _RunContextProbeTool(EchoTool):
+    """An echo tool that records the run-delivery id ambient while it runs (inside the turn's frame)."""
 
     def __init__(self, sink: dict) -> None:
         super().__init__()
         self._sink = sink
 
-    async def run(self, **kwargs):
+    async def answer(self, message: str) -> str:
         self._sink["minted"] = get_run_delivery_id()
-        return await super().run(**kwargs)
+        return await super().answer(message)
 
 
 async def test_the_turn_task_runs_in_a_fresh_root_context(conversations_env, monkeypatch):
@@ -63,8 +65,8 @@ async def test_the_turn_task_runs_in_a_fresh_root_context(conversations_env, mon
     # turn then mints its OWN delivery id through its frame, distinct from the caller's.
     sink: dict = {}
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _RunContextProbeAgent(sink)})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, _RunContextProbeTool(sink))
 
     at_start: dict = {}
     real_resolve = overlap_module.resolve_batch
@@ -128,8 +130,8 @@ async def test_record_delivery_status_confirms_provisional(conversations_env, mo
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "3600")  # keep it provisional
     caps_module._CAPS_CACHE.clear()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    _wire_tool(monkeypatch, echo)
 
     message_id = await turn_module.accept(
         "twilio",
@@ -163,7 +165,7 @@ async def test_record_delivery_status_confirms_provisional(conversations_env, mo
 
 async def test_redrive_resumes_a_stranded_pending_record(conversations_env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     # Simulate a record persisted before a crash: pending_delivery, never sent.
     now = time.time()
 
@@ -221,7 +223,7 @@ async def test_redrive_confirms_a_provisional_record_whose_grace_elapsed(convers
     # Provisional with its grace already elapsed: boot confirms it and must NOT re-send
     # an answer the medium already took.
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     store = _store()
     await create_record(store, _answered_channel_record("prov-elapsed"))
     await store.mark_provisional("prov-elapsed", sent("out-1"), 1, time.time(), "tok")
@@ -244,7 +246,7 @@ async def test_redrive_reschedules_only_the_remaining_grace_of_a_provisional_rec
     # confirm within ``_settle``.
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "3600")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     store = _store()
     now = time.time()
     monkeypatch.setattr(delivery_module, "time", types.SimpleNamespace(time=lambda: now))
@@ -266,7 +268,7 @@ async def test_redrive_reschedules_only_the_remaining_grace_of_a_provisional_rec
 
 
 async def test_redrive_races_executor_delivers_once(conversations_env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_api_route()))
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     posted: list = []
 
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
@@ -314,7 +316,7 @@ async def test_redrive_races_executor_delivers_once(conversations_env, monkeypat
 async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(conversations_env, monkeypatch):
     # The wait path is held between taking its claim and writing the terminal state —
     # the window where only the lease stands between the record and a second delivery.
-    _wire(monkeypatch, FakeManager(_api_route()))
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     posted: list = []
 
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
@@ -371,10 +373,10 @@ async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(conversat
     # The supported multi-worker shape: a sibling worker boots while this one is mid-turn.
     # The record's intake lease is LIVE, so the re-drive must not terminally fail a message
     # that is being answered correctly.
-    agent = BlockingAgent()
+    agent = BlockingTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     message_id = await turn_module.accept(
@@ -414,10 +416,10 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
     # refresh its lease lapses and the next boot reaps it mid-flight.
     monkeypatch.setenv("CONVERSATIONS_INTAKE_CLAIM_LEASE_SECONDS", "2")
     monkeypatch.setenv("CONVERSATIONS_INTAKE_CLAIM_REFRESH_SECONDS", "1")
-    agent = BlockingAgent()
+    agent = BlockingTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     message_id = await turn_module.accept(
@@ -459,10 +461,10 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
     # busy worker's own backlog is reaped out from under it and answered with an error.
     monkeypatch.setenv("CONVERSATIONS_INTAKE_CLAIM_LEASE_SECONDS", "2")
     monkeypatch.setenv("CONVERSATIONS_INTAKE_CLAIM_REFRESH_SECONDS", "1")
-    agent = BlockingAgent()
+    agent = BlockingTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     running = await turn_module.accept(

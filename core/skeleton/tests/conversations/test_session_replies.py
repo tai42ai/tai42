@@ -1,0 +1,111 @@
+"""A session's reply to an address of a route: an ``operator`` record of the address's conversation, keyed by what
+it answers and driven through the route's answer delivery before the send returns."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+from tai42_contract.conversations import ReplyTexts
+
+from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, SessionReply, send_session_reply
+
+from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire
+
+pytestmark = pytest.mark.usefixtures("conversations_env")
+
+_ADDRESS = "+15550002222"
+
+
+def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
+    return SessionReply(
+        reply_id=reply_id,
+        route_name="line",
+        address=_ADDRESS,
+        text=fields.pop("text", "the answer"),  # type: ignore[arg-type]
+        **fields,  # type: ignore[arg-type]
+    )
+
+
+async def test_a_text_is_minted_as_an_operator_record_and_delivered_from_the_route_identity(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+
+    await send_session_reply(_reply())
+    await _settle()
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert (record.origin, record.caller_principal, record.operator_send) == (
+        "operator",
+        SESSION_REPLY_PRINCIPAL,
+        False,
+    )
+    assert (record.answer_status, record.answer, record.inbound_text) == ("answered", "the answer", "")
+    assert (record.route_name, record.client_address, record.thread_id) == ("line", _ADDRESS, f"bridge:line:{_ADDRESS}")
+    assert record.engine_originated is False
+    assert record.delivery_status is DeliveryStatus.DELIVERED
+    assert [(sent.message, sent.recipient, sent.sender_identity) for sent in channel.sends] == [
+        ("the answer", _ADDRESS, "+15550001111")
+    ]
+
+
+async def test_a_reply_sent_again_finds_its_record_and_sends_nothing_more(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+
+    await send_session_reply(_reply())
+    await send_session_reply(_reply())
+
+    assert [sent.message for sent in channel.sends] == ["the answer"]
+
+
+@pytest.mark.parametrize(
+    ("line", "texts", "sent"),
+    [
+        ("unavailable", None, "This line is not available right now."),
+        ("unavailable", ReplyTexts(unavailable="Not now."), "Not now."),
+        ("error", None, "Sorry, something went wrong handling your message. Please try again."),
+        ("error", ReplyTexts(error="Oops."), "Oops."),
+    ],
+)
+async def test_a_line_sends_the_route_s_catalogue_text(monkeypatch, line, texts, sent):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=texts)), channel)
+
+    await send_session_reply(_reply("session-s1-input-i1", text=None, line=line))
+
+    record = await _store().get_record("session-s1-input-i1")
+    assert record is not None
+    assert (record.answer_status, record.answer) == ("answered", sent)
+    assert [message.message for message in channel.sends] == [sent]
+
+
+async def test_an_engine_turn_s_reply_is_marked_on_its_record(monkeypatch):
+    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+
+    await send_session_reply(_reply(engine_originated=True))
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert record.engine_originated is True
+
+
+async def test_a_reply_to_a_route_gone_sends_nothing_and_logs(monkeypatch, caplog):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(), channel)
+
+    with caplog.at_level(logging.ERROR):
+        await send_session_reply(_reply())
+
+    assert await _store().get_record("session-s1-7") is None
+    assert channel.sends == []
+    assert any("no longer exists" in record.getMessage() for record in caplog.records)
+
+
+def test_a_reply_carries_its_text_or_a_line_exactly() -> None:
+    with pytest.raises(ValueError, match="exactly one"):
+        _reply(text=None)
+    with pytest.raises(ValueError, match="exactly one"):
+        _reply(line="error")

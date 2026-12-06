@@ -365,3 +365,34 @@ async def test_a_resume_whose_key_was_minted_again_ends_the_park_failed(
 
 async def _probe_records(stack: TaiStack, key: str) -> list[str]:
     return stack.records(key)
+
+
+@pytest.mark.needs("store:redis", "setting:conversations:redis")
+async def test_a_tool_route_whose_key_cannot_be_bound_answers_unavailable_with_its_failed_turn(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = access_controlled_doors_stack
+    acting = _seed_acting_key(stack, uniq)
+    route_name = slug(uniq, "door-unbound-route")
+    record_key = uniq("unbound-conversation")
+    await create_tool_route(
+        _as(stack, acting),
+        route_name,
+        door="api:conversations-messages",
+        tool=_PROBE,
+        start_expr=record_key_expr(record_key),
+        reply_expr="null",
+        our_identity=None,
+        runs_as=acting.key_id,
+    )
+    await stack.api().delete(f"/api/auth/api-keys/{acting.key_id}")
+
+    sent = await stack.api().post(
+        f"/api/conversations/{route_name}/messages",
+        json={"external_user_id": uniq("door-user"), "text": uniq("door-text"), "wait_seconds": 20},
+        expect=200,
+    )
+
+    record = await stack.api().get(f"/api/conversations/{route_name}/messages/{sent['message_id']}")
+    assert (record["answer_status"], record["answer"]) == ("error", "This line is not available right now.")
+    assert record["error"].startswith("turn denied: the api:conversations-messages door's identity cannot be bound")

@@ -1,11 +1,11 @@
-"""The routes, wiring and readers the pairing tests drive turns through: an ``assistant`` agent
-target, its tool counterpart ``pinger``, and the link code a ``/link`` turn mints."""
+"""The routes, wiring and readers the pairing tests drive turns through: an ``assistant`` tool
+target that echoes the message, a second tool target ``pinger``, and the link code a ``/link`` turn mints."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
-from tai42_contract.agent import Agent
 from tai42_contract.conversations import (
     ApiConversationRoute,
     ChannelConversationRoute,
@@ -17,15 +17,14 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.persons import ConversationPersonStore, PairingTarget
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 
-from .conftest import EchoAgent, FakeChannel, FakeManager, _settle, _store
+from .conftest import FakeChannel, FakeManager, _FakeTools, _settle, _store, _wire_tool, echo
 from .conftest import _wire as wire_conversation
 from .fake_record_redis import FakeRecordRedis
 
 LINK_CODE_RE = re.compile(r"LINK-[A-Z0-9]{8}")
 
-AGENT_TARGET = PairingTarget(target_kind="agent", target_name="assistant")
+ASSISTANT_TARGET = PairingTarget(target_kind="tool", target_name="assistant")
 
 TOOL_TARGET = PairingTarget(target_kind="tool", target_name="pinger")
 
@@ -35,7 +34,7 @@ def pairing_channel_route(route_name: str = "line-a", channel: str = "twilio", o
         owner="svc",
         route_name=route_name,
         door=f"channel:{channel}",
-        target_kind="agent",
+        target_kind="tool",
         target_name="assistant",
         runs_as="svc",
         our_identity=our_identity,
@@ -48,7 +47,7 @@ def pairing_api_route(route_name: str = "chat"):
         owner="svc",
         route_name=route_name,
         door="api:conversations-messages",
-        target_kind="agent",
+        target_kind="tool",
         target_name="assistant",
         runs_as="svc",
         callback_url="https://cb.example/x",
@@ -77,17 +76,17 @@ def pairing_tool_route(
 
 
 def wire_pairing(
-    monkeypatch, manager: FakeManager, channel: FakeChannel | None = None, agent: Agent | None = None
-) -> None:
-    """Wire a turn as ``wire_conversation`` does, serving ``agent`` (an echo agent when omitted) as ``assistant``."""
+    monkeypatch, manager: FakeManager, channel: FakeChannel | None = None, tool: Callable[[dict], object] = echo
+) -> _FakeTools:
+    """Wire a turn as ``wire_conversation`` does, ``tool`` answering every dispatch; the tool registry."""
     wire_conversation(monkeypatch, manager, channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"assistant": agent or EchoAgent()})
+    return _wire_tool(monkeypatch, tool)
 
 
 def seed_target_config(
     fake: FakeRecordRedis,
     *,
-    target_kind: ConversationTargetKind = "agent",
+    target_kind: ConversationTargetKind = "tool",
     target_name: str = "assistant",
     multichannel: bool = True,
     greeting_template: str | None = None,

@@ -1,4 +1,7 @@
-"""The one end of a turn: its ``turn.ended``, the session's state, its command done and its row's terminal."""
+"""The one end of a turn: its ``turn.ended``, the session's state, its command done and its row's terminal.
+
+A turn that answers to an address leaves its command for what it owes the address: done once that is sent.
+"""
 
 from __future__ import annotations
 
@@ -22,7 +25,7 @@ class TurnEnd:
     """How a turn ended: its ``turn.ended`` data, its command, and its row's outcome, usage and connections.
 
     ``connections`` ``None`` leaves the row's as its start wrote them; ``asks_cause`` is why the asks still pending on
-    the turn are withdrawn with it.
+    the turn are withdrawn with it; ``done`` false leaves the command taken for what the turn owes an address.
     """
 
     number: int
@@ -33,6 +36,7 @@ class TurnEnd:
     usage: TokenUsage | None
     connections: list[dict[str, Any]] | None
     asks_cause: WithdrawCause
+    done: bool = True
 
 
 def reported_usage(data: Mapping[str, Any]) -> TokenUsage:
@@ -53,7 +57,8 @@ async def write_turn_end(held: HeldSession, end: TurnEnd, *, also: Ending | None
             await also(write)
         if record.state in {"running", "waiting"}:
             await write.set(held.session_id, state="idle", last_turn_at=await write.now())
-        await write.done(end.command_id)
+        if end.done:
+            await write.done(end.command_id)
         await get_run_index_store().update_outcome_in(
             write.conn,
             end.run_id,

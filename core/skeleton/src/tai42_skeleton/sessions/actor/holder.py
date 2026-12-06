@@ -35,6 +35,7 @@ from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
 
 from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.sessions.actor import ask_ends, endings, engine_turns, forking, moves, opening, turns
+from tai42_skeleton.sessions.actor.address_replies import finish_answered
 from tai42_skeleton.sessions.actor.asks import AskSite, CallAsker, raise_session_ask
 from tai42_skeleton.sessions.actor.bridge import end_calls_with_the_hold
 from tai42_skeleton.sessions.actor.compute import drop_exec_handle, end_compute
@@ -361,6 +362,9 @@ class Holder:
         Then, before any other command, what nothing wants up is ended: the compute of a failure this hold wrote, once,
         its disks kept; else the one rule's between-turn act, so no command runs on a compute or an engine going down.
         """
+        answered = self._answered(commands)
+        if answered is not None:
+            return answered.id, finish_answered(self, answered.id)
         failing = [command for command in commands if command.kind == "fail"]
         if failing and not self._turn_running():
             return failing[0].id, self._execute(failing[0])
@@ -405,6 +409,19 @@ class Holder:
     def _turn_running(self) -> bool:
         turn = self.held.turn
         return turn is not None and (turn.task is None or not turn.task.done())
+
+    def _answered(self, commands: list[Command]) -> Command | None:
+        """The first input or engine turn taken, not done and not the running turn's: what it owes is still to send.
+
+        Its turn ended, or its input was dropped or ran no turn.
+        """
+        running = self.held.turn
+        for command in commands:
+            if command.kind not in {"input", "engine_turn"} or command.taken_at is None:
+                continue
+            if running is None or running.command_id != command.id:
+                return command
+        return None
 
     def _left_here(self, command: Command) -> bool:
         """Whether this hold took the close and its execution ended undone: it failed, and the next hold runs it."""

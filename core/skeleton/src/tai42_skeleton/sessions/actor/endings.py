@@ -112,7 +112,8 @@ async def _drop_queued_inputs(holder: Holder, write: SessionWrite, cause: str) -
             row = await read_input(queued.payload["input_id"])
             await write.take(queued.id, holder.held.token)
             await write.append(holder.held.session_id, 0, "input.dropped", {**row.echo(), "cause": cause})
-            await write.done(queued.id)
+            if row.reply_to is None:
+                await write.done(queued.id)
 
 
 async def _stop_running_turn(holder: Holder, cause: WithdrawCause) -> None:

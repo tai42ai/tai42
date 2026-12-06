@@ -27,7 +27,7 @@ from tai42_skeleton.conversations.thread_ids import route_thread_id
 
 from .conftest import RecordingSaver, ResolvedCaller, conversations_router, create_record, standing_person
 from .fake_record_redis import FakeRecordRedis
-from .read_doors_harness import SingleRouteManager
+from .read_doors_harness import READ_ROUTE, SingleRouteManager
 
 #: An OIDC-minted principal — the case a path-borne id cannot carry at all.
 _PRINCIPAL = "oidc:google:1234"
@@ -245,7 +245,9 @@ def delete_client(monkeypatch, checkpoint_saver: RecordingSaver) -> tuple[TestCl
     router = conversations_router()
 
     seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager())
+    # A tool route: its thread's forget deletes the thread's checkpoint.
+    tool_route = READ_ROUTE.model_copy(update={"target_kind": "tool", "target_name": "echo-tool"})
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager(tool_route))
 
     routes = [
         Route(
@@ -472,3 +474,37 @@ async def test_delete_person_door_answers_the_409_for_a_write_that_landed_while_
     }
     assert fake._strings.get(settings.keyspace.person_key("p-1")) is not None
     assert fake._strings.get(settings.keyspace.person_erasing_key("p-1")) is not None
+
+
+@pytest.mark.parametrize(("query", "force"), [("", False), ("&force=true", True)])
+def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, monkeypatch, query, force):
+    client, checkpoint_saver = delete_client
+    router = conversations_router()
+    seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager(READ_ROUTE))
+    closed: list[tuple[str, bool]] = []
+
+    async def address_entry(route: str, address: str) -> str:
+        return "s-1"
+
+    async def close_session(session_id: str, force: bool = False) -> dict:
+        closed.append((session_id, force))
+        return {}
+
+    threads_delete = importlib.import_module("tai42_skeleton.operations.conversations.threads_delete")
+    monkeypatch.setattr(threads_delete, "address_entry", address_entry)
+    monkeypatch.setattr(threads_delete, "close_session", close_session)
+
+    resp = client.delete(f"/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111{query}")
+
+    assert resp.status_code == 200, resp.text
+    assert closed == [("s-1", force)]
+    assert checkpoint_saver.deleted == []
+
+
+def test_a_force_that_reads_as_no_boolean_is_a_400(delete_client):
+    client, checkpoint_saver = delete_client
+    resp = client.delete("/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111&force=maybe")
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "force must be true or false, got 'maybe'"
+    assert checkpoint_saver.deleted == []

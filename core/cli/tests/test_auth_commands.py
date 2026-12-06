@@ -25,7 +25,6 @@ def test_auth_whoami_happy(monkeypatch: pytest.MonkeyPatch) -> None:
                 "route_patterns": [],
                 "sub_mcp": [],
                 "tools": [],
-                "agents": [],
                 "mintable": True,
             }
         )

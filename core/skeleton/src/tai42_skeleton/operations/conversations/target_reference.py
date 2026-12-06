@@ -1,24 +1,37 @@
-"""The registry reference a conversation write checks its target against.
+"""What a conversation write checks its target against.
 
-An ``agent`` target resolves on the agent registry and a ``tool`` target on the tool registry.
-A ``session`` target is refused: this deployment holds nothing a session id could resolve to
-or run.
+An ``agent`` target names an agent template the template store holds, a ``tool`` target a tool
+the tool registry serves. A ``session`` target names a session of the principal the write is
+for: a route's owner, whose key the route runs as.
 """
 
 from __future__ import annotations
 
 from tai42_contract.conversations import ConversationTargetKind
 
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.reference_check import RegistryReference
+from tai42_skeleton.sessions.store import read_record
 
 
 def conversation_target_reference(
     label: str, target_kind: ConversationTargetKind, target_name: str
-) -> RegistryReference:
-    """The reference ``target_name`` must resolve on, or ``NotSupportedError`` for a ``session`` target."""
+) -> list[RegistryReference]:
+    """The registry reference ``target_name`` must resolve on; a ``session`` target names none."""
     match target_kind:
         case "agent" | "tool":
-            return RegistryReference(f"{label} {target_kind}", target_name, target_kind)
+            return [RegistryReference(f"{label} {target_kind}", target_name, target_kind)]
         case "session":
-            raise NotSupportedError(f"{label} session {target_name!r}: this deployment serves no session target")
+            return []
+
+
+async def assert_session_target_owned(target_kind: ConversationTargetKind, target_name: str, owner: str) -> None:
+    """Refuse a ``session`` target that is not a session of ``owner``: ``400 session <id> is not yours``."""
+    if target_kind != "session":
+        return
+    record = await read_record(target_name)
+    if record is None or record.owner != owner:
+        raise BadRequestError(f"session {target_name} is not yours")
+
+
+__all__ = ["assert_session_target_owned", "conversation_target_reference"]

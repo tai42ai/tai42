@@ -35,15 +35,16 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     ERROR here, because the reply's record is already terminally ``failed`` and there is no second
     delivery machine for the notice.
 
-    A reply to a turn the participant sent earns the notice — a client turn and a park-completion
-    resumed reply alike (both are answers the participant awaits). A reply to a turn the participant
-    did not send is skipped: an operator's hand-injected send (``operator_send``), and the reply to
-    an event turn (``inbound_kind`` ``event``) on a client record or on the completion record that
-    answers it. Neither answers anything the participant asked and the uniform text speaks of "your
-    message", so its refusal fails loudly with the record's ``failed`` state, its ERROR log and the
-    admin failed-delivery listing as the signal, exactly as a transport exhaustion's is.
+    A reply to a turn the participant sent earns the notice — a client turn, a park-completion resumed reply and
+    a session turn's reply to the input it took alike (each an answer the participant awaits). A reply to a turn
+    the participant did not send is skipped: an operator's hand-injected send (``operator_send``), the reply to
+    an event turn (``inbound_kind`` ``event``) on a client record or on the completion record that answers it,
+    and the reply of a session turn its engine opened (``engine_originated``). None answers anything the
+    participant asked and the uniform text speaks of "your message", so its refusal fails loudly with the
+    record's ``failed`` state, its ERROR log and the admin failed-delivery listing as the signal, exactly as a
+    transport exhaustion's is.
     """
-    if record.operator_send or record.inbound_kind == "event":
+    if record.operator_send or record.inbound_kind == "event" or record.engine_originated:
         return
 
     from tai42_skeleton.conversations import cache

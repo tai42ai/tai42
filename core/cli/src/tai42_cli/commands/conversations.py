@@ -135,6 +135,16 @@ def create_route(
             ),
         ),
     ] = None,
+    reply_unavailable: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-unavailable",
+            help=(
+                "Reply sent when a message is refused for the state of its session, its route or its route's key, "
+                "or when a session took it and later dropped it. Unset sends the built-in English text."
+            ),
+        ),
+    ] = None,
     reply_slow_down: Annotated[
         str | None,
         typer.Option(
@@ -328,6 +338,7 @@ def create_route(
     reply_texts = compact(
         {
             "error": reply_error,
+            "unavailable": reply_unavailable,
             "slow_down": reply_slow_down,
             "pairing_linked": reply_pairing_linked,
             "pairing_unlinked": reply_pairing_unlinked,
@@ -368,26 +379,35 @@ def delete_route(ctx: typer.Context, route_name: Annotated[str, typer.Argument(h
 def delete_thread(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat:+15550001111).")],
+    thread_id: Annotated[str, typer.Argument(help="Thread id, as the thread listing shows it.")],
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Close the thread's session even while a turn runs or waits or work is open."),
+    ] = False,
 ) -> None:
-    """Forget one conversation thread so a later message on the same address starts a fresh memory.
+    """Forget one conversation thread so a later message on the same address starts afresh.
 
-    Forgetting clears the thread's agent checkpoint, its answer records and its thread indexes.
-    Forgetting is absolute: a valid id on its own route always succeeds, reporting
-    ``removed: 0`` when nothing was left to clear (an aged-out or never-seen thread), never a
-    404 — the agent memory is forgotten regardless. A route-keyed id must carry the route's
-    ``bridge:<route_name>:`` prefix, else it is refused (400); a person thread not on the named
-    route is a 404. A turn in flight on the thread is refused (409, retry once it drains). The
-    same write grant that creates a route lets you delete routes and forget threads.
+    On a route whose agent target opens a session per address, the thread is that session: deleting
+    it closes the session first, as ``tai session close`` does — only the session's owner may, the
+    close refused while a turn runs or waits or work is open unless ``--force`` — and nothing is
+    forgotten where the close is refused. Forgetting clears the thread's answer records and its
+    thread indexes. It is absolute: a valid id on its own route always succeeds, reporting
+    ``removed: 0`` when nothing was left to clear, never a 404. An id of another route is refused
+    (400); a person thread not on the named route is a 404. A turn in flight on the thread is
+    refused (409, retry once it drains). The same write grant that creates a route lets you delete
+    routes and forget threads.
 
     The thread id rides the query string, so an api-door id — which carries a percent-encoded
     principal — reaches the door spelled exactly as the listing showed it.
 
-    Example: ``tai conversations delete-thread chat-line bridge:chat-line:+15550001111``
+    Example: ``tai conversations delete-thread chat-line <thread id> --force``
     """
     ctx_obj = app_context(ctx)
+    params: dict[str, str | bool] = {"thread_id": thread_id}
+    if force:
+        params["force"] = True
     with ctx_obj.client() as client:
-        data = client.delete(f"/api/conversations/{seg(route_name)}/thread", params={"thread_id": thread_id})
+        data = client.delete(f"/api/conversations/{seg(route_name)}/thread", params=params)
     emit_result(ctx_obj, data)
 
 

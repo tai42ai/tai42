@@ -21,13 +21,10 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     RunTerminalFailed,
 )
-from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
@@ -36,9 +33,7 @@ from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 from .conftest import (
     FakeChannel,
     FakeManager,
-    _channel_route,
     _connected,
-    _EchoInput,
     _settle,
     _store,
     _tool_api_route,
@@ -100,7 +95,7 @@ def test_a_terminal_failure_carries_its_reply_and_the_detail():
     assert failed == outcome_module._FailedOutcome(error=failed_outcome_detail(OUTCOME), reply=_REPLY)
 
 
-# --- a live turn (tool route, agent route) -----------------------------------------------
+# --- a live turn (tool route) ------------------------------------------------------------
 
 
 async def test_a_tool_turn_failing_with_a_reply_answers_with_the_reply(conversations_env, monkeypatch):
@@ -132,39 +127,6 @@ async def test_a_tool_turn_failing_without_a_reply_answers_with_the_route_text(c
     assert record is not None
     assert record.answer_status == "error"
     assert record.answer == ROUTE_TEXT
-    assert record.error == failed_outcome_detail(OUTCOME)
-
-
-class _FailingAgent(MemorylessTestAgent):
-    tool_name = "echo"
-    ToolInput = _EchoInput
-
-    def __init__(self, failure: RunTerminalFailed) -> None:
-        self.failure = failure
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        raise self.failure
-
-
-@pytest.mark.parametrize(
-    ("reply", "expected"),
-    [pytest.param(_REPLY, _REPLY, id="reply"), pytest.param(None, ROUTE_TEXT, id="no-reply")],
-)
-async def test_an_agent_turn_failing_answers_with_its_reply_else_the_route_text(
-    conversations_env, monkeypatch, reply, expected
-):
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
-    agent = _FailingAgent(RunTerminalFailed(OUTCOME, reply=reply))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
-
-    message_id = await accept_turn()
-
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.answer_status == "error"
-    assert record.answer == expected
-    assert [n.message for n in channel.sends] == [expected]
     assert record.error == failed_outcome_detail(OUTCOME)
 
 
@@ -340,7 +302,6 @@ async def test_an_api_event_turn_failing_with_a_reply_posts_the_reply(conversati
 
 _COMPLETION_TOOLS = [
     pytest.param(turn_module.deliver_tool_completion, _tool_channel_route, "bridge:tool-line:+15550002222", id="tool"),
-    pytest.param(turn_module.deliver_agent_completion, _channel_route, "bridge:line:+15550002222", id="agent"),
 ]
 
 
@@ -549,9 +510,6 @@ def _tool_raises(_kw):
         pytest.param(None, lambda _kw: {"unexpected": "dict"}, None, id="wrong-typed-result"),
         pytest.param(".count", lambda _kw: {"count": 42}, None, id="reply-expr-error"),
         pytest.param(
-            None, lambda _kw: "unreachable", ("bind_execution_identity", denying_bind), id="permission-denied"
-        ),
-        pytest.param(
             None, lambda _kw: "unreachable", ("evaluate_door_contract", _door_contract_error), id="door-contract-error"
         ),
     ],
@@ -580,29 +538,30 @@ async def test_a_platform_owned_tool_turn_failure_keeps_the_route_text(
     assert [n.message for n in channel.sends] == [ROUTE_TEXT]
 
 
-class _EmptyAgent(MemorylessTestAgent):
-    tool_name = "echo"
-    ToolInput = _EchoInput
-
-    async def run(self, **kwargs):
-        return ""
-
-
 @pytest.mark.parametrize(
-    "registry",
-    [pytest.param(lambda: {"echo": _EmptyAgent()}, id="empty-answer"), pytest.param(dict, id="unregistered-agent")],
+    ("reply_texts", "line"),
+    [
+        pytest.param(ReplyTexts(unavailable=ROUTE_TEXT), ROUTE_TEXT, id="route-text"),
+        pytest.param(None, "This line is not available right now.", id="built-in"),
+    ],
 )
-async def test_a_platform_owned_agent_turn_failure_keeps_the_built_in_line(conversations_env, monkeypatch, registry):
+async def test_a_tool_turn_whose_key_cannot_be_bound_answers_unavailable(
+    conversations_env, monkeypatch, reply_texts, line
+):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", registry)
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=reply_texts)), channel)
+    tools = _wire_tool(monkeypatch, lambda _kw: "unreachable")
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", denying_bind)
 
     message_id = await accept_turn()
 
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert record.error == "turn denied: the key carries no authority"
+    assert record.answer == line
+    assert [n.message for n in channel.sends] == [line]
+    assert tools.calls == []
 
 
 # === the route reply chokepoint ===============================================

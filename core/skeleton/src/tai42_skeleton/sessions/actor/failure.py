@@ -66,13 +66,17 @@ def command_done(command: Command, token: str) -> Ending:
     return ending
 
 
-def command_unapplied(command: Command, token: str, code: str, message: str) -> Ending:
-    """The ending of a command left unapplied: taken where it is not yet, its ``error`` at turn ``0``, done."""
+def command_unapplied(command: Command, token: str, code: str, message: str, *, done: bool = True) -> Ending:
+    """The ending of a command left unapplied: taken where it is not yet, its ``error`` at turn ``0``, done.
+
+    With ``done`` false it stays taken and not done: what it owes an address is sent before it is.
+    """
 
     async def ending(write: SessionWrite) -> None:
         await write.take(command.id, token)
         await write.append(command.session_id, 0, "error", {"code": code, "message": message})
-        await write.done(command.id)
+        if done:
+            await write.done(command.id)
 
     return ending
 

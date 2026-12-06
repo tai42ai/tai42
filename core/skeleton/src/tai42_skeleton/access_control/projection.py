@@ -1,7 +1,7 @@
 """The derived capability projection — what the caller can actually reach.
 
 ``GET /api/auth/me`` answers this projection: the (path, method) surface, dynamic route
-patterns, sub-MCP mounts, tools, and agents an authenticated caller can reach RIGHT NOW,
+patterns, sub-MCP mounts and tools an authenticated caller can reach RIGHT NOW,
 derived — never stored, never a second ACL. The one invariant is **projection ⊆ gate**:
 every projected surface is one the real middleware + backend stack would ADMIT on the
 probe path it was decided on.
@@ -80,7 +80,7 @@ from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 from tai42_skeleton.operations.errors import standing_changed_refusal
-from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH, agent_run_path
+from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
@@ -155,7 +155,6 @@ class ProjectionResult(BaseModel):
     route_patterns: list[PatternEntry]
     sub_mcp: list[SubMcpEntry]
     tools: list[str]
-    agents: list[str]
     mintable: bool
     # False only on the gate-off synthetic projection: no identity is checked on this deployment.
     access_control_enabled: bool
@@ -180,13 +179,6 @@ async def _sub_mcp_routes() -> dict[str, Any]:
 async def _all_registry_tools() -> list[str]:
     """Every registered tool name."""
     return sorted((await tai42_app.tools.get_tools()).keys())
-
-
-def _all_agent_names() -> list[str]:
-    """Every registered agent name."""
-    from tai42_skeleton.app import instance
-
-    return sorted(instance.app.agents.all_agents().keys())
 
 
 # -- claims digest + frozen wrapper (the cache mechanism) --------------------
@@ -396,7 +388,6 @@ async def _build_uncached(
     route_patterns = await _project_route_patterns(verifier, settings, scope_set, version, admits)
     sub_mcp = await _project_sub_mcp(verifier, settings, scope_set, version, admits)
     tools = await _project_tools(projected_pairs, sub_mcp)
-    agents = await _project_agents(verifier, settings, scope_set, version, admits)
 
     return ProjectionResult(
         user_id=user_id,
@@ -409,7 +400,6 @@ async def _build_uncached(
         route_patterns=route_patterns,
         sub_mcp=sub_mcp,
         tools=tools,
-        agents=agents,
         mintable=_mintable(),
         access_control_enabled=True,
     )
@@ -590,27 +580,6 @@ async def _project_tools(projected_pairs: set[tuple[str, str]], sub_mcp: list[Su
     return sorted(await tools_in_reach(instance.app, door_tools))
 
 
-async def _project_agents(
-    verifier: AccessControlVerifier,
-    settings: AccessControlSettings,
-    scope_set: set[str],
-    version: int,
-    admits: Callable[[str, str], Awaitable[bool]],
-) -> list[str]:
-    """Each agent whose per-agent run door passes the gate (resolution + jq POST).
-
-    A path-specific jq fence therefore projects per-agent truthfully.
-    """
-    agents: list[str] = []
-    for name in _all_agent_names():
-        run_path = canonicalize_path(agent_run_path(name))
-        if await _path_reachable(verifier, settings, scope_set, version, run_path, "POST") and await admits(
-            run_path, "POST"
-        ):
-            agents.append(name)
-    return agents
-
-
 def _mintable() -> bool:
     """Whether any configured identity provider can mint keys, independent of ``settings.enable``.
 
@@ -638,7 +607,6 @@ def synthetic_full_projection() -> ProjectionResult:
         route_patterns=[],
         sub_mcp=[],
         tools=[],
-        agents=[],
         mintable=_mintable(),
         access_control_enabled=False,
     )

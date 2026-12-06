@@ -6,56 +6,49 @@ import asyncio
 
 import pytest
 from tai42_contract.conversations import ReplyTexts
-from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
 from .conftest import (
-    EchoAgent,
+    EchoTool,
     FakeChannel,
     FakeManager,
-    MemoryAgent,
+    MemoryTool,
     _accepting_callback,
     _all_record_ids,
     _api_route,
     _api_route_no_callback,
     _channel_route,
     _connected,
-    _EchoInput,
     _settle,
     _store,
     _tool_api_route,
     _wire,
     _wire_tool,
-    rendered_user_message,
+    echo,
+    serve_tool,
 )
 
 
-class _SlowAgent(MemorylessTestAgent):
-    """Echoes the message once ``release`` is set."""
-
-    tool_name = "slow"
-    ToolInput = _EchoInput
+class _SlowTool:
+    """A tool registry whose tool echoes the message once ``release`` is set."""
 
     def __init__(self, release: asyncio.Event) -> None:
         self._release = release
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
         await self._release.wait()
-        text = rendered_user_message(user_message)
-        return f"echo: {text}"
+        return f"echo: {arguments['message']}"
 
 
 async def test_api_wait_fast_returns_answer_and_suppresses_callback(conversations_env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
@@ -106,8 +99,8 @@ async def test_an_api_error_outcome_carries_the_route_reply_texts_error(conversa
 
 
 async def test_api_no_wait_returns_202_then_posts_signed_callback(conversations_env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     posted: list = []
 
     monkeypatch.setattr(
@@ -134,10 +127,10 @@ async def test_api_slow_wait_returns_202_then_posts_the_callback(conversations_e
     # A turn that does NOT finish inside the wait window falls back to 202 and its answer
     # is delivered by exactly one callback — the timeout arm of the wait, then the
     # not-yet-done arm of _deliver_when_done, with no double-fire against the sweep.
-    _wire(monkeypatch, FakeManager(_api_route()))
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     release = asyncio.Event()
 
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _SlowAgent(release)})
+    serve_tool(monkeypatch, _SlowTool(release))
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
@@ -174,7 +167,7 @@ async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callba
 
     release = asyncio.Event()
 
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _SlowAgent(release)})
+    serve_tool(monkeypatch, _SlowTool(release))
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
@@ -207,8 +200,8 @@ async def test_api_wait_gone_client_falls_to_the_signed_callback(conversations_e
     # The turn finishes inside the window but the client has hung up (probe False): the inline
     # claim is NOT taken, so the response carries no inline answer and the answer is delivered
     # by exactly one signed callback — never a write to a closed socket.
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     posted: list = []
 
     monkeypatch.setattr(
@@ -245,7 +238,7 @@ async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_not
         return SimpleNamespace(is_admin=False)
 
     monkeypatch.setattr(ops_module, "resolve_caller", _caller)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire_tool(monkeypatch, echo)
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
@@ -266,8 +259,8 @@ async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_not
 
 async def test_api_wait_zero_never_evaluates_the_probe(conversations_env, monkeypatch):
     # The pure-async path has no sync wait to gate, so it must never touch the probe.
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
 
     async def _post(url, body, signature, timeout_seconds):
         return 200
@@ -286,8 +279,8 @@ async def test_api_wait_zero_never_evaluates_the_probe(conversations_env, monkey
 
 async def test_api_wait_probe_that_raises_propagates(conversations_env, monkeypatch):
     # A probe that raises is a real fault, never a silent "connected": it propagates.
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
 
     async def _post(url, body, signature, timeout_seconds):
         return 200
@@ -309,8 +302,8 @@ async def test_api_callback_retries_then_fails(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_MAX_ATTEMPTS", "2")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.01")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.01")
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     posted: list = []
 
     async def _post(url, body, signature, timeout_seconds):
@@ -334,9 +327,9 @@ async def test_a_caller_cannot_reach_another_callers_thread_by_naming_its_end_us
     # The api door's end-user id is caller-asserted, so the thread it keys must also carry
     # the AUTHENTICATED caller: otherwise one caller reads another's conversation memory
     # back out of the agent's own answer.
-    agent = MemoryAgent()
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = MemoryTool()
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    serve_tool(monkeypatch, agent)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
 
     alice = await turn_module.submit_api_message(
@@ -376,8 +369,8 @@ async def test_an_api_caller_cannot_outrun_its_cap_by_varying_the_end_user_id(co
     # id per message buys no extra turns.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "2")
     caps_module._CAPS_CACHE.clear()
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     store = _store()
 
@@ -401,10 +394,10 @@ async def test_an_api_caller_cannot_drain_a_channel_addresss_bucket(conversation
     # the provider-attested address, so an authed caller cannot spend a phone user's budget.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(), _api_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool"), _api_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
 
     # The caller spends its own single token naming the phone number as its end user.
@@ -436,11 +429,11 @@ async def test_two_routes_sharing_an_address_have_independent_buckets(conversati
     # leaves the same address on another route fully funded.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    other = _channel_route(route_name="line-b", our_identity="+15550009999")
-    _wire(monkeypatch, FakeManager(_channel_route(), other), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    other = _channel_route(route_name="line-b", our_identity="+15550009999", target_kind="tool")
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool"), other), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     await turn_module.accept(
@@ -494,10 +487,10 @@ async def test_two_addresses_sharing_a_cap_key_share_one_turn_bucket(conversatio
     # second identity minted under that key cannot buy itself a fresh budget.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     first = await turn_module.accept(
@@ -540,8 +533,8 @@ async def test_two_api_routes_give_a_caller_independent_buckets(conversations_en
     # still has a full budget on another — the route qualifier the caller-scoped fix added.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    _wire(monkeypatch, FakeManager(_api_route("chat"), _api_route("account")))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route("chat", target_kind="tool"), _api_route("account", target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
 
     await turn_module.submit_api_message("chat", "u-1", "hi", "alice", 0, client_connected=_connected)
@@ -562,8 +555,8 @@ async def test_an_api_route_override_raises_the_cap_and_the_503_quotes_it(conver
     # global cap of 1, and the refusal names the EFFECTIVE (override) rate, not the global.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    _wire(monkeypatch, FakeManager(_api_route("chat", turns_per_hour_override=3)))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route("chat", turns_per_hour_override=3, target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
 
     # The override grants three turns where the global cap would have allowed one.
@@ -582,10 +575,10 @@ async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(c
     # paid slow-down reply fires only once the OVERRIDE budget (not the global one) is spent.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(turns_per_hour_override=3)), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(turns_per_hour_override=3, target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     # The override grants three turns where the global cap of 1 would have shed the second.
@@ -627,9 +620,9 @@ async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(c
 async def test_an_api_message_without_an_authenticated_caller_is_refused(conversations_env, monkeypatch, principal):
     # Keying a thread or a bucket on an absent principal would pool every anonymous caller
     # into one shared conversation, so the door refuses instead.
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = EchoTool()
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    serve_tool(monkeypatch, agent)
 
     with pytest.raises(turn_module.UnauthenticatedApiCallerError):
         await turn_module.submit_api_message("chat", "u-7", "hi", principal, 5, client_connected=_connected)
@@ -644,8 +637,8 @@ async def test_api_callback_signature_verifies_under_the_row_secret(conversation
     import hashlib
     import hmac
 
-    _wire(monkeypatch, FakeManager(_api_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    _wire_tool(monkeypatch, echo)
     captured: list[tuple[bytes, str]] = []
 
     monkeypatch.setattr(

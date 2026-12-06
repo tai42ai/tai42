@@ -99,17 +99,21 @@ class MessageSearchQuery(ThreadWindowQuery):
 
 
 class ThreadDeleteQuery(BaseModel):
-    """The thread-delete door's ``?thread_id=`` query.
+    """The thread-delete door's ``?thread_id=&force=`` query.
 
     ``thread_id`` is REQUIRED and holds at least one non-whitespace character — a client generated
     without it calls the door with no thread to forget, and a blank one names no thread; both are
-    answered 400.
+    answered 400. ``force`` closes a route-opened session while a turn runs or waits or work is open.
 
     Spec metadata only — the door parses its query at the HTTP edge.
     """
 
     thread_id: str = Field(
         min_length=1, pattern=r"\S", description="The thread to forget, as the send door returned it."
+    )
+    force: bool = Field(
+        default=False,
+        description="Close the thread's route-opened session even while a turn runs or waits or work is open.",
     )
 
 

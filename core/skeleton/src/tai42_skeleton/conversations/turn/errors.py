@@ -35,23 +35,15 @@ class ThreadAddressUnknownError(ValueError):
 
 
 class EventTargetNotToolError(NotSupportedError):
-    """The event door named a route whose target is an AGENT.
+    """The event door named a route whose target is an agent or a session.
 
-    An event carries a structured payload and no rendered text, so there is nothing to hand an agent turn;
-    only a tool target (which maps the payload through its ``start_expr``) may run an event.
-    """
-
-
-class OperatorAppendError(RuntimeError):
-    """Appending an operator's message to the thread's agent checkpoint failed, so the send is refused.
-
-    NO record is created — the operator's reply must not stand in the transcript while it is absent from the
-    memory a later agent turn reads.
+    A structured event is no input of a session: only a tool target (which maps the payload through its
+    ``start_expr``) may run an event.
     """
 
 
 class CompletionDeliveryError(RuntimeError):
-    """The resumed answer of an async-parked agent turn could not be delivered.
+    """The resumed answer of an async-parked tool turn could not be delivered.
 
     Its thread could not be reversed to a live route + address. Raised loudly so the completion
     continuation's at-least-once seam retains and retries rather than dropping the answer.

@@ -15,7 +15,7 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
+from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -102,7 +102,7 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
     await settle()
     assert actives(channel) == [(True, TARGET[2], "wamid-1")]
 
-    token = set_park_completion(COMPLETION_TOOL_NAME, {"message_id": turn.message_id})
+    token = set_park_completion(DELIVER_TOOL_COMPLETION_NAME, {"message_id": turn.message_id})
     try:
         await visit_module._drive_resumes(
             store,

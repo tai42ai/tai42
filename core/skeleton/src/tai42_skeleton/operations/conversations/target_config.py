@@ -19,9 +19,10 @@ from tai42_skeleton.operations.response_models.conversations import (
     ConversationConfigListEnvelope,
     ConversationConfigSetResult,
 )
+from tai42_skeleton.operations.sessions.session_views import caller
 
 from .backend import _require_backend
-from .target_reference import conversation_target_reference
+from .target_reference import assert_session_target_owned, conversation_target_reference
 
 _TARGET_KINDS = get_args(ConversationTargetKind)
 
@@ -93,9 +94,9 @@ async def set_conversation_config(
 
     This is the create path AND the edit path for a config of that key.
 
-    The target must merely EXIST — the agent (``target_kind=agent``) or tool
-    (``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none —
-    exactly as the route create checks it. ``greeting_template``
+    The target must merely EXIST — the agent template (``target_kind=agent``) or tool
+    (``target_kind=tool``) — or, for a ``session`` target, be a session of the caller's, exactly as
+    the route create checks it. ``greeting_template``
     may reference at most the ``{pairing_code}`` placeholder and a blank template is refused
     (``null`` = no greeting), both enforced by the model. No key is bound and no authority
     delegated: this is inert operator config. Returns
@@ -115,8 +116,10 @@ async def set_conversation_config(
         raise BadRequestError(f"invalid conversation config: {exc}") from exc
     manager = _require_backend()
     await assert_references_resolve(
-        [conversation_target_reference("conversation config target", config.target_kind, config.target_name)]
+        conversation_target_reference("conversation config target", config.target_kind, config.target_name)
     )
+    if config.target_kind == "session":
+        await assert_session_target_owned(config.target_kind, config.target_name, caller())
     from tai42_skeleton.conversations.target_config import write_target_config
 
     # The write service attaches the binding's templates and stores the row; a refused binding is

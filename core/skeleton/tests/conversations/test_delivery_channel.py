@@ -33,6 +33,7 @@ from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
@@ -308,6 +309,7 @@ def _unrenderable_record(
     origin: Literal["client", "operator", "send"] = "operator",
     inbound_kind: Literal["message", "event"] = "message",
     inbound_event: dict | None = None,
+    engine_originated: bool = False,
 ) -> ConversationRecord:
     """A channel record carrying a media part a text-only channel cannot render — the refusal
     fixture for the notice-vs-no-notice boundary between a turn the participant sent and one they did not."""
@@ -322,6 +324,7 @@ def _unrenderable_record(
         our_identity="+15550001111",
         origin=origin,
         operator_send=operator_send,
+        engine_originated=engine_originated,
         caller_principal=caller_principal,
         inbound_kind=inbound_kind,
         inbound_event=inbound_event,
@@ -354,7 +357,7 @@ async def test_a_completion_delivered_reply_refusal_notifies_the_participant(mon
     turn's deferred answer (``operator_send`` is False, the completion principal authorised it), so
     a reachable-channel refusal notifies the participant just as a live turn reply's does."""
     await create_record(
-        store, _unrenderable_record("m-cmpl", operator_send=False, caller_principal="system:agent-resume")
+        store, _unrenderable_record("m-cmpl", operator_send=False, caller_principal="system:park-resume")
     )
     channel = ScriptedSendChannel("w1")  # text-only: no supports_media_notifications
     _wire_channel(monkeypatch, channel)
@@ -399,7 +402,7 @@ async def test_a_completion_reply_to_an_event_turn_refusal_sends_no_participant_
     await create_record(
         store,
         _unrenderable_record(
-            "m-cmpl-event", operator_send=False, caller_principal="system:agent-resume", inbound_kind="event"
+            "m-cmpl-event", operator_send=False, caller_principal="system:park-resume", inbound_kind="event"
         ),
     )
     channel = ScriptedSendChannel("w1")  # text-only: no supports_media_notifications
@@ -409,6 +412,30 @@ async def test_a_completion_reply_to_an_event_turn_refusal_sends_no_participant_
 
     assert (await stored_record(store, "m-cmpl-event")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == []
+
+
+@pytest.mark.parametrize(("engine_originated", "sends"), [(False, 1), (True, 0)])
+async def test_a_session_reply_refusal_notifies_only_for_a_turn_the_participant_sent(
+    monkeypatch, delivery_redis, store, engine_originated, sends
+):
+    """A session's reply to an input's turn is an answer the participant awaits, so its refusal sends the notice;
+    the reply of a turn the session's engine opened answers nothing they sent, so its refusal sends none."""
+    await create_record(
+        store,
+        _unrenderable_record(
+            "m-session",
+            operator_send=False,
+            caller_principal=SESSION_REPLY_PRINCIPAL,
+            engine_originated=engine_originated,
+        ),
+    )
+    channel = ScriptedSendChannel("w1")  # text-only: no supports_media_notifications
+    _wire_channel(monkeypatch, channel)
+
+    await delivery_channel_module._deliver_channel(store, await stored_record(store, "m-session"), "worker-1")
+
+    assert (await stored_record(store, "m-session")).delivery_status is DeliveryStatus.FAILED
+    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT] * sends
 
 
 async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults(

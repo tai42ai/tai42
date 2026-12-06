@@ -5,6 +5,7 @@ reclamation + parked-ask cascade), the slug guard, and the registered target bin
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -19,10 +20,12 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.conversations import target_reference as target_reference_module
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 
 from .._fakes.access_control_gate import set_access_control
@@ -289,10 +292,8 @@ async def test_create_stores_a_manual_initial_mode(wired):
     assert got["initial_mode"] == "manual"
 
 
-async def test_create_manual_on_a_memoryless_agent_is_allowed(wired):
-    # Manual is valid for EVERY target: an agent that leaves append_thread_messages the ABC
-    # default holds no thread memory to feed, so its manual-mode inbound records silently — the
-    # create never refuses on target memory.
+async def test_create_manual_on_an_agent_template_target_is_allowed(wired):
+    # Manual is valid for EVERY target: the create never refuses on the target.
     result = await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
@@ -463,48 +464,6 @@ async def test_create_rejects_unknown_agent(wired):
             runs_as="svc",
             callback_url="https://example.com/cb",
         )
-
-
-async def test_create_refuses_a_session_target_as_not_served(wired):
-    with pytest.raises(
-        NotSupportedError, match=r"^route target session 's-1': this deployment serves no session target$"
-    ):
-        await ops.create_conversation_route(
-            route_name="chat",
-            door="api:conversations-messages",
-            target_kind="session",
-            target_name="s-1",
-            runs_as="svc",
-            callback_url="https://example.com/cb",
-        )
-    assert wired.rows == {}
-
-
-def test_the_http_door_answers_a_501_for_a_session_target(wired):
-    from starlette.applications import Starlette
-    from starlette.routing import Route
-    from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
-
-    routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
-    response = TestClient(Starlette(routes=routes)).post(
-        "/api/conversations/chat",
-        json={
-            "door": "api:conversations-messages",
-            "target_kind": "session",
-            "target_name": "s-1",
-            "runs_as": "svc",
-            "callback_url": "https://example.com/cb",
-        },
-    )
-    assert response.status_code == 501
-    assert response.json()["error"] == "route target session 's-1': this deployment serves no session target"
-    assert wired.rows == {}
 
 
 async def test_create_refuses_a_channel_no_plugin_registered(wired):
@@ -1114,7 +1073,6 @@ async def test_unclaimed_channel_identity_rejects_a_blank_identity(wired):
 
 async def test_operations_501_without_a_backend(monkeypatch):
     from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
-    from tai42_skeleton.operations.errors import NotSupportedError
 
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
     with pytest.raises(NotSupportedError):
@@ -1359,7 +1317,7 @@ async def test_platform_rule_refuses_an_asking_agent_with_no_reply_resume(wired)
         await ops.create_conversation_route(
             route_name="chat",
             door="api:conversations-messages",
-            target_kind="agent",
+            target_kind="tool",
             target_name="asker",
             runs_as="svc",
             callback_url="https://example.com/cb",
@@ -1374,7 +1332,7 @@ async def test_platform_rule_refuses_when_only_one_expr_is_present(wired):
         await ops.create_conversation_route(
             route_name="chat",
             door="api:conversations-messages",
-            target_kind="agent",
+            target_kind="tool",
             target_name="asker",
             runs_as="svc",
             callback_url="https://example.com/cb",
@@ -1453,7 +1411,7 @@ async def test_platform_rule_reads_baked_tool_names_for_a_preset_over_an_agent(w
 
 
 async def test_platform_rule_names_the_agent_and_the_preset_that_runs_it(wired):
-    """The asking-agent line names the agent a route targets directly, and names both the preset and
+    """The asking-agent line names the agent whose run tool a route targets, and names both the preset and
     the agent it runs when the route targets a preset over the agent."""
     from tai42_contract.conversation_target import ConversationTargetKind
     from tai42_contract.presets import PresetBody
@@ -1470,7 +1428,7 @@ async def test_platform_rule_names_the_agent_and_the_preset_that_runs_it(wired):
             callback_url="https://example.com/cb",
         )
 
-    assert await target_bind_refusal_lines(_route("agent", "asker"), None) == [
+    assert await target_bind_refusal_lines(_route("tool", "asker"), None) == [
         "agent 'asker' can ask its caller (its tool_names include 'ask') but the route declares no "
         "reply_expr and no resume_expr: a caller-ask has no reply/resume path"
     ]
@@ -1783,3 +1741,68 @@ async def test_create_naming_no_key_with_access_control_off_stores_none(wired, m
     await _create_api_route()
     assert wired.rows["chat"].runs_as is None
     assert wired.rows["chat"].runs_as_fingerprint is None
+
+
+def _sessions_owned_by(monkeypatch: pytest.MonkeyPatch, owner: str) -> None:
+    """Every session id names a session of ``owner``."""
+
+    async def read_record(session_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=session_id, owner=owner)
+
+    monkeypatch.setattr(target_reference_module, "read_record", read_record)
+
+
+async def test_create_binds_a_session_target_of_the_route_owner(wired, monkeypatch):
+    _sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
+    result = await ops.create_conversation_route(
+        route_name="chat",
+        door="api:conversations-messages",
+        target_kind="session",
+        target_name="s-1",
+        runs_as="svc",
+        callback_url="https://example.com/cb",
+    )
+    assert result["created"] is True
+    assert (result["route"]["target_kind"], result["route"]["target_name"]) == ("session", "s-1")
+
+
+async def test_create_refuses_a_session_target_of_another_principal(wired, monkeypatch):
+    _sessions_owned_by(monkeypatch, "someone-else")
+    with pytest.raises(BadRequestError, match=r"^session s-1 is not yours$"):
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="session",
+            target_name="s-1",
+            runs_as="svc",
+            callback_url="https://example.com/cb",
+        )
+    assert wired.rows == {}
+
+
+def test_the_http_door_answers_a_400_for_a_session_target_not_the_owner_s(wired, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    with tai42_app.bound(instance.build_app()):
+        from tai42_skeleton.routers import conversations as router
+
+    _sessions_owned_by(monkeypatch, "someone-else")
+    routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
+    response = TestClient(Starlette(routes=routes)).post(
+        "/api/conversations/chat",
+        json={
+            "door": "api:conversations-messages",
+            "target_kind": "session",
+            "target_name": "s-1",
+            "runs_as": "svc",
+            "callback_url": "https://example.com/cb",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "session s-1 is not yours"
+    assert wired.rows == {}

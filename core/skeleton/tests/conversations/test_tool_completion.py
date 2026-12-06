@@ -8,11 +8,10 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import ReplyTexts
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, PARK_COMPLETION_SUCCEEDED
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import accessors as accessors_module
+from tai42_skeleton.conversations.turn import CompletionDeliveryError
 from tai42_skeleton.conversations.turn import completion_delivery as completion_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import record as record_module
@@ -23,9 +22,7 @@ from .conftest import (
     _TURN_LOGGER,
     FakeChannel,
     FakeManager,
-    _channel_route,
     _completion_warnings,
-    _EchoInput,
     _settle,
     _store,
     _tool_channel_route,
@@ -50,16 +47,6 @@ async def _fire_tool(**kw):
         return await turn_module.deliver_tool_completion(**kw)
     with delivery_fire(cid):
         return await turn_module.deliver_tool_completion(**kw)
-
-
-async def _fire_agent(**kw):
-    """Fire ``deliver_agent_completion`` inside the platform's delivery-fire context, as the ladder does."""
-    kw.setdefault("inbound_kind", "message")
-    cid = kw.get("completion_id")
-    if not isinstance(cid, str) or not cid:
-        return await turn_module.deliver_agent_completion(**kw)
-    with delivery_fire(cid):
-        return await turn_module.deliver_agent_completion(**kw)
 
 
 async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conversations_env, monkeypatch):
@@ -432,79 +419,9 @@ async def test_deliver_tool_completion_raises_on_vanished_originating_route(conv
         )
 
 
-async def test_agent_route_park_binds_the_thread_as_the_completion_context(conversations_env, monkeypatch):
-    # The AGENT-kind mirror of the tool-route leg: a route whose AGENT async-parks binds the
-    # completion naming THIS thread in the OPAQUE context, keyed by the delivery tool's own
-    # routing parameter. A resuming driver fires the generic contract payload
-    # ``{**context, result, completion_id, status}``, so a context-less binding would fire a
-    # payload the delivery tool cannot accept and nothing would be delivered.
-    from tai42_contract.agent.events import SuspendedFinal
-    from tai42_contract.interactions import get_park_completion
-
-    bound: list = []
-
-    class ParkingAgent(MemorylessTestAgent):
-        tool_name = "echo"
-        ToolInput = _EchoInput
-
-        async def run(self, **kwargs):
-            raise AssertionError("the turn drives astream")
-
-        async def astream(self, **kwargs):
-            bound.append((get_park_completion(), current_state_context()))
-            yield SuspendedFinal(interaction_ids=["i-async"], thread_id=kwargs["thread_id"])
-
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": ParkingAgent()})
-
-    message_id = await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "hi",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
-    await _settle()
-
-    # The turn parked silently — no reply now; the resumed answer arrives out of band.
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.delivery_status is DeliveryStatus.SILENT
-    assert channel.sends == []
-
-    assert len(bound) == 1
-    address, park_context = bound[0]
-    assert address.tool == turn_module.COMPLETION_TOOL_NAME
-    # The parking run's door context carries this turn's thread, and the address's context the
-    # intake ``message_id``, so the late-path deliverer can rebuild ``$turn`` from the stored record.
-    assert park_context is not None
-    assert park_context.thread == "bridge:line:+15550002222"
-    assert address.context == {"message_id": message_id, "inbound_kind": "message"}
-
-    # The contract payload the platform fires — the bound context and the thread merged with the
-    # terminal outcome — is exactly what the bound tool accepts, and it delivers the answer back.
-    out = await _fire_agent(
-        **(address.context or {}),
-        thread_id=park_context.thread,
-        result="the deferred answer",
-        completion_id="ac1",
-        status=PARK_COMPLETION_SUCCEEDED,
-    )
-    await _settle()
-    assert out == {"message_id": "ac1"}
-    delivered = await _store().get_record("ac1")
-    assert delivered is not None
-    assert delivered.answer == "the deferred answer"
-    assert [n.message for n in channel.sends] == ["the deferred answer"]
-
-
 async def test_completion_tools_refuse_outside_the_delivery_fire(conversations_env, monkeypatch):
     # an address tool delivers ONLY inside the platform's delivery-fire context for its own
-    # completion. Named at the run-tool door or the MCP edge (no ambient fire), BOTH tools refuse a
+    # completion. Named at the run-tool door or the MCP edge (no ambient fire), the tool refuses a
     # well-formed fire before any record read or mint; from the ladder's context the tool delivers.
     from tai42_contract.interactions import ParkDeliveryUnauthorizedError
 
@@ -516,14 +433,6 @@ async def test_completion_tools_refuse_outside_the_delivery_fire(conversations_e
             thread_id="bridge:tool-line:+15550002222",
             completion_id="c-unauth",
             result={"result": {"reply": "hi"}},
-            status=PARK_COMPLETION_SUCCEEDED,
-            inbound_kind="message",
-        )
-    with pytest.raises(ParkDeliveryUnauthorizedError):
-        await turn_module.deliver_agent_completion(
-            thread_id="bridge:tool-line:+15550002222",
-            completion_id="c-unauth-2",
-            result="hi",
             status=PARK_COMPLETION_SUCCEEDED,
             inbound_kind="message",
         )
@@ -591,28 +500,24 @@ async def _never_resolved(thread_id: str) -> Any:
     raise AssertionError(f"a withdrawn terminal must not resolve thread {thread_id!r}")
 
 
-@pytest.mark.parametrize("fire", ["tool", "agent"])
-async def test_deliver_completion_withdrawn_delivers_nothing_and_warns_nothing(
-    conversations_env, monkeypatch, caplog, fire
-):
+async def test_deliver_completion_withdrawn_delivers_nothing_and_warns_nothing(conversations_env, monkeypatch, caplog):
     # A run the platform took down on purpose has no outcome and nothing to say to the person:
-    # neither tool reads a record, resolves the thread, mints, sends or announces anything.
+    # the tool reads no record, resolves no thread, and mints, sends or announces nothing.
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), channel)
     monkeypatch.setattr(completion_module, "resolve_completion_target", _never_resolved)
-    firing = _fire_tool if fire == "tool" else _fire_agent
 
     with caplog.at_level(logging.WARNING, logger=_TURN_LOGGER):
-        out = await firing(
+        out = await _fire_tool(
             thread_id="bridge:tool-line:+15550002222",
             completion_id="wd1",
             result={"tai42:run_killed": "cancelled"},
             status=PARK_COMPLETION_WITHDRAWN,
         )
         # A redelivered fire of the same terminal returns the same nothing.
-        again = await firing(
+        again = await _fire_tool(
             thread_id="bridge:tool-line:+15550002222",
             completion_id="wd1",
             result={"tai42:run_killed": "cancelled"},
@@ -635,13 +540,6 @@ async def test_deliver_completion_withdrawn_is_refused_outside_the_delivery_fire
         await turn_module.deliver_tool_completion(
             thread_id="bridge:tool-line:+15550002222",
             completion_id="wd-unauth",
-            status=PARK_COMPLETION_WITHDRAWN,
-            inbound_kind="message",
-        )
-    with pytest.raises(ParkDeliveryUnauthorizedError):
-        await turn_module.deliver_agent_completion(
-            thread_id="bridge:tool-line:+15550002222",
-            completion_id="wd-unauth-2",
             status=PARK_COMPLETION_WITHDRAWN,
             inbound_kind="message",
         )
@@ -671,3 +569,92 @@ async def test_withdrawn_anchors_no_record_so_the_runs_later_real_terminal_is_de
     rec = await _store().get_record("wr1")
     assert rec is not None
     assert [n.message for n in channel.sends] == ["the real answer"]
+
+
+async def test_tool_completion_mints_the_resumed_outcome_as_a_completion_record(conversations_env, monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), channel)
+
+    out = await _fire_tool(
+        thread_id="bridge:tool-line:+15550002222",
+        completion_id="cmpl-1",
+        result={"result": {"reply": "here is your answer"}},
+        status=PARK_COMPLETION_SUCCEEDED,
+    )
+    await _settle()
+
+    assert out == {"message_id": "cmpl-1"}
+    record = await _store().get_record("cmpl-1")
+    assert record is not None
+    assert record.origin == "operator"
+    assert record.answer_status == "answered"
+    assert record.answer == "here is your answer"
+    assert record.inbound_text == ""
+    assert record.caller_principal == completion_module._COMPLETION_PRINCIPAL
+    assert record.route_name == "tool-line"
+    assert record.client_address == "+15550002222"
+    # Delivered from the ROUTE identity to the client address — no turn ran.
+    assert channel.sends[0].sender_identity == "+15550001111"
+    assert channel.sends[0].recipient == "+15550002222"
+    assert channel.sends[0].message == "here is your answer"
+    assert record.delivery_status is DeliveryStatus.DELIVERED
+
+
+async def test_tool_completion_redelivery_without_an_address_is_the_benign_no_op(
+    conversations_env, monkeypatch, caplog
+):
+    # The idempotency read sits ABOVE the address guard: a re-drive whose second fire lost its
+    # bound address is still a redelivery of a COMMITTED record, so it takes the benign
+    # already-delivered path rather than being reported as a permanently unroutable drop.
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), channel)
+
+    first = await _fire_tool(
+        thread_id="bridge:tool-line:+15550002222",
+        completion_id="cmpl-addressless-dupe",
+        result={"result": {"reply": "the answer"}},
+        status=PARK_COMPLETION_SUCCEEDED,
+    )
+    await _settle()
+    with caplog.at_level(logging.ERROR, logger=_TURN_LOGGER):
+        second = await _fire_tool(
+            thread_id=None,
+            completion_id="cmpl-addressless-dupe",
+            result={"result": {"reply": "the answer"}},
+            status=PARK_COMPLETION_SUCCEEDED,
+        )
+    await _settle()
+
+    assert first == {"message_id": "cmpl-addressless-dupe"}
+    assert second == {"message_id": "cmpl-addressless-dupe"}
+    assert len(channel.sends) == 1
+    assert not [r for r in caplog.records if r.levelno == logging.ERROR and r.name == _TURN_LOGGER]
+
+
+async def test_tool_completion_unresolvable_thread_raises(conversations_env, monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), channel)
+    outcome = {"result": {"reply": "hi"}}
+
+    # A non-bridge thread cannot be reversed to a route + address.
+    with pytest.raises(CompletionDeliveryError, match="not a reserved bridge thread"):
+        await _fire_tool(
+            thread_id="not-a-bridge-thread",
+            completion_id="cmpl-bad-1",
+            result=outcome,
+            status=PARK_COMPLETION_SUCCEEDED,
+        )
+    # A route-keyed thread whose route no longer exists.
+    with pytest.raises(CompletionDeliveryError, match="no longer exists"):
+        await _fire_tool(
+            thread_id="bridge:gone:+15550002222",
+            completion_id="cmpl-bad-2",
+            result=outcome,
+            status=PARK_COMPLETION_SUCCEEDED,
+        )
+    # A bridge thread outside the grammar (an empty address).
+    with pytest.raises(CompletionDeliveryError, match="not a route-keyed bridge thread"):
+        await _fire_tool(
+            thread_id="bridge:tool-line:", completion_id="cmpl-bad-3", result=outcome, status=PARK_COMPLETION_SUCCEEDED
+        )
+    assert channel.sends == []

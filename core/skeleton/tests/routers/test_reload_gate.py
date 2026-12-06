@@ -35,7 +35,6 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, ReloadGate, reload_gate
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.app.sessions import ReloadRejectionMiddleware
-from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.routers import backup as backup_router
 from tai42_skeleton.routers import config as config_router
 from tai42_skeleton.routers import health as health_router
@@ -438,8 +437,6 @@ async def test_gated_routes_reject_while_reloading(monkeypatch: pytest.MonkeyPat
         # A run surface.
         await _assert_rejected(await tools_router.run_tool(_body_req(b"{}", "/api/run-tool")))
         await _assert_rejected(await tool_runs_router.submit_run(_body_req(b"{}", "/api/tool-runs")))
-        await _assert_rejected(await agents_router.run_agent(path_params_request(name="a")))
-        await _assert_rejected(await agents_router.run_authored_agent(path_params_request(name="a")))
         # A live-registry mutation.
         await _assert_rejected(await sub_mcp_router.register_sub_mcp(_body_req(b"{}", "/api/sub-mcp")))
         await _assert_rejected(await sub_mcp_router.unregister_sub_mcp(path_params_request(slug="s")))

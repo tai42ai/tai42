@@ -20,8 +20,8 @@ async def get_me(
 ) -> ProjectionResult:
     """The authenticated caller's derived capability projection.
 
-    The concrete routes, dynamic patterns, sub-MCP mounts, tools, and agents it can reach right
-    now (derived, never stored).
+    The concrete routes, dynamic patterns, sub-MCP mounts and tools it can reach right now
+    (derived, never stored).
 
     ``user_id``/``effective_scopes``/``claims`` are the caller's OWN identity, derived at
     the HTTP edge from the authenticated request — never caller-supplied. This is

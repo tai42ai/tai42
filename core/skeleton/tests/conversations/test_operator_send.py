@@ -1,6 +1,5 @@
 """The operator send (turn seam): a message minted already ``answered`` with
-``origin="operator"``, appended to an agent target's checkpoint as an assistant reply, and
-handed to the delivery machine — sent from the route identity, no turn run.
+``origin="operator"`` and handed to the delivery machine — sent from the route identity, no turn run.
 """
 
 from __future__ import annotations
@@ -8,7 +7,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.agent import Agent
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -20,16 +18,13 @@ from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import ThreadBusyError
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import OperatorAppendError, operator_send
-from tai42_skeleton.conversations.turn import accessors as accessors_module
+from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
-    EchoAgent,
     FakeChannel,
     FakeManager,
-    ThreadAppendingAgent,
     _channel_route,
     _fake_bind,
     _FakeApp,
@@ -54,18 +49,15 @@ def env(monkeypatch):
     return fake
 
 
-def _wire(monkeypatch, manager: FakeManager, agent: Agent | None, channel: FakeChannel) -> None:
+def _wire(monkeypatch, manager: FakeManager, channel: FakeChannel) -> None:
     monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
-    if agent is not None:
-        monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
 
 
-async def test_operator_send_agent_appends_creates_and_delivers(env, monkeypatch):
-    agent = ThreadAppendingAgent(reply="unexpected")
+async def test_operator_send_creates_and_delivers(env, monkeypatch):
     channel = FakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     message_id = await operator_send(
         route=route,
@@ -83,9 +75,6 @@ async def test_operator_send_agent_appends_creates_and_delivers(env, monkeypatch
     assert record.answer == "on it"
     assert record.inbound_text == ""
     assert record.caller_principal == "op-1"
-    # No turn ran; the operator reply was appended to memory as an assistant message.
-    assert agent.calls == []
-    assert agent.appended == [("bridge:line:+15550002222", [{"role": "assistant", "content": "on it"}])]
     # Delivered from the ROUTE identity to the client address.
     assert channel.sends[0].sender_identity == "+15550001111"
     assert channel.sends[0].recipient == "+15550002222"
@@ -108,10 +97,9 @@ async def test_operator_send_with_media_stores_a_rich_part_and_delivers_it(env, 
     from tai42_contract.channels import ReplyOption
     from tai42_contract.interactions import MediaItem, MediaKind
 
-    agent = ThreadAppendingAgent(reply="unexpected")
     channel = RichFakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     item = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/receipt.png", caption="receipt")
     message_id = await operator_send(
@@ -148,10 +136,9 @@ async def test_operator_send_with_full_vocabulary_stores_a_rich_part_and_deliver
     from tai42_contract.channels import OptionSection, ReplyOption
     from tai42_contract.interactions import MediaItem, MediaKind
 
-    agent = ThreadAppendingAgent(reply="unexpected")
     channel = RichFakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     section = OptionSection(title="Pick", rows=[ReplyOption(text="Item A")])
     header = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/banner.png")
@@ -183,10 +170,9 @@ async def test_operator_send_with_full_vocabulary_stores_a_rich_part_and_deliver
 async def test_operator_send_with_location_stores_a_rich_part_and_delivers_it(env, monkeypatch):
     from tai42_contract.interactions import LocationElement
 
-    agent = ThreadAppendingAgent(reply="unexpected")
     channel = RichFakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     location = LocationElement(latitude=51.5, longitude=-0.12, name="HQ")
     message_id = await operator_send(
@@ -215,7 +201,7 @@ async def test_operator_send_location_to_incapable_channel_fails_the_record(env,
 
     channel = FakeChannel()
     route = _channel_route(target_kind="tool")
-    _wire(monkeypatch, FakeManager(route), None, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     message_id = await operator_send(
         route=route,
@@ -236,10 +222,9 @@ async def test_operator_send_location_to_incapable_channel_fails_the_record(env,
 async def test_operator_send_with_template_stores_a_rich_part_and_delivers_it(env, monkeypatch):
     from tai42_contract.channels import ChannelTemplate
 
-    agent = ThreadAppendingAgent(reply="unexpected")
     channel = RichFakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     template = ChannelTemplate(name="status_update", language="en_US", parameters={"body": ["A-42"]})
     message_id = await operator_send(
@@ -266,10 +251,9 @@ async def test_operator_send_with_template_stores_a_rich_part_and_delivers_it(en
 async def test_operator_send_with_schema_stores_a_rich_part_and_delivers_it(env, monkeypatch):
     # An operator's ask-less form send: the schema rides one rich AnswerPart and the
     # delivery machine hands it to the channel on the part's final chunk.
-    agent = ThreadAppendingAgent(reply="unexpected")
     channel = RichFakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     message_id = await operator_send(
@@ -299,7 +283,7 @@ async def test_operator_send_schema_to_incapable_channel_fails_the_record(env, m
     # receives the part — the record fails loudly instead of the schema silently dropping.
     channel = FakeChannel()
     route = _channel_route(target_kind="tool")
-    _wire(monkeypatch, FakeManager(route), None, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     message_id = await operator_send(
         route=route,
@@ -323,7 +307,7 @@ async def test_operator_send_schema_outside_the_channel_subset_fails_the_record(
     # earns no participant notice.
     channel = RichFakeChannel()
     route = _channel_route(target_kind="tool")
-    _wire(monkeypatch, FakeManager(route), None, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     message_id = await operator_send(
         route=route,
@@ -356,7 +340,7 @@ async def test_operator_send_template_the_channel_cannot_map_fails_the_record(en
 
     channel = _TemplateCheckingChannel()
     route = _channel_route(target_kind="tool")
-    _wire(monkeypatch, FakeManager(route), None, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     template = ChannelTemplate(name="status_update", language="en_US", parameters={"reject": True})
     message_id = await operator_send(
@@ -384,7 +368,7 @@ async def test_operator_send_template_to_incapable_channel_fails_the_record(env,
 
     channel = FakeChannel()
     route = _channel_route(target_kind="tool")
-    _wire(monkeypatch, FakeManager(route), None, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     template = ChannelTemplate(name="status_update", language="en_US", parameters={"body": ["A-42"]})
     message_id = await operator_send(
@@ -407,7 +391,7 @@ async def test_operator_send_plain_text_carries_no_parts(env, monkeypatch):
     # A text-only operator send stays byte-parity with the pre-rich path: no answer_parts.
     channel = FakeChannel()
     route = _channel_route(target_kind="tool")
-    _wire(monkeypatch, FakeManager(route), None, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
 
     message_id = await operator_send(
         route=route,
@@ -424,108 +408,13 @@ async def test_operator_send_plain_text_carries_no_parts(env, monkeypatch):
     assert record.answer_parts is None
 
 
-async def test_operator_send_tool_target_appends_nothing(env, monkeypatch):
-    channel = FakeChannel()
-    route = _channel_route(target_kind="tool")
-    _wire(monkeypatch, FakeManager(route), None, channel)
-
-    message_id = await operator_send(
-        route=route,
-        thread_id="bridge:line:+15550002222",
-        client_address="+15550002222",
-        text="on it",
-        operator_principal="op-1",
-    )
-    await _settle()
-
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.origin == "operator"
-    assert channel.sends[0].message == "on it"
-
-
-async def test_operator_send_append_failure_raises_and_creates_no_record(env, monkeypatch):
-    agent = ThreadAppendingAgent(reply="unexpected", append_fails=True)
-    channel = FakeChannel()
-    route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
-
-    with pytest.raises(OperatorAppendError, match="appending the operator message"):
-        await operator_send(
-            route=route,
-            thread_id="bridge:line:+15550002222",
-            client_address="+15550002222",
-            text="on it",
-            operator_principal="op-1",
-        )
-    await _settle()
-
-    # Order is append -> create: a failed append leaves nothing in the store and sends nothing.
-    assert channel.sends == []
-    assert env._hashes == {} or all(
-        not key.startswith(ConversationsSettings().keyspace.record_key("")) for key in env._hashes
-    )
-
-
-async def test_operator_send_memoryless_agent_appends_nothing_and_delivers(env, monkeypatch):
-    # A memoryless agent target (leaves append_thread_messages the ABC default) has no thread
-    # memory to feed, so the operator send skips the append and still creates + delivers the
-    # record — no append is attempted (the ABC default would raise) and there is no error.
-    agent = EchoAgent(reply="unexpected")
-    channel = FakeChannel()
-    route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
-
-    message_id = await operator_send(
-        route=route,
-        thread_id="bridge:line:+15550002222",
-        client_address="+15550002222",
-        text="on it",
-        operator_principal="op-1",
-    )
-    await _settle()
-
-    assert agent.calls == []
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.origin == "operator"
-    assert record.answer == "on it"
-    assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert channel.sends[0].message == "on it"
-
-
-async def test_operator_send_unregistered_agent_appends_nothing_and_delivers(env, monkeypatch):
-    # An unregistered agent target has no thread memory to feed either, so the send skips the
-    # append and still creates + delivers the record — no error.
-    channel = FakeChannel()
-    route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), None, channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", dict)
-
-    message_id = await operator_send(
-        route=route,
-        thread_id="bridge:line:+15550002222",
-        client_address="+15550002222",
-        text="on it",
-        operator_principal="op-1",
-    )
-    await _settle()
-
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.origin == "operator"
-    assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert channel.sends[0].message == "on it"
-
-
 async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
     # A turn holds the thread's per-thread FIFO lock; the operator send takes the SAME lock, so
-    # its append + record write cannot interleave the in-flight turn — it lands only once the
-    # turn releases the thread.
-    agent = ThreadAppendingAgent(reply="unexpected")
+    # its record write cannot interleave the in-flight turn — it lands only once the turn releases
+    # the thread.
     channel = FakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
     thread_id = "bridge:line:+15550002222"
 
     caps = caps_module.get_turn_caps()
@@ -544,10 +433,9 @@ async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
             operator_principal="op-1",
         )
     )
-    # While the turn holds the thread, the send is blocked before its append: nothing written.
+    # While the turn holds the thread, the send is blocked before its write: nothing written.
     await asyncio.sleep(0.05)
     assert not send.done()
-    assert agent.appended == []
     assert channel.sends == []
 
     # The turn finishes and releases the thread; only now does the operator write proceed.
@@ -556,7 +444,6 @@ async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
     message_id = await send
     await _settle()
 
-    assert agent.appended == [(thread_id, [{"role": "assistant", "content": "on it"}])]
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.origin == "operator"
@@ -570,10 +457,9 @@ async def test_operator_send_refuses_503_when_a_foreign_worker_holds_the_lease(e
     # turn. Nothing is written and the foreign lease is untouched.
     monkeypatch.setenv("CONVERSATIONS_SYNC_DOOR_WAIT_SECONDS", "0.1")
     caps_module._CAPS_CACHE.clear()
-    agent = ThreadAppendingAgent(reply="unexpected")
     channel = FakeChannel()
     route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
+    _wire(monkeypatch, FakeManager(route), channel)
     thread_id = "bridge:line:+15550002222"
 
     key = ConversationsSettings().keyspace.thread_lease_key(thread_id)
@@ -589,6 +475,5 @@ async def test_operator_send_refuses_503_when_a_foreign_worker_holds_the_lease(e
         )
     await _settle()
 
-    assert agent.appended == []
     assert channel.sends == []
     assert env._strings.get(key) == "foreign-token"

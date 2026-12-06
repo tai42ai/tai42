@@ -21,7 +21,7 @@ from tai42_skeleton.channels.participant_notice import send_participant_notice
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.turn import ConversationRouteResolutionError, _resolve_channel_route
-from tai42_skeleton.conversations.turn.outcome import reply_text
+from tai42_skeleton.conversations.turn.outcome import REJECTION_NOTICES, reply_text
 
 logger = logging.getLogger(__name__)
 
@@ -36,19 +36,6 @@ __all__ = ["INBOUND_REJECTED_EVENT_TOPIC", "notify_inbound_rejected"]
 # content are different faults.
 INBOUND_REJECTED_EVENT_TOPIC = "conversations_inbound_rejected"
 
-# The one fixed participant notice per rejection reason. Generic and domain-neutral: the
-# notice states the fact without echoing the participant's content, and the specific kind
-# refused rides the operator event, never the reply text.
-_REJECTION_NOTICES: dict[InboundRejectionReason, str] = {
-    InboundRejectionReason.UNSUPPORTED_TYPE: "This content type is not supported here.",
-    InboundRejectionReason.TOO_LARGE: "That file is too large to accept here.",
-    InboundRejectionReason.COULD_NOT_RECEIVE: "That attachment could not be received.",
-    InboundRejectionReason.UNREADABLE: "That message could not be read. Please send it again.",
-    InboundRejectionReason.CHOICE_UNAVAILABLE: (
-        "That choice is no longer available. Please type your reply as a message."
-    ),
-}
-
 
 async def notify_inbound_rejected(
     *,
@@ -60,15 +47,13 @@ async def notify_inbound_rejected(
 ) -> None:
     """Reply once and record a platform event when a recognised inbound content cannot become a turn.
 
-    The ONE chokepoint a channel adapter calls instead of silently ack-and-ignoring a
-    content it recognises but cannot bridge — an unmappable media kind, a file over the
-    platform cap, a byte source it could not fetch, an unsupported content type, a body it
-    could not read, or a tap on a choice it can no longer read. The notice goes to ``recipient``
-    over ``channel_id`` from ``sender_identity``, the receiving identity that keys the channel
-    route. ``reason`` selects the route's
-    ``reply_texts.rejected_<reason>`` member when the route sets it, else the built-in
-    :data:`_REJECTION_NOTICES` copy; ``kind`` is a generic, domain-neutral content label
-    that rides the operator event, never the participant reply.
+    The ONE chokepoint a channel adapter calls instead of silently ack-and-ignoring a content it recognises but
+    cannot bridge — an unmappable media kind, a file over the platform cap, a byte source it could not fetch, an
+    unsupported content type, a body it could not read, or a tap on a choice it can no longer read. The notice
+    goes to ``recipient`` over ``channel_id`` from ``sender_identity``, the receiving identity that keys the
+    channel route. ``reason`` selects the route's ``reply_texts.rejected_<reason>`` member when the route sets
+    it, else the built-in :data:`~tai42_skeleton.conversations.turn.outcome.REJECTION_NOTICES` copy; ``kind`` is
+    a generic, domain-neutral content label that rides the operator event, never the participant reply.
 
     An unknown ``channel_id`` raises :class:`KeyError` from the registry, like a missing
     route on the accept path. A deployment with no durable routing store, or an identity no
@@ -82,7 +67,7 @@ async def notify_inbound_rejected(
     rejection never turns into a lost inbound webhook.
     """
     channel = tai42_app.channels.get(channel_id)
-    default_notice = _REJECTION_NOTICES[reason]
+    default_notice = REJECTION_NOTICES[reason]
     if not conversations_cache.get_conversations_manager().durable:
         logger.warning(
             "inbound: no conversation routing store is configured; sending the built-in %r rejection notice "

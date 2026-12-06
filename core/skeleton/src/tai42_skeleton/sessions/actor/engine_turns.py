@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, kind_event_refusal
 
+from tai42_skeleton.sessions.actor.address_replies import origin_address
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
@@ -232,6 +233,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object)
                 key=held.record.key,
                 run_id=turn_run_id(held.session_id, number),
                 started_at=_now(),
+                address=origin_address(record),
             )
             await open_turn_row(write, held.session_id, turn)
             await write.take(command.id, held.token)
@@ -268,6 +270,7 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
         key=held.record.key,
         run_id=turn_run_id(held.session_id, number),
         started_at=_now(),
+        address=origin_address(held.record),
     )
     held.turn = turn
 

@@ -29,6 +29,7 @@ from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnre
 from tai42_skeleton.authz.execution import rebuild_execution_identity
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.runs.store import get_run_index_store
+from tai42_skeleton.sessions.actor.address_replies import finish_answered, input_address, send_turn_final
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
 from tai42_skeleton.sessions.actor.bridge import (
     ActingTurn,
@@ -42,11 +43,12 @@ from tai42_skeleton.sessions.actor.engine import start_engine as start_engine_ru
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     command_done,
+    command_unapplied,
     execute_pending_fail,
     fail_session,
     failed_code,
     failed_refusal,
-    leave_unapplied,
+    nothing_more,
     write_error,
 )
 from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
@@ -76,12 +78,17 @@ def _now() -> datetime:
 
 
 def dropping(holder: Holder, command: Command, row: InputRecord, cause: str) -> Ending:
-    """The ending that drops the input: taken in the same write as its ``input.dropped``, then done."""
+    """The ending that drops the input: taken in the same write as its ``input.dropped``.
+
+    The command is done in that write where the input answers to no address, else once its line is sent
+    (:func:`~tai42_skeleton.sessions.actor.address_replies.finish_answered`).
+    """
 
     async def ending(write: SessionWrite) -> None:
         await write.take(command.id, holder.held.token)
         await write.append(holder.held.session_id, 0, "input.dropped", {**row.echo(), "cause": cause})
-        await write.done(command.id)
+        if row.reply_to is None:
+            await write.done(command.id)
 
     return ending
 
@@ -109,33 +116,38 @@ async def execute_input(holder: Holder, command: Command) -> None:
     identity = key_identity or await rebuild_execution_identity(record.owner)
     if identity is None:
         message = f"the owner {record.owner} of session {held.session_id} cannot be bound"
+        answers = row.reply_to is not None
         async with held.fenced() as write:
-            await write.take(command.id, held.token)
-            await write.append(held.session_id, 0, "error", {"code": "owner_unbound", "message": message})
-        await fail_session(held, "input_failed", message, command_done(command, held.token))
+            await command_unapplied(command, held.token, "owner_unbound", message, done=not answers)(write)
+        ending = nothing_more if answers else command_done(command, held.token)
+        await fail_session(held, "input_failed", message, ending)
         answer_started(command.id, None)
         return
     drop_failed = dropping(holder, command, row, "failed")
     if not await ready_for_turn(holder, drop_failed):
         answer_started(command.id, None)
         return
-    if await credentials_for_turn(holder, command, identity, drop_failed) is not None:
+    if await credentials_for_turn(holder, command, identity, drop_failed, done=row.reply_to is None) is not None:
         answer_started(command.id, None)
         return
     await _start_turn(holder, command, row, identity)
 
 
-async def credentials_for_turn(holder: Holder, command: Command, identity: Any, ending: Ending) -> str | None:
+async def credentials_for_turn(
+    holder: Holder, command: Command, identity: Any, ending: Ending, *, done: bool = True
+) -> str | None:
     """Resolve the kind's credentials fresh and have the kind place them; the refusal's text, or ``None``.
 
-    A resolution that refuses leaves the command done with its ``error {code: "credential_unresolved"}``
-    and the session as it is; a placement that fails on a session that has not ended fails it with ``ending``.
+    A resolution that refuses leaves the command unapplied with its ``error {code: "credential_unresolved"}`` —
+    done unless ``done`` is false — and the session as it is; a placement that fails on a session that has not
+    ended fails it with ``ending``.
     """
     held = holder.held
     try:
         await resolve_credentials(held, identity)
     except CredentialUnresolvedError as exc:
-        await leave_unapplied(held, command, CREDENTIAL_UNRESOLVED, str(exc))
+        async with held.fenced() as write:
+            await command_unapplied(command, held.token, CREDENTIAL_UNRESOLVED, str(exc), done=done)(write)
         return str(exc)
     if not await place_credentials(held, holder.runtime, ending):
         return failed_refusal(await failed_code(held))
@@ -178,6 +190,7 @@ async def _start_turn(holder: Holder, command: Command, row: InputRecord, identi
             key=row.key,
             run_id=turn_run_id(held.session_id, number),
             started_at=_now(),
+            address=input_address(row),
         )
         await open_turn_row(write, held.session_id, turn)
         await write.take(command.id, held.token)
@@ -273,11 +286,13 @@ def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
 async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_id: str | None) -> TokenUsage | None:
     """Write one checked kind event of ``turn``, waking the holder where it ends an open work; its usage, if any.
 
-    A work's ``usage`` is added to its turn's row in the same write. A delta is published unlogged,
-    outside the fence, in an act through the hold (``acting``) as a fenced write is.
+    A work's event carries its ``work_id`` and its ``usage`` is added to its turn's row in the same write. A delta is
+    published unlogged, outside the fence, in an act through the hold (``acting``) as a fenced write is.
     """
     held = holder.held
     data = event.data.model_dump(mode="json")
+    if work_id is not None:
+        data["work_id"] = work_id
     if event.event == "message.delta":
         async with held.acting():
             delta = LoggedEvent(held.session_id, None, turn, _now(), event.event, data, event.frame_id)
@@ -285,7 +300,7 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
         return None
     async with held.fenced() as write:
         record = await held.reread(write)
-        await write.append(held.session_id, turn, event.event, data, event.frame_id)
+        logged = await write.append(held.session_id, turn, event.event, data, event.frame_id)
         if event.event == "usage" and work_id is not None:
             await get_run_index_store().add_usage_in(
                 write.conn, turn_run_id(held.session_id, turn), reported_usage(data)
@@ -299,6 +314,9 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
                 # A work that is not open has no ask pending on it.
                 await withdraw_work_asks(held, write, {data["work_id"]: record.open_work[data["work_id"]]})
     await held.reread()
+    running = held.turn
+    if event.event == "message.final" and work_id is None and running is not None and running.number == turn:
+        await send_turn_final(held, running, logged)
     if event.event == "background.finished":
         holder.poke()
     return reported_usage(data) if event.event == "usage" else None
@@ -315,8 +333,9 @@ def turn_ended_data(turn: RunningTurn, duration_ms: int) -> dict[str, Any]:
 async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | None, failed: bool) -> None:
     """End the turn the holder runs (``write_turn_end``) and settle it, then wake the holder.
 
-    The turn is settled whether the end's write succeeds or raises; what it raised fails the turn (``fail_turn``)
-    and is raised.
+    A turn that answers to an address has its command done once what it owes the address is sent
+    (``finish_answered``). The turn is settled whether its end succeeds or raises; what it raised fails the turn
+    (``fail_turn``) and is raised.
     """
     held = holder.held
     duration_ms = int((_now() - turn.started_at).total_seconds() * 1000)
@@ -332,8 +351,11 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
                 asks_cause=turn.stop_cause if turn.stopped else ("failed" if failed else "stopped"),
                 usage=usage,
                 connections=list(held.credential_record),
+                done=turn.address is None,
             ),
         )
+        if turn.address is not None:
+            await finish_answered(holder, turn.command_id, finals_sent=turn.answered)
     except Exception as exc:
         fail_turn(holder, turn, exc)
         raise
@@ -359,6 +381,7 @@ async def resume_turn(holder: Holder, number: int) -> None:
         key=row.key,
         run_id=turn_run_id(held.session_id, number),
         started_at=_now(),
+        address=input_address(row),
     )
     held.turn = turn
     _launch_turn(holder, turn, ResolvedInput(text=row.text) if row.text is not None else ResolvedInput(text=""))

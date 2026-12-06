@@ -1473,7 +1473,6 @@ async def test_get_me_gate_off_returns_synthetic_total(store: _Fakes, monkeypatc
     assert data["route_patterns"] == []
     assert data["sub_mcp"] == []
     assert data["tools"] == []
-    assert data["agents"] == []
     # ``mintable`` is DERIVED from the provider chain (redis mints), never hardcoded.
     assert data["mintable"] is True
     assert data["access_control_enabled"] is False
@@ -1500,7 +1499,6 @@ async def test_get_me_gate_on_wraps_projection(store: _Fakes, monkeypatch: pytes
             route_patterns=[],
             sub_mcp=[],
             tools=[],
-            agents=[],
             mintable=True,
             access_control_enabled=True,
         )

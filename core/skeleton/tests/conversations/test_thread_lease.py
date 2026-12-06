@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 from fakeredis import FakeServer, aioredis
-from tai42_contract.conversations import ChannelConversationRoute
+from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute
 from tai42_kit.clients.impl.redis import KitAsyncPubSub
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import UnknownOwnedSettingError
@@ -36,7 +36,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 
 from .._fakes.kit_redis import KitFakeRedis
-from .conftest import durable_manager, fixed_settings, hold_thread_turn
+from .conftest import _tool_api_route, durable_manager, fixed_settings, hold_thread_turn
 from .fake_record_redis import FakeRecordRedis
 
 _THREAD = "bridge:line:+15550002222"
@@ -451,6 +451,11 @@ async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
 async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkpoint_saver):
     manager = durable_manager()
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+
+    async def tool_route(route_name: str) -> ConversationRoute:
+        return _tool_api_route(route_name)
+
+    monkeypatch.setattr(manager, "get_route", tool_route)
     thread_id = "bridge:chat:+15550001111"
 
     async with _lease_held_by_a(thread_id):

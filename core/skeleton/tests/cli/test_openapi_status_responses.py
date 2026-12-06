@@ -79,8 +79,6 @@ _LEAVING = "LeavingError"
 _EXPECTED_503_GATE_ONLY: set[tuple[str, str]] = {
     ("DELETE", "/api/presets/{name}"),
     ("DELETE", "/api/sub-mcp/{slug}"),
-    ("POST", "/api/agents/authored/{name}/runs"),
-    ("POST", "/api/agents/{name}/runs"),
     ("POST", "/api/checkpoints/sweep"),
     ("POST", "/api/mcp-status/reload-failed"),
     ("POST", "/api/mcp-status/{title}/deregister"),
@@ -365,8 +363,6 @@ def test_the_combined_503_schema_admits_every_body_and_oneof_would_not(spec: dic
 _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
     ("POST", "/api/agents-config/entries"),
     ("DELETE", "/api/agents-config/entries/{title}"),
-    ("POST", "/api/agents/authored/{name}/runs"),
-    ("POST", "/api/agents/{name}/runs"),
     ("POST", "/api/api-tools"),
     ("POST", "/api/backup/import"),
     ("POST", "/api/checkpoints/sweep"),
@@ -425,10 +421,8 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/agents-config/entries"),
     ("POST", "/api/agents"),
     ("POST", "/api/agents/validate"),
-    ("POST", "/api/agents/authored/{name}/runs"),
     ("POST", "/api/agents/{name}/rename"),
     ("POST", "/api/agents/{name}/rollback"),
-    ("POST", "/api/agents/{name}/runs"),
     ("POST", "/api/agents/{name}/share"),
     ("POST", "/api/agents/{name}/versions"),
     ("PUT", "/api/agents/{name}/versions/{version}/tags"),

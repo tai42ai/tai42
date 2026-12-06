@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from tai42_contract.agent import Agent
 from tai42_contract.conversations import CONVERSATION_MODES, ConversationMode, ConversationRoute
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -147,16 +146,6 @@ async def default_mode_for_routes(manager: BaseConversationsManager, route_names
     return "agent"
 
 
-def supports_thread_append(agent: Agent) -> bool:
-    """Whether ``agent`` implements :meth:`Agent.append_thread_messages` rather than the ABC default.
-
-    A memoryless target (the default) has no thread memory to feed, so a manual-mode
-    inbound and an operator send skip the append and record silently; a memory-holding
-    target has the message appended for a later agent turn to read.
-    """
-    return type(agent).append_thread_messages is not Agent.append_thread_messages
-
-
 class NoBridgeTurnError(RuntimeError):
     """``set_conversation_mode`` was called with no bridge turn in flight, so there is no conversation.
 
@@ -201,5 +190,4 @@ __all__ = [
     "default_mode_for_routes",
     "effective_mode",
     "set_current_thread_mode",
-    "supports_thread_append",
 ]

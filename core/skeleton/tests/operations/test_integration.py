@@ -87,9 +87,8 @@ def test_disabled_api_tools_projects_empty_surface():
     disabled path is an empty PROJECTION, NOT an empty registry: the registry is
     fully repopulated at boot, and only the projection is gated off.
 
-    The live tools are the three force-registered hidden mechanisms installed at startup: the
-    two completion mechanisms of the conversations router (``conversation_deliver`` for a parked
-    AGENT turn, ``deliver_tool_completion`` for a parked TOOL turn) and the sessions'
+    The live tools are the two force-registered hidden mechanisms installed at startup: the
+    conversations router's ``deliver_tool_completion`` for a parked TOOL turn and the sessions'
     ``session_answer`` continuation. They survive the api_tools toggle by design — mandatory
     mechanisms registered by their own startup hooks and not by the projection — so a resumed
     async turn's ``run_tool`` continuation still resolves with api_tools off."""
@@ -97,7 +96,7 @@ def test_disabled_api_tools_projects_empty_surface():
     async def run():
         async with app.app_context(Manifest.model_validate({"api_tools": {"enabled": False}})):
             tools = await app.tools.get_tools()
-            hidden = {"conversation_deliver", "deliver_tool_completion", "session_answer"}
+            hidden = {"deliver_tool_completion", "session_answer"}
             assert set(tools) == hidden
             for name in hidden:
                 assert (tools[name].meta or {}).get("tai42/hidden") is True
@@ -111,7 +110,7 @@ def test_disabled_api_tools_projects_empty_surface():
 def test_disabled_api_tools_still_fires_the_completion_continuation_via_run_tool(monkeypatch):
     """A resumed async turn's completion continuation must still fire with api_tools off.
 
-    The force-registered hidden ``conversation_deliver`` mechanism stays on the live
+    The force-registered hidden ``deliver_tool_completion`` mechanism stays on the live
     surface when the projection is gated off, so ``run_tool`` — dispatched here under the
     parked run's stored (internal) execution identity, exactly as the resume driver fires
     it — resolves and dispatches it to the real body. The store's exactly-once dedup path
@@ -141,7 +140,7 @@ def test_disabled_api_tools_still_fires_the_completion_continuation_via_run_tool
             try:
                 with delivery_fire("cmpl-x"):
                     out = await app.tools.run_tool(
-                        "conversation_deliver",
+                        "deliver_tool_completion",
                         {
                             "thread_id": "bridge:line:+15550002222",
                             "result": "hi",

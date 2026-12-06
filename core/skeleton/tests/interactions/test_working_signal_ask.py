@@ -25,7 +25,7 @@ from tests._fakes.addressing_channels import DeliverOnlyChannel
 from tests._interactions_store import await_add_event
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions.ask import wait as wait_module
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
@@ -70,12 +70,11 @@ def in_run():
 # --- the run the asking work owes a reply to ---------------------------------------------------
 
 
-@pytest.mark.parametrize("completion_tool", [COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME])
-def test_a_turns_record_names_the_run_before_its_delivery_identity(completion_tool):
+def test_a_turns_record_names_the_run_before_its_delivery_identity():
     assert working_signal.current_run_id() is None
     with run_delivery(RunDelivery(RUN_DELIVERY, None)):
         assert working_signal.current_run_id() == RUN_ID
-        token = set_park_completion(completion_tool, {"message_id": "turn-1"})
+        token = set_park_completion(DELIVER_TOOL_COMPLETION_NAME, {"message_id": "turn-1"})
         try:
             assert working_signal.current_run_id() == "turn-1"
         finally:

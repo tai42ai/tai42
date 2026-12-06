@@ -31,7 +31,6 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import reset_tool_edge_verifier
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.builtin import doors
@@ -47,7 +46,6 @@ from ...access_control.conftest import (
     _FakeApp as ACFakeApp,
 )
 from ...conversations.conftest import (
-    EchoAgent,
     FakeManager,
     _accepting_callback,
     _all_record_ids,
@@ -59,6 +57,7 @@ from ...conversations.conftest import (
     _wire,
     _wire_tool,
     delivery_module,
+    echo,
 )
 
 
@@ -119,9 +118,9 @@ async def test_message_tool_posts_to_an_authorized_route_as_the_run_identity(
     door_routes_registered,
     monkeypatch,
 ):
-    _wire(monkeypatch, FakeManager(_api_route()))
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     conversations_env.seed_route("chat")
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire_tool(monkeypatch, echo)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
@@ -145,7 +144,7 @@ async def test_message_tool_is_refused_on_a_route_the_run_lacks_scope_for(
     door_routes_registered,
     monkeypatch,
 ):
-    _wire(monkeypatch, FakeManager(_api_route("other")))
+    _wire(monkeypatch, FakeManager(_api_route("other", target_kind="tool")))
     conversations_env.seed_route("other")
     ac.add_route("/api/conversations/other/messages", "conv-y")
     _seed_key(ac, "runner", ["conv-x"])
@@ -165,9 +164,9 @@ async def test_a_star_identity_posts_anywhere(
     door_routes_registered,
     monkeypatch,
 ):
-    _wire(monkeypatch, FakeManager(_api_route()))
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     conversations_env.seed_route("chat")
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire_tool(monkeypatch, echo)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     # No route row scopes the door, yet a ``*`` identity still passes the scope test.
     ac.add_route("/api/conversations/chat/messages", "conv-x")
@@ -193,9 +192,9 @@ async def test_an_owned_key_whose_owners_scopes_were_narrowed_is_refused(
 
     async with bind_execution_identity("owned", bound_fingerprint="fp-owned", door="schedule", owner=None):
         # Before the narrowing: the effective (owner-attenuated) scope still covers the door.
-        _wire(monkeypatch, FakeManager(_api_route()))
+        _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
         conversations_env.seed_route("chat")
-        monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+        _wire_tool(monkeypatch, echo)
         monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
         result = await doors.send_conversation_message("chat", "u-7", "hi")
         assert set(result) == {"message_id", "thread_id"}
@@ -396,7 +395,7 @@ async def test_a_door_tool_run_while_reloading_fails_unavailable(
 
     from tai42_skeleton.conversations.turn import admission
 
-    _wire(monkeypatch, FakeManager(_api_route()))
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     conversations_env.seed_route("chat")
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])

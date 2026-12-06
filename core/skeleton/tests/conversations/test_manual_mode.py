@@ -1,20 +1,16 @@
-"""Manual-mode inbound: the target turn is suppressed, an agent target has the inbound
-appended to its checkpoint, a tool target has nothing appended, no turn runs, and the record
-terminalises silent (channel door) or delivers the silent marker (api door). An append that
-fails is a loud error outcome. Pairing turns stay live under manual mode.
+"""Manual-mode inbound: the target turn is suppressed for every target kind — no tool dispatch, no
+session input — and the record terminalises silent (channel door) or delivers the silent marker (api
+door). Pairing turns stay live under manual mode.
 """
 
 from __future__ import annotations
 
 import pytest
-from tai42_contract.agent import Agent
 from tai42_contract.conversations import (
     ChannelConversationRoute,
     TargetConversationConfig,
 )
-from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
@@ -32,23 +28,20 @@ from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.conversations.turn import target as target_module
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
-    EchoAgent,
     FakeChannel,
     FakeManager,
-    ThreadAppendingAgent,
     _api_route,
     _channel_route,
     _connected,
-    _EchoInput,
     _fake_bind,
     _FakeApp,
     _settle,
@@ -58,23 +51,15 @@ from .conftest import (
 from .fake_record_redis import FakeRecordRedis
 
 
-class ContextModeAgent(MemorylessTestAgent):
-    """An agent that, mid-run, calls the ``set_conversation_mode`` feature body — exercising
-    that the turn-scoped bridge context reaches an in-process tool call the agent makes. It
-    holds thread memory (implements ``append_thread_messages``), so flipping itself to manual
-    is permitted."""
+class _Tools:
+    """A tool registry recording each dispatch; the tool echoes the turn's message."""
 
-    tool_name = "echo"
-    ToolInput = _EchoInput
+    def __init__(self) -> None:
+        self.dispatched: list[tuple[str, dict]] = []
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        from tai42_skeleton.conversations.mode import set_current_thread_mode
-
-        await set_current_thread_mode("manual")
-        return "handing you to a human"
-
-    async def append_thread_messages(self, *, thread_id: str, messages, **kwargs) -> None:
-        return None
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+        self.dispatched.append((key, arguments))
+        return f"echo: {arguments['message']}"
 
 
 @pytest.fixture
@@ -96,109 +81,45 @@ def env(monkeypatch):
         monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
-
-    async def _allow(identity, agent_name, **kwargs):
-        return None
-
-    monkeypatch.setattr(agent_turn_module, "authorize_execution_agent_run", _allow)
     return fake
 
 
-def _wire(monkeypatch, manager: FakeManager, agent: Agent | None = None, channel: FakeChannel | None = None) -> None:
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+def _wire(monkeypatch, manager: FakeManager, channel: FakeChannel | None = None) -> _Tools:
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
-    if agent is not None:
-        monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    tools = _Tools()
+    monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
     if channel is not None:
         # The reply's send and the turn's reply-window read resolve the SAME registered channel.
         monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
         monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
+    return tools
+
+
+async def _accept(text: str = "help") -> str:
+    return await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        text,
+        "PID1",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
 
 
 # -- channel door ------------------------------------------------------------
 
 
-async def test_manual_channel_agent_appends_the_inbound_and_runs_no_turn(env, monkeypatch):
-    agent = ThreadAppendingAgent()
+async def test_manual_channel_tool_dispatches_no_tool_and_records_silent(env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
+    tools = _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual", target_kind="tool")), channel)
 
-    message_id = await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
+    message_id = await _accept()
     await _settle()
 
-    # No agent turn ran; the inbound was appended as a user message to the thread's memory.
-    assert agent.calls == []
-    assert agent.appended == [("bridge:line:+15550002222", [{"role": "user", "content": "help"}])]
-    # The record is terminal silent and nothing was sent on the channel.
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.delivery_status is DeliveryStatus.SILENT
-    assert record.origin == "client"
-    assert channel.sends == []
-
-
-async def test_manual_channel_tool_appends_nothing_and_dispatches_no_tool(env, monkeypatch):
-    dispatched: list = []
-
-    class _Tools:
-        async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
-            dispatched.append((key, arguments))
-            return "unexpected"
-
-    monkeypatch.setattr(accessors_module, "_tools", lambda: _Tools())
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual", target_kind="tool")), channel=channel)
-
-    message_id = await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
-    await _settle()
-
-    assert dispatched == []
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.delivery_status is DeliveryStatus.SILENT
-    assert channel.sends == []
-
-
-async def test_manual_channel_memoryless_agent_appends_nothing_and_records_silent(env, monkeypatch):
-    # Manual is valid for EVERY target: a memoryless agent (leaves append_thread_messages the
-    # ABC default) has no thread memory to feed, so its manual-mode inbound records silently —
-    # no append is attempted (the ABC default would raise), and there is NO error outcome.
-    agent = EchoAgent()
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
-
-    message_id = await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
-    await _settle()
-
-    assert agent.calls == []
+    assert tools.dispatched == []
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
@@ -207,17 +128,33 @@ async def test_manual_channel_memoryless_agent_appends_nothing_and_records_silen
     assert channel.sends == []
 
 
-async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_not_error(env, monkeypatch):
-    # A LINKED person's aggregated thread folds to manual when ANY spanned route defaults
-    # manual. Reaching the route's MEMORYLESS agent target that way records silent — no append
-    # (it cannot serve one), no error.
+async def test_manual_channel_session_kind_route_delivers_no_input_and_records_silent(env, monkeypatch):
+    async def _never_delivered(*args, **kwargs):
+        raise AssertionError("a manual-mode turn delivers no input")
+
+    monkeypatch.setattr(session_turn_module, "_run_session_turn", _never_delivered)
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual", target_kind="agent")), channel)
+
+    message_id = await _accept()
+    await _settle()
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.SILENT
+    assert channel.sends == []
+
+
+async def test_person_thread_manual_fold_records_silent_not_error(env, monkeypatch):
+    # A LINKED person's aggregated thread folds to manual when ANY spanned route defaults manual:
+    # the turn runs no target and records silent, never an error.
     from datetime import UTC, datetime
 
     from tai42_contract.conversations import Person, PersonAddress
 
     person = Person(
         person_id="p9",
-        target_kind="agent",
+        target_kind="tool",
         target_name="echo",
         created_at=datetime.now(UTC),
         addresses=[
@@ -244,17 +181,15 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
         owner="svc",
         route_name="line-b",
         door="channel:whatsapp",
-        target_kind="agent",
+        target_kind="tool",
         target_name="echo",
         runs_as="svc",
         our_identity="+15550003333",
         initial_mode="manual",
         runs_as_fingerprint="fp-1",
     )
-    agent = EchoAgent()
-    manager = FakeManager(_channel_route(initial_mode="agent"), line_b)
-    _wire(monkeypatch, manager, agent)
-    route = _channel_route(initial_mode="agent")
+    route = _channel_route(initial_mode="agent", target_kind="tool")
+    tools = _wire(monkeypatch, FakeManager(route, line_b))
     person_thread = "bridge:@person:p9"
     intake = record_module._new_record(
         route=route,
@@ -272,108 +207,55 @@ async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_n
         route=route, intake=intake, text="help", batch=overlap_module.Batch(lead=intake, members=[intake])
     )
 
-    # The folded manual mode suppressed the turn; the memoryless target fed nothing and the
-    # record is terminal silent, never an error.
     assert completed.delivery_status is DeliveryStatus.SILENT
-    assert agent.calls == []
+    assert tools.dispatched == []
     stored = await _store().get_record("pm1")
     assert stored is not None
     assert stored.delivery_status is DeliveryStatus.SILENT
     assert stored.error is None
 
 
-async def test_manual_mode_via_a_thread_override_over_an_agent_default_route(env, monkeypatch):
-    agent = ThreadAppendingAgent()
+async def test_manual_mode_via_a_thread_override_over_an_agent_mode_default_route(env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent")), agent, channel)
-    # The route defaults to agent, but a per-thread override flips this one thread to manual.
+    tools = _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent", target_kind="tool")), channel)
+    # The route defaults to agent mode, but a per-thread override flips this one thread to manual.
     await ConversationModeStore(ConversationsSettings()).set_mode("bridge:line:+15550002222", "manual")
 
-    await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
+    await _accept()
     await _settle()
 
-    assert agent.calls == []
-    assert len(agent.appended) == 1
+    assert tools.dispatched == []
     assert channel.sends == []
 
 
-async def test_agent_default_route_still_runs_the_turn(env, monkeypatch):
-    # The default is agent mode: the turn runs and answers.
-    agent = ThreadAppendingAgent()
+async def test_an_agent_mode_default_route_still_runs_the_turn(env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent")), agent, channel)
+    tools = _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent", target_kind="tool")), channel)
 
-    await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
+    await _accept()
     await _settle()
 
-    assert agent.calls == [("help", "bridge:line:+15550002222")]
-    assert agent.appended == []
+    assert [key for key, _arguments in tools.dispatched] == ["echo"]
     assert channel.sends[0].message == "echo: help"
-
-
-async def test_manual_channel_append_failure_is_a_loud_error_outcome(env, monkeypatch):
-    agent = ThreadAppendingAgent(append_fails=True)
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
-
-    message_id = await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
-    await _settle()
-
-    # An append that fails is never a silent drop: the record takes the error outcome and the
-    # client-safe error text is delivered.
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.answer_status == "error"
-    assert "manual-mode append error" in (record.error or "")
-    assert len(channel.sends) == 1
 
 
 # -- api door ----------------------------------------------------------------
 
 
-async def test_manual_api_agent_delivers_the_silent_marker(env, monkeypatch):
-    agent = ThreadAppendingAgent()
-    _wire(monkeypatch, FakeManager(_api_route(initial_mode="manual")), agent)
+async def test_manual_api_delivers_the_silent_marker(env, monkeypatch):
+    route = _api_route(initial_mode="manual").model_copy(update={"target_kind": "tool"})
+    tools = _wire(monkeypatch, FakeManager(route))
 
     result = await turn_module.submit_api_message(
         "chat", "u1", "help", "caller-1", wait_seconds=5, client_connected=_connected
     )
     await _settle()
 
-    # The sync-wait returns the silent marker (no answer text), the turn never ran, and the
-    # inbound was appended to the thread's memory.
+    # The sync-wait returns the silent marker (no answer text) and the turn never ran.
     assert result.answer is not None
     assert result.answer.status == "silent"
     assert result.answer.answer is None
-    assert agent.calls == []
-    assert agent.appended == [(result.thread_id, [{"role": "user", "content": "help"}])]
+    assert tools.dispatched == []
 
 
 # -- pairing stays live ------------------------------------------------------
@@ -382,56 +264,15 @@ async def test_manual_api_agent_delivers_the_silent_marker(env, monkeypatch):
 async def test_manual_mode_keeps_a_pairing_turn_live(env, monkeypatch):
     # A /link on a multichannel target still mints a code and replies, even in manual mode:
     # pairing is a platform control turn, dispatched on its own path, never the target turn.
-    agent = ThreadAppendingAgent()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
+    tools = _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual", target_kind="tool")), channel)
     # Seed the multichannel config row (the record fake carries no config put Lua).
-    env.seed_target_config(TargetConversationConfig(target_kind="agent", target_name="echo", multichannel=True))
+    env.seed_target_config(TargetConversationConfig(target_kind="tool", target_name="echo", multichannel=True))
 
-    await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "/link",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
+    await _accept("/link")
     await _settle()
 
     # The pairing reply went out (a code was minted and sent), and the target turn never ran.
-    assert agent.calls == []
+    assert tools.dispatched == []
     assert len(channel.sends) == 1
     assert "pairing code" in channel.sends[0].message.lower()
-
-
-# -- the in-turn builtin: set_conversation_mode reads the bridge context -----
-
-
-async def test_agent_calling_set_conversation_mode_flips_the_current_thread(env, monkeypatch):
-    # Drive a real agent turn through accept -> _run_agent_turn (which establishes the
-    # turn-scoped bridge context) -> the agent's run, which calls the set_conversation_mode
-    # feature body. The context propagates in-process to that call, so the mode override lands
-    # on the very thread the turn ran on — the agent supplied no identifiers.
-    from tai42_skeleton.conversations.mode import ConversationModeStore
-
-    agent = ContextModeAgent()
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent")), agent, channel)
-
-    await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
-    await _settle()
-
-    assert await ConversationModeStore(ConversationsSettings()).get_mode("bridge:line:+15550002222") == "manual"
-    # The agent's own answer still delivered — flipping the mode does not suppress this turn.
-    assert channel.sends[0].message == "handing you to a human"

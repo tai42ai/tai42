@@ -92,34 +92,6 @@
         "title": "AgentKindListing",
         "type": "object"
       },
-      "AgentListing": {
-        "description": "The authorable agents plus their ``total`` count.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/AgentView"
-            },
-            "title": "Items",
-            "type": "array"
-          },
-          "total": {
-            "title": "Total",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "items",
-          "total"
-        ],
-        "title": "AgentListing",
-        "type": "object"
-      },
-      "AgentRunInput": {
-        "additionalProperties": true,
-        "description": "The input object for an agent run.\n\nFields are agent-specific — validated at runtime against the target agent's\ndynamic ``ToolInput`` model — so the request body is a free-form JSON object\nhere.",
-        "title": "AgentRunInput",
-        "type": "object"
-      },
       "AgentTemplateBody": {
         "additionalProperties": false,
         "description": "The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach.",
@@ -690,39 +662,6 @@
           "enabled"
         ],
         "title": "AgentTemplateView",
-        "type": "object"
-      },
-      "AgentView": {
-        "description": "One registered agent.\n\n``input_schema`` is the agent's run-tool input JSON schema\n(``ToolInput.model_json_schema()``), a genuinely-open schema object;\n``spec_runnable`` is the read authorable-marker, never inferred from a name.",
-        "properties": {
-          "description": {
-            "title": "Description",
-            "type": "string"
-          },
-          "input_schema": {
-            "$ref": "#/components/schemas/JsonValue"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "spec_runnable": {
-            "title": "Spec Runnable",
-            "type": "boolean"
-          },
-          "tool_name": {
-            "title": "Tool Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "description",
-          "tool_name",
-          "input_schema",
-          "spec_runnable"
-        ],
-        "title": "AgentView",
         "type": "object"
       },
       "AgentsConfig": {
@@ -5607,6 +5546,11 @@
             ],
             "default": null,
             "title": "Door"
+          },
+          "engine_originated": {
+            "default": false,
+            "title": "Engine Originated",
+            "type": "boolean"
           },
           "error": {
             "anyOf": [
@@ -15265,13 +15209,6 @@
             "title": "Admin",
             "type": "boolean"
           },
-          "agents": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Agents",
-            "type": "array"
-          },
           "mintable": {
             "title": "Mintable",
             "type": "boolean"
@@ -15352,7 +15289,6 @@
           "route_patterns",
           "sub_mcp",
           "tools",
-          "agents",
           "mintable",
           "access_control_enabled"
         ],
@@ -15957,7 +15893,7 @@
       },
       "ReplyTexts": {
         "additionalProperties": false,
-        "description": "The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.\n\n``error`` is sent when a turn the participant sent fails and the target gave no reply;\n``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was\nredeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the\naddress; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;\n``pairing_code_invalid`` when a redeem was refused; ``pairing_code`` is the ``/link`` reply\ncarrying the fresh code, a template that MUST reference ``{pairing_code}`` and may reference\n``{expires_at}`` (the code's ISO-8601 expiry), with no conversion or format spec;\n``pairing_link_unavailable`` when a redeem met a person being erased (its code is consumed,\nso the reply asks for a new one); ``pairing_unlink_unavailable`` when ``/unlink`` met the\nsender's person being erased; ``rejected_unsupported_type`` / ``rejected_too_large`` /\n``rejected_could_not_receive`` / ``rejected_unreadable`` / ``rejected_choice_unavailable``\nare the notices for an inbound message the channel cannot bridge, a file over the cap, a\nfile the channel could not fetch, an inbound message whose body the channel could not read,\nand a tap on a choice the channel can no longer read. Every member but\n``pairing_code`` is literal text: a ``{`` in it is drawn as written. Each is a\n:data:`~tai42_contract.interactions.ReplyText` in the line's language; absent, the built-in\nEnglish reply is sent. An empty catalogue names nothing and is refused; an unknown key is\nrefused.",
+        "description": "The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.\n\n``error`` is sent when a turn the participant sent fails and the target gave no reply;\n``unavailable`` when a message is refused for the state of its session, of its route or of its\nroute's key, or when a session took it and later dropped it;\n``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was\nredeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the\naddress; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;\n``pairing_code_invalid`` when a redeem was refused; ``pairing_code`` is the ``/link`` reply\ncarrying the fresh code, a template that MUST reference ``{pairing_code}`` and may reference\n``{expires_at}`` (the code's ISO-8601 expiry), with no conversion or format spec;\n``pairing_link_unavailable`` when a redeem met a person being erased (its code is consumed,\nso the reply asks for a new one); ``pairing_unlink_unavailable`` when ``/unlink`` met the\nsender's person being erased; ``rejected_unsupported_type`` / ``rejected_too_large`` /\n``rejected_could_not_receive`` / ``rejected_unreadable`` / ``rejected_choice_unavailable``\nare the notices for an inbound message the channel cannot bridge, a file over the cap, a\nfile the channel could not fetch, an inbound message whose body the channel could not read,\nand a tap on a choice the channel can no longer read. Every member but\n``pairing_code`` is literal text: a ``{`` in it is drawn as written. Each is a\n:data:`~tai42_contract.interactions.ReplyText` in the line's language; absent, the built-in\nEnglish reply is sent. An empty catalogue names nothing and is refused; an unknown key is\nrefused.",
         "properties": {
           "error": {
             "anyOf": [
@@ -16168,6 +16104,21 @@
             ],
             "default": null,
             "title": "Slow Down"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unavailable"
           }
         },
         "title": "ReplyTexts",
@@ -26107,147 +26058,6 @@
         "x-destructive": true
       }
     },
-    "/api/agents/authored/{name}/runs": {
-      "post": {
-        "description": "Stream a run of an authored agent — a preset over an agent's run tool whose baked fields it honors.\n\nThe baked spec is read from the ``PresetManager`` in-memory map (the single\nsource of truth for every registered preset — versioning never gates\nstreamability). The request body supplies ONLY the remaining,\nnon-baked ``ToolInput`` fields; naming a baked field is a loud 400 rather than a\nsilent override. The baked fixed kwargs plus the request fields are combined at\nthe FIELD level, validated against the agent's ``ToolInput``, and mapped through\n``from_tool_input`` before ``astream`` — never a raw splat that would bypass\nvalidation and the field mapping.",
-        "operationId": "post_api_agents_authored_name_runs",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AgentRunInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Authored-agent run: SSE StreamingResponse",
-            "x-no-body": "Authored-agent run: SSE StreamingResponse"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Resource not found."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReloadingError"
-                }
-              }
-            },
-            "description": "The server is applying a config reload; retry shortly.",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before retrying.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Stream a run of an authored agent",
-        "tags": [
-          "agents"
-        ]
-      }
-    },
-    "/api/agents/spec-runnable": {
-      "get": {
-        "description": "Only the authorable agents (``spec_runnable`` True) — the compose UI's base-agent picker.\n\nFilters on the marker, never on a known agent name; an empty list means no authoring\nis possible.",
-        "operationId": "get_api_agents_spec_runnable",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/AgentListing"
-                    }
-                  },
-                  "required": [
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "List the spec-runnable (authorable) agents",
-        "tags": [
-          "agents"
-        ]
-      }
-    },
     "/api/agents/validate": {
       "post": {
         "description": "Check a draft against every refusal a create or a new version makes; writes nothing.",
@@ -26767,102 +26577,6 @@
           }
         ],
         "summary": "Roll an agent back to a version",
-        "tags": [
-          "agents"
-        ]
-      }
-    },
-    "/api/agents/{name}/runs": {
-      "post": {
-        "description": "Stream a run of the named agent as SSE; 404 for an unknown agent, retriable while a reload holds the gate.",
-        "operationId": "post_api_agents_name_runs",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AgentRunInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Agent run: SSE StreamingResponse (text/event-stream)",
-            "x-no-body": "Agent run: SSE StreamingResponse (text/event-stream)"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing or invalid api key."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Resource not found."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReloadingError"
-                }
-              }
-            },
-            "description": "The server is applying a config reload; retry shortly.",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before retrying.",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Stream a run of an agent",
         "tags": [
           "agents"
         ]
@@ -28395,7 +28109,7 @@
     },
     "/api/auth/me": {
       "get": {
-        "description": "The authenticated caller's derived capability projection.\n\nThe concrete routes, dynamic patterns, sub-MCP mounts, tools, and agents it can reach right\nnow (derived, never stored).\n\n``user_id``/``effective_scopes``/``claims`` are the caller's OWN identity, derived at\nthe HTTP edge from the authenticated request — never caller-supplied. This is\n``caller_context=True`` (tier-1, never projectable): as an MCP tool a caller would\nsupply those identity params itself and read ANY principal's projection, so the HTTP\nroute (``/api/auth/me``, whose extractor derives them from ``request.user``) is the\nonly surface. With the gate OFF there is no identity to project (the edge passes\n``user_id=None``), so a synthetic TOTAL projection is returned with\n``access_control_enabled`` false; otherwise the projection is built through the REAL\nenforcer so it can never advertise a door the gate would deny, with\n``access_control_enabled`` true. Any infrastructure error propagates per the\nprojection's failure doctrine.",
+        "description": "The authenticated caller's derived capability projection.\n\nThe concrete routes, dynamic patterns, sub-MCP mounts and tools it can reach right now\n(derived, never stored).\n\n``user_id``/``effective_scopes``/``claims`` are the caller's OWN identity, derived at\nthe HTTP edge from the authenticated request — never caller-supplied. This is\n``caller_context=True`` (tier-1, never projectable): as an MCP tool a caller would\nsupply those identity params itself and read ANY principal's projection, so the HTTP\nroute (``/api/auth/me``, whose extractor derives them from ``request.user``) is the\nonly surface. With the gate OFF there is no identity to project (the edge passes\n``user_id=None``), so a synthetic TOTAL projection is returned with\n``access_control_enabled`` false; otherwise the projection is built through the REAL\nenforcer so it can never advertise a door the gate would deny, with\n``access_control_enabled`` true. Any infrastructure error propagates per the\nprojection's failure doctrine.",
         "operationId": "get_api_auth_me",
         "responses": {
           "200": {
@@ -32908,7 +32622,7 @@
         ]
       },
       "put": {
-        "description": "Create or replace the per-target config for ``(target_kind, target_name)`` — an UPSERT.\n\nThis is the create path AND the edit path for a config of that key.\n\nThe target must merely EXIST — the agent (``target_kind=agent``) or tool\n(``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none —\nexactly as the route create checks it. ``greeting_template``\nmay reference at most the ``{pairing_code}`` placeholder and a blank template is refused\n(``null`` = no greeting), both enforced by the model. No key is bound and no authority\ndelegated: this is inert operator config. Returns\n``{\"created\", \"target_kind\", \"target_name\", \"config\"}``.",
+        "description": "Create or replace the per-target config for ``(target_kind, target_name)`` — an UPSERT.\n\nThis is the create path AND the edit path for a config of that key.\n\nThe target must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for a ``session`` target, be a session of the caller's, exactly as\nthe route create checks it. ``greeting_template``\nmay reference at most the ``{pairing_code}`` placeholder and a blank template is refused\n(``null`` = no greeting), both enforced by the model. No key is bound and no authority\ndelegated: this is inert operator config. Returns\n``{\"created\", \"target_kind\", \"target_name\", \"config\"}``.",
         "operationId": "put_api_conversation_configs_target_kind_target_name",
         "parameters": [
           {
@@ -33613,7 +33327,7 @@
         ]
       },
       "post": {
-        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent (``target_kind=agent``) or tool\n(``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none.\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the door jqs (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``) and\n``reply_expr``, so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message. A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the slow-down line, the pairing replies, the inbound\nrefusal notices), in the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
+        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the door jqs (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``) and\n``reply_expr``, so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message. A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the slow-down line, the pairing replies, the inbound\nrefusal notices), in the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
         "operationId": "post_api_conversations_route_name",
         "parameters": [
           {
@@ -34385,7 +34099,7 @@
     },
     "/api/conversations/{route_name}/thread": {
       "delete": {
-        "description": "Forget ONE conversation thread: its agent checkpoint, its answer records and its thread indexes.\n\nA later message on the same address starts a memory the deleted turns never touched. A LINKED\nperson's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it\nspans.\n\nForgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is\nstored. An aged-out thread whose answer records already expired under the retention TTL,\nor one never seen, answers ``removed=0`` and never a 404 — and its checkpoint is deleted\nregardless, because that memory defaults to keep-forever and is otherwise left behind once\nthe records lapse. A route-keyed id MUST carry the route's ``bridge:{route_name}:`` prefix;\nan id belonging to another route is a loud 400, the sole guard stopping a delete on one\nroute from wiping another route's memory. A person ``bridge:@person:{id}`` thread whose\nperson is unknown, or whose ``route_name`` is not one of the person's routes, is a loud\n404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is\na 409: its completion re-writes checkpoint state and re-stamps the indexes behind the\ndelete, half-forgetting the memory — retry once it drains. The guard is re-checked under\nthe FIFO, so a turn admitted while the lock is being taken is refused before any teardown,\nnever left to re-create memory behind the delete. A ``route_name`` that is not a valid\nslug, or a blank ``thread_id``, is a 400.\n\nCaller authority is the door's grantable write action — the SAME write grant that creates\na route deletes routes and forgets threads — never a per-thread owner check.\n\nThe teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its\nmemory is reachable only through the indexes once this call returns, so it must go while\nthe indexes still name the thread to bring a re-run back — then the records and the indexes\ntogether, the index being the durable marker of an owed reclamation and torn down LAST.\nIdempotent under re-run, so a partial completion is FINISHED by a retry.\n\nThe whole teardown runs under the thread's per-thread FIFO (the lock an operator send and\nan in-flight turn take), so an operator send already in flight on the thread within this\nworker drains BEFORE the delete rather than half-behind it; a full queue is the loud,\nretriable 503 that FIFO raises before anything is torn down. As a live-caller sync door the\nacquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly\nHITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a\nblock past the proxy timeout.\n\nReturns ``{\"removed\", \"route_name\", \"thread_id\", \"states_erased\"}``, where ``removed`` counts\nthe answer records this call deleted (0 when a prior run already cleared them, when their rows\nhad expired under the retention TTL, or when the id was never stored) and ``states_erased``\ncounts the thread-subject declared-state records forgotten across the routes the thread spans\n(0 when the states feature is off or the thread held no declared state).\n\nA send still going out on the thread when this call runs is forgotten when it ends, not by\nthis call: for at most one settle deadline its ``sending`` row, in no thread index, still holds\nthe participant's address, and ``removed`` does not count it.",
+        "description": "Forget ONE conversation thread: its checkpoint, its answer records and its thread indexes.\n\nA later message on the same address starts a memory the deleted turns never touched. A LINKED\nperson's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it\nspans.\n\nOn a route whose ``agent`` target opens a session per address, the delete is first the close of\nthe session the thread's address goes to, through the one close operation — the session's\nowner's act: ``404 session <id> is not yours or does not exist`` to every other caller, the close's\n``409`` while a turn runs or waits or work is open unless ``force`` —, its workspace removed with\nit; nothing is forgotten where the close is refused. The session holds that thread's memory,\nso no checkpoint is deleted for it.\n\nForgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is\nstored. An aged-out thread whose answer records already expired under the retention TTL,\nor one never seen, answers ``removed=0`` and never a 404 — and its checkpoint is deleted\nregardless, because that memory defaults to keep-forever and is otherwise left behind once\nthe records lapse. A route-keyed id MUST carry the route's ``bridge:{route_name}:`` prefix;\nan id belonging to another route is a loud 400, the sole guard stopping a delete on one\nroute from wiping another route's memory. A person ``bridge:@person:{id}`` thread whose\nperson is unknown, or whose ``route_name`` is not one of the person's routes, is a loud\n404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is\na 409: its completion re-writes checkpoint state and re-stamps the indexes behind the\ndelete, half-forgetting the memory — retry once it drains. The guard is re-checked under\nthe FIFO, so a turn admitted while the lock is being taken is refused before any teardown,\nnever left to re-create memory behind the delete. A ``route_name`` that is not a valid\nslug, or a blank ``thread_id``, is a 400.\n\nCaller authority is the door's grantable write action — the SAME write grant that creates\na route deletes routes and forgets threads — never a per-thread owner check.\n\nThe teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its\nmemory is reachable only through the indexes once this call returns, so it must go while\nthe indexes still name the thread to bring a re-run back — then the records and the indexes\ntogether, the index being the durable marker of an owed reclamation and torn down LAST.\nIdempotent under re-run, so a partial completion is FINISHED by a retry.\n\nThe whole teardown runs under the thread's per-thread FIFO (the lock an operator send and\nan in-flight turn take), so an operator send already in flight on the thread within this\nworker drains BEFORE the delete rather than half-behind it; a full queue is the loud,\nretriable 503 that FIFO raises before anything is torn down. As a live-caller sync door the\nacquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly\nHITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a\nblock past the proxy timeout.\n\nReturns ``{\"removed\", \"route_name\", \"thread_id\", \"states_erased\"}``, where ``removed`` counts\nthe answer records this call deleted (0 when a prior run already cleared them, when their rows\nhad expired under the retention TTL, or when the id was never stored) and ``states_erased``\ncounts the thread-subject declared-state records forgotten across the routes the thread spans\n(0 when the states feature is off or the thread held no declared state).\n\nA send still going out on the thread when this call runs is forgotten when it ends, not by\nthis call: for at most one settle deadline its ``sending`` row, in no thread index, still holds\nthe participant's address, and ``removed`` does not count it.",
         "operationId": "delete_api_conversations_route_name_thread",
         "parameters": [
           {
@@ -34406,6 +34120,17 @@
               "pattern": "\\S",
               "title": "Thread Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Close the thread's route-opened session even while a turn runs or waits or work is open.",
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Force",
+              "type": "boolean"
             }
           }
         ],
@@ -34503,7 +34228,7 @@
     },
     "/api/conversations/{route_name}/thread/messages": {
       "post": {
-        "description": "Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.\n\nReturns ``{\"message_id\", \"thread_id\"}``. No turn runs: the message is stored already\n``answered`` and delivered through the same machine a produced answer takes.\n\n``media`` (a list of ``{\"kind\", \"url\", \"caption\"?, \"filename\"?}`` display items),\n``location`` (a shared map pin ``{\"latitude\", \"longitude\", \"name\"?, \"address\"?}``),\n``template`` (a pre-approved out-of-window template ``{\"name\", \"language\", \"parameters\"?}`` —\n``parameters`` is the channel-owned opaque runtime-argument object), ``options`` (a list of\nFLAT tappable option objects —\neach a ``{\"kind\": \"reply\", \"text\"}`` reply or a ``{\"kind\": \"link\", \"label\", \"url\"}`` link\naction), ``sections`` (the SECTIONED tappable-options alternative — titled groups of reply\nrows), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's\nanswer schema — the channel renders ``text`` as the form's prompt, and the participant's\nsubmission enters the conversation as an ordinary inbound message) are OPTIONAL\nricher-send forms — FULL parity with the turn answer path's ``AnswerPart`` vocabulary —\ndelivered ALONGSIDE ``text`` — the message is then stored and delivered as one rich\npart, exactly as a produced rich answer is, including the delivery machine's capability\ngate (a channel that does not advertise the matching ``supports_*_notifications`` flag\nnever receives the part; the record fails loudly instead of the field dropping). A\ncontract-invalid value (an empty list/dict, an over-cap value, or a combination the shared\ncomposition matrix refuses — ``options`` XOR ``sections``, ``schema`` excludes both,\n``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;\nomit them all for a plain text send.\n\nAllowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a\npresent-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread\ndelete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400\notherwise), a person thread must be on the named route (404 otherwise). ``address`` picks\nthe send target on a LINKED person's aggregated thread — it must be one of the person's\naddresses (400 otherwise); with no ``address`` the target is the thread's newest record\nthat is not a send record, and a person thread with no such record and no ``address`` is a\n400. For an agent target that holds thread memory the message is appended to the thread's\ncheckpoint as an ``assistant`` reply BEFORE the record is created; an append that fails is a\nloud 500 and no record is created.\nThe send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and\nnever interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the\nwait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a\nturn possibly HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError``\nrather than a block past the proxy timeout.\n\nCaller authority is the door's grantable ``write`` action — the same write grant that\nforgets threads — and the record names the calling operator. An unauthenticated caller\n(access control disabled or unbound) is a loud 501, since an operator action must be\nattributable.",
+        "description": "Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.\n\nReturns ``{\"message_id\", \"thread_id\"}``. No turn runs: the message is stored already\n``answered`` and delivered through the same machine a produced answer takes.\n\n``media`` (a list of ``{\"kind\", \"url\", \"caption\"?, \"filename\"?}`` display items),\n``location`` (a shared map pin ``{\"latitude\", \"longitude\", \"name\"?, \"address\"?}``),\n``template`` (a pre-approved out-of-window template ``{\"name\", \"language\", \"parameters\"?}`` —\n``parameters`` is the channel-owned opaque runtime-argument object), ``options`` (a list of\nFLAT tappable option objects —\neach a ``{\"kind\": \"reply\", \"text\"}`` reply or a ``{\"kind\": \"link\", \"label\", \"url\"}`` link\naction), ``sections`` (the SECTIONED tappable-options alternative — titled groups of reply\nrows), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's\nanswer schema — the channel renders ``text`` as the form's prompt, and the participant's\nsubmission enters the conversation as an ordinary inbound message) are OPTIONAL\nricher-send forms — FULL parity with the turn answer path's ``AnswerPart`` vocabulary —\ndelivered ALONGSIDE ``text`` — the message is then stored and delivered as one rich\npart, exactly as a produced rich answer is, including the delivery machine's capability\ngate (a channel that does not advertise the matching ``supports_*_notifications`` flag\nnever receives the part; the record fails loudly instead of the field dropping). A\ncontract-invalid value (an empty list/dict, an over-cap value, or a combination the shared\ncomposition matrix refuses — ``options`` XOR ``sections``, ``schema`` excludes both,\n``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;\nomit them all for a plain text send.\n\nAllowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a\npresent-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread\ndelete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400\notherwise), a person thread must be on the named route (404 otherwise). ``address`` picks\nthe send target on a LINKED person's aggregated thread — it must be one of the person's\naddresses (400 otherwise); with no ``address`` the target is the thread's newest record\nthat is not a send record, and a person thread with no such record and no ``address`` is a\n400.\nThe send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and\nnever interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the\nwait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a\nturn possibly HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError``\nrather than a block past the proxy timeout.\n\nCaller authority is the door's grantable ``write`` action — the same write grant that\nforgets threads — and the record names the calling operator. An unauthenticated caller\n(access control disabled or unbound) is a loud 501, since an operator action must be\nattributable.",
         "operationId": "post_api_conversations_route_name_thread_messages",
         "parameters": [
           {
@@ -34573,16 +34298,6 @@
               }
             },
             "description": "Resource not found."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Internal server error."
           },
           "501": {
             "content": {

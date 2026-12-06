@@ -269,6 +269,7 @@ _CHANNEL_ROUTE_ARGS = [
 
 _REPLY_FLAGS = [
     ("--reply-error", "error"),
+    ("--reply-unavailable", "unavailable"),
     ("--reply-slow-down", "slow_down"),
     ("--reply-pairing-linked", "pairing_linked"),
     ("--reply-pairing-unlinked", "pairing_unlinked"),

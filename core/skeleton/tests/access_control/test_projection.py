@@ -1,5 +1,5 @@
 """The derived capability projection: the coverage matrix, the jq-exactness, the
-sub-MCP / tools / agents / pattern derivation, the version-keyed cache, and the core
+sub-MCP / tools / pattern derivation, the version-keyed cache, and the core
 ``projection ⊆ gate`` property pin.
 
 Every scenario runs the REAL enforcer + verifier over the ``FakeAccessControlPg`` store
@@ -62,9 +62,6 @@ class _Env:
     def tools(self, names: list[str]) -> None:
         self.mp.setattr(projection, "_all_registry_tools", _areturn(list(names)))
 
-    def agents(self, names: list[str]) -> None:
-        self.mp.setattr(projection, "_all_agent_names", lambda: list(names))
-
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, bound_app) -> Iterator[_Env]:
@@ -76,7 +73,6 @@ def env(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, bound_app) -> 
     monkeypatch.setattr(projection, "_registry_routes", list)
     monkeypatch.setattr(projection, "_sub_mcp_routes", _areturn({}))
     monkeypatch.setattr(projection, "_all_registry_tools", _areturn([]))
-    monkeypatch.setattr(projection, "_all_agent_names", list)
     projection.reset_projection_cache()
     try:
         yield _Env(pg, redis, monkeypatch)
@@ -233,7 +229,7 @@ async def test_projection_key_with_no_principal_row_is_an_invariant_error(env: _
         await build_projection("key1", ["*"], {OWNER_USER_ID_CLAIM: "ghost-owner"})
 
 
-# -- sub-MCP / tools / agents ------------------------------------------------
+# -- sub-MCP / tools --------------------------------------------------------
 
 
 async def test_sub_mcp_filtered_by_mount_coverage(env: _Env):
@@ -315,25 +311,6 @@ async def test_non_admin_projection_omits_a_fenced_route(env: _Env):
     projected = {(m, r.path) for r in result.routes for m in r.methods}
     assert ("POST", "/api/run-tool") not in projected  # real fenced route → omitted by the per-tag term
     assert ("GET", "/api/x") in projected  # not a fenced route → reachable (control)
-
-
-async def test_agents_projected_per_run_path_for_editor(env: _Env):
-    env.pg.add_policy("editor1", scopes=["*"], condition={"content": editor_jq()})
-    env.pg.add_route("/api/agents/alpha/runs", "agents")
-    env.pg.add_route("/api/agents/beta/runs", "agents")
-    env.agents(["alpha", "beta"])
-    result = await build_projection("editor1", ["*"], {})
-    assert result.agents == ["alpha", "beta"]
-
-
-async def test_agents_excluded_when_run_door_jq_denies(env: _Env):
-    # A viewer cannot POST an agent run (only the read-only leg admits its methods), so no
-    # agent projects even though the run door resolves and its scope is covered.
-    env.pg.add_policy("viewer1", scopes=["*"], condition={"content": viewer_jq()})
-    env.pg.add_route("/api/agents/alpha/runs", "agents")
-    env.agents(["alpha"])
-    result = await build_projection("viewer1", ["*"], {})
-    assert result.agents == []
 
 
 # -- route patterns ----------------------------------------------------------
@@ -522,7 +499,6 @@ def test_synthetic_full_projection_is_total_with_derived_mintable(env: _Env):
     assert result.scopes == ["*"]
     assert result.routes == []
     assert result.tools == []
-    assert result.agents == []
     assert result.mintable is True  # derived from the (mint-capable) redis provider
 
 

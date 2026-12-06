@@ -25,7 +25,7 @@ from tai42_contract.interactions import (
 from tai42_contract.states import StateContext
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
+from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -301,7 +301,7 @@ async def test_a_failed_read_of_the_runs_open_questions_is_logged_and_the_drive_
 
 @contextlib.contextmanager
 def _turn(message_id: str):
-    token = set_park_completion(COMPLETION_TOOL_NAME, {"message_id": message_id})
+    token = set_park_completion(DELIVER_TOOL_COMPLETION_NAME, {"message_id": message_id})
     try:
         yield
     finally:

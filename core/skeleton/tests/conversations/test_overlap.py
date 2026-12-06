@@ -36,8 +36,8 @@ from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
 from .conftest import (
     NO_REPLY_WINDOW,
-    BlockingAgent,
-    EchoAgent,
+    BlockingTool,
+    EchoTool,
     FakeChannel,
     FakeManager,
     _connected,
@@ -45,8 +45,9 @@ from .conftest import (
     _store,
     _wire,
     _wire_tool,
-    create_record,
+    echo,
     poll_until,
+    serve_tool,
 )
 
 _OUR = "+15550001111"
@@ -56,11 +57,11 @@ _ADDR = "+15550002222"
 # -- route builders carrying an overlap policy -------------------------------
 
 
-def _agent_route(policy: OverlapPolicy, *, door: str = "channel:twilio", route_name: str = "line") -> ConversationRoute:
+def _echo_route(policy: OverlapPolicy, *, door: str = "channel:twilio", route_name: str = "line") -> ConversationRoute:
     kwargs: dict = {
         "route_name": route_name,
         "door": door,
-        "target_kind": "agent",
+        "target_kind": "tool",
         "target_name": "echo",
         "runs_as": "svc",
         "runs_as_fingerprint": "fp-1",
@@ -137,9 +138,9 @@ async def _record(message_id: str) -> ConversationRecord:
 async def test_continue_one_runs_each_message_as_its_own_turn(conversations_env, monkeypatch):
     # The default: three messages, three answered turns, one turn per message with the payload
     # unchanged.
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy())), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = EchoTool()
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy())), FakeChannel())
+    serve_tool(monkeypatch, agent)
 
     ids = [await _accept(t, f"P{t}") for t in ("one", "two", "three")]
     await _settle(timeout=6.0)
@@ -151,9 +152,9 @@ async def test_continue_one_runs_each_message_as_its_own_turn(conversations_env,
 
 async def test_continue_all_carries_the_burst_after_the_running_turn(conversations_env, monkeypatch):
     # continue + all: message 1 runs alone; 2 and 3 ride ONE later turn as its whole text.
-    agent = BlockingAgent()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(deliver="all"))), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = BlockingTool()
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(deliver="all"))), FakeChannel())
+    serve_tool(monkeypatch, agent)
 
     id1 = await _accept("one", "P1")
     await asyncio.wait_for(agent.entered.wait(), 2)  # turn 1 is running
@@ -176,9 +177,9 @@ async def test_cancel_one_supersedes_the_running_and_middle_messages(conversatio
     # cancel + one: 1 cancelled, 2 superseded, one turn with 3.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
-    agent = BlockingAgent()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"))), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = BlockingTool()
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(running="cancel"))), FakeChannel())
+    serve_tool(monkeypatch, agent)
     gate = _gate_cancel_marker_reads(monkeypatch)
 
     id1 = await _accept("one", "P1")
@@ -207,9 +208,9 @@ async def test_cancel_all_carries_the_cancelled_message_in_superseded(conversati
     # cancel + all: 1 cancelled, one turn carrying 2 and 3 with 1's text in the whole turn.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
-    agent = BlockingAgent()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel", deliver="all"))), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = BlockingTool()
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(running="cancel", deliver="all"))), FakeChannel())
+    serve_tool(monkeypatch, agent)
     gate = _gate_cancel_marker_reads(monkeypatch)
 
     id1 = await _accept("one", "P1")
@@ -290,19 +291,19 @@ async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_l
 
 
 async def test_the_cancel_marker_is_set_only_for_a_cancel_message_route(conversations_env, monkeypatch):
-    agent = EchoAgent()
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = EchoTool()
+    serve_tool(monkeypatch, agent)
     settings = ConversationsSettings()
 
     # A continue route sets no marker.
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy())), FakeChannel())
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy())), FakeChannel())
     await _accept("hi", "P1")
     await _settle()
     assert conversations_env._strings.get(settings.keyspace.overlap_cancel_key(f"bridge:line:{_ADDR}")) is None
 
     # A cancel route sets it to the accepted message.
     caps_module._CAPS_CACHE.clear()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"))), FakeChannel())
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(running="cancel"))), FakeChannel())
     mid = await _accept("hey", "P2")
     marker = conversations_env._strings.get(settings.keyspace.overlap_cancel_key(f"bridge:line:{_ADDR}"))
     assert marker is not None
@@ -316,9 +317,9 @@ async def test_the_watcher_ignores_a_marker_not_newer_than_the_batch(conversatio
     # than the batch, so the turn runs to a normal answer.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
-    agent = BlockingAgent()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"))), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = BlockingTool()
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(running="cancel"))), FakeChannel())
+    serve_tool(monkeypatch, agent)
 
     mid = await _accept("solo", "P1")
     await asyncio.wait_for(agent.entered.wait(), 2)
@@ -335,10 +336,10 @@ async def test_the_watcher_ignores_a_marker_not_newer_than_the_batch(conversatio
 async def test_a_superseded_channel_record_is_terminal_and_never_sent(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
-    agent = BlockingAgent()
+    agent = BlockingTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"))), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(running="cancel"))), channel)
+    serve_tool(monkeypatch, agent)
 
     id1 = await _accept("one", "P1")
     await asyncio.wait_for(agent.entered.wait(), 2)
@@ -510,14 +511,12 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
 async def test_the_api_door_sync_wait_returns_a_superseded_marker_with_successor(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
-    agent = BlockingAgent()
+    agent = BlockingTool()
     _wire(
         monkeypatch,
-        FakeManager(
-            _agent_route(OverlapPolicy(running="cancel"), door="api:conversations-messages", route_name="chat")
-        ),
+        FakeManager(_echo_route(OverlapPolicy(running="cancel"), door="api:conversations-messages", route_name="chat")),
     )
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    serve_tool(monkeypatch, agent)
 
     first = asyncio.create_task(
         turn_module.submit_api_message("chat", "user-7", "one", "alice", 5, client_connected=_connected)
@@ -550,11 +549,11 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(conversations_
         return 200
 
     monkeypatch.setattr(delivery_module, "_post_callback", _post)
-    route = _agent_route(
+    route = _echo_route(
         OverlapPolicy(deliver="all", settle_seconds=1), door="api:conversations-messages", route_name="chat"
     )
     _wire(monkeypatch, FakeManager(route))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire_tool(monkeypatch, echo)
 
     lead = asyncio.create_task(
         turn_module.submit_api_message("chat", "user-7", "one", "alice", 0, client_connected=_connected)
@@ -581,53 +580,6 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(conversations_
 # -- manual mode appends the whole batch --------------------------------------
 
 
-async def test_manual_mode_appends_the_whole_turn_under_cancel_all(conversations_env, monkeypatch):
-    # Manual mode appends the WHOLE turn — the superseded texts then the batch texts, the exact
-    # sequence overlap.turn_text computes — as ONE user message, so a cancelled/superseded message
-    # is never lost to the thread's memory.
-    from tai42_skeleton.conversations import mode as mode_module
-    from tai42_skeleton.conversations.turn import target as target_module
-
-    appended: list[list[dict]] = []
-
-    class _Memo(EchoAgent):
-        async def append_thread_messages(self, *, thread_id, messages, **kwargs):
-            appended.append(list(messages))
-
-    agent = _Memo()
-    route = _agent_route(OverlapPolicy(running="cancel", deliver="all"))
-    _wire(monkeypatch, FakeManager(route), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
-    thread_id = f"bridge:line:{_ADDR}"
-    await mode_module.ConversationModeStore(ConversationsSettings()).set_mode(thread_id, "manual")
-
-    # A cancel+all batch: message 2 leads, message 3 is merged, message 1 rides ``superseded``.
-    def _rec(mid: str, created: float, text: str) -> ConversationRecord:
-        record = record_module._new_record(
-            route=route,
-            message_id=mid,
-            thread_id=thread_id,
-            client_address=_ADDR,
-            caller_principal=None,
-            provider_message_id=f"PID-{mid}",
-            inbound_text=text,
-            delivery_status=DeliveryStatus.ACCEPTED,
-        )
-        return record.model_copy(update={"created_at": created, "updated_at": created})
-
-    lead = _rec("m2", 2.0, "two")
-    follower = _rec("m3", 3.0, "three")
-    superseded = _rec("m1", 1.0, "one")
-    await create_record(_store(), lead, intake_token="tok")
-    batch = overlap_module.Batch(lead=lead, members=[lead, follower], superseded=[superseded])
-    whole = overlap_module.turn_text(route, batch, lead.inbound_text)
-
-    completed = await target_module._complete_turn(route=route, intake=lead, text=whole, batch=batch)
-
-    assert completed.delivery_status is DeliveryStatus.SILENT  # manual suppresses the reply
-    assert appended == [[{"role": "user", "content": "one\n\ntwo\n\nthree"}]]
-
-
 # -- the ambient turn ref + the yielded tool ----------------------------------
 
 
@@ -648,16 +600,18 @@ async def test_the_ambient_turn_ref_is_set_around_the_tool_branch(conversations_
     assert current_conversation_turn() is None
 
 
-async def test_the_ambient_turn_ref_is_set_around_the_agent_branch(conversations_env, monkeypatch):
+async def test_the_ambient_turn_ref_is_set_around_the_session_branch(conversations_env, monkeypatch):
+    from tai42_skeleton.conversations.turn import session_turn as session_turn_module
+
     seen: list[ConversationTurnRef | None] = []
 
-    class _Peek(EchoAgent):
-        async def run(self, *, user_message=None, thread_id=None, **kwargs):
-            seen.append(current_conversation_turn())
-            return "ok"
+    async def _deliver(route, text, *, record, attachments):
+        seen.append(current_conversation_turn())
+        return session_turn_module._SilentOutcome()
 
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy())), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _Peek()})
+    route = _echo_route(OverlapPolicy()).model_copy(update={"target_kind": "agent"})
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    monkeypatch.setattr(session_turn_module, "_run_session_turn", _deliver)
 
     mid = await _accept("hi", "P1")
     await _settle()
@@ -688,7 +642,7 @@ def _msg_record(message_id: str, created_at: float, text: str, door: str = "chan
     route = (
         channel_route
         if door.startswith("channel:")
-        else _agent_route(OverlapPolicy(), door="api:conversations-messages")
+        else _echo_route(OverlapPolicy(), door="api:conversations-messages")
     )
     record = record_module._new_record(
         route=route,
@@ -769,9 +723,9 @@ async def test_a_marker_a_sibling_worker_set_cancels_the_running_turn(conversati
     # (here, written directly) cancels this worker's running turn — the cross-worker path.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
-    agent = BlockingAgent()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"))), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = BlockingTool()
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(running="cancel"))), FakeChannel())
+    serve_tool(monkeypatch, agent)
 
     id1 = await _accept("one", "P1")
     await asyncio.wait_for(agent.entered.wait(), 2)
@@ -855,10 +809,10 @@ async def test_a_cancel_route_persists_the_outcome_outside_the_cancel_watch(conv
     monkeypatch.setattr(overlap_module, "cancel_watch", _recording_watch)
     monkeypatch.setattr(target_module, "_persist_completed", _recording_persist)
 
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_agent_route(OverlapPolicy(running="cancel"))), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_echo_route(OverlapPolicy(running="cancel"))), channel)
+    serve_tool(monkeypatch, agent)
 
     mid = await _accept("hi", "P1")
     await _settle(timeout=6.0)

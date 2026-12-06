@@ -175,7 +175,7 @@ def test_a_completion_record_answering_an_event_turn_is_valid():
         operator_send=False,
         inbound_kind="event",
         inbound_text="",
-        caller_principal="system:agent-resume",
+        caller_principal="system:park-resume",
     )
     assert record.inbound_kind == "event"
     assert record.inbound_event is None
@@ -189,7 +189,7 @@ def test_an_operator_record_refuses_an_event_payload():
             inbound_kind="event",
             inbound_text="",
             inbound_event={"event_id": "E1", "kind": "provider.update", "payload": {}},
-            caller_principal="system:agent-resume",
+            caller_principal="system:park-resume",
         )
 
 
@@ -198,7 +198,7 @@ def test_a_failed_completion_record_carries_the_error_state():
         origin="operator",
         operator_send=False,
         inbound_text="",
-        caller_principal="system:agent-resume",
+        caller_principal="system:park-resume",
         answer_status="error",
         answer="Sorry",
         error="tool run failed: boom",

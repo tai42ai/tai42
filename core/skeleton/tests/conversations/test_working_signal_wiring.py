@@ -14,7 +14,6 @@ import time
 
 import pytest
 from tai42_contract.conversations import channel_door
-from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
@@ -23,22 +22,24 @@ from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
+from tai42_skeleton.tools.binding import UnknownToolError
 
 from .conftest import (
     SETTLE_TIMEOUT_S,
-    EchoAgent,
+    EchoTool,
     FakeChannel,
     FakeManager,
-    ThreadAppendingAgent,
     _channel_route,
     _settle,
     _store,
     _wire,
+    _wire_tool,
     create_record,
+    echo,
     fixed_settings,
+    serve_tool,
 )
 from .delivery_harness import no_grace_timers
 
@@ -66,9 +67,28 @@ class _SignalChannels:
         return self._channel
 
 
+class _NoTools:
+    """A tool registry holding no tool: a tool target's name resolves to itself."""
+
+    async def get_tool(self, key: str) -> object:
+        raise UnknownToolError(key)
+
+
+class _NoAgents:
+    def all_agents(self) -> dict[str, object]:
+        return {}
+
+
 class _SignalApp:
+    """The app a tool turn reaches: the signal channel, no registered tool or agent, off the serving loop."""
+
     def __init__(self, channel: _SignalChannel) -> None:
         self.channels = _SignalChannels(channel)
+        self.tools = _NoTools()
+        self.agents = _NoAgents()
+
+    def on_serving_loop(self) -> bool:
+        return False
 
 
 def _answered_channel_record(message_id: str, answer: str) -> ConversationRecord:
@@ -98,8 +118,8 @@ async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(c
     monkeypatch.setattr(working_signal, "start_turn", lambda record: started.append(record))
 
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    _wire_tool(monkeypatch, echo)
 
     message_id = await turn_module.accept(
         "twilio",
@@ -118,16 +138,16 @@ async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(c
     assert started[0].provider_message_id == "PID1"
 
 
-class _AgentAwaitingTheIndicator(EchoAgent):
-    """Holds its run until the channel shows the indicator, so the loop asserts while the target runs."""
+class _ToolAwaitingTheIndicator(EchoTool):
+    """Holds its answer until the channel shows the indicator, so the loop asserts while the target runs."""
 
     def __init__(self, channel: _SignalChannel) -> None:
         super().__init__()
         self._channel = channel
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
+    async def answer(self, message: str) -> str:
         await self._channel.asserted.wait()
-        return await super().run(user_message=user_message, thread_id=thread_id, **kwargs)
+        return await super().answer(message)
 
 
 async def _accept_hi() -> str:
@@ -151,9 +171,9 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(conversatio
     monkeypatch.setattr(intake_module, "get_turn_caps", lambda: caps)
     signal_channel = _SignalChannel()
     monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
-    agent = _AgentAwaitingTheIndicator(signal_channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    agent = _ToolAwaitingTheIndicator(signal_channel)
+    serve_tool(monkeypatch, agent)
 
     holding = asyncio.Event()
     release = asyncio.Event()
@@ -190,32 +210,18 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(conversatio
     assert agent.calls == [("hi", "bridge:line:+15550002222")]
 
 
-class _ManualAgentSeeingTheLoops(ThreadAppendingAgent):
-    """A memory-holding agent that records which working-signal loops run while the manual turn appends."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.loops_at_append: list[str] = []
-
-    async def append_thread_messages(self, *, thread_id: str, messages, **kwargs) -> None:
-        self.loops_at_append = list(working_signal._SIGNALS)
-        await super().append_thread_messages(thread_id=thread_id, messages=messages, **kwargs)
-
-
 async def test_a_manual_mode_thread_shows_no_indicator(conversations_env, monkeypatch):
     # A thread in manual mode runs no target and produces no reply: no loop runs and no frame is sent.
     signal_channel = _SignalChannel()
     monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
-    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), FakeChannel())
-    agent = _ManualAgentSeeingTheLoops()
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual", target_kind="tool")), FakeChannel())
+    tool = EchoTool()
+    serve_tool(monkeypatch, tool)
 
     message_id = await _accept_hi()
     await _settle()
 
-    assert agent.calls == []
-    assert agent.appended == [("bridge:line:+15550002222", [{"role": "user", "content": "hi"}])]
-    assert agent.loops_at_append == []
+    assert tool.calls == []
     assert not working_signal.has_loop(message_id)
     assert signal_channel.calls == []
 
@@ -228,7 +234,7 @@ async def test_deliver_channel_stops_the_records_working_signal_loop(conversatio
     monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
 
     send_channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), send_channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), send_channel)
     store = _store()
     record = _answered_channel_record("m-deliver", "hello")
     await create_record(store, record)

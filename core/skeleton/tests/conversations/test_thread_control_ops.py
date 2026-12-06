@@ -24,11 +24,10 @@ from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
-from .conftest import EchoAgent, FakeManager, _MemoryAgent, create_record, serve_stores
+from .conftest import FakeManager, create_record, serve_stores
 from .fake_record_redis import FakeRecordRedis
 
 _ROUTE_THREAD = "bridge:chat:+15550002222"
@@ -59,8 +58,6 @@ def wired(monkeypatch):
     monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     manager = FakeManager(_channel_route())
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
-    # The route's ``relay`` agent holds thread memory by default, so manual mode is permitted.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": _MemoryAgent()})
 
     async def _caller():
         return SimpleNamespace(caller_id="op-1", is_admin=True)
@@ -476,20 +473,15 @@ async def test_set_mode_rejects_an_unknown_mode(wired):
         await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "auto")
 
 
-async def test_set_manual_on_a_memoryless_agent_is_allowed(wired, monkeypatch):
-    # Manual is valid for EVERY target: the set-mode door writes the override without inspecting
-    # the target's thread memory. A memoryless agent (leaves append_thread_messages the ABC
-    # default) is accepted for manual just the same — its manual inbound records silently later.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": EchoAgent(reply="")})
+async def test_set_manual_is_allowed_whatever_the_target(wired):
+    # Manual is valid for EVERY target: the set-mode door writes the override without inspecting the target.
     result = await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "manual")
     assert result["mode"] == "manual"
     assert await _mode_store().get_mode(_ROUTE_THREAD) == "manual"
 
 
-async def test_set_agent_mode_needs_no_memory_check(wired, monkeypatch):
-    # Setting a thread's mode never checks the target's thread memory — agent mode has nothing
-    # to check, and manual is valid for every target too.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": EchoAgent(reply="")})
+async def test_set_agent_mode_checks_nothing_of_the_target(wired):
+    # Setting a thread's mode never checks the target.
     result = await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "agent")
     assert result["mode"] == "agent"
 

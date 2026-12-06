@@ -384,14 +384,20 @@ class _AskingAgent(MemorylessTestAgent):
 
 
 class _BindCheckApp:
-    """A minimal app exposing the agent registry and validator registry the route bind check reads."""
+    """A minimal app exposing the agent registry, the tool registry and the validator registry the route bind check
+    reads: ``asker``'s run tool is a base tool of its own."""
 
     class _Agents:
         def all_agents(self):
             return {"asker": _AskingAgent()}
 
+    class _Tools:
+        async def get_tool(self, key: str) -> object:
+            return SimpleNamespace(name=key)
+
     def __init__(self) -> None:
         self.agents = _BindCheckApp._Agents()
+        self.tools = _BindCheckApp._Tools()
         self._target_validator_registry = TargetBindValidatorRegistry()
 
     def target_validator(self, target_kind, target_name):
@@ -399,7 +405,7 @@ class _BindCheckApp:
 
 
 async def test_import_rejects_a_row_whose_target_fails_the_bind_check(wired, monkeypatch):
-    """A restored row whose target cannot bind — an asking agent bound with no reply/resume path — is a
+    """A restored row whose target cannot bind — an asking agent's run tool bound with no reply/resume path — is a
     per-row rejection in the report, never written, the SAME bind check the create door runs."""
     from tai42_skeleton.app import instance
 
@@ -409,7 +415,7 @@ async def test_import_rejects_a_row_whose_target_fails_the_bind_check(wired, mon
         owner="svc",
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
+        target_kind="tool",
         target_name="asker",
         runs_as="svc",
         callback_url="https://example.com/cb",

@@ -13,6 +13,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
@@ -47,8 +48,8 @@ async def test_delete_thread_clears_checkpoint_records_and_indexes(wired, record
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -77,8 +78,8 @@ async def test_delete_thread_leaves_no_store_holding_a_quoted_text(wired, record
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -101,8 +102,8 @@ async def test_delete_never_seen_thread_on_its_route_forgets_the_checkpoint_with
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -121,8 +122,8 @@ async def test_delete_thread_rejects_a_foreign_route_prefix_and_forgets_no_check
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -135,8 +136,8 @@ async def test_delete_thread_with_a_turn_in_flight_is_a_409(wired, record_redis,
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -162,8 +163,8 @@ async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, reco
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -207,8 +208,8 @@ async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, reco
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -250,8 +251,8 @@ async def test_delete_thread_ignores_a_live_intake_on_another_thread(wired, reco
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -272,8 +273,8 @@ async def test_delete_thread_proceeds_when_the_target_thread_intake_lease_has_la
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -296,8 +297,8 @@ async def test_delete_person_thread_clears_every_route_index(wired, record_redis
 
     person = Person(
         person_id="p1",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
@@ -346,8 +347,8 @@ async def test_delete_person_thread_404s_when_the_route_is_not_the_persons(
 
     person = Person(
         person_id="p1",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
@@ -377,8 +378,8 @@ async def test_delete_person_thread_with_a_turn_in_flight_is_a_409(wired, record
 
     person = Person(
         person_id="p1",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
@@ -422,8 +423,8 @@ async def test_an_interrupted_thread_delete_is_finished_by_a_retry_not_404d(
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -489,8 +490,8 @@ async def test_delete_thread_cascade_cancels_a_parked_ask(wired, record_redis, c
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -514,8 +515,8 @@ async def test_delete_thread_cascade_is_idempotent_on_rerun(wired, record_redis,
     await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
@@ -538,8 +539,8 @@ async def test_delete_person_cascade_cancels_a_parked_ask(
     store, fake = interactions_parks
     person = Person(
         person_id="p1",
-        target_kind="agent",
-        target_name="relay",
+        target_kind="tool",
+        target_name="echo-tool",
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
@@ -561,3 +562,75 @@ async def test_delete_person_cascade_cancels_a_parked_ask(
 
     assert result == {"person_id": "p1", "removed": 1, "erased": True, "states_erased": 0, "absorbed_person_ids": []}
     await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=PERSON_THREAD)
+
+
+async def _agent_route() -> None:
+    await ops.create_conversation_route(
+        route_name="chat",
+        door="api:conversations-messages",
+        target_kind="agent",
+        target_name="relay",
+        runs_as="svc",
+        callback_url="https://example.com/cb",
+    )
+
+
+def _closes(monkeypatch: pytest.MonkeyPatch, entry: str | None, refusal: BaseException | None = None) -> list[tuple]:
+    """The address's session is ``entry``; its closes are recorded, each refused with ``refusal`` where given."""
+    closed: list[tuple] = []
+
+    async def address_entry(route: str, address: str) -> str | None:
+        return entry
+
+    async def close_session(session_id: str, force: bool = False) -> dict:
+        closed.append((session_id, force))
+        if refusal is not None:
+            raise refusal
+        return {}
+
+    monkeypatch.setattr(threads_delete_module, "address_entry", address_entry)
+    monkeypatch.setattr(threads_delete_module, "close_session", close_session)
+    return closed
+
+
+@pytest.mark.parametrize("force", [False, True])
+async def test_an_agent_route_s_thread_delete_closes_its_session_then_forgets_it_and_no_checkpoint(
+    wired, record_redis, checkpoint_saver, monkeypatch, force
+):
+    await _agent_route()
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
+    closed = _closes(monkeypatch, "s-1")
+
+    result = await ops.delete_conversation_thread("chat", THREAD, force=force)
+
+    assert closed == [("s-1", force)]
+    assert result == {"removed": 1, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
+    assert checkpoint_saver.deleted == []
+
+
+async def test_an_agent_route_s_thread_delete_whose_close_is_refused_forgets_nothing(
+    wired, record_redis, checkpoint_saver, monkeypatch
+):
+    await _agent_route()
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
+    _closes(monkeypatch, "s-1", ConflictError("session s-1 cannot be closed: a turn is running; close with force"))
+
+    with pytest.raises(ConflictError, match="close with force"):
+        await ops.delete_conversation_thread("chat", THREAD)
+
+    assert ConversationsSettings().keyspace.record_key("m0") in record_redis._hashes
+    assert checkpoint_saver.deleted == []
+
+
+async def test_an_agent_route_s_thread_with_no_session_is_forgotten_with_no_close(
+    wired, record_redis, checkpoint_saver, monkeypatch
+):
+    await _agent_route()
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
+    closed = _closes(monkeypatch, None)
+
+    result = await ops.delete_conversation_thread("chat", THREAD)
+
+    assert closed == []
+    assert result["removed"] == 1
+    assert checkpoint_saver.deleted == []

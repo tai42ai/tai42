@@ -554,18 +554,15 @@ def stop(run_id: str) -> None:
 def current_run_id() -> str | None:
     """The id of the reply the running work owes its user, or ``None`` when it owes none.
 
-    A conversation turn binds one of the conversation completion tools on the park completion,
-    its context carrying the turn record's ``message_id``: the turn's reply is that record. Any
+    A conversation turn binds the tool completion on the park completion, its context carrying the
+    turn record's ``message_id``: the turn's reply is that record. Any
     other run with a delivery identity owes the reply its completion record carries, keyed by
     :func:`run_completion_id`.
     """
-    from tai42_skeleton.conversations.turn.completion_delivery import (
-        COMPLETION_TOOL_NAME,
-        DELIVER_TOOL_COMPLETION_NAME,
-    )
+    from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 
     completion = get_park_completion()
-    if completion.tool in (COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME):
+    if completion.tool == DELIVER_TOOL_COMPLETION_NAME:
         message_id = (completion.context or {}).get("message_id")
         if isinstance(message_id, str):
             return message_id

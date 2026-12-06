@@ -23,6 +23,7 @@ from tai42_contract.interactions import (
     reset_park_completion,
     set_park_completion,
 )
+from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
@@ -35,6 +36,7 @@ from tai42_skeleton.conversations.target_validators import caller_ask_landing_fo
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.context import _turn_block
 from tai42_skeleton.conversations.turn.outcome import (
+    _FailedOutcome,
     _ResolvedOutcome,
     _SilentOutcome,
     _SupersededOutcome,
@@ -175,11 +177,15 @@ def _tool_payload(
 
 
 async def _bind_route_turn(stack: AsyncExitStack, route: ConversationRoute) -> CallerIdentity | _ToolOutcome:
-    """Enter the route's turn identity on ``stack`` and answer it; a refused bind or use is the turn's error outcome."""
+    """Enter the route's turn identity on ``stack`` and answer it.
+
+    A refused bind or use — a key that cannot be bound or is not the owner's, a disabled route — is the turn's failure
+    owed the ``unavailable`` line; any other failure of the bind is its ``error`` outcome.
+    """
     try:
         return await stack.enter_async_context(route_turn_identity(route))
-    except PermissionDeniedError as exc:
-        return _tool_error(f"turn denied: {exc}")
+    except (PermissionDeniedError, RecordDisabledError, RecordOutOfReachError) as exc:
+        return _FailedOutcome(error=f"turn denied: {exc}", reply=None, owed="unavailable")
     except Exception as exc:
         logger.exception("conversations: binding the turn of route %r failed", route.route_name, exc_info=exc)
         return _tool_error(f"turn error: {exc}")

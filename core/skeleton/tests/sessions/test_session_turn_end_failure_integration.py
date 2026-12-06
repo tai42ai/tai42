@@ -29,11 +29,13 @@ from tai42_contract.agent_kinds import (
     WorkFinished,
 )
 
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import turn_end, turns
 from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
+from tai42_skeleton.sessions.log import insert_event
 from tai42_skeleton.sessions.writes import LeaseLostError
 
 from .conftest import (
@@ -137,6 +139,27 @@ async def test_an_input_turn_whose_end_write_fails_ends_the_hold_and_the_next_ho
     holder = await _taken_over_idle(world, session_id)
     await _ended_worker_lost_and_released(world, session_id, holder)
     assert (await world.event_names(session_id)).count("turn.started") == 1
+
+
+async def test_a_turn_ended_worker_lost_keeps_its_own_usage_not_a_work_s_written_after_it(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    the_first_append_of_fails(monkeypatch, "turn.ended")
+    caplog.set_level(logging.ERROR)
+    session_id, _, task = await turn_held_open(world, "hello")
+    world.kind.hold_turn.set()
+    await hold_ended(task)
+    async with skeleton_transaction() as conn:
+        await insert_event(
+            conn,
+            session_id,
+            1,
+            "usage",
+            {"input_tokens": 9, "output_tokens": 9, "cost_usd": 9.0, "work_id": "w1"},
+            "fw",
+        )
+    holder = await _taken_over_idle(world, session_id)
+    await _ended_worker_lost_and_released(world, session_id, holder)
 
 
 async def test_a_kind_s_failure_written_while_a_turn_runs_whose_end_write_fails_is_executed_by_the_next_holder(

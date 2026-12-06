@@ -284,9 +284,7 @@ async def _authorize_pinned_route(
     """Run the post-pin authorization tail over a target already resolved to ``path``, ``method`` and ``route``.
 
     ``path`` is the canonical target. The ONE spelling of the HTTP edge's decision
-    downstream of the route pin, shared by :func:`check` and
-    :func:`~tai42_skeleton.authz.execution.authorize_execution_agent_run` so neither can
-    drift onto a narrower one. ``is_execution_fire`` is the caller's to decide; it keys
+    downstream of the route pin. ``is_execution_fire`` is the caller's to decide; it keys
     the deleted-principal refusal, the fingerprint re-assert, the live effective-scope
     derivation and the token-free-evaluable re-assert. Returns on an allow; raises
     :class:`PermissionDeniedError` on a deny, and never grants on a read fault.

@@ -5,21 +5,15 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
-from pydantic import BaseModel
-from tai42_contract.agent.events import MessageFinal
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import ChannelConversationRoute, ConversationEvent, ConversationEventSubmission
+from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
-from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
@@ -64,28 +58,6 @@ class WindowChannel(FakeChannel):
         if isinstance(self.window, Exception):
             raise self.window
         return self.window
-
-
-class _WindowInput(BaseModel):
-    user_message: str | dict[str, Any] = ""
-    window: dict[str, Any] | None = None
-
-
-class WindowAgent(MemorylessTestAgent):
-    """An agent whose ``astream`` records the kwargs its route's ``start_expr`` built."""
-
-    tool_name = "echo"
-    ToolInput = _WindowInput
-
-    def __init__(self) -> None:
-        self.seen: list[dict[str, Any]] = []
-
-    async def run(self, **kwargs):  # pragma: no cover - astream is overridden
-        raise NotImplementedError
-
-    async def astream(self, **kwargs):
-        self.seen.append(kwargs)
-        yield MessageFinal(text="done")
 
 
 class _NoChannels:
@@ -192,32 +164,6 @@ async def test_an_api_door_turn_carries_none(conversations_env, monkeypatch):
     assert tools.calls[0]["arguments"]["turn"]["reply_window"] == NONE_JSON
 
 
-async def test_an_agent_turn_reads_the_window_through_start_expr(conversations_env, monkeypatch):
-    channel = WindowChannel(OPEN)
-    route = ChannelConversationRoute(
-        owner="svc",
-        route_name="line",
-        door="channel:twilio",
-        target_kind="agent",
-        target_name="echo",
-        runs_as="svc",
-        our_identity=OUR_IDENTITY,
-        runs_as_fingerprint="fp-1",
-        start_expr=TemplatedText(content="{user_message: {content: .message}, window: .turn.reply_window}"),
-    )
-    agent = WindowAgent()
-    _wire(monkeypatch, FakeManager(route), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
-
-    await turn_module.accept(
-        "twilio", OUR_IDENTITY, CLIENT, CLIENT, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
-    )
-    await _settle()
-
-    assert len(agent.seen) == 1
-    assert agent.seen[0]["window"] == OPEN_JSON
-
-
 async def test_an_event_door_turn_carries_the_channel_window(conversations_env, monkeypatch):
     channel = WindowChannel(CLOSED)
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
@@ -292,20 +238,6 @@ async def _seed_intake(route) -> None:
     await create_record(_store(), intake, route=route)
 
 
-def _agent_reply_route() -> ChannelConversationRoute:
-    return ChannelConversationRoute(
-        owner="svc",
-        route_name="line",
-        door="channel:twilio",
-        target_kind="agent",
-        target_name="echo",
-        runs_as="svc",
-        our_identity=OUR_IDENTITY,
-        runs_as_fingerprint="fp-1",
-        reply_expr=TemplatedText(content="$turn.reply_window | tojson"),
-    )
-
-
 async def test_a_late_tool_reply_reads_the_window_fresh(conversations_env, monkeypatch):
     channel = WindowChannel(CLOSED)
     route = _tool_channel_route(reply_expr="$turn.reply_window | tojson")
@@ -331,40 +263,10 @@ async def test_a_late_tool_reply_reads_the_window_fresh(conversations_env, monke
     assert channel.reads == [(CLIENT, OUR_IDENTITY)]
 
 
-async def test_a_late_agent_reply_reads_the_window_fresh(conversations_env, monkeypatch):
-    channel = WindowChannel(CLOSED)
-    route = _agent_reply_route()
-    _wire(monkeypatch, FakeManager(route), channel)
-    await _seed_intake(route)
-    channel.window = OPEN
-
-    with delivery_fire("c-late"):
-        out = await turn_module.deliver_agent_completion(
-            thread_id=f"bridge:line:{CLIENT}",
-            inbound_kind="message",
-            completion_id="c-late",
-            result={"final": "done"},
-            status=PARK_COMPLETION_SUCCEEDED,
-            message_id="intake-1",
-        )
-    await _settle()
-
-    assert out == {"message_id": "c-late"}
-    delivered = await _store().get_record("c-late")
-    assert delivered is not None
-    assert json.loads(delivered.answer or "") == OPEN_JSON
-    assert channel.reads == [(CLIENT, OUR_IDENTITY)]
-
-
-@pytest.mark.parametrize("fire", ["tool", "agent"])
-async def test_a_late_read_fault_delivers_the_client_safe_notice(conversations_env, monkeypatch, caplog, fire):
+async def test_a_late_read_fault_delivers_the_client_safe_notice(conversations_env, monkeypatch, caplog):
     channel = WindowChannel(ConnectionError("vendor store down"))
-    if fire == "tool":
-        route = _tool_channel_route(reply_expr="$turn.reply_window | tojson")
-        deliver = turn_module.deliver_tool_completion
-    else:
-        route = _agent_reply_route()
-        deliver = turn_module.deliver_agent_completion
+    route = _tool_channel_route(reply_expr="$turn.reply_window | tojson")
+    deliver = turn_module.deliver_tool_completion
     _wire(monkeypatch, FakeManager(route), channel)
     await _seed_intake(route)
 

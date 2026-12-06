@@ -77,3 +77,15 @@ def person_id_of(thread_id: str) -> str | None:
     except ThreadIdError:
         return None
     return parsed.person_id if isinstance(parsed, PersonThreadId) else None
+
+
+def thread_address(thread_id: str) -> str:
+    """The address a thread's conversation goes by: a route-keyed thread's client address, a person thread's mark.
+
+    A person thread's mark is ``@person:{person_id}``, so every address of a linked person is one address. Raises
+    :class:`ThreadIdError` for an id outside the grammar.
+    """
+    parsed = parse_thread_id(thread_id)
+    if isinstance(parsed, PersonThreadId):
+        return f"@person:{parsed.person_id}"
+    return parsed.client_address

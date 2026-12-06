@@ -1,7 +1,7 @@
 """Every door reads a principal's standing the same way: one table of principals through every door.
 
 The doors: the HTTP edge (backend + resource guard), the tool edge for a request, the
-agent-run fire door, the key authority assert, the bind scan (the key assert plus the
+key authority assert, the bind scan (the key assert plus the
 token-free evaluability read), the capability projection, the operations caller resolution,
 and claim-link creation. A principal with no standing — disabled, or owned by a disabled or
 policy-less owner — is refused at every door; a credential whose owner claim is not the
@@ -40,7 +40,6 @@ from tai42_skeleton.authz.execution import (
     IdentityAuthorityError,
     RunsAsScan,
     assert_identity_carries_authority,
-    authorize_execution_agent_run,
 )
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import OperationRegistry, operation
@@ -86,7 +85,6 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
     install_access_control_stores(monkeypatch, pg, redis)
     monkeypatch.setattr(claim_links_module, "client_ctx", client_ctx_yielding(redis))
     monkeypatch.setattr(projection, "_registry_routes", list)
-    monkeypatch.setattr(projection, "_all_agent_names", list)
     monkeypatch.setattr(projection, "_mintable", lambda: False)
 
     async def _no_mounts() -> dict:
@@ -193,17 +191,6 @@ async def _tool_edge(principal: str) -> bool:
     return True
 
 
-async def _agent_run_fire(principal: str) -> bool:
-    identity = CallerIdentity(
-        user_id=principal, claims=_fire_claims(principal), key_fingerprint=_fingerprint(principal)
-    )
-    try:
-        await authorize_execution_agent_run(identity, "faker", settings=_settings())
-    except PermissionDeniedError:
-        return False
-    return True
-
-
 async def _key_assert(principal: str) -> bool:
     try:
         await assert_identity_carries_authority(
@@ -255,7 +242,6 @@ async def _claim_link(principal: str, monkeypatch: pytest.MonkeyPatch) -> bool:
 _DOORS: dict[str, Callable[..., Awaitable[bool]]] = {
     "http": _http,
     "tool-edge": _tool_edge,
-    "agent-run-fire": _agent_run_fire,
     "key-assert": _key_assert,
     "bind-scan": _bind_scan,
     "projection": _projection,

@@ -44,6 +44,15 @@ class WorkerStoppedError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class TurnAddress:
+    """The address of a conversation route a turn answers to: ``engine`` where the turn's engine opened it."""
+
+    route: str
+    address: str
+    engine: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class TurnBind:
     """What a turn's acts run under: its door, its bound identity and the tool reach that identity has."""
 
@@ -60,7 +69,8 @@ class RunningTurn:
     input's whose attachments failed before its task, both ended on the caller's stack. ``failure`` is
     what the turn's run or end raised, for either; ``ended`` is set at the end's settlement either way.
     ``stop_cause`` is why a stop withdraws the turn's pending asks, and ``ended_cause`` the cause its ``turn.ended``
-    names, where one does.
+    names, where one does. ``address`` is the address the turn answers to, ``None`` for none; ``answered`` whether a
+    final of its own was sent there.
     """
 
     number: int
@@ -78,6 +88,8 @@ class RunningTurn:
     usage: TokenUsage | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     failure: BaseException | None = None
+    address: TurnAddress | None = None
+    answered: bool = False
 
     async def until_ended(self) -> None:
         """Return once the turn is settled; raise its ``failure``."""
@@ -255,6 +267,7 @@ __all__ = [
     "Hold",
     "HoldEndedError",
     "RunningTurn",
+    "TurnAddress",
     "TurnBind",
     "WorkerStoppedError",
     "read_held_record",

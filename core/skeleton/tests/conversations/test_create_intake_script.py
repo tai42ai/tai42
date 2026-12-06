@@ -25,12 +25,10 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn.operator_send import operator_send
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
 from .conftest import (
-    EchoAgent,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -45,6 +43,7 @@ from .conftest import (
     _wire,
     _wire_tool,
     create_record,
+    echo,
 )
 from .conftest import (
     _store as _conversation_store,
@@ -238,12 +237,12 @@ def sites(conversations_env: FakeRecordRedis) -> _SiteCounts:
 
 
 def _echo(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire_tool(monkeypatch, echo)
 
 
 async def test_the_channel_door_creates_claims_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
 
     await turn_module.accept(
@@ -263,7 +262,7 @@ async def test_the_channel_door_creates_claims_and_refreshes_in_one_script(conve
 
 async def test_a_channel_redelivery_that_loses_the_claim_writes_no_record(conversations_env, sites, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
     first = await turn_module.accept(
         "twilio",
@@ -307,7 +306,7 @@ async def test_both_shed_sites_create_and_claim_in_one_script(conversations_env,
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
 
     for index in range(3):  # a turn, then the slow-down reply, then a silent shed
@@ -327,7 +326,7 @@ async def test_both_shed_sites_create_and_claim_in_one_script(conversations_env,
 
 
 async def test_the_api_door_creates_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
-    _wire(monkeypatch, FakeManager(_api_route()))
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     conversations_env.seed_route("chat")
     _echo(monkeypatch)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
@@ -342,30 +341,13 @@ async def test_the_api_door_creates_and_refreshes_in_one_script(conversations_en
 
 async def test_the_operator_send_creates_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
     channel = FakeChannel()
-    route = _channel_route()
+    route = _channel_route(target_kind="tool")
     _wire(monkeypatch, FakeManager(route), channel)
     _echo(monkeypatch)
 
     await operator_send(
         route=route, thread_id=_THREAD, client_address="+15550002222", text="on it", operator_principal="op-1"
     )
-    await _settle()
-
-    assert (sites.creates, sites.claims, sites.mode_expires) == (1, 0, 0)
-
-
-async def test_the_agent_completion_creates_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-
-    with delivery_fire("c-agent"):
-        await turn_module.deliver_agent_completion(
-            thread_id=_THREAD,
-            inbound_kind="message",
-            completion_id="c-agent",
-            result="done",
-            status=PARK_COMPLETION_SUCCEEDED,
-        )
     await _settle()
 
     assert (sites.creates, sites.claims, sites.mode_expires) == (1, 0, 0)

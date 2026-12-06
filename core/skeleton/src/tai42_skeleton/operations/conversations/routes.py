@@ -52,7 +52,7 @@ from tai42_skeleton.operations.response_models.conversations import (
 from tai42_skeleton.ownership import check_act, owners_write, records_in_reach
 
 from .backend import _require_backend
-from .target_reference import conversation_target_reference
+from .target_reference import assert_session_target_owned, conversation_target_reference
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
 # ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
@@ -220,8 +220,9 @@ async def create_conversation_route(
     ``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``
     suppresses it for an operator to answer) when a thread carries no per-thread override.
 
-    ``target_name`` must merely EXIST — the agent (``target_kind=agent``) or tool
-    (``target_kind=tool``); a ``session`` target is refused (501): this deployment serves none.
+    ``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool
+    (``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner
+    (``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).
     The key's live grants bound the turn at fire. ``door`` is
     ``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel
     a plugin registered on this deployment (400 otherwise). ``runs_as`` is
@@ -285,7 +286,7 @@ async def create_conversation_route(
 
     # The target and a channel row's channel must be served; the key's authority over the target
     # is not checked, the turn runs as the key.
-    refs = [conversation_target_reference("route target", create.target_kind, create.target_name)]
+    refs = conversation_target_reference("route target", create.target_kind, create.target_name)
     channel = door_channel(create.door)
     if channel is not None:
         refs.append(RegistryReference("route channel", channel, "channel"))
@@ -297,6 +298,7 @@ async def create_conversation_route(
         runs_as_fingerprint = await _pkg.assert_runs_as_bindable(
             caller, ROUTE_KIND.noun.one, create.runs_as, owner=ownership["owner"]
         )
+        await assert_session_target_owned(create.target_kind, create.target_name, ownership["owner"])
         route = ConversationRouteBody.model_validate(
             {**create.model_dump(), **ownership, "runs_as_fingerprint": runs_as_fingerprint}
         ).root

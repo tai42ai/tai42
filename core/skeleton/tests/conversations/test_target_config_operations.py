@@ -12,8 +12,10 @@ from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.conversations import target_reference as target_reference_module
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
+from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.state_binding_validation import record_binding_validation
 from .fake_config_redis import FakeConfigRedis
 
@@ -124,13 +126,25 @@ async def test_set_refuses_an_unknown_tool(wired):
         await ops.set_conversation_config("tool", "ghost")
 
 
-async def test_set_refuses_a_session_target_as_not_served(wired):
-    with pytest.raises(
-        NotSupportedError, match=r"^conversation config target session 's-1': this deployment serves no session target$"
-    ):
+async def test_set_refuses_a_session_target_of_another_principal(wired, monkeypatch):
+    async def read_record(session_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=session_id, owner="someone-else")
+
+    monkeypatch.setattr(target_reference_module, "read_record", read_record)
+    with bound_caller_identity("alice"), pytest.raises(BadRequestError, match=r"^session s-1 is not yours$"):
         await ops.set_conversation_config("session", "s-1")
     with pytest.raises(NotFoundError, match="conversation config not found"):
         await ops.get_conversation_config("session", "s-1")
+
+
+async def test_set_takes_a_session_target_of_the_caller(wired, monkeypatch):
+    async def read_record(session_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=session_id, owner="alice")
+
+    monkeypatch.setattr(target_reference_module, "read_record", read_record)
+    with bound_caller_identity("alice"):
+        result = await ops.set_conversation_config("session", "s-1", multichannel=True)
+    assert (result["target_kind"], result["target_name"], result["created"]) == ("session", "s-1", True)
 
 
 async def test_set_refuses_an_unknown_placeholder(wired):

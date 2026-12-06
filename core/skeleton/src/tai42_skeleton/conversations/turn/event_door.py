@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import Final
 from uuid import uuid4
 
 from tai42_contract.conversations import ConversationEventSubmission, ConversationRoute, conversation_door_kind
@@ -29,19 +30,23 @@ from tai42_skeleton.conversations.turn.redrive import _resolve_stranded_intake
 from tai42_skeleton.conversations.turn.routing import _Multichannel, _multichannel_context, _resolve_thread_id
 from tai42_skeleton.conversations.turn.schedule import _schedule_turn, _spawn_intake_resolution
 
+#: How the event door's refusal names a target it cannot run.
+_TARGET_NOUNS: Final = {"agent": "an agent", "session": "a session"}
+
 
 async def _get_event_route(route_name: str) -> ConversationRoute:
     """The route the event door runs on — door-agnostic (channel or api), tool-target only.
 
-    A missing route is refused as unresolved (404); an AGENT target is refused with
-    :class:`EventTargetNotToolError` (409) — an event has no rendered text to hand an agent.
+    A missing route is refused as unresolved (404); an agent or a session target is refused with
+    :class:`EventTargetNotToolError` (409), its text naming the target: a structured event is no input of a session.
     """
     route = await cache.get_conversations_manager().get_route(route_name)
     if route is None:
         raise ConversationRouteResolutionError(f"no conversation route named {route_name!r}")
     if route.target_kind != "tool":
         raise EventTargetNotToolError(
-            f"conversation route {route_name!r} targets an agent; an event can only run a tool target"
+            f"conversation route {route_name} targets {_TARGET_NOUNS[route.target_kind]}; "
+            "an event can only run a tool target"
         )
     return route
 

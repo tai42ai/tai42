@@ -1,6 +1,15 @@
-"""Select and run the route's target (tool / agent / manual / pairing).
+"""Select and run the route's target (tool / agent / session / manual / pairing).
 
-Builds the completed record the transition persists.
+Builds the completed record the transition persists. The target kinds fork here:
+
+* ``tool`` — the turn runs the tool in process and its outcome is the record's: the reply, a failure's line, or
+  nothing for a designed silence, a parked run delivering later through the tool completion; a bind refusal (the key,
+  the route disabled) owes the sender the ``unavailable`` line, as every kind's does.
+* ``agent`` (an agent template) and ``session`` — the turn delivers the message as an input of a session (the
+  address's, opened on its first message, for a template; the one named, for a session) and the record takes no
+  reply: the session's holder sends its replies, its dropped input's line and a turn with no reply's line to the
+  address in its one send order. A refusal before the session took the message is the record's failed turn,
+  answered from the catalogue.
 """
 
 from __future__ import annotations
@@ -19,12 +28,12 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions import LocationElement, MediaItem
 
 from tai42_skeleton.conversations import cache, working_signal
-from tai42_skeleton.conversations.mode import effective_mode, supports_thread_append
+from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.pairing import Passthrough, classify
 from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.conversations.thread_ids import person_id_of
-from tai42_skeleton.conversations.turn import accessors, agent_turn, pairing, tool_turn
+from tai42_skeleton.conversations.turn import pairing, session_turn, tool_turn
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _SilentOutcome, _tool_error, _ToolOutcome
@@ -52,32 +61,30 @@ async def _target_outcome(
     attachments: list[MediaItem] | None = None,
     location: LocationElement | None = None,
 ) -> _ToolOutcome:
-    """The route's TARGET turn as an outcome: a tool dispatch (which may be silent) or an agent run.
+    """The route's TARGET turn as an outcome: a tool dispatch (which may be silent) or a session's input.
 
-    An agent run is always answered/error. The single dispatch both the plain and the
-    multichannel paths route ordinary text to. ``person``, ``params``, ``form`` (the structured
-    inbound submission), ``form_tag`` (the caller-set opaque per-send tag that rode back with it),
-    ``attachments`` (the participant's media) and ``location`` reach only the tool
-    payload; the agent branch ignores them all — an agent target reads the rendered TEXT
-    only, so a form-/media-unaware agent still sees the whole turn.
+    The single dispatch both the plain and the multichannel paths route ordinary text to. ``person``, ``params``,
+    ``form`` (the structured inbound submission), ``form_tag`` (the caller-set opaque per-send tag that rode back with
+    it) and ``location`` reach only the tool payload; a session's input carries the rendered TEXT and the
+    ``attachments``, so a form-unaware session still reads the whole turn.
 
-    A thread whose effective mode is ``manual`` runs NO target turn: this is where the
-    suppression lives, so a pairing turn — dispatched on its own path, never through here —
-    stays live and a first-contact greeting still prepends onto the silent outcome.
+    A thread whose effective mode is ``manual`` runs NO target turn — no tool dispatch, no session input — and
+    produces no reply: the outcome is silent (terminal on the channel door, a delivered marker on the api door). This
+    is where the suppression lives, so a pairing turn — dispatched on its own path, never through here — stays live
+    and a first-contact greeting still prepends onto the silent outcome.
 
-    The run's generic attribution is deposited HERE — the single seam both the tool and
-    agent target turns route through — so whichever run chokepoint the target reaches (the
-    tool ``run_tool`` seam or the agent ``drive_live_caller_astream`` seam) stamps its
-    trace with this conversation's identity. tai42 stays consumer-agnostic: it deposits only
+    The run's generic attribution is deposited HERE — the single seam every target turn routes
+    through — so the run chokepoint the target reaches stamps its trace with this
+    conversation's identity. tai42 stays consumer-agnostic: it deposits only
     generic dimensions (a person-or-address user, the resolved thread as session, the
     route as a tag, the channel/our_identity as metadata) and interprets none of them.
 
     The ambient :class:`ConversationTurnRef` is deposited around this whole seam — the manual,
-    tool and agent branches alike — so any code running inside the turn, at any depth
+    tool and session branches alike — so any code running inside the turn, at any depth
     (contextvars propagate into the engine's fan-out), can learn which turn it serves and read
     the pending seam with the turn's lead ``message_id``.
 
-    The pair's reply window is read HERE, once per tool or agent turn
+    The pair's reply window is read HERE, once per target turn
     (:func:`read_turn_reply_window` over the record's channel, our identity and client address),
     and rides the payload's ``turn`` block. A failed read runs no target: it is logged and the
     turn takes the recorded client-safe ``error`` outcome.
@@ -90,7 +97,7 @@ async def _target_outcome(
     )
     try:
         if await effective_mode(route, intake.thread_id) == "manual":
-            return await _manual_target_outcome(route, intake, text)
+            return _SilentOutcome()
         try:
             window = await read_turn_reply_window(door_channel(intake.door), intake.our_identity, intake.client_address)
         except Exception as exc:
@@ -122,59 +129,9 @@ async def _target_outcome(
                     batch=batch,
                     reply_window=window,
                 )
-            return await agent_turn._run_agent_turn(
-                route,
-                text,
-                intake.thread_id,
-                intake.client_address,
-                record=intake,
-                batch=batch,
-                person=person,
-                params=params,
-                form=form,
-                form_tag=form_tag,
-                attachments=attachments,
-                location=location,
-                reply_window=window,
-            )
+            return await session_turn._run_session_turn(route, text, record=intake, attachments=attachments)
     finally:
         reset_conversation_turn(turn_token)
-
-
-async def _manual_target_outcome(route: ConversationRoute, intake: ConversationRecord, text: str) -> _ToolOutcome:
-    """The target turn SUPPRESSED for a manual-mode thread — no agent run, no tool dispatch.
-
-    An agent target that HOLDS thread memory (implements ``append_thread_messages``) has the
-    inbound appended to its checkpoint as a ``user`` message, so a later agent turn (once the
-    thread returns to ``agent`` mode) reads it as prior context; a memoryless agent target
-    (leaves the ABC default), an unregistered agent and a tool target have no thread memory to
-    feed, so nothing is appended. ``text`` is the WHOLE turn ``overlap.turn_text`` already computed
-    — under ``deliver="all"`` the superseded texts then the batch texts, in acceptance order — so
-    the whole turn is appended as one user message and no message, including a superseded one, is
-    lost to memory. Either way the turn produces
-    no reply: the outcome is silent
-    (terminal on the channel door, a delivered marker on the api door). An append that FAILS on
-    a memory-holding target is a loud client-safe ``error`` outcome, never a silent skip that
-    would drop the inbound out of the thread's memory unremarked. A turn that dies after the
-    append takes an error outcome without re-running, so the redrive adds no duplicate; an
-    api-door caller retrying the same inbound submits a fresh turn (new ``message_id``, no
-    inbound dedup there) that appends the line again — accepted over losing the inbound from
-    memory.
-    """
-    if route.target_kind == "agent":
-        agent = accessors._agent_registry().get(route.target_name)
-        if agent is not None and supports_thread_append(agent):
-            try:
-                await agent.append_thread_messages(
-                    thread_id=intake.thread_id,
-                    messages=[{"role": "user", "content": text}],
-                )
-            except Exception as exc:
-                logger.exception(
-                    "conversations: manual-mode inbound append for route %r failed", route.route_name, exc_info=exc
-                )
-                return _tool_error(f"manual-mode append error: {exc}")
-    return _SilentOutcome()
 
 
 async def _resolve_event_person(

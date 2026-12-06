@@ -15,7 +15,6 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, RunTerminalFaile
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks import cache as hooks_cache
@@ -23,7 +22,7 @@ from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
 from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
 from .conftest import (
-    EchoAgent,
+    EchoTool,
     FakeChannel,
     FakeManager,
     _channel_route,
@@ -34,6 +33,7 @@ from .conftest import (
     _tool_channel_route,
     _wire,
     _wire_tool,
+    serve_tool,
 )
 from .failing_turns import (
     OUTCOME,
@@ -131,10 +131,10 @@ async def test_a_successful_turn_emits_no_event(conversations_env, monkeypatch):
 
 async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
     await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"

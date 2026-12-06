@@ -569,10 +569,8 @@ async def held_operator_send(
 ) -> str:
     """An operator's message into ``bridge:{route}:{address}``, its delivery held; answers its id.
 
-    No agent is registered, so no memory line is appended; the erase forgets the thread's
-    checkpoint either way."""
+    The erase forgets the thread's checkpoint either way."""
     monkeypatch.setattr(_operator_send_module, "spawn_delivery", lambda message_id: None)
-    monkeypatch.setattr(_operator_send_module.accessors, "_agent_registry", dict)
     return await _operator_send_module.operator_send(
         route=route,
         thread_id=route_thread_id(route.route_name, address),
@@ -596,7 +594,7 @@ async def complete_parked_turn(world: World, monkeypatch: pytest.MonkeyPatch, th
     """The completion of the turn parked in ``thread``, its delivery held; answers its record id."""
     monkeypatch.setattr(completion_delivery_module, "spawn_delivery", lambda message_id: None)
     with delivery_fire(completion_id):
-        out = await completion_delivery_module.deliver_agent_completion(
+        out = await completion_delivery_module.deliver_tool_completion(
             thread_id=thread,
             inbound_kind="message",
             result="done",

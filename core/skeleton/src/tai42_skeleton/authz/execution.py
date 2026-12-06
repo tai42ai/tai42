@@ -46,9 +46,7 @@ from tai42_contract.access_control.context import reset_request_user_id, set_req
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.errors import ErrorKind
 
-from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer
-from tai42_skeleton.access_control.role_gate import resolve_route_meta
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.standing import (
     Standing,
@@ -58,16 +56,15 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.authz.check import _authorize_pinned_route, check, external_caller_id
+from tai42_skeleton.authz.check import check, external_caller_id
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL, CallerIdentity
 from tai42_skeleton.authz.resolver import resolve_dispatch
 from tai42_skeleton.operations.errors import BadRequestError, PermissionDeniedError
-from tai42_skeleton.routers.paths import agent_run_path
 
 if TYPE_CHECKING:
-    from tai42_skeleton.access_control.settings import AccessControlSettings
+    pass
 
 
 async def build_execution_identity(key: str, *, bound_fingerprint: str) -> CallerIdentity:
@@ -523,53 +520,3 @@ async def authorize_execution_tool_call(
         return
 
     await check(identity, resolved.operation, resolved.call_arguments, settings=settings)
-
-
-async def authorize_execution_agent_run(
-    identity: CallerIdentity, agent_name: str, *, settings: AccessControlSettings | None = None
-) -> None:
-    """Authorize ``identity`` to run the agent ``agent_name`` through its base run door.
-
-    The door is ``POST /api/agents/{agent_name}/runs``. The run door is a
-    ``custom_route``, so it has no ``OperationMetadata`` and
-    :func:`~tai42_skeleton.authz.check.check` cannot decide it. This names the concrete
-    path directly and runs the SAME shared tail
-    (:func:`~tai42_skeleton.authz.check._authorize_pinned_route`), so the door is no easier
-    reached this way than over HTTP.
-
-    Always a fire, so the tail's fire-mode guards all run. Returns on an allow; raises
-    :class:`PermissionDeniedError` on a deny. Access control disabled allows, as does the
-    internal principal; an identity with no user id denies fail-closed. A path resolving
-    to no registered route is a fail-closed deny — the run door IS registered, so a miss
-    means a torn surface, not an ungated one.
-    """
-    ac_settings = settings if settings is not None else access_control_settings()
-    if not ac_settings.enable:
-        return
-    if identity.is_internal:
-        return
-    user_id = identity.user_id
-    if user_id is None:
-        raise PermissionDeniedError("access denied: no caller identity for an agent run")
-
-    run_door = agent_run_path(agent_name)
-    method = "POST"
-    try:
-        path = canonicalize_path(run_door)
-        route = resolve_route_meta(path, method)
-    except MalformedPathError as exc:
-        raise PermissionDeniedError(
-            f"access denied: {method} {run_door} is not a well-formed path for an agent run"
-        ) from exc
-    if route is None:
-        raise PermissionDeniedError(f"access denied: {method} {path} does not resolve to a registered route")
-
-    await _authorize_pinned_route(
-        identity,
-        ac_settings,
-        user_id=user_id,
-        path=path,
-        method=method,
-        route=route,
-        is_execution_fire=True,
-    )

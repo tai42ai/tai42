@@ -58,6 +58,23 @@ def test_the_end_carries_the_turn_s_stop_its_last_final_and_its_usage() -> None:
     }
 
 
+def test_a_work_s_final_and_usage_are_not_the_turn_s() -> None:
+    read = _read(
+        _event(1, 2, "turn.started", input_id="in1"),
+        _event(2, 2, "message.final", text="own"),
+        _event(3, 2, "usage", input_tokens=1, output_tokens=2, cost_usd=0.5),
+        _event(4, 2, "message.final", text="the work's", work_id="w1"),
+        _event(5, 2, "usage", input_tokens=7, output_tokens=7, cost_usd=7.0, work_id="w1"),
+        _event(6, 2, "turn.ended", stopped=False, duration_ms=9),
+    )
+    assert read.end() == {
+        "turn": 2,
+        "stopped": False,
+        "message": "own",
+        "usage": {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5},
+    }
+
+
 def test_an_end_with_no_final_or_an_empty_one_carries_no_message() -> None:
     for finals in ((), (_event(2, 1, "message.final", text=""),)):
         read = _read(_event(1, 1, "turn.started", input_id="in1"), *finals, _event(3, 1, "turn.ended", stopped=False))

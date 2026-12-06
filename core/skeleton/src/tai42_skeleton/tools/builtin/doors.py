@@ -198,7 +198,7 @@ async def send_conversation_event(
             under an enabled gate.
         PermissionDeniedError: The run's identity is not authorized to send to ``route_name``.
         ConversationRouteResolutionError: No conversation route named ``route_name``.
-        EventTargetNotToolError: The route targets an agent; an event runs only a tool target.
+        EventTargetNotToolError: The route targets an agent or a session; an event runs only a tool target.
         ThreadNotFoundError: No such thread on the route (an event never mints a thread).
         AddressRateLimitedError: The route's per-principal rate cap is exceeded.
     """

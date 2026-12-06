@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import importlib
 import json
-from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.routers import agents, backend, backup, setup, storage
+from tai42_skeleton.routers import backend, backup, setup, storage
 from tai42_skeleton.routers.conversations import extractors
 
 from .._http_requests import http_request
@@ -63,13 +62,6 @@ async def test_an_operation_door_refuses_with_the_shared_text(extract, raw: byte
 def _error_of(response: Response) -> str:
     assert response.status_code == 400
     return response_error(response)
-
-
-@pytest.mark.parametrize(("raw", "message"), _REFUSALS)
-async def test_the_agent_run_door_refuses_with_the_shared_text(raw: bytes, message: str) -> None:
-    result = await agents._build_run_kwargs(_request(raw), SimpleNamespace())  # type: ignore[arg-type]
-    assert isinstance(result, Response)
-    assert _error_of(result) == message
 
 
 @pytest.mark.parametrize(("raw", "message"), _REFUSALS)

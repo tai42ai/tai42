@@ -255,6 +255,7 @@ def test_turns_per_hour_override_defaults_to_none_and_must_be_positive():
 
 _REPLY_MEMBERS = (
     "error",
+    "unavailable",
     "slow_down",
     "pairing_linked",
     "pairing_unlinked",
@@ -435,7 +436,7 @@ _STORED_CHANNEL_ROW = (
     '"route_name":"relay-sms","door":"channel:twilio","target_kind":"agent","target_name":"assistant",'
     '"reply_expr":null,"initial_mode":"agent","runs_as":"svc",'
     '"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
-    '"reply_texts":{"error":"sorry","slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
+    '"reply_texts":{"error":"sorry","unavailable":null,"slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
     '"pairing_not_linked":null,"pairing_code_invalid":null,"pairing_code":null,'
     '"pairing_link_unavailable":null,"pairing_unlink_unavailable":null,'
     '"rejected_unsupported_type":null,"rejected_too_large":null,"rejected_could_not_receive":null,'

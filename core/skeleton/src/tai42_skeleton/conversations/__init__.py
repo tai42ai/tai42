@@ -1,4 +1,4 @@
-"""Conversation bridge — client messages routed to an agent turn whose answer is durably stored and delivered back.
+"""Conversation bridge — client messages routed to their route's target, a tool turn or a session's input.
 
 The models and the ``AppConversations`` facet are the contract; this package is the host
 implementation: ``managers`` the routing-row store

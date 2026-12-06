@@ -4,7 +4,8 @@ Every step of the open is idempotent over the kept disks and is run again from t
 a ledger row says the create happened, ``built_version`` that the build did, ``session.opened``
 not yet written that the engine's start is run again before it. The take-over ends what a lost
 holder held alone — its bridge calls in flight, the kind's asks it logged and never persisted, its
-engine turns written and not taken — then reattaches where the compute is up.
+engine turns written and not taken — then reattaches where the compute is up. A turn it ends ``worker lost`` leaves
+its command taken: the drain finishes it, with what it owes an address.
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ from tai42_skeleton.sessions.actor.turn_binds import session_identity
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, reported_usage, write_turn_end
 from tai42_skeleton.sessions.actor.turns import bridge_end_writer, resume_turn, turn_run_id
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
+from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import (
-    newest_event,
     newest_frame_id,
+    newest_turn_own_event,
     open_turn_started,
     pending_asks,
     unanswered_bridge_calls,
@@ -217,33 +219,35 @@ async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_
         held,
         TurnEnd(
             number=number,
-            command_id=await _taken_turn_command(held),
+            command_id=await _taken_turn_command(held, open_turn),
             run_id=turn_run_id(held.session_id, number),
             ended={"stopped": True, "cause": "worker lost", "duration_ms": 0},
             outcome="aborted",
             usage=await _logged_usage(held.session_id, number),
             connections=None,
             asks_cause="worker lost",
+            done=False,
         ),
         also=worker_lost,
     )
 
 
-async def _taken_turn_command(held: HeldSession) -> int:
-    """The command of the turn the log holds open: the one input or engine turn taken and not done."""
-    taken = [
-        command.id
-        for command in await pending_commands(held.session_id)
-        if command.kind in {"input", "engine_turn"} and command.taken_at is not None
-    ]
-    if len(taken) != 1:
-        raise LookupError(f"session {held.session_id}: the open turn's command is not one taken command: {taken}")
-    return taken[0]
+async def _taken_turn_command(held: HeldSession, open_turn: AcknowledgedTurn) -> int:
+    """The command of the turn the log holds open: its input's or its frame's engine turn, taken and not done."""
+    row = await input_of_turn(held.session_id, open_turn.turn)
+    for command in await pending_commands(held.session_id):
+        if command.taken_at is None:
+            continue
+        if row is not None and command.kind == "input" and command.payload.get("input_id") == row.input_id:
+            return command.id
+        if row is None and command.kind == "engine_turn" and command.payload.get("frame_id") == open_turn.frame_id:
+            return command.id
+    raise LookupError(f"session {held.session_id}: no taken command opened turn {open_turn.turn}")
 
 
 async def _logged_usage(session_id: str, number: int) -> TokenUsage | None:
-    """The usage the kind reported for turn ``number``, as the log holds it."""
-    usage = await newest_event(session_id, "usage", turn=number)
+    """The usage the kind reported for turn ``number`` itself, as the log holds it."""
+    usage = await newest_turn_own_event(session_id, "usage", number)
     return None if usage is None else reported_usage(usage.data)
 
 

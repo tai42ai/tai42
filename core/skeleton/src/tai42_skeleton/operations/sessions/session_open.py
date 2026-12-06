@@ -3,7 +3,8 @@
 The route reads the template through the one check, the kind's registration, the tier the opener's
 network reach and the deployment ceiling give, and the kind's state lifetime and engine hosts; then,
 under the person's lock, counts the open sessions and writes the record with its ``open`` command in
-one transaction, and tries the hold.
+one transaction, and tries the hold. A conversation route's address opens one the same way, its entry of the
+address -> session map written in that transaction.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from tai42_skeleton.operations.limits import (
 )
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
+from tai42_skeleton.operations.sessions.address_sessions import AddressClaim, address_session, claim_address
 from tai42_skeleton.operations.sessions.session_views import caller, not_yours, session_view
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
@@ -44,9 +46,9 @@ from tai42_skeleton.sessions.writes import session_write
 register_usage_count("max_open_sessions", count_open_sessions)
 
 _INSERT_SQL = (
-    "INSERT INTO sessions (id, owner, key, forked_from, agent, agent_version, kind, state, keep_running, "
+    "INSERT INTO sessions (id, owner, key, origin, forked_from, agent, agent_version, kind, state, keep_running, "
     "network, opened_at, expires_at, expiry_cause, kind_state_until, idle_shutdown_seconds) "
-    "VALUES (%(id)s, %(owner)s, %(key)s, %(forked_from)s, %(agent)s, %(agent_version)s, %(kind)s, "
+    "VALUES (%(id)s, %(owner)s, %(key)s, %(origin)s, %(forked_from)s, %(agent)s, %(agent_version)s, %(kind)s, "
     "'opening', %(keep_running)s, %(network)s, %(now)s, %(expires_at)s, %(expiry_cause)s, %(kind_state_until)s, "
     "%(idle)s)"
 )
@@ -108,16 +110,24 @@ async def insert_counted(
     network: SandboxNetwork,
     state_lifetime: int | None,
     forked_from: ForkedFrom | None = None,
+    claim: AddressClaim | None = None,
 ) -> str:
     """Count the opener's open sessions and insert the record with the command that opens it, under the person's lock.
 
     ``limits`` is the open seam's one read of the opener's per-person settings. The command is the
     new session's ``open``, or, for a fork, the source's ``fork`` naming the new
-    session: the fork's start is that one write.
+    session: the fork's start is that one write. An open for a route's address (``claim``) first reads the address's
+    entry under the lock and answers the session it names where that session serves the address — another first
+    message of the address opened it —; else the record carries the claim's ``origin`` and the entry names it, in
+    the insert's write.
     """
     owner = caller()
     session_id = str(uuid.uuid4())
     async with person_count_lock(limits.person):
+        if claim is not None:
+            serving = await address_session(claim, owner)
+            if serving is not None:
+                return serving
         used = await count_open_sessions(limits.person.principal_ids)
         limit = limits.values.max_open_sessions
         if used >= limit:
@@ -135,6 +145,7 @@ async def insert_counted(
                     "id": session_id,
                     "owner": owner,
                     "key": acting_key(),
+                    "origin": None if claim is None else Json(claim.origin.model_dump(mode="json")),
                     "forked_from": None if forked_from is None else Json(forked_from.model_dump(mode="json")),
                     "agent": template.name,
                     "agent_version": template.version,
@@ -148,12 +159,38 @@ async def insert_counted(
                     "idle": limits.values.idle_shutdown_seconds,
                 },
             )
+            if claim is not None:
+                await claim_address(write, claim, session_id)
             if forked_from is None:
                 await write.write_command(session_id, "open", {})
             else:
                 await write.write_command(
                     forked_from.session, "fork", {"session": session_id, "turn": forked_from.turn}
                 )
+    return session_id
+
+
+async def _opened(
+    agent: str, agent_version: int | None, keep_running: bool | None, claim: AddressClaim | None = None
+) -> str:
+    """Open a session of the template ``agent`` for the acting principal and try its hold; the session's id.
+
+    For a route's address (``claim``), the session the address's entry names where it serves the address.
+    """
+    async with agent_sessions_lock(agent):
+        template = await opened_template(agent, agent_version)
+        lifetime = kind_declarations(template)
+        limits = await effective_limits(caller())
+        network = network_tier(template, limits.values.network_reach)
+        session_id = await insert_counted(
+            limits=limits,
+            template=template,
+            keep_running=template.keep_running if keep_running is None else keep_running,
+            network=network,
+            state_lifetime=lifetime,
+            claim=claim,
+        )
+    await hold_and_serve(session_id)
     return session_id
 
 
@@ -168,23 +205,32 @@ async def open_session(
     agent: str, agent_version: int | None = None, keep_running: bool | None = None
 ) -> dict[str, Any]:
     """Open a session of the agent ``agent``: the record in ``opening``, its open run by its holder."""
-    async with agent_sessions_lock(agent):
-        template = await opened_template(agent, agent_version)
-        lifetime = kind_declarations(template)
-        limits = await effective_limits(caller())
-        network = network_tier(template, limits.values.network_reach)
-        session_id = await insert_counted(
-            limits=limits,
-            template=template,
-            keep_running=template.keep_running if keep_running is None else keep_running,
-            network=network,
-            state_lifetime=lifetime,
-        )
-    await hold_and_serve(session_id)
+    session_id = await _opened(agent, agent_version, keep_running)
     record = await read_record(session_id)
     if record is None:
         raise not_yours(session_id)
     return await session_view(record)
 
 
-__all__ = ["SessionOpen", "insert_counted", "kind_declarations", "network_tier", "open_session", "opened_template"]
+async def address_session_opened(agent: str, claim: AddressClaim) -> str:
+    """The session a route's address goes to: its entry's, else one opened for it.
+
+    Where the address's entry names no session that serves it, the acting principal opens one of the template
+    ``agent`` at its newest version, the record's ``origin`` the claim's; the open's refusals raise as the open
+    route's.
+    """
+    serving = await address_session(claim, caller())
+    if serving is not None:
+        return serving
+    return await _opened(agent, None, None, claim)
+
+
+__all__ = [
+    "SessionOpen",
+    "address_session_opened",
+    "insert_counted",
+    "kind_declarations",
+    "network_tier",
+    "open_session",
+    "opened_template",
+]

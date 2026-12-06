@@ -36,9 +36,6 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/agents"): RouteShape(
         items_key="items", columns=("name", "kind", "version", "owner", "visibility", "shared_with", "enabled")
     ),
-    ("GET", "/api/agents/spec-runnable"): RouteShape(
-        items_key="items", columns=("name", "description", "tool_name", "input_schema", "spec_runnable")
-    ),
     ("GET", "/api/agents/{name}"): RouteShape(items_key="skills", columns=("name", "source")),
     ("GET", "/api/agents/{name}/versions"): RouteShape(
         items_key=None, columns=("version", "body", "tags", "created_at", "is_current")
@@ -151,6 +148,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "sent_by",
             "turn_message_id",
             "operator_send",
+            "engine_originated",
             "inbound_text",
             "inbound_form",
             "inbound_form_tag",
@@ -197,6 +195,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "sent_by",
             "turn_message_id",
             "operator_send",
+            "engine_originated",
             "inbound_text",
             "inbound_form",
             "inbound_form_tag",
@@ -247,6 +246,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "sent_by",
             "turn_message_id",
             "operator_send",
+            "engine_originated",
             "inbound_text",
             "inbound_form",
             "inbound_form_tag",

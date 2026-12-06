@@ -46,6 +46,24 @@ _NEWEST_SQL: Final = (
     "AND (%s::text IS NULL OR frame_id = %s) AND (%s::int IS NULL OR turn = %s) ORDER BY seq DESC LIMIT 1"
 )
 
+# The newest event of one name a turn wrote itself: none of its works' (an event of a work carries its ``work_id``).
+_NEWEST_TURN_OWN_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = %s "  # noqa: S608 -- constant fragment
+    "AND turn = %s AND NOT data ? 'work_id' ORDER BY seq DESC LIMIT 1"
+)
+
+# A turn's own ``message.final`` events, oldest first: none of its works'.
+_TURN_FINALS_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'message.final' "  # noqa: S608
+    "AND turn = %s AND NOT data ? 'work_id' ORDER BY seq"
+)
+
+# The ``input.dropped`` of one input.
+_INPUT_DROPPED_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'input.dropped' "  # noqa: S608
+    "AND data ->> 'input_id' = %s ORDER BY seq LIMIT 1"
+)
+
 # The newest ``turn.started`` where no ``turn.ended`` of its turn follows it.
 _OPEN_TURN_SQL: Final = (
     f"WITH started AS (SELECT {_COLUMNS} FROM session_events "  # noqa: S608 -- constant fragment
@@ -195,6 +213,11 @@ async def newest_event(
     return await _first_event(_NEWEST_SQL, (session_id, event, frame_id, frame_id, turn, turn))
 
 
+async def newest_turn_own_event(session_id: str, event: str, turn: int) -> LoggedEvent | None:
+    """The newest ``event`` turn ``turn`` wrote itself, none of its works'; ``None`` for none."""
+    return await _first_event(_NEWEST_TURN_OWN_SQL, (session_id, event, turn))
+
+
 async def open_turn_started(session_id: str) -> LoggedEvent | None:
     """The ``turn.started`` of the turn the log holds open: the newest, where no ``turn.ended`` of it follows."""
     return await _first_event(_OPEN_TURN_SQL, (session_id,))
@@ -226,6 +249,16 @@ async def _events(sql: str, params: Sequence[Any], conn: Any | None) -> list[Log
     async with sessions_read() as read:
         cursor = await read.execute(sql, params)
         return [_event_of(row) for row in await cursor.fetchall()]
+
+
+async def turn_finals(session_id: str, turn: int) -> list[LoggedEvent]:
+    """Turn ``turn``'s own ``message.final`` events, oldest first; none of its works'."""
+    return await _events(_TURN_FINALS_SQL, (session_id, turn), None)
+
+
+async def input_dropped(session_id: str, input_id: str) -> LoggedEvent | None:
+    """The ``input.dropped`` of ``input_id``, or ``None`` where the log holds none."""
+    return next(iter(await _events(_INPUT_DROPPED_SQL, (session_id, input_id), None)), None)
 
 
 async def ask_raised(session_id: str, ask_id: str, *, conn: Any | None = None) -> LoggedEvent | None:
@@ -273,16 +306,19 @@ __all__ = [
     "ask_ended",
     "ask_raised",
     "bridge_result_of",
+    "input_dropped",
     "insert_event",
     "log_holds",
     "newest_event",
     "newest_frame_id",
+    "newest_turn_own_event",
     "open_turn_started",
     "pending_asks",
     "pending_turn_asks",
     "read_events_after",
     "read_input_events_after",
     "rewind_dropping",
+    "turn_finals",
     "unanswered_bridge_calls",
     "unhanded_asks",
 ]

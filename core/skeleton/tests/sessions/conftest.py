@@ -16,7 +16,7 @@ import tarfile
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, LiteralString, cast
 
@@ -39,6 +39,8 @@ from tests._process_app import bind_app_with_empty_manifest
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
+from tai42_skeleton.conversations import session_replies
+from tai42_skeleton.conversations.session_replies import SessionReply
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.prepared import AskShape
@@ -901,6 +903,40 @@ def cancelled_while_ending(caplog: pytest.LogCaptureFixture, session_id: str) ->
     ]
 
 
+@dataclass
+class SentReplies:
+    """The replies the holders of ``session_id`` sent to an address, in order.
+
+    Each send is kept with the ``(taken, done)`` of the session's input and engine turn commands as they stood at it.
+    ``fail_next`` has the next send raise it once, as a lost worker's send that never went.
+    """
+
+    session_id: str = ""
+    sent: list[SessionReply] = field(default_factory=list[SessionReply])
+    command_states: list[list[tuple[bool, bool]]] = field(default_factory=list[list[tuple[bool, bool]]])
+    fail_next: BaseException | None = None
+
+
+@pytest.fixture
+def replies(monkeypatch: pytest.MonkeyPatch) -> SentReplies:
+    """The holders' sends to an address recorded instead of sent, each with the input commands' states at the send."""
+    recorded = SentReplies()
+
+    async def send(reply: SessionReply) -> None:
+        if recorded.fail_next is not None:
+            failure, recorded.fail_next = recorded.fail_next, None
+            raise failure
+        recorded.sent.append(reply)
+        commands = [
+            *await commands_taken_and_done(recorded.session_id, "input"),
+            *await commands_taken_and_done(recorded.session_id, "engine_turn"),
+        ]
+        recorded.command_states.append(commands)
+
+    monkeypatch.setattr(session_replies, "send_session_reply", send)
+    return recorded
+
+
 @pytest.fixture
 async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> AsyncIterator[SessionWorld]:
     require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
@@ -942,6 +978,7 @@ __all__ = [
     "SESSIONS_DOOR",
     "SKELETON_COMPONENT",
     "BridgeWriteThrough",
+    "SentReplies",
     "SessionWorld",
     "a_statement_waits_on_a_row_lock",
     "attached_frames",

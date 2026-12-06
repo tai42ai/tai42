@@ -17,9 +17,7 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
     TurnSupersededError,
 )
-from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data.string_util import hash_api_key
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -29,25 +27,23 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore, MintingConversation
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
 from .conftest import (
-    EchoAgent,
     FakeChannel,
     FakeManager,
     _accepting_callback,
     _connected,
-    _EchoInput,
     _settle,
     _store,
     _wire_tool,
     poll_until,
-    rendered_user_message,
 )
 from .pairing_harness import (
-    AGENT_TARGET,
+    ASSISTANT_TARGET,
     LINK_CODE_RE,
     TOOL_TARGET,
     answer_of,
@@ -100,7 +96,7 @@ async def test_link_mints_a_code_reply(conversations_env, monkeypatch):
     assert code.startswith("LINK-")
     # A provisional person was created for the sender, and NO agent turn ran for /link.
     person = await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity="+15550001111", address="+15550002222"
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550001111", address="+15550002222"
     )
     assert person is not None
 
@@ -134,7 +130,7 @@ async def test_redeem_across_two_routes_merges_and_switches_the_person_thread(co
 
     # The two addresses now belong to one person.
     person = await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -190,7 +186,7 @@ async def test_unlink_detaches_and_returns_to_the_route_thread(conversations_env
     assert "no longer linked" in (await answer_of(unlink_mid)).lower()
 
     solo = await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert solo is not None
     assert [a.address for a in solo.addresses] == ["+2000"]
@@ -379,9 +375,8 @@ async def test_a_store_fault_mid_redeem_uses_the_route_reply_texts_error_when_se
 
 async def test_first_contact_greeting_prepends_to_the_answer_once(conversations_env, monkeypatch):
     seed_target_config(conversations_env, greeting_template="Welcome!")
-    agent = EchoAgent()
     channel = FakeChannel()
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), channel, agent=agent)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), channel)
 
     first = await turn_module.accept(
         "twilio",
@@ -413,8 +408,7 @@ async def test_first_contact_greeting_prepends_to_the_answer_once(conversations_
 
 async def test_greeting_with_no_template_and_no_config_does_not_fire(conversations_env, monkeypatch):
     seed_target_config(conversations_env, greeting_template=None)
-    agent = EchoAgent()
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=agent)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -431,8 +425,7 @@ async def test_greeting_with_no_template_and_no_config_does_not_fire(conversatio
 
 async def test_greeting_with_placeholder_mints_a_live_code(conversations_env, monkeypatch):
     seed_target_config(conversations_env, greeting_template="Hi! Pair with {pairing_code}")
-    agent = EchoAgent()
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=agent)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -487,7 +480,7 @@ async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(conversat
     # Mint a code directly for an address that never sent an inbound (as the tool would).
     code, _expires = await ConversationPairCodeStore(ConversationsSettings()).mint(
         MintingConversation(
-            target_kind="agent",
+            target_kind="tool",
             target_name="assistant",
             route_name="line-a",
             door="channel:twilio",
@@ -508,7 +501,7 @@ async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(conversat
     await _settle()
     assert "linked" in (await answer_of(mid)).lower()
     person = await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -651,9 +644,8 @@ async def test_first_contact_link_greeting_and_reply_share_one_live_code(convers
 @pytest.mark.parametrize("text", ["/link", "/unlink", "LINK-ABCD1234"])
 async def test_multichannel_off_passes_pairing_syntax_through_as_plain_text(conversations_env, monkeypatch, text):
     # No config row → multichannel OFF (default-false): every pairing form reaches the
-    # target agent verbatim and NO person row is created.
-    agent = EchoAgent()
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=agent)
+    # target verbatim and NO person row is created.
+    tools = wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -665,18 +657,17 @@ async def test_multichannel_off_passes_pairing_syntax_through_as_plain_text(conv
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert agent.calls == [(text, "bridge:line-a:+2000")]
+    assert [call["arguments"]["message"] for call in tools.calls] == [text]
     assert (await answer_of(mid)) == f"echo: {text}"
     person = await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity="+15550001111", address="+2000"
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550001111", address="+2000"
     )
     assert person is None
 
 
 async def test_config_present_but_multichannel_false_is_also_off(conversations_env, monkeypatch):
     seed_target_config(conversations_env, multichannel=False, greeting_template="Welcome!")
-    agent = EchoAgent()
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=agent)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -725,7 +716,7 @@ async def test_redelivery_of_a_redeem_does_not_double_redeem(conversations_env, 
     await _settle()
     assert first == second
     person = await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -813,7 +804,7 @@ async def test_a_rate_shed_first_contact_creates_no_person_row(conversations_env
     assert shed_record.answer == intake_module._SLOW_DOWN_TEXT
     # No person row for the shed first contact.
     person = await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity="+15550001111", address="visitor-b"
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550001111", address="visitor-b"
     )
     assert person is None
 
@@ -848,14 +839,10 @@ async def test_greeting_due_first_contact_with_a_silent_tool_outcome_delivers_th
 async def test_greeting_due_first_contact_with_an_error_outcome_keeps_the_greeting(conversations_env, monkeypatch):
     seed_target_config(conversations_env, greeting_template="Welcome!")
 
-    class _BoomAgent(MemorylessTestAgent):
-        tool_name = "boom"
-        ToolInput = _EchoInput
+    def _boom(_kwargs: dict) -> str:
+        raise RuntimeError("tool blew up")
 
-        async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-            raise RuntimeError("agent blew up")
-
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=_BoomAgent())
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), tool=_boom)
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -873,7 +860,7 @@ async def test_greeting_due_first_contact_with_an_error_outcome_keeps_the_greeti
     assert record.answer == f"Welcome!\n\n{outcome_module._ERROR_ANSWER_TEXT}"
     assert [p.message for p in record.answer_parts or []] == ["Welcome!", outcome_module._ERROR_ANSWER_TEXT]
     assert record.error is not None
-    assert "agent blew up" in record.error
+    assert "tool blew up" in record.error
     assert await _store().read_owed_greeting(record.thread_id) is None
 
 
@@ -916,24 +903,21 @@ class _YieldingTool:
         return self._reply
 
 
-class _BlockingAssistant(MemorylessTestAgent):
-    """An agent registered as ``assistant`` that blocks until released — so the overlap watcher can
-    cancel its first turn while a newer message is accepted."""
-
-    tool_name = "assistant"
-    ToolInput = _EchoInput
+class _BlockingAssistant:
+    """An ``assistant`` tool registry whose dispatch blocks until released — so the overlap watcher can cancel its
+    first turn while a newer message is accepted."""
 
     def __init__(self) -> None:
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
         self.entered.set()
         await self.release.wait()
-        return f"echo: {rendered_user_message(user_message)}"
+        return f"echo: {arguments['message']}"
 
 
-def _cancel_agent_route(route_name: str = "line-a", our_identity: str = _OUR) -> ConversationRoute:
+def _cancel_route(route_name: str = "line-a", our_identity: str = _OUR) -> ConversationRoute:
     return pairing_channel_route(route_name=route_name, our_identity=our_identity).model_copy(
         update={"overlap": OverlapPolicy(running="cancel")}
     )
@@ -982,7 +966,8 @@ async def test_a_greeting_carries_to_the_successor_when_the_first_turn_is_cancel
     caps_module._CAPS_CACHE.clear()
     seed_target_config(conversations_env, greeting_template="Welcome!")
     agent = _BlockingAssistant()
-    wire_pairing(monkeypatch, FakeManager(_cancel_agent_route()), FakeChannel(), agent=agent)
+    wire_pairing(monkeypatch, FakeManager(_cancel_route()), FakeChannel())
+    monkeypatch.setattr(accessors_module, "_tools", lambda: agent)
 
     first = await turn_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, "one", "PID-1", medium_message_id=None, reply_to_medium_message_id=None
@@ -1078,8 +1063,7 @@ async def test_the_owed_greeting_is_read_from_the_shared_store_cross_worker(conv
     # (written directly here) is consumed by this worker's next delivering turn — the cross-worker
     # carry.
     seed_target_config(conversations_env, greeting_template="Welcome!")
-    agent = EchoAgent()
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=agent)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
 
     # A first-contact turn delivers and consumes its own greeting; the person now exists.
     await turn_module.accept(
@@ -1110,7 +1094,7 @@ async def test_a_lost_persist_guard_leaves_the_greeting_owed_for_the_successor(c
     from tai42_skeleton.conversations.turn import target as target_module
 
     seed_target_config(conversations_env, greeting_template="Welcome!")
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=EchoAgent())
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
 
     raised: list[RuntimeError] = []
     real_persist = target_module._persist_completed
@@ -1156,7 +1140,7 @@ async def test_the_owed_greeting_is_burned_after_the_persist(conversations_env, 
     # Order is the guarantee: the burn (DEL) runs only AFTER the record's guarded persist, so a
     # persist that loses its guard never reaches the burn and the greeting stays owed.
     seed_target_config(conversations_env, greeting_template="Welcome!")
-    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), agent=EchoAgent())
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
 
     thread_id = "bridge:line-a:+2000"
     order: list[str] = []

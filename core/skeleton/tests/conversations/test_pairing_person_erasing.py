@@ -11,9 +11,9 @@ from tai42_skeleton.conversations.persons import _address_key_of
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
-from .conftest import EchoAgent, FakeChannel, FakeManager, _settle, _store
+from .conftest import FakeChannel, FakeManager, _settle, _store
 from .pairing_harness import (
-    AGENT_TARGET,
+    ASSISTANT_TARGET,
     mint_via_link,
     pairing_channel_route,
     person_store,
@@ -27,12 +27,12 @@ _REDEEMER = "+2000"
 
 async def _person_of(address: str, our_identity: str):
     return await person_store().get_person(
-        AGENT_TARGET, door="channel:twilio", our_identity=our_identity, address=address
+        ASSISTANT_TARGET, door="channel:twilio", our_identity=our_identity, address=address
     )
 
 
 async def _index_of(fake, person) -> dict[str, str]:
-    index_key = person_store().settings.keyspace.person_index_key("agent", "assistant")
+    index_key = person_store().settings.keyspace.person_index_key("tool", "assistant")
     fields = {_address_key_of(address) for address in person.addresses}
     return {field: owner for field, owner in (await fake.hgetall(index_key)).items() if field in fields}
 
@@ -227,8 +227,7 @@ async def test_a_message_from_a_marked_persons_address_takes_the_error_outcome_a
     seed_target_config(conversations_env)
     route_a, route_b = _routes()
     person = await _linked(conversations_env, monkeypatch, route_a, route_b)
-    agent = EchoAgent()
-    wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel(), agent)
+    tools = wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
     persons = person_store()
     await persons.mark_erasing(person.person_id)
 
@@ -239,7 +238,7 @@ async def test_a_message_from_a_marked_persons_address_takes_the_error_outcome_a
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
     assert record.error is not None
     assert person.person_id in record.error
-    assert agent.calls == []
+    assert tools.calls == []
     assert await persons.get_by_id(person.person_id, include_erasing=True) == person
 
     read = await persons.read_for_erase(person.person_id)

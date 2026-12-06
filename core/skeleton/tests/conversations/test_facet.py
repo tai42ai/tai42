@@ -22,8 +22,9 @@ from tai42_contract.conversations import (
 from tests._fakes.addressing_channels import NotifyRecordingChannel
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
-from tai42_skeleton.channels.inbound_rejection import _REJECTION_NOTICES, INBOUND_REJECTED_EVENT_TOPIC
+from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC
 from tai42_skeleton.conversations import cache as conversations_cache
+from tai42_skeleton.conversations.turn.outcome import REJECTION_NOTICES
 from tai42_skeleton.hooks import cache as hooks_cache
 
 from .._fakes.hooks_manager import RecordingHooksManager
@@ -330,7 +331,7 @@ async def test_notify_inbound_rejected_replies_with_the_reason_copy(rejection_wi
     assert rejection_wired.channel.notifications == [
         ChannelNotification(message=copy, recipient="+15550001111", sender_identity="op-1")
     ]
-    assert copy == _REJECTION_NOTICES[reason]
+    assert copy == REJECTION_NOTICES[reason]
 
     # (b) the platform event fires EXACTLY ONCE on the distinct topic, carrying the generic
     # kind + reason (never the participant reply text).

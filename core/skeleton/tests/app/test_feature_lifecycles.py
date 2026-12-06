@@ -21,7 +21,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
-from tai42_skeleton.conversations.turn import COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace import advisories
 
@@ -184,8 +184,7 @@ def test_a_none_boot_without_the_conversations_router_runs_the_conversations_lif
     async def run() -> None:
         manifest = {"default_routers": "none", "routers_modules": ["tai42_skeleton.routers.tools"]}
         async with app.app_context(Manifest.model_validate(manifest)):
-            for name in (COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME):
-                assert (await app.tools.get_tool(name)).name == name
+            assert (await app.tools.get_tool(DELIVER_TOOL_COMPLETION_NAME)).name == DELIVER_TOOL_COMPLETION_NAME
             sweep = delivery_sweep_module._sweep_task
             assert sweep is not None
             assert not sweep.done()

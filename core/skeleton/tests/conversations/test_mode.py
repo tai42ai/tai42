@@ -30,12 +30,11 @@ from tai42_skeleton.conversations.mode import (
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.states.context import state_context
 
-from .conftest import FakeManager, _channel_route, _MemoryAgent, create_record, serve_stores
+from .conftest import FakeManager, _channel_route, create_record, serve_stores
 from .fake_record_redis import FakeRecordRedis
 
 
@@ -147,7 +146,6 @@ async def test_effective_mode_prefers_the_override_then_the_route_default(fake) 
 
 async def test_set_current_thread_mode_writes_the_turn_contexts_thread(fake, monkeypatch) -> None:
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: FakeManager(_channel_route()))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": _MemoryAgent()})
     with bridge_turn_context(_turn_context()), state_context(_turn_door_context("bridge:line:+15550002222")):
         stored = await set_current_thread_mode("manual")
 

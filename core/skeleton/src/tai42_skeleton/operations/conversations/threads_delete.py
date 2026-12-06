@@ -22,10 +22,13 @@ from tai42_skeleton.conversations.thread_ids import (
     parse_thread_id,
     person_thread_id,
     route_thread_id,
+    thread_address,
 )
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
+from tai42_skeleton.operations.sessions import close_session
+from tai42_skeleton.operations.sessions.address_sessions import address_entry
 from tai42_skeleton.states import states_store_configured
 
 from .backend import _require_backend, _thread_not_found
@@ -187,22 +190,29 @@ async def _delete_thread_checkpoint(thread_id: str) -> None:
 
 
 async def _tear_down_thread(
-    route_names: list[str], thread_id: str, *, reason: str, also_targets: tuple[tuple[str, str], ...] = ()
+    route_names: list[str],
+    thread_id: str,
+    *,
+    reason: str,
+    also_targets: tuple[tuple[str, str], ...] = (),
+    checkpoint: bool = True,
 ) -> tuple[int, int]:
     """Forget one thread under its FIFO; ``(records removed, state records erased)``.
 
     Cancels every async ``ask`` parked on the thread BEFORE the indexes go, so the forget does not
     orphan a park (its expiry reaper would later fire a continuation into the forgotten thread — a
     delivery retry storm — and its channel correlation would mute the participant's number until the
-    deadline); then deletes its checkpoint, drops its records and indexes on each of ``route_names``,
-    and last forgets its ``thread``-subject declared state (see :func:`_erase_thread_state`). Every
-    step is idempotent, so a retry re-runs it whole.
+    deadline); then deletes its checkpoint where ``checkpoint`` (a session holds a session-kind route's
+    memory, so its thread has none), drops its records and indexes on each of ``route_names``, and
+    last forgets its ``thread``-subject declared state (see :func:`_erase_thread_state`). Every step is
+    idempotent, so a retry re-runs it whole.
     """
     from tai42_skeleton.interactions.helper import cancel_parks_for_thread
 
     store = _require_backend().records
     await cancel_parks_for_thread(thread_id, reason=reason)
-    await _delete_thread_checkpoint(thread_id)
+    if checkpoint:
+        await _delete_thread_checkpoint(thread_id)
     removed = 0
     for name in route_names:
         removed += await store.drop_thread(name, thread_id)
@@ -217,12 +227,19 @@ async def _tear_down_thread(
     query_model=ThreadDeleteQuery,
     response_model=ThreadDeleteResult,
 )
-async def delete_conversation_thread(route_name: str, thread_id: str) -> dict[str, Any]:
-    """Forget ONE conversation thread: its agent checkpoint, its answer records and its thread indexes.
+async def delete_conversation_thread(route_name: str, thread_id: str, force: bool = False) -> dict[str, Any]:
+    """Forget ONE conversation thread: its checkpoint, its answer records and its thread indexes.
 
     A later message on the same address starts a memory the deleted turns never touched. A LINKED
     person's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it
     spans.
+
+    On a route whose ``agent`` target opens a session per address, the delete is first the close of
+    the session the thread's address goes to, through the one close operation — the session's
+    owner's act: ``404 session <id> is not yours or does not exist`` to every other caller, the close's
+    ``409`` while a turn runs or waits or work is open unless ``force`` —, its workspace removed with
+    it; nothing is forgotten where the close is refused. The session holds that thread's memory,
+    so no checkpoint is deleted for it.
 
     Forgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is
     stored. An aged-out thread whose answer records already expired under the retention TTL,
@@ -276,6 +293,12 @@ async def delete_conversation_thread(route_name: str, thread_id: str) -> dict[st
     in_flight_409 = f"conversation thread {thread_id!r} has a turn in flight; retry once it drains"
     if await store.thread_has_live_intake(thread_id):
         raise ConflictError(in_flight_409)
+    route = await _require_backend().get_route(route_name)
+    session_kind = route is not None and route.target_kind != "tool"
+    if route is not None and route.target_kind == "agent":
+        session_id = await address_entry(route_name, thread_address(thread_id))
+        if session_id is not None:
+            await close_session(session_id, force)
     caps = get_turn_caps()
     caps.reserve_thread_slot(thread_id)
     async with caps.run_reserved(thread_id, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
@@ -286,7 +309,9 @@ async def delete_conversation_thread(route_name: str, thread_id: str) -> dict[st
             raise ConflictError(in_flight_409)
         # The thread's own declared-state memory goes last (``thread``-subject only; state a binding
         # scopes to the ``person`` is cross-thread memory that an "Erase person" clears).
-        removed, states_erased = await _tear_down_thread(route_names, thread_id, reason="thread_deleted")
+        removed, states_erased = await _tear_down_thread(
+            route_names, thread_id, reason="thread_deleted", checkpoint=not session_kind
+        )
     return {"removed": removed, "route_name": route_name, "thread_id": thread_id, "states_erased": states_erased}
 
 

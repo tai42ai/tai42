@@ -15,8 +15,6 @@ from tai42_skeleton.agent.thread_reservation import ReservedThreadNamespaceError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
-from .._http_responses import response_error
-from ..routers._agent_run_request import agent_run_request
 from .conftest import _fixture_flag
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
@@ -97,24 +95,6 @@ def test_a_nested_client_tool_handle_refuses_a_reserved_thread_the_agent_reports
     asyncio.run(run())
 
 
-def test_the_sse_run_door_refuses_a_reserved_thread_the_agent_reports():
-    import json
-
-    from tai42_skeleton.routers import agents as router
-
-    async def run() -> None:
-        async with app.app_context(_manifest()):
-            _run_seen().clear()
-            response = await router.run_agent(
-                agent_run_request("scoped_memory", json.dumps(_reserved_thread()).encode())
-            )
-            assert response.status_code == 400
-            assert "thread_id may not use the reserved 'bridge:' namespace" in response_error(response)
-            assert _run_seen() == []
-
-    asyncio.run(run())
-
-
 def test_the_deposited_session_thread_yields_to_a_thread_the_agent_reports():
     from tai42_skeleton.agent.session_thread import agent_session_thread
 
@@ -127,42 +107,6 @@ def test_the_deposited_session_thread_yields_to_a_thread_the_agent_reports():
                 )
             assert answer == "own-thread"
             assert "thread_id" not in _run_seen()[-1]
-
-    asyncio.run(run())
-
-
-def test_the_conversation_door_asks_the_agent_about_the_raw_start_before_validating():
-    from tai42_skeleton.conversations.turn.agent_turn import _agent_run_kwargs
-
-    async def run() -> None:
-        async with app.app_context(_manifest()):
-            agent = app.agents.get_agent("scoped_memory")
-            seen = _fixture_flag(_MODULE, "addressed_memory_seen")
-            seen.clear()
-            # ``resume_from`` steers the run's own continuity, so the route owns it.
-            start = {"text": "hi", "resume_from": "cp-1", "not_a_field": True}
-            with pytest.raises(ValueError, match=r"must not set the route-owned key\(s\) \['resume_from'\]"):
-                _agent_run_kwargs(agent, "turn text", start)
-            assert seen == [start]
-            # The contract thread id is the route's own, refused before any validation too.
-            with pytest.raises(ValueError, match=r"route-owned key\(s\) \['thread_id'\]"):
-                _agent_run_kwargs(agent, "turn text", {"text": "hi", "thread_id": "t"})
-
-    asyncio.run(run())
-
-
-def test_a_conversation_start_that_fails_the_agent_input_is_a_value_error():
-    from pydantic import ValidationError
-
-    from tai42_skeleton.conversations.turn.agent_turn import _agent_run_kwargs
-
-    async def run() -> None:
-        async with app.app_context(_manifest()):
-            agent = app.agents.get_agent("scoped_memory")
-            with pytest.raises(ValidationError):
-                _agent_run_kwargs(agent, "turn text", {"engine_options": {}})
-            run_kwargs, start = _agent_run_kwargs(agent, "turn text", {"text": "hi"})
-            assert (run_kwargs, start) == ({"text": "hi"}, True)
 
     asyncio.run(run())
 

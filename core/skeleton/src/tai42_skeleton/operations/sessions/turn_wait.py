@@ -73,7 +73,7 @@ class _TurnRead:
             return False
         elif event.event == "turn.ended":
             self.ended = data
-        elif event.event == "message.final":
+        elif event.event == "message.final" and "work_id" not in data:
             text = data.get("text")
             self.final = text if isinstance(text, str) and text else None
         elif event.event == "usage" and "work_id" not in data:

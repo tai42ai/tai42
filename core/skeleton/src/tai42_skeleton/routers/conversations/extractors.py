@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from fastapi import Request
+from pydantic import TypeAdapter, ValidationError
 from tai42_contract.conversations import ConversationRouteCreateBody, TargetConversationConfig
 
 from tai42_skeleton.operations import BadRequestError
@@ -118,20 +119,31 @@ async def _extract_transcript_query(request: Request) -> dict:
     }
 
 
+#: A query flag's reading: ``true``/``false`` and the spellings pydantic reads as them.
+_BOOL: Final = TypeAdapter(bool)
+
+
 async def _extract_thread_delete_query(request: Request) -> dict:
-    """The delete door's ``?thread_id=``.
+    """The delete door's ``?thread_id=`` and its optional ``?force=``.
 
     The thread id rides the QUERY, not the path: it carries the api door's percent-encoded
     ``{principal}/{end user}`` address, which no path spelling round-trips — sent raw the
     server decodes it before routing, sent already-encoded the access-control path
     canonicalizer reads it as a doubly-encoded byte. A query value is decoded exactly once,
     by the query parser, whatever it holds. A missing one is a loud 400 here; a blank one is
-    the operation's own 400.
+    the operation's own 400. ``force`` that reads as no boolean is a loud 400.
     """
     thread_id = request.query_params.get("thread_id")
     if thread_id is None:
         raise BadRequestError("thread_id is required: DELETE /api/conversations/{route_name}/thread?thread_id=...")
-    return {"thread_id": thread_id}
+    context: dict[str, Any] = {"thread_id": thread_id}
+    force = request.query_params.get("force")
+    if force is not None:
+        try:
+            context["force"] = _BOOL.validate_python(force)
+        except ValidationError as exc:
+            raise BadRequestError(f"force must be true or false, got {force!r}") from exc
+    return context
 
 
 async def _extract_person_locale_body(request: Request) -> dict:
