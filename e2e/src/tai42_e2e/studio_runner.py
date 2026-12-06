@@ -558,7 +558,7 @@ def _start_setup_stack(runner: StudioRunnerSettings, infra: Infra, dist: Path, r
 
     Booted in the SAME process as the seeded studio stack so the two share one Redis-DB
     allocator (two runner processes each keep an in-memory in-use set and would collide on the
-    shared server). No owner or key is seeded (a principal would flip ``needs_setup`` false),
+    shared server). No owner or key is seeded (an owner would flip ``needs_setup`` false),
     so the stack is busless and only its route table is seeded — readiness's ``/health`` probe
     and the public ``/login`` + ``/api/setup`` doors then answer while ``needs_setup`` stays
     true. The setup door initializes the deployment live; the same stack serves the post-setup

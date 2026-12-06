@@ -1,7 +1,8 @@
 """The public setup door — ``POST /api/setup``.
 
 PUBLIC (``authed=False``): a fresh deployment with access control ON has no authenticated
-door to initialize itself, so this one is reachable with the gate on and no principal.
+door to initialize itself, so this one is reachable with the gate on and no principal other
+than the deployment's own.
 Runtime public-ness comes from the verifier's declared-public tier reading the
 ``authed=False`` registration — the route sits outside the reserved ``/api/auth``
 namespace, so the tier grants it with no per-deployment route row. The door itself is

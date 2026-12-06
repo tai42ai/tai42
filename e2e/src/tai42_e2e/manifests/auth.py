@@ -309,7 +309,7 @@ def build_accounts_fresh_stack(res: StackResources, variants: Variants) -> Stack
     install the setup door initializes.
 
     A fresh access-controlled deployment has no credential, and one cannot be seeded without
-    a principal (which would flip ``needs_setup`` false). A one-worker, backend-less stack keeps
+    an owner principal (which would flip ``needs_setup`` false). A one-worker, backend-less stack keeps
     readiness to HTTP ``/health`` alone. Cross-replica session resolution is proven on the
     seeded REPLICAS accounts stack (``test_boot_reload_no_quarantine``); this stack proves
     setup + login-attach + login on a real fresh accounts deployment."""

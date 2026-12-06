@@ -46,9 +46,9 @@ required.
 
 ## Initialize the deployment
 
-A fresh install has no principal and no key, and `tai keys create` authenticates
-with one — so the deployment is initialized through the public, one-shot
-`POST /api/setup` door. It creates the owner principal (an admin), mints the
+A fresh install holds no key and no principal but the deployment's own, and
+`tai keys create` authenticates with one — so the deployment is initialized
+through the public, one-shot `POST /api/setup` door. It creates the owner principal (an admin), mints the
 owner's first key, and returns the raw `sk-…` key once. It is gated by a
 boot-time token: set `TAI_SETUP_TOKEN`, or let the platform auto-generate one and
 read it from the startup log (`setup token: …`). The door refuses with `409

@@ -1,10 +1,10 @@
 """C-access-control — the setup door, end to end.
 
-A fresh install with access control ON and the redis key provider has no principal. The
-public ``POST /api/setup`` door initializes the deployment once behind the boot-time setup
-token: it creates the owner principal, mints the owner's first key, and returns the raw key
-once. The door is one-shot (409 after the owner exists), per-IP throttled (the backoff is
-consulted before the token compare), and — with ``TAI_SETUP_OPEN`` — ungated for local dev.
+A fresh install with access control ON and the redis key provider holds no principal but the
+deployment's own. The public ``POST /api/setup`` door initializes the deployment once behind
+the boot-time setup token: it creates the owner principal, mints the owner's first key, and
+returns the raw key once. The door is one-shot (409 after the owner exists), per-IP throttled
+(the backoff is consulted before the token compare), and — with ``TAI_SETUP_OPEN`` — ungated for local dev.
 
 Each scenario boots its OWN fresh deployment: the door mutates global state (the owner
 principal, the per-IP throttle counters) that a shared stack would leak to the next spec,

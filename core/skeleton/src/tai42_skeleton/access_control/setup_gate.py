@@ -1,12 +1,12 @@
 """The setup-door gate (secure-by-default).
 
-A fresh deployment with access control ON and no principal yet has no authenticated
-door to initialize itself. This module is the gate for the public ``POST /api/setup``
-door that creates the owner: the effective token is an operator-set ``TAI_SETUP_TOKEN``
-or, absent that, an auto-generated token fixed once at startup via ``SET NX`` on the
-shared access-control Redis (every worker agrees on one value; only the winner logs it,
-and ``NX`` makes that a once-per-deployment line — a later boot finds it set and neither
-regenerates nor re-logs). ``TAI_SETUP_OPEN`` disables the gate for local/dev.
+A fresh deployment with access control ON holds no principal but the deployment's own and
+has no authenticated door to initialize itself. This module is the gate for the public
+``POST /api/setup`` door that creates the owner: the effective token is an operator-set
+``TAI_SETUP_TOKEN`` or, absent that, an auto-generated token fixed once at startup via
+``SET NX`` on the shared access-control Redis (every worker agrees on one value; only the
+winner logs it, and ``NX`` makes that a once-per-deployment line — a later boot finds it set
+and neither regenerates nor re-logs). ``TAI_SETUP_OPEN`` disables the gate for local/dev.
 
 The token is READ per request, never generated per request; generation and the single
 log line happen once at startup in :func:`ensure_setup_token`.
