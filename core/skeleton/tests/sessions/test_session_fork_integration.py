@@ -8,6 +8,7 @@ OPT-IN (the harness in ``conftest.py``).
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 import pytest
 from tai42_contract.sandbox import SandboxError
@@ -37,6 +38,8 @@ from .conftest import (
     hold_ended,
     holder_failures,
     lease_until,
+    listener_released,
+    listener_written,
     next_holder_executes_the_fail,
     raised_after_failure,
     taken_by_the_next_holder,
@@ -224,6 +227,24 @@ def _fork_holders(monkeypatch: pytest.MonkeyPatch) -> list[Holder]:
     return holders
 
 
+def _forks_served(
+    monkeypatch: pytest.MonkeyPatch, then: Callable[[asyncio.Task[None]], object] | None = None
+) -> asyncio.Queue[tuple[Holder, asyncio.Task[None]]]:
+    """Each holder a fork serves, with its task, put once ``serve`` returned and ``then`` ran on the task."""
+    served: asyncio.Queue[tuple[Holder, asyncio.Task[None]]] = asyncio.Queue()
+    serve = forking_module.serve
+
+    def serve_and_record(holder: Holder) -> None:
+        serve(holder)
+        task = _HOLDERS[holder.held.session_id][1]
+        if then is not None:
+            then(task)
+        served.put_nowait((holder, task))
+
+    monkeypatch.setattr(forking_module, "serve", serve_and_record)
+    return served
+
+
 async def test_a_source_hold_stopped_while_its_fork_opens_writes_nothing_more_and_its_next_holder_runs_the_fork(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -365,14 +386,15 @@ async def test_a_kind_that_fails_its_fork_call_and_then_raises_ends_the_fork_onc
 
 
 async def test_a_fork_opened_session_s_hold_outlives_its_source_s_once_the_fork_is_done(
-    world: SessionWorld,
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    served = _forks_served(monkeypatch)
     source = await world.opened(keep_running=True)
     forked = str((await fork_session(source))["id"])
+    forked_holder, _ = await asyncio.wait_for(served.get(), 10)
     await world.until_event(forked, "session.opened")
     await world.until_event(source, "session.forked")
-    forked_holder = held_here(forked)
-    assert forked_holder is not None
+    assert held_here(forked) is forked_holder
     holder, task = _HOLDERS[source]
     stopping = RuntimeError("listener down")
     holder.stop_on(stopping)
@@ -382,14 +404,17 @@ async def test_a_fork_opened_session_s_hold_outlives_its_source_s_once_the_fork_
     assert held_here(forked) is forked_holder
 
 
-async def _listener_written(world: SessionWorld) -> None:
-    """Wait for the kind's one listener to have returned from its ``fail``: the row written."""
+def _listener_released_after_the_fork_call(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the kind's listener past the fork's kind call; the fork's next step releases it and waits for its ``fail``
+    to have been written."""
+    world.kind.hold_listener.clear()
+    open_reach = forking_module.open_reach
 
-    async def written() -> bool:
-        return len(world.kind.listeners) == 1 and world.kind.listeners[0].done()
+    async def open_reach_once_written(held: HeldSession) -> list[str] | None:
+        await listener_released(world)
+        return await open_reach(held)
 
-    await world.until(written)
-    assert world.kind.listeners[0].exception() is None
+    monkeypatch.setattr(forking_module, "open_reach", open_reach_once_written)
 
 
 async def _no_failure_written(world: SessionWorld, *session_ids: str) -> None:
@@ -407,14 +432,14 @@ async def _left_for_the_next_holder(world: SessionWorld, source: str, forked: st
 
 
 async def test_a_kind_s_failure_written_on_the_new_session_after_its_fork_call_is_executed_by_its_own_hold(
-    world: SessionWorld,
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _listener_released_after_the_fork_call(world, monkeypatch)
     source = await world.opened()
     world.kind.fork_fails_from_a_listener = LISTENER_LOST
     forked = str((await fork_session(source))["id"])
     (failed,) = await world.until_event(forked, "session.failed")
     assert failed.data == LISTENER_LOST
-    await _listener_written(world)
     names = await world.event_names(forked)
     assert names.index("session.opened") < names.index("session.failed")
     await world.until_event(source, "session.forked")
@@ -427,13 +452,13 @@ async def test_a_kind_s_failure_written_on_the_new_session_after_its_fork_call_i
 async def test_a_kind_s_failure_written_on_the_new_session_where_the_fork_then_raises_is_executed_by_the_next_holder(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    _listener_released_after_the_fork_call(world, monkeypatch)
     source = await world.opened()
     gone = the_first_append_of_fails(monkeypatch, "session.opened")
     world.kind.fork_fails_from_a_listener = LISTENER_LOST
     forked = str((await fork_session(source))["id"])
     await world.until_holder_failed(caplog, source)
     assert holder_failures(caplog, source) == [gone]
-    await _listener_written(world)
     await _left_for_the_next_holder(world, source, forked)
 
 
@@ -444,7 +469,7 @@ async def _a_fail_in_the_fork_call(world: SessionWorld) -> tuple[str, str]:
     world.kind.listener_runs_before_the_call_returns = True
     world.kind.hold_fork.clear()
     forked = str((await fork_session(source))["id"])
-    await _listener_written(world)
+    await listener_written(world)
     return source, forked
 
 
@@ -487,13 +512,13 @@ async def test_a_kind_s_failure_written_on_the_new_session_after_its_fork_call_s
         return await open_reach(held)
 
     monkeypatch.setattr(forking_module, "open_reach", open_reach_held_once)
+    _listener_released_after_the_fork_call(world, monkeypatch)
     monkeypatch.setenv("TAI_SESSIONS_STOP_SECONDS", "0.5")
     reset_all_settings()
     source = await world.opened()
     world.kind.fork_fails_from_a_listener = LISTENER_LOST
     forked = str((await fork_session(source))["id"])
     await asyncio.wait_for(reaching.wait(), 10)
-    await _listener_written(world)
     task = _HOLDERS[source][1]
     await stop_holders()
     assert task.cancelled()
@@ -504,27 +529,13 @@ async def test_a_fork_s_new_hold_cancelled_in_the_step_that_served_it_ends_and_l
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     forks = _fork_holders(monkeypatch)
-    open_reach = forking_module.open_reach
-    serve = forking_module.serve
-    served: list[asyncio.Task[None]] = []
-
-    async def open_reach_once_written(held: HeldSession) -> list[str] | None:
-        await _listener_written(world)
-        return await open_reach(held)
-
-    def serve_then_stop(holder: Holder) -> None:
-        serve(holder)
-        task = _HOLDERS[holder.held.session_id][1]
-        task.cancel()
-        served.append(task)
-
-    monkeypatch.setattr(forking_module, "open_reach", open_reach_once_written)
-    monkeypatch.setattr(forking_module, "serve", serve_then_stop)
+    _listener_released_after_the_fork_call(world, monkeypatch)
+    served = _forks_served(monkeypatch, then=asyncio.Task.cancel)
     source = await world.opened()
     world.kind.fork_fails_from_a_listener = LISTENER_LOST
     forked = str((await fork_session(source))["id"])
+    _, task = await asyncio.wait_for(served.get(), 10)
     await world.until_event(source, "session.forked")
-    (task,) = served
     await asyncio.wait({task}, timeout=10)
     assert task.cancelled()
     (forked_holder,) = forks

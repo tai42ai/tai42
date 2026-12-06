@@ -436,6 +436,22 @@ async def listener_fails(world: SessionWorld) -> None:
     await asyncio.create_task(world.runtime.fail(**LISTENER_LOST))
 
 
+async def listener_written(world: SessionWorld) -> None:
+    """Wait for the kind's one listener to have returned from its ``fail``: the row written."""
+
+    async def written() -> bool:
+        return len(world.kind.listeners) == 1 and world.kind.listeners[0].done()
+
+    await world.until(written)
+    assert world.kind.listeners[0].exception() is None
+
+
+async def listener_released(world: SessionWorld) -> None:
+    """Release the kind's held listener and wait for its ``fail`` to have been written."""
+    world.kind.hold_listener.set()
+    await listener_written(world)
+
+
 async def lease_lapsed(*session_ids: str) -> None:
     """Lapse the lease on each of ``session_ids``: its holder lost, the session the next holder's to take."""
     async with skeleton_transaction() as conn:
@@ -949,6 +965,8 @@ __all__ = [
     "lease_lost_lines",
     "lease_until",
     "listener_fails",
+    "listener_released",
+    "listener_written",
     "moment_past",
     "next_holder_executes_the_fail",
     "notifications_on_the_real_redis",

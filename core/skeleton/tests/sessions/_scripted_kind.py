@@ -47,9 +47,10 @@ class ScriptedKind:
     rewind with its ``<call>_fails`` set fails the session through the runtime from a task of the kind's own, awaits
     it, records how the task ended (``written`` where it returned) and returns, or raises where its
     ``<call>_raises_after_fail`` is set. A start or a fork with its ``<call>_fails_from_a_listener`` set starts a
-    listener task of the kind's own that fails the session through the runtime — a start at its end, a fork before its
-    hold: the call awaits the listener's ``fail`` before it goes on where ``listener_runs_before_the_call_returns`` is
-    set, else the listener runs at the first wait after it. Each listener is kept in ``listeners``.
+    listener task of the kind's own that fails the session through the runtime once ``hold_listener`` is set — a start
+    at its end, a fork before its hold: the call awaits the listener's ``fail`` before it goes on where
+    ``listener_runs_before_the_call_returns`` is set, else the listener runs at the first wait after it. Each listener
+    is kept in ``listeners``.
 
     A turn makes the ``bridge_calls`` set before it, each ``(call_id, tool, arguments)``, before its hold; with
     ``bridge_wait`` set it waits that many seconds at most for each, the id of each it stopped waiting for kept in
@@ -83,6 +84,8 @@ class ScriptedKind:
         self.start_raises_after_fail: str | None = None
         self.start_fails_from_a_listener: dict[str, str] | None = None
         self.listener_runs_before_the_call_returns = False
+        self.hold_listener = asyncio.Event()
+        self.hold_listener.set()
         self.listeners: list[asyncio.Task[None]] = []
         self.build_raises: str | None = None
         self.fork_raises: str | None = None
@@ -139,10 +142,14 @@ class ScriptedKind:
             await self._fail_from_a_listener(rt, self.start_fails_from_a_listener)
 
     async def _fail_from_a_listener(self, rt: SessionRuntime, failure: dict[str, str]) -> None:
-        listener = asyncio.create_task(rt.fail(**failure))
+        listener = asyncio.create_task(self._listen(rt, failure))
         self.listeners.append(listener)
         if self.listener_runs_before_the_call_returns:
             await asyncio.wait({listener})
+
+    async def _listen(self, rt: SessionRuntime, failure: dict[str, str]) -> None:
+        await self.hold_listener.wait()
+        await rt.fail(**failure)
 
     async def _fail_from_a_task(
         self, rt: SessionRuntime, call: str, failure: tuple[str, str], raises_after: str | None

@@ -57,6 +57,7 @@ from .conftest import (
     holder_failures,
     holder_lost,
     listener_fails,
+    listener_released,
     moment_past,
     notifications_on_the_real_redis,
     owner_notices,
@@ -542,13 +543,15 @@ async def test_a_kind_s_failure_its_listener_writes_after_its_start_returned_dro
 ) -> None:
     resolve = turns.resolve_credentials
 
-    async def resolve_reading_its_store(held: HeldSession, identity: Any) -> None:
-        await asyncio.sleep(0)
+    async def resolve_once_the_listener_wrote(held: HeldSession, identity: Any) -> None:
+        await listener_released(world)
         await resolve(held, identity)
 
-    monkeypatch.setattr(turns, "resolve_credentials", resolve_reading_its_store)
+    world.kind.hold_listener.clear()
+    monkeypatch.setattr(turns, "resolve_credentials", resolve_once_the_listener_wrote)
     session_id, at_destroy = await _failed_from_a_start_listener(world, monkeypatch, before_start_returns=False)
     await _failed_once_with_its_input_dropped_and_no_turn(world, session_id)
+    assert "place" in world.kind.calls
     assert [names.count("session.failed") for names in at_destroy] == [1]
 
 
