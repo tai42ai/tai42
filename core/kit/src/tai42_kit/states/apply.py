@@ -122,18 +122,6 @@ def _step(node: Any, seg: str | int, nxt: str | int | None, *, create: bool, p: 
     return node[seg], seg
 
 
-def _item_matches_any(item: Any, key_field: str, keys: list[Any]) -> bool:
-    """The list-key form of :func:`~tai42_contract.states.ops.item_matches`.
-
-    Whether ``item`` is a JSON object carrying ``key_field`` that JSON-equals ANY
-    key in ``keys`` (``remove_by_key``'s ``$pull`` + ``$in`` set-membership).
-    Membership is a per-key :func:`json_equal` scan, not a hash lookup —
-    ``json_equal`` is not hashable-safe across the int/float boundary, so the
-    strict-ish match semantics carry over unchanged.
-    """
-    return isinstance(item, dict) and key_field in item and any(json_equal(item[key_field], k) for k in keys)
-
-
 def _shallow_merge(existing: dict[str, Any], partial: dict[str, Any]) -> dict[str, Any]:
     """``merge_by_key``'s per-item merge: ``{**existing, **partial}`` with NULL-valued partial fields dropped.
 
@@ -311,7 +299,7 @@ def _apply_remove_by_key(node: Any, last: str | int, current: Any, op: dict[str,
         return
     key = op["key"]
     if isinstance(key, list):
-        node[last] = [item for item in current if not _item_matches_any(item, key_field, key)]
+        node[last] = [item for item in current if not any(item_matches(item, key_field, k) for k in key)]
     else:
         node[last] = [item for item in current if not item_matches(item, key_field, key)]
 
