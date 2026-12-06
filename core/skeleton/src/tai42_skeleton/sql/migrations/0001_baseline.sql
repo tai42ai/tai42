@@ -366,11 +366,13 @@ CREATE TABLE IF NOT EXISTS session_inputs (
 );
 CREATE INDEX IF NOT EXISTS session_inputs_session_idx ON session_inputs (session_id);
 
--- The log of record: every event but `message.delta`, `seq` per session.
+-- The log of record: every event but `message.delta`, `seq` per session. `work_id` is the open work an event
+-- belongs to, null on a turn's own events and the session's.
 CREATE TABLE IF NOT EXISTS session_events (
     session_id  TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     seq         BIGINT       NOT NULL,
     turn        INTEGER      NOT NULL,
+    work_id     TEXT,
     at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
     event       TEXT         NOT NULL,
     data        JSONB        NOT NULL,

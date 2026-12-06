@@ -17,20 +17,8 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.app.route_registry import route_registry
 
 tai42_app.bind(instance.build_app())
-
-
-@pytest.fixture
-def route_registry_restored(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the process-global route registry a copy of its records for the test.
-
-    The registry dedups and is never cleared, so a route a boot or a reload adds would
-    otherwise outlive the test.
-    """
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
 
 
 def record_reload_gate_at_apply(monkeypatch: pytest.MonkeyPatch, mixin: Any) -> list[bool]:

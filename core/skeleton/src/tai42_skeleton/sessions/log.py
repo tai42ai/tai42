@@ -22,11 +22,11 @@ READ_LIMIT: Final = 500
 _NEXT_SEQ_SQL: Final = "UPDATE sessions SET event_seq = event_seq + 1 WHERE id = %s RETURNING event_seq"
 
 _INSERT_SQL: Final = (
-    "INSERT INTO session_events (session_id, seq, turn, event, data, frame_id) "
-    "VALUES (%s, %s, %s, %s, %s, %s) RETURNING at"
+    "INSERT INTO session_events (session_id, seq, turn, event, data, frame_id, work_id) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING at"
 )
 
-_COLUMNS: Final = "session_id, seq, turn, at, event, data, frame_id"
+_COLUMNS: Final = "session_id, seq, turn, at, event, data, frame_id, work_id"
 
 _AFTER_SQL: Final = (
     f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND seq > %s "  # noqa: S608 -- constant fragment
@@ -43,19 +43,14 @@ _HOLDS_SQL: Final = "SELECT 1 FROM session_events WHERE session_id = %s AND seq 
 
 _NEWEST_SQL: Final = (
     f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = %s "  # noqa: S608 -- constant fragment
-    "AND (%s::text IS NULL OR frame_id = %s) AND (%s::int IS NULL OR turn = %s) ORDER BY seq DESC LIMIT 1"
-)
-
-# The newest event of one name a turn wrote itself: none of its works' (an event of a work carries its ``work_id``).
-_NEWEST_TURN_OWN_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = %s "  # noqa: S608 -- constant fragment
-    "AND turn = %s AND NOT data ? 'work_id' ORDER BY seq DESC LIMIT 1"
+    "AND (%s::text IS NULL OR frame_id = %s) AND (%s::int IS NULL OR (turn = %s AND work_id IS NULL)) "
+    "ORDER BY seq DESC LIMIT 1"
 )
 
 # A turn's own ``message.final`` events, oldest first: none of its works'.
 _TURN_FINALS_SQL: Final = (
     f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'message.final' "  # noqa: S608
-    "AND turn = %s AND NOT data ? 'work_id' ORDER BY seq"
+    "AND turn = %s AND work_id IS NULL ORDER BY seq"
 )
 
 # The ``input.dropped`` of one input.
@@ -117,7 +112,7 @@ _PENDING_TURN_ASKS_SQL: Final = _PENDING_ASKS_OF.format(scope="session_id = %s A
 
 # The asks whose end the log holds and whose ``answer`` command is taken and not done: written, not yet handed.
 _UNHANDED_ASKS_SQL: Final = (
-    "SELECT asked.session_id, asked.seq, asked.turn, asked.at, asked.event, asked.data, asked.frame_id "
+    "SELECT asked.session_id, asked.seq, asked.turn, asked.at, asked.event, asked.data, asked.frame_id, asked.work_id "
     "FROM session_events asked JOIN session_commands answer ON answer.session_id = asked.session_id "
     "AND answer.kind = 'answer' AND answer.payload ->> 'ask_id' = asked.data ->> 'ask_id' "
     "AND answer.taken_at IS NOT NULL AND answer.done_at IS NULL "
@@ -132,7 +127,10 @@ _REWIND_DROPPING_SQL: Final = (
 
 @dataclass(frozen=True, slots=True)
 class LoggedEvent:
-    """One event of a session's log, ``seq`` its id; a ``message.delta`` is live-only and its ``seq`` ``None``."""
+    """One event of a session's log, ``seq`` its id; a ``message.delta`` is live-only and its ``seq`` ``None``.
+
+    ``work_id`` is the open work the event belongs to, ``None`` on a turn's own events and the session's.
+    """
 
     session_id: str
     seq: int | None
@@ -141,6 +139,7 @@ class LoggedEvent:
     event: str
     data: dict[str, Any]
     frame_id: str | None = None
+    work_id: str | None = None
 
     def frame(self) -> dict[str, Any]:
         """The event as its readers receive it."""
@@ -154,16 +153,25 @@ class LoggedEvent:
         }
         if self.frame_id is not None:
             body["frame_id"] = self.frame_id
+        if self.work_id is not None:
+            body["work_id"] = self.work_id
         return body
 
 
 def _event_of(row: Sequence[Any]) -> LoggedEvent:
-    session_id, seq, turn, at, event, data, frame_id = row
-    return LoggedEvent(session_id, int(seq), int(turn), at, event, dict(data), frame_id)
+    session_id, seq, turn, at, event, data, frame_id, work_id = row
+    return LoggedEvent(session_id, int(seq), int(turn), at, event, dict(data), frame_id, work_id)
 
 
 async def insert_event(
-    conn: Any, session_id: str, turn: int, event: str, data: dict[str, Any], frame_id: str | None
+    conn: Any,
+    session_id: str,
+    turn: int,
+    event: str,
+    data: dict[str, Any],
+    *,
+    frame_id: str | None,
+    work_id: str | None,
 ) -> LoggedEvent:
     """Insert one event in ``conn``'s transaction under the next ``seq`` of the session's log."""
     cursor = await conn.execute(_NEXT_SEQ_SQL, (session_id,))
@@ -171,9 +179,9 @@ async def insert_event(
     if row is None:
         raise LookupError(f"session {session_id} does not exist")
     seq = int(row[0])
-    cursor = await conn.execute(_INSERT_SQL, (session_id, seq, turn, event, Json(data), frame_id))
+    cursor = await conn.execute(_INSERT_SQL, (session_id, seq, turn, event, Json(data), frame_id, work_id))
     (at,) = await cursor.fetchone()
-    return LoggedEvent(session_id, seq, turn, at, event, data, frame_id)
+    return LoggedEvent(session_id, seq, turn, at, event, data, frame_id, work_id)
 
 
 async def read_events_after(session_id: str, after: int, *, limit: int = READ_LIMIT) -> list[LoggedEvent]:
@@ -209,13 +217,11 @@ async def _first_event(sql: str, params: Sequence[Any]) -> LoggedEvent | None:
 async def newest_event(
     session_id: str, event: str, *, frame_id: str | None = None, turn: int | None = None
 ) -> LoggedEvent | None:
-    """The newest ``event`` of the session's log, of ``frame_id`` and of ``turn`` where given; ``None`` for none."""
+    """The newest ``event`` of the session's log, of ``frame_id`` and the turn ``turn``'s own where given, or ``None``.
+
+    A turn's own events are those of its number with no ``work_id``.
+    """
     return await _first_event(_NEWEST_SQL, (session_id, event, frame_id, frame_id, turn, turn))
-
-
-async def newest_turn_own_event(session_id: str, event: str, turn: int) -> LoggedEvent | None:
-    """The newest ``event`` turn ``turn`` wrote itself, none of its works'; ``None`` for none."""
-    return await _first_event(_NEWEST_TURN_OWN_SQL, (session_id, event, turn))
 
 
 async def open_turn_started(session_id: str) -> LoggedEvent | None:
@@ -311,7 +317,6 @@ __all__ = [
     "log_holds",
     "newest_event",
     "newest_frame_id",
-    "newest_turn_own_event",
     "open_turn_started",
     "pending_asks",
     "pending_turn_asks",

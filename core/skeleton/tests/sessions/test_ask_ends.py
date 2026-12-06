@@ -170,7 +170,9 @@ class _UnheldWrite:
     acts: list[tuple[Any, ...]] = field(default_factory=list)
     conn: object = field(default_factory=object)
 
-    async def append(self, session_id: str, turn: int, event: str, data: dict[str, Any]) -> None:
+    async def append(
+        self, session_id: str, turn: int, event: str, data: dict[str, Any], *, work_id: str | None = None
+    ) -> None:
         self.acts.append(("append", event, data))
 
     async def write_command(self, session_id: str, kind: str, payload: dict[str, Any]) -> None:

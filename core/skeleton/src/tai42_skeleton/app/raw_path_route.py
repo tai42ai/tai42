@@ -25,7 +25,7 @@ from urllib.parse import unquote
 from starlette.routing import Match, Route
 from starlette.types import Scope
 
-from tai42_skeleton.access_control.path_canon import strip_root_path, under_prefix
+from tai42_skeleton.access_control.path_canon import strip_root_path
 from tai42_skeleton.app.route_registry import route_registry
 
 
@@ -94,6 +94,6 @@ class SpaFallbackRoute(Route):
             # ``strip_root_path`` removes a mounted ``root_path`` exactly as Starlette's own
             # route matching does, so the segment check reads the router-relative path.
             route_path = strip_root_path(scope["path"], scope.get("root_path", ""))
-            if any(under_prefix(route_path, prefix) for prefix in route_registry.control_plane_prefixes()):
+            if route_registry.under_control_plane(route_path):
                 return Match.NONE, {}
         return super().matches(scope)

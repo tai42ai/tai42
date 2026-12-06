@@ -96,10 +96,17 @@ class SessionWrite:
         await lock_record_on(self._conn, session_id)
 
     async def append(
-        self, session_id: str, turn: int, event: str, data: dict[str, Any], frame_id: str | None = None
+        self,
+        session_id: str,
+        turn: int,
+        event: str,
+        data: dict[str, Any],
+        frame_id: str | None = None,
+        *,
+        work_id: str | None = None,
     ) -> LoggedEvent:
-        """Log one event of the session."""
-        logged = await insert_event(self._conn, session_id, turn, event, data, frame_id)
+        """Log one event of the session, stamped with the open work ``work_id`` where it is one's."""
+        logged = await insert_event(self._conn, session_id, turn, event, data, frame_id=frame_id, work_id=work_id)
         self.logged.append(logged)
         return logged
 

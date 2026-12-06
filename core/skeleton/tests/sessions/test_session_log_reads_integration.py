@@ -1,4 +1,5 @@
-"""The log's targeted reads on a REAL Postgres: the open turn, a turn's point, a call's result, the newest frame.
+"""The log's targeted reads on a REAL Postgres: the open turn, a turn's point, a call's result, the newest frame, a
+turn's own event.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -28,7 +29,12 @@ pytestmark = pytest.mark.integration
 async def _logged(session_id: str, *events: tuple[int, str, dict[str, Any], str | None]) -> None:
     async with skeleton_transaction() as conn:
         for turn, name, data, frame_id in events:
-            await insert_event(conn, session_id, turn, name, data, frame_id)
+            await insert_event(conn, session_id, turn, name, data, frame_id=frame_id, work_id=None)
+
+
+async def _logged_for_work(session_id: str, work_id: str, turn: int, name: str, data: dict[str, Any]) -> None:
+    async with skeleton_transaction() as conn:
+        await insert_event(conn, session_id, turn, name, data, frame_id=None, work_id=work_id)
 
 
 async def test_a_rewind_drops_the_turns_from_its_point_that_started_before_it(world: SessionWorld) -> None:
@@ -85,3 +91,19 @@ async def test_a_call_s_result_and_the_calls_with_none_are_read_by_call_id(world
     assert usage is not None
     assert usage.data["cost_usd"] == 0.5
     assert await newest_event(session_id, "usage", turn=2) is None
+
+
+async def test_a_turn_s_own_usage_is_the_one_of_its_number_with_no_work_id(world: SessionWorld) -> None:
+    session_id = await world.opened()
+    await _logged(session_id, (1, "usage", {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}, None))
+    await _logged_for_work(session_id, "w-1", 1, "usage", {"input_tokens": 3, "output_tokens": 4, "cost_usd": 0.25})
+
+    own = await newest_event(session_id, "usage", turn=1)
+    work = await newest_event(session_id, "usage")
+
+    assert own is not None
+    assert (own.data["cost_usd"], own.work_id) == (0.5, None)
+    assert work is not None
+    assert (work.data["cost_usd"], work.work_id, work.frame()["work_id"]) == (0.25, "w-1", "w-1")
+    assert "work_id" not in own.frame()
+    assert "work_id" not in work.data

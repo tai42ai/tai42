@@ -8,7 +8,6 @@ never-rolled-back dedup map still holds the dropped row.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +20,7 @@ from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import RouteRegistry
+from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteRegistry
 from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.settings.rate_limit import RateLimitSettings
 
@@ -68,14 +67,13 @@ def _record(
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[RouteRegistry]:
+def registry(monkeypatch: pytest.MonkeyPatch) -> RouteRegistry:
     """A fresh registry the limiter reads in place of the process one, from a cold memo."""
     fresh = RouteRegistry()
     monkeypatch.setattr(rate_limit, "route_registry", fresh)
-    monkeypatch.setattr(rate_limit, "load_all_routes", fresh.routes)
-    rate_limit._reset_route_matchers_cache()
-    yield fresh
-    rate_limit._reset_route_matchers_cache()
+    monkeypatch.setattr(rate_limit, "_route_matchers_obj", RouteMatcherTable(rate_limit._project_family, fresh))
+    monkeypatch.setattr(rate_limit, "_family_budgets_memo", None)
+    return fresh
 
 
 def _client(monkeypatch: pytest.MonkeyPatch, paths: list[str]) -> TestClient:
@@ -167,12 +165,12 @@ def test_the_audit_refuses_a_conflicting_registration(registry: RouteRegistry, m
 
 def test_the_audit_reads_the_staged_generation_during_a_reload(registry: RouteRegistry) -> None:
     _record(registry, "/synthetic/a", RateLimitBudget(limit=3, burst=2))
-    registry.begin_shape_staging()
+    registry.begin_staging()
     _record(registry, "/synthetic/a", RateLimitBudget(limit=3, burst=2))
     _record(registry, "/synthetic/b", RateLimitBudget(limit=9, burst=9))
     with pytest.raises(rate_limit.RateLimitFamilyConflictError):
         rate_limit.check_rate_limit_families()
-    registry.abort_shape_staging()
+    registry.abort_staging()
     rate_limit.check_rate_limit_families()
 
 
@@ -184,11 +182,11 @@ def test_a_reload_that_drops_a_route_and_moves_the_budget_is_charged_at_the_new_
     client = _client(monkeypatch, ["/synthetic/a", "/synthetic/b"])
     assert client.get("/synthetic/a").status_code == 200
 
-    registry.begin_shape_staging()
+    registry.begin_staging()
     _record(registry, "/synthetic/a", RateLimitBudget(limit=5, burst=4))
     rate_limit.check_rate_limit_families()
     before = registry.version
-    registry.commit_shape_staging()
+    registry.commit_staging()
     assert registry.version == before + 1
     # The dedup map is never rolled back: the dropped route's old row is still in it.
     assert any(meta.path == "/synthetic/b" for meta in registry.routes())
@@ -204,18 +202,18 @@ def test_a_reload_that_drops_a_route_and_moves_the_budget_is_charged_at_the_new_
 def test_live_and_pending_routes_follow_the_build(registry: RouteRegistry) -> None:
     _record(registry, "/synthetic/a", None)
     assert [m.path for m in registry.live_routes()] == [m.path for m in registry.pending_routes()] == ["/synthetic/a"]
-    registry.begin_shape_staging()
+    registry.begin_staging()
     _record(registry, "/synthetic/z", None)
     assert [m.path for m in registry.live_routes()] == ["/synthetic/a"]
     assert [m.path for m in registry.pending_routes()] == ["/synthetic/z"]
-    registry.abort_shape_staging()
+    registry.abort_staging()
     assert [m.path for m in registry.live_routes()] == [m.path for m in registry.pending_routes()] == ["/synthetic/a"]
 
 
-def test_commit_shape_staging_bumps_the_version(registry: RouteRegistry) -> None:
-    registry.begin_shape_staging()
+def test_commit_staging_bumps_the_version(registry: RouteRegistry) -> None:
+    registry.begin_staging()
     before = registry.version
-    registry.commit_shape_staging()
+    registry.commit_staging()
     assert registry.version == before + 1
 
 

@@ -70,7 +70,6 @@ from tai42_skeleton.app.route_registry import (
     RouteMatcher,
     RouteMatcherTable,
     RouteMetadata,
-    load_all_routes,
     route_registry,
 )
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
@@ -246,14 +245,10 @@ def _live_family_budgets() -> dict[str, RateLimitBudget | None]:
     return _family_budgets_memo[1]
 
 
-# The compiled route-matcher table, memoized against the registry version that produced it: a
-# reload re-records the route surface and bumps that version, so the next request
-# rebuilds instead of matching against the previous deployment's routes.
-_route_matchers_obj: RouteMatcherTable[_RouteLimitSpec] = RouteMatcherTable(
-    _project_family,
-    load_routes=lambda: load_all_routes(),
-    version_of=lambda: route_registry.version,
-)
+# The compiled route-matcher table of the committed route generation: a reload commits a new
+# generation and bumps the registry version, so the next request rebuilds from the routes the
+# epoch serves.
+_route_matchers_obj: RouteMatcherTable[_RouteLimitSpec] = RouteMatcherTable(_project_family, route_registry)
 
 
 def _matcher_for(path: str, method: str) -> RouteMatcher[_RouteLimitSpec] | None:

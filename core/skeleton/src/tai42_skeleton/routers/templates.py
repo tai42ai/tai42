@@ -43,7 +43,7 @@ API_TEMPLATES_DOOR = DoorDeclaration(
     identity="caller",
     thread="one-shot",
     may_start=("tool-run",),
-    studio_page=None,
+    studio_page="storage",
     owner=__name__,
 )
 register_door(API_TEMPLATES_DOOR)

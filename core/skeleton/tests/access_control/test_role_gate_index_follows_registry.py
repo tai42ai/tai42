@@ -19,9 +19,7 @@ from tai42_skeleton.app.route_registry import MOUNT_METHODS, route_registry
 
 
 @pytest.fixture(autouse=True)
-def _registry_copy(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
+def _registry_copy(route_registry_restored: None) -> Iterator[None]:
     role_gate.reset_route_index()
     yield
     role_gate.reset_route_index()

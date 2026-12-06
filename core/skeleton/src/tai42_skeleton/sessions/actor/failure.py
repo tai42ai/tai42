@@ -87,10 +87,10 @@ async def leave_unapplied(held: HeldSession, command: Command, code: str, messag
         await command_unapplied(command, held.token, code, message)(write)
 
 
-async def write_error(held: HeldSession, number: int, code: str, message: str) -> None:
-    """Write one ``error {code, message}`` under turn ``number`` in a fenced write."""
+async def write_error(held: HeldSession, number: int, code: str, message: str, *, work_id: str | None = None) -> None:
+    """Write one ``error {code, message}`` under turn ``number``, of the open work ``work_id`` where given, fenced."""
     async with held.fenced() as write:
-        await write.append(held.session_id, number, "error", {"code": code, "message": message})
+        await write.append(held.session_id, number, "error", {"code": code, "message": message}, work_id=work_id)
 
 
 async def nothing_more(write: SessionWrite) -> None:
@@ -99,10 +99,14 @@ async def nothing_more(write: SessionWrite) -> None:
 
 
 async def close_open_work(held: HeldSession, write: SessionWrite, cause: str) -> None:
-    """Close every open work id as lost under ``cause``, each event stamped with its work's turn, its asks withdrawn."""
+    """Close every open work id as lost under ``cause``, its asks withdrawn.
+
+    Each ``background.lost`` is stamped with its work's turn and id.
+    """
     record = await held.reread(write)
     for work_id, turn in record.open_work.items():
-        await write.append(held.session_id, turn, "background.lost", {"work_id": work_id, "cause": cause})
+        data = {"work_id": work_id, "cause": cause}
+        await write.append(held.session_id, turn, "background.lost", data, work_id=work_id)
     if record.open_work:
         await write.set(held.session_id, open_work={}, last_work_at=await write.now())
         await withdraw_work_asks(held, write, record.open_work)

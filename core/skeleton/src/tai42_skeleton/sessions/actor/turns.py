@@ -291,21 +291,20 @@ def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
 async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_id: str | None) -> TokenUsage | None:
     """Write one checked kind event of ``turn``, waking the holder where it ends an open work; its usage, if any.
 
-    A work's event carries its ``work_id`` and its ``usage`` is added to its turn's row in the same write. A delta is
-    published unlogged, outside the fence, in an act through the hold (``acting``) as a fenced write is.
+    An event of the open work ``work_id`` is stamped with it, and a work's ``usage`` is added to its turn's row in the
+    same write. A delta is published unlogged, outside the fence, in an act through the hold (``acting``) as a fenced
+    write is.
     """
     held = holder.held
     data = event.data.model_dump(mode="json")
-    if work_id is not None:
-        data["work_id"] = work_id
     if event.event == "message.delta":
         async with held.acting():
-            delta = LoggedEvent(held.session_id, None, turn, _now(), event.event, data, event.frame_id)
+            delta = LoggedEvent(held.session_id, None, turn, _now(), event.event, data, event.frame_id, work_id)
             await publish_delta(delta, await newest_event_seq(held.session_id))
         return None
     async with held.fenced() as write:
         record = await held.reread(write)
-        logged = await write.append(held.session_id, turn, event.event, data, event.frame_id)
+        logged = await write.append(held.session_id, turn, event.event, data, event.frame_id, work_id=work_id)
         if event.event == "usage" and work_id is not None:
             await get_run_index_store().add_usage_in(
                 write.conn, turn_run_id(held.session_id, turn), reported_usage(data)
@@ -461,42 +460,49 @@ def bridge_for(
     return SessionBridge(
         acting,
         logged_result=lambda call_id: logged_bridge_result(holder, call_id),
-        write_event=bridge_event_writer(holder, number),
-        write_end=bridge_end_writer(holder, number),
+        write_event=bridge_event_writer(holder, number, work_id),
+        write_end=bridge_end_writer(holder, number, work_id),
         asker=lambda call_id: asker(number, call_id),
         work_id=work_id,
     )
 
 
-def bridge_event_writer(holder: Holder, number: int) -> BridgeEventWriter:
-    """The writer of a bridge call's events under turn ``number``, fenced by the holder's lease."""
+def bridge_event_writer(holder: Holder, number: int, work_id: str | None) -> BridgeEventWriter:
+    """The writer of a bridge call's events under turn ``number``, fenced by the holder's lease.
+
+    Each event is stamped with the open work ``work_id`` the call acts for, where it is one's.
+    """
     held = holder.held
 
     async def write_event(event: str, data: dict[str, Any]) -> None:
         async with held.fenced() as write:
-            await write.append(held.session_id, number, event, data)
+            await write.append(held.session_id, number, event, data, work_id=work_id)
 
     return write_event
 
 
-def bridge_end_writer(holder: Holder, number: int) -> BridgeEndWriter:
+def bridge_end_writer(holder: Holder, number: int, work_id: str | None) -> BridgeEndWriter:
     """The writer of a bridge call's end under turn ``number``, fenced by the holder's lease.
 
-    Its ``bridge.result`` and its entry on the turn's row are one write.
+    Its ``bridge.result``, stamped with the open work ``work_id`` where the call acts for one, and its entry on the
+    turn's row are one write.
     """
     held = holder.held
     run_id = turn_run_id(held.session_id, number)
 
     async def write_end(data: dict[str, Any], entry: dict[str, Any]) -> None:
         async with held.fenced() as write:
-            await write.append(held.session_id, number, "bridge.result", data)
+            await write.append(held.session_id, number, "bridge.result", data, work_id=work_id)
             await get_run_index_store().append_call_in(write.conn, run_id, entry)
 
     return write_end
 
 
 async def emit_for_work(holder: Holder, work_id: str, event: KindEvent) -> None:
-    """Write one event of an open work, stamped with its turn; one of a work not open is the session's refusal."""
+    """Write one event of an open work, stamped with its turn and its id.
+
+    An event of a work not open is the session's refusal.
+    """
     held = holder.held
     turn = held.record.open_work.get(work_id)
     if turn is None:
@@ -504,7 +510,7 @@ async def emit_for_work(holder: Holder, work_id: str, event: KindEvent) -> None:
         return
     refusal = kind_event_refusal(held.kind.name, event)
     if refusal is not None:
-        await write_error(holder.held, turn, "event_refused", refusal)
+        await write_error(holder.held, turn, "event_refused", refusal, work_id=work_id)
         return
     await write_kind_event(holder, turn, event, work_id=work_id)
 

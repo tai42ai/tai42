@@ -7,6 +7,8 @@ it, or, for the kind's ask that expired with ``kill``, as the stop of its turn â
 hand-off, the done releasing the answer from its payload. A command taken and not done was taken by a lost hold that
 wrote the end: it is handed again. One that finds its ask ended by another is done and hands nothing.
 
+An ask's end is logged under the ask's turn and stamped with the open work it waited on, as the ask is.
+
 A withdrawal is written to the log in the write that ends what the ask waited on, with one
 ``withdraw {ask_id, cause, expiry_at}`` command per ask: executed when read, it hands a bridge call waiting on the ask
 the withdrawal and has the machinery close the interaction. A close that failed or was lost leaves the command not
@@ -69,7 +71,7 @@ def _end_event(asked: LoggedEvent, outcome: AskOutcome, answered_by: str) -> tup
 
 def _is_turn_ask(asked: LoggedEvent) -> bool:
     """Whether the ask is pending on its turn: raised by no open work."""
-    return asked.data.get("work_id") is None
+    return asked.work_id is None
 
 
 async def _turn_goes_on(held: HeldSession, write: SessionWrite, ended: Sequence[LoggedEvent]) -> None:
@@ -99,7 +101,7 @@ async def _log_withdrawals(
     """
     for asked in asks:
         data = {"ask_id": asked.data["ask_id"], "cause": cause}
-        await write.append(held.session_id, asked.turn, ASK_WITHDRAWN_EVENT, data)
+        await write.append(held.session_id, asked.turn, ASK_WITHDRAWN_EVENT, data, work_id=asked.work_id)
         await write.write_command(held.session_id, "withdraw", {**data, "expiry_at": asked.data["expiry_at"]})
 
 
@@ -143,7 +145,7 @@ async def withdraw_work_asks(held: HeldSession, write: SessionWrite, works: Mapp
     ending: list[LoggedEvent] = []
     for turn in sorted(set(works.values())):
         pending = await pending_turn_asks(held.session_id, turn, conn=write.conn)
-        ending.extend(asked for asked in pending if asked.data.get("work_id") in works)
+        ending.extend(asked for asked in pending if asked.work_id in works)
     await _withdraw_asks(held, write, ending, "work ended")
 
 
@@ -173,7 +175,7 @@ async def execute_answer(holder: Holder, command: Command) -> None:
                 await write.done_answer(command.id)
                 return
             event, data = _end_event(asked, outcome, answered_by)
-            await write.append(held.session_id, asked.turn, event, data)
+            await write.append(held.session_id, asked.turn, event, data, work_id=asked.work_id)
             await _turn_goes_on(held, write, [asked])
         await held.reread()
     await _hand(holder, asked, outcome)

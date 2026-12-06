@@ -12,6 +12,7 @@ declarations are read exactly like the platform's own.
 
 from __future__ import annotations
 
+import copy
 import importlib
 import sys
 from collections.abc import Iterator
@@ -50,8 +51,7 @@ def synthetic_routes() -> Iterator[ModuleType]:
     """Import the made-up plugin's route modules into the process registry, each under its
     item's mount binding; drop their rows afterwards."""
     routes_before = dict(route_registry._routes)
-    shapes = route_registry._shapes.committed()
-    shapes_before = list(shapes)
+    generation_before = copy.deepcopy(route_registry._generation)
     module_names = [name for name, _binding in synthetic_reach_plugin.ROUTE_ITEMS]
     for name in module_names:
         sys.modules.pop(name, None)
@@ -67,7 +67,7 @@ def synthetic_routes() -> Iterator[ModuleType]:
         for name in module_names:
             sys.modules.pop(name, None)
         route_registry._routes = routes_before
-        shapes[:] = shapes_before
+        route_registry._generation = generation_before
         role_gate.reset_route_index()
         verifier_module.reset_registered_reserved_paths()
 

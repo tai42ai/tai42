@@ -132,7 +132,7 @@ API_STATES_DOOR = DoorDeclaration(
     identity="caller",
     thread="one-shot",
     may_start=("tool-run",),
-    studio_page=None,
+    studio_page="states",
     owner=__name__,
 )
 register_door(API_STATES_DOOR)

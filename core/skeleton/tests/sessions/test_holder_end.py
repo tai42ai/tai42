@@ -212,7 +212,7 @@ class _Write:
     def __init__(self, landed: list[str]) -> None:
         self._landed = landed
 
-    async def append(self, *args: Any) -> None:
+    async def append(self, *args: Any, work_id: str | None = None) -> None:
         self._landed.append("append")
 
     async def write_command(self, session_id: str, kind: str, payload: dict[str, Any]) -> int:

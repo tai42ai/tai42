@@ -226,12 +226,12 @@ def test_shape_staging_commits_and_aborts() -> None:
 
     # A build stages a fresh generation: the committed match surface is untouched
     # until commit, and the staged route is not yet matchable.
-    registry.begin_shape_staging()
-    registry.reset_shape_index()
+    registry.begin_staging()
+    registry.reset_generation()
     _record(registry, "/api/live/two", ["GET"], _PLUGIN_A, public=True, authed=False)
     assert registry.match("/api/live/one", "GET") is not None  # committed still live
     assert registry.match("/api/live/two", "GET") is None  # staged, not committed
-    registry.commit_shape_staging()
+    registry.commit_staging()
     # After commit the staged generation IS the live one — the old route is gone.
     assert registry.match("/api/live/two", "GET") is not None
     assert registry.match("/api/live/one", "GET") is None
@@ -240,10 +240,10 @@ def test_shape_staging_commits_and_aborts() -> None:
 def test_shape_staging_abort_keeps_the_committed_surface() -> None:
     registry = RouteRegistry()
     _record(registry, "/api/live/one", ["GET"], _PLUGIN_A, public=True, authed=False)
-    registry.begin_shape_staging()
-    registry.reset_shape_index()
+    registry.begin_staging()
+    registry.reset_generation()
     _record(registry, "/api/live/two", ["GET"], _PLUGIN_B, public=True, authed=False)
-    registry.abort_shape_staging()
+    registry.abort_staging()
     # A failed build drops the staged generation; the live surface is exactly as before.
     assert registry.match("/api/live/one", "GET") is not None
     assert registry.match("/api/live/two", "GET") is None
@@ -279,15 +279,15 @@ def test_rollback_owner_refuses_the_core_owner() -> None:
 def test_rollback_owner_targets_the_staged_generation_during_a_build() -> None:
     registry = RouteRegistry()
     _record(registry, "/api/live/one", ["GET"], _PLUGIN_A, public=True, authed=False)
-    registry.begin_shape_staging()
-    registry.reset_shape_index()
+    registry.begin_staging()
+    registry.reset_generation()
     _record(registry, "/api/staged/a", ["GET"], _PLUGIN_A, public=True, authed=False)
     _record(registry, "/api/staged/b", ["GET"], _PLUGIN_B, public=True, authed=False)
     # A rollback during a build strips A from the STAGED target; the committed live
     # surface keeps serving until the swap.
     registry.rollback_owner(_PLUGIN_A)
     assert registry.match("/api/live/one", "GET") is not None
-    registry.commit_shape_staging()
+    registry.commit_staging()
     assert registry.match("/api/staged/a", "GET") is None
     assert registry.match("/api/staged/b", "GET") is not None
 
@@ -308,8 +308,8 @@ def test_owner_route_modules_tracks_only_plugin_owners() -> None:
 def _stage_dropping(registry: RouteRegistry, keep: RouteOwner | None = None) -> None:
     """Open a staged generation that re-records only ``keep`` (or nothing) — the
     epoch-build state where a plugin's route-registering module failed to re-fire."""
-    registry.begin_shape_staging()
-    registry.reset_shape_index()
+    registry.begin_staging()
+    registry.reset_generation()
     if keep is not None:
         _record(registry, "/api/acme/one/ping", ["GET"], keep, public=True, authed=False)
 
@@ -352,12 +352,12 @@ def test_audit_is_a_no_op_outside_a_build() -> None:
 def test_staged_collision_does_not_touch_the_committed_surface() -> None:
     registry = RouteRegistry()
     _record(registry, "/api/acme/one/ping", ["GET"], _PLUGIN_A, public=True, authed=False)
-    registry.begin_shape_staging()
-    registry.reset_shape_index()
+    registry.begin_staging()
+    registry.reset_generation()
     _record(registry, "/api/acme/one/ping", ["GET"], _PLUGIN_A, public=True, authed=False)
     with pytest.raises(CrossOwnerRouteCollisionError):
         _record(registry, "/api/acme/one/{x}", ["GET"], _PLUGIN_B, public=True, authed=False)
-    registry.abort_shape_staging()
+    registry.abort_staging()
     survivor = registry.match("/api/acme/one/ping", "GET")
     assert survivor is not None
     assert survivor.owner == _PLUGIN_A

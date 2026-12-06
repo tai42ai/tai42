@@ -320,8 +320,11 @@ class HttpSurface:
 
         Its :meth:`~SpaFallbackRoute.matches` then returns ``Match.NONE`` for a control-plane
         path, so an unknown one falls to the router's native 404 and a known route keeps its 405;
-        the route's ``custom_route`` registration, methods and route-registry row are unchanged —
-        only its match narrows. Called AFTER the route is registered and idempotent: a route
+        the route's ``custom_route`` registration and methods are unchanged — only its match narrows,
+        and its route-registry row is marked the same way
+        (:meth:`~tai42_skeleton.app.route_registry.RouteRegistry.mark_control_plane_excluded`) so every
+        table attributing a request to it excludes the control plane too. Called AFTER the route is
+        registered and idempotent: a route
         already a :class:`SpaFallbackRoute` is left as it is.
 
         This surface owns every write into the FastMCP additional-route table (see
@@ -333,6 +336,7 @@ class HttpSurface:
         """
         from fastmcp import FastMCP
 
+        route_registry.mark_control_plane_excluded(path)
         fast_mcp = self._app._fast_mcp
         routes = _fastmcp_route_table(fast_mcp)
         if routes is None:

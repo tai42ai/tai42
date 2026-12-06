@@ -384,7 +384,8 @@ class TaiMCP(TaiMCPLifecycleMixin):
         With access control DISABLED no ResourceGuard runs to bind the request's identity; the
         entry after the writer's exit binds the ``deployment`` principal — the caller id and the
         execution identity — for the request, before the audit entry, so the audit line names
-        it. Gate ON, the adapter's ResourceGuard owns the bind and this entry is absent.
+        it; a request on a ``public`` door's route is served with nothing bound. Gate ON, the
+        adapter's ResourceGuard owns the bind and this entry is absent.
 
         ``stream_path`` is the route path the transport serves its server-to-client stream
         on; that stream is exempt from its generation's retire drain

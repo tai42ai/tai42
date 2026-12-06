@@ -49,14 +49,6 @@ def matches_always_public_route_pattern(path: str, settings: AccessControlSettin
     return any(pattern.fullmatch(path) for pattern in settings.compiled_always_public_route_patterns)
 
 
-def under_control_plane(path: str) -> bool:
-    """Whether the canonical ``path`` is under a control-plane prefix.
-
-    See :meth:`~tai42_skeleton.app.route_registry.RouteRegistry.control_plane_prefixes`.
-    """
-    return any(under_prefix(path, prefix) for prefix in route_registry.control_plane_prefixes())
-
-
 def registered_reserved_get_paths() -> frozenset[str]:
     """The DERIVED SPA-shell reserved set.
 
@@ -81,7 +73,7 @@ def registered_reserved_get_paths() -> frozenset[str]:
         if meta.mounted:
             continue
         canonical = canonicalize_path(meta.path)
-        if under_control_plane(canonical):
+        if route_registry.under_control_plane(canonical):
             continue
         paths.add(canonical)
     return frozenset(paths)
@@ -143,7 +135,7 @@ def spa_shell_fallback_admits(path: str, method: str | None, settings: AccessCon
         and method == "GET"
         # Segment-aware, mirroring the SPA catch-all's own control-plane exclusion, so the
         # public surface is exactly the shell surface: the control plane never opens.
-        and not under_control_plane(path)
+        and not route_registry.under_control_plane(path)
         # The DERIVED reserved check (both sides canonical): any real registered
         # GET route outside the control plane (health/ready/…) resolves via its own path,
         # never via the shell fallback — no static list.

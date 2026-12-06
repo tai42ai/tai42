@@ -112,7 +112,7 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
         assert registry.match(served_path, "POST") is not None
 
         # Open a staged generation, as the epoch build+swap primitive does before rebuild.
-        registry.begin_shape_staging()
+        registry.begin_staging()
 
         mixin = _Mixin()
         mixin._mount_map = {leaf: binding}
@@ -122,7 +122,7 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
         # this buggy_start simulates the rollback that drops the plugin's rows out of the
         # STAGED generation, exactly the drop the audit must catch.
         async def buggy_start(manifest: Manifest) -> None:
-            registry.reset_shape_index()  # clears the STAGED target, as the real start() does
+            registry.reset_generation()  # clears the STAGED target, as the real start() does
             try:
                 with bind_module(binding):
                     import_or_reload_package(leaf)  # no sibling extra → route never re-registers

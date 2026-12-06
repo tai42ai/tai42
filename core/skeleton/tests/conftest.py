@@ -55,6 +55,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import asyncio
+import copy
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
@@ -664,8 +665,27 @@ def _generation_number_of_its_own() -> None:
     advance_client_epoch()
 
 
+@pytest.fixture(autouse=True)
+def route_registry_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Give every test the process route registry's records as they stood, and put them back after it.
+
+    The dedup map is never cleared and a boot, a reload or a record writes the route generation —
+    a cold boot clears the committed one in place —, so a route a test adds or a generation it
+    builds would otherwise outlive the test.
+    """
+    from tai42_skeleton.app.route_registry import route_registry
+
+    committed = route_registry._generation.committed()
+    kept = (dict(committed.served), list(committed.shapes), committed.control_plane_mount)
+    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
+    monkeypatch.setattr(route_registry, "_generation", copy.copy(route_registry._generation))
+    yield
+    committed.served, committed.shapes, committed.control_plane_mount = kept
+    route_registry._version += 1
+
+
 @pytest.fixture
-def streamable_http_mounted(monkeypatch: pytest.MonkeyPatch) -> None:
+def streamable_http_mounted(monkeypatch: pytest.MonkeyPatch, route_registry_restored: None) -> None:
     """Record the streamable-http transport at its default ``/mcp`` path, as a served app does.
 
     The control-plane prefix set (``RouteRegistry.control_plane_prefixes``) is ``/api`` plus
@@ -673,11 +693,8 @@ def streamable_http_mounted(monkeypatch: pytest.MonkeyPatch) -> None:
     the way ``http_app`` does instead of depending on an app an earlier test happened to
     build in the same worker. The process registry's records are restored afterwards.
     """
-    from tai42_skeleton.app.route_registry import route_registry
     from tai42_skeleton.app.serving_core import record_streamable_http_surface
 
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
     record_streamable_http_surface("/mcp", stateless=False)
 
 

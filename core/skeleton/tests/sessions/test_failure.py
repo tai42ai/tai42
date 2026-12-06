@@ -74,7 +74,9 @@ class _Write:
     async def now(self) -> datetime:
         return _NOW
 
-    async def append(self, session_id: str, turn: int, event: str, data: dict[str, Any]) -> None:
+    async def append(
+        self, session_id: str, turn: int, event: str, data: dict[str, Any], *, work_id: str | None = None
+    ) -> None:
         self._acts.append(f"append {event} {data}")
         self.logged.append(SimpleNamespace(session_id=session_id, event=event))
 

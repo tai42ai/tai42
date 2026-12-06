@@ -684,16 +684,16 @@ def bridge_writes_through(monkeypatch: pytest.MonkeyPatch, through: BridgeWriteT
     event_writer = turns.bridge_event_writer
     end_writer = turns.bridge_end_writer
 
-    def writer(holder: Holder, number: int) -> BridgeEventWriter:
-        write = event_writer(holder, number)
+    def writer(holder: Holder, number: int, work_id: str | None) -> BridgeEventWriter:
+        write = event_writer(holder, number, work_id)
 
         async def write_event(event: str, data: dict[str, Any]) -> None:
             await through(holder, write, event, data)
 
         return write_event
 
-    def ender(holder: Holder, number: int) -> BridgeEndWriter:
-        write_end = end_writer(holder, number)
+    def ender(holder: Holder, number: int, work_id: str | None) -> BridgeEndWriter:
+        write_end = end_writer(holder, number, work_id)
 
         async def end(data: dict[str, Any], entry: dict[str, Any]) -> None:
             async def write(event: str, written: dict[str, Any]) -> None:
@@ -812,12 +812,19 @@ def the_first_append_of_fails(monkeypatch: pytest.MonkeyPatch, named: str) -> Ru
     failed: list[str] = []
 
     async def failing_once(
-        self: SessionWrite, session_id: str, turn: int, event: str, data: Any, frame_id: str | None = None
+        self: SessionWrite,
+        session_id: str,
+        turn: int,
+        event: str,
+        data: Any,
+        frame_id: str | None = None,
+        *,
+        work_id: str | None = None,
     ) -> Any:
         if event == named and not failed:
             failed.append(event)
             raise gone
-        return await append(self, session_id, turn, event, data, frame_id)
+        return await append(self, session_id, turn, event, data, frame_id, work_id=work_id)
 
     monkeypatch.setattr(SessionWrite, "append", failing_once)
     return gone

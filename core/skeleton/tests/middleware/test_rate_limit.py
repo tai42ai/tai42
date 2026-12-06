@@ -11,7 +11,7 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from starlette.applications import Starlette
@@ -21,7 +21,7 @@ from starlette.testclient import TestClient
 from tai42_contract.app import RateLimitBudget
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.app.route_registry import RouteMetadata
+from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata
 from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.settings.audit_log import AuditLogSettings
 from tai42_skeleton.settings.rate_limit import FamilyOverride, RateLimitSettings
@@ -109,11 +109,11 @@ def _registered_surface(monkeypatch):
     """Every test matches against ``_SURFACE`` rather than the live registry, and each
     starts from a cold route-matcher table (the memoized one is keyed on the registry version,
     which a swapped-in surface does not move)."""
-    monkeypatch.setattr(rate_limit, "load_all_routes", lambda: list(_SURFACE))
+    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: list(_SURFACE))
     # The family budgets are read from the same swapped-in surface (it declares none, so every
     # family is charged the settings' default unless a test declares otherwise).
     monkeypatch.setattr(
-        rate_limit, "_live_family_budgets", lambda: rate_limit.family_budgets(rate_limit.load_all_routes())
+        rate_limit, "_live_family_budgets", lambda: rate_limit.family_budgets(rate_limit.route_registry.live_routes())
     )
     rate_limit._reset_route_matchers_cache()
     yield
@@ -138,7 +138,7 @@ def _mount_registry(monkeypatch):
 def _match_against_mounts(monkeypatch, registry) -> None:
     """Match every request against ``_SURFACE`` plus whatever the mount recording left in
     ``registry``."""
-    monkeypatch.setattr(rate_limit, "load_all_routes", lambda: [*_SURFACE, *registry.routes()])
+    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: [*_SURFACE, *registry.live_routes()])
     rate_limit._reset_route_matchers_cache()
 
 
@@ -400,9 +400,11 @@ def test_a_route_recorded_after_the_first_request_is_covered(monkeypatch):
     # rebuild — without it the limiter keeps matching against the previous deployment's
     # routes and the new route is unthrottled for the life of the process.
     surface = list(_SURFACE)
-    registry = SimpleNamespace(version=1)
-    monkeypatch.setattr(rate_limit, "load_all_routes", lambda: list(surface))
+    registry = SimpleNamespace(version=1, live_routes=lambda: list(surface), under_control_plane=lambda path: False)
     monkeypatch.setattr(rate_limit, "route_registry", registry)
+    monkeypatch.setattr(
+        rate_limit, "_route_matchers_obj", RouteMatcherTable(rate_limit._project_family, cast(Any, registry))
+    )
     client = _build_client(monkeypatch, _settings(), FakeRedis())
 
     # Not yet a declared route: the limiter passes the request on to the app, however many
@@ -525,7 +527,7 @@ def test_declared_family_overrides_path_derivation(monkeypatch):
         Route("/api/channels/web/uploads", _ok, methods=["POST"]),
         Route("/api/channels/web/messages", _ok, methods=["POST"]),
     ]
-    monkeypatch.setattr(rate_limit, "load_all_routes", lambda: surface)
+    monkeypatch.setattr(rate_limit.route_registry, "live_routes", lambda: surface)
     rate_limit._reset_route_matchers_cache()
     # The declared family bursts at 1, the derived one at 5 — so the uploads route trips on its own
     # counter while the sibling message route, on the disjoint channels_web counter, stays open.

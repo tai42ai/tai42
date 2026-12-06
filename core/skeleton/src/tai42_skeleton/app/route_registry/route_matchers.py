@@ -1,11 +1,12 @@
 """The shared route matcher table the app-level middlewares match requests against.
 
-A middleware that must answer "which registered route covers this request?" — the rate
+A middleware that must answer "which served route covers this request?" — the rate
 limiter (charging the matched route's family budget), the body-size cap (honouring the
 matched route's declared bound) and the door deposit (the matched route's door) — compiles
-the registered surface into an ordered table of matchers and consults it per request. The
-compile, the specificity ordering and the registry-version memo are identical for each; only
-the per-route payload each cares about differs. That common machinery lives here once.
+the committed route generation (the routes the epoch serves) into an ordered table of matchers
+and consults it per request. The compile, the specificity ordering, the control-plane exclusion
+and the registry-version memo are identical for each; only the per-route payload each cares
+about differs. That common machinery lives here once.
 
 A :class:`RouteMatcher` carries the path matcher, the methods it answers (HEAD folded in wherever
 GET is), the path template, the static-prefix length that orders the table most-specific
@@ -20,10 +21,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from starlette.routing import compile_path
 
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+
+if TYPE_CHECKING:
+    from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
 __all__ = ["RouteMatcher", "RouteMatcherTable", "build_route_matchers"]
 
@@ -45,6 +50,8 @@ class RouteMatcher[T]:
     # concrete route always outranks a more general one (the SPA catch-all) that also matches.
     static_prefix_length: int
     payload: T
+    # Whether the route is held out of the control-plane path spaces, as its serving router holds it.
+    control_plane_excluded: bool = False
 
 
 def build_route_matchers[T](
@@ -75,6 +82,7 @@ def build_route_matchers[T](
                 template=template,
                 static_prefix_length=len(meta.path) if parameter == -1 else parameter,
                 payload=payload,
+                control_plane_excluded=meta.control_plane_excluded,
             )
         )
     matchers.sort(key=lambda matcher: (matcher.static_prefix_length, len(matcher.template)), reverse=True)
@@ -82,46 +90,42 @@ def build_route_matchers[T](
 
 
 class RouteMatcherTable[T]:
-    """A route matcher table memoized against the registry version that produced it.
+    """A matcher table of the registry's committed route generation, memoized against the registry version.
 
-    ``load_routes`` yields the registered surface and ``version_of`` reads the registry's
-    monotonic version; both are read on demand so a test can swap the surface underneath a
-    middleware. A reload re-records the surface and bumps the version, so the next lookup
-    rebuilds instead of matching against the previous deployment's routes.
+    A commit of a new generation bumps the version, so the next lookup rebuilds from the routes
+    the epoch serves now.
     """
 
-    def __init__(
-        self,
-        project: Callable[[RouteMetadata], T | None],
-        *,
-        load_routes: Callable[[], Iterable[RouteMetadata]],
-        version_of: Callable[[], int],
-    ) -> None:
-        """Build matchers from ``load_routes`` through ``project``, memoized against ``version_of``."""
+    def __init__(self, project: Callable[[RouteMetadata], T | None], registry: RouteRegistry) -> None:
+        """Build matchers from ``registry``'s committed generation through ``project``."""
         self._project = project
-        self._load_routes = load_routes
-        self._version_of = version_of
+        self._registry = registry
         self._memo: tuple[int, tuple[RouteMatcher[T], ...]] | None = None
 
     def matcher_for(self, method: str, path: str) -> RouteMatcher[T] | None:
-        """The most specific registered route covering this request, or ``None`` when none matches."""
-        if self._memo is None or self._memo[0] != self._version_of():
-            # Read the version BEFORE the build, so the memo can only ever UNDER-claim: a
-            # route recorded while the table compiles (``load_routes`` may import router
-            # modules, and a module records its routes as it imports) leaves the stored version
-            # behind the registry's and the next request rebuilds. Reading it after would
-            # stamp the table with a version whose routes it does not hold.
-            version = self._version_of()
-            self._memo = (version, build_route_matchers(self._load_routes(), self._project))
+        """The most specific served route covering this request, or ``None`` when none matches.
+
+        A route held out of the control plane never covers a path under a control-plane prefix.
+        """
+        if self._memo is None or self._memo[0] != self._registry.version:
+            # Read the version BEFORE the build, so the memo can only ever UNDER-claim: a route
+            # recorded while the table compiles leaves the stored version behind the registry's and
+            # the next request rebuilds. Reading it after would stamp the table with a version whose
+            # routes it does not hold.
+            version = self._registry.version
+            self._memo = (version, build_route_matchers(self._registry.live_routes(), self._project))
         for matcher in self._memo[1]:
-            if method in matcher.methods and matcher.pattern.fullmatch(path):
-                return matcher
+            if method not in matcher.methods or not matcher.pattern.fullmatch(path):
+                continue
+            if matcher.control_plane_excluded and self._registry.under_control_plane(path):
+                continue
+            return matcher
         return None
 
     def reset(self) -> None:
         """Drop the memoized table so the next lookup recompiles it.
 
-        Production invalidation rides the registry version; this is for a test that swaps the
-        route surface underneath the middleware without recording into the live registry.
+        Production invalidation rides the registry version; this serves a settings reset and a
+        registry whose records were replaced wholesale instead of recorded.
         """
         self._memo = None

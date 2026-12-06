@@ -95,7 +95,10 @@ async def _ask_address(held: HeldSession, turn: int) -> tuple[str | None, str | 
 
 
 def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str, Any]:
-    """The ``ask`` event's data: the question, its format and its format's payload, its expiry, what it waits on."""
+    """The ``ask`` event's data: the question, its format and its format's payload, its expiry, the call it waits on.
+
+    The open work it waits on is the event's ``work_id``, never a member of its data.
+    """
     data: dict[str, Any] = {
         "ask_id": draft.interaction_id,
         "question": draft.shape.question,
@@ -110,18 +113,16 @@ def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str,
         data["payload"] = draft.shape.payload
     if site.on_expiry is not None:
         data["on_expiry"] = site.on_expiry
-    if site.work_id is not None:
-        data["work_id"] = site.work_id
     if site.call_id is not None:
         data["call_id"] = site.call_id
     return data
 
 
 async def _log_ask(held: HeldSession, site: AskSite, data: dict[str, Any]) -> LoggedEvent:
-    """Log the ``ask`` event; a turn's ask sets a running session ``waiting``."""
+    """Log the ``ask`` event, stamped with the open work it waits on; a turn's ask sets a running session waiting."""
     async with held.fenced() as write:
         record = await held.reread(write)
-        logged = await write.append(held.session_id, site.turn, "ask", data, site.frame_id)
+        logged = await write.append(held.session_id, site.turn, "ask", data, site.frame_id, work_id=site.work_id)
         if site.work_id is None and record.state == "running":
             await write.set(held.session_id, state="waiting")
     await held.reread()

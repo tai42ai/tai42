@@ -45,7 +45,7 @@ def begin_staging_all() -> None:
     operation_registry.begin_staging()
     monitoring_registry.begin_staging()
     studio_registry.begin_staging()
-    route_registry.begin_shape_staging()
+    route_registry.begin_staging()
 
 
 def commit_staging_all() -> None:
@@ -63,7 +63,7 @@ def commit_staging_all() -> None:
     operation_registry.commit_staging()
     monitoring_registry.commit_staging()
     studio_registry.commit_staging()
-    route_registry.commit_shape_staging()
+    route_registry.commit_staging()
 
 
 def abort_staging_all() -> None:
@@ -81,4 +81,4 @@ def abort_staging_all() -> None:
     operation_registry.abort_staging()
     monitoring_registry.abort_staging()
     studio_registry.abort_staging()
-    route_registry.abort_shape_staging()
+    route_registry.abort_staging()

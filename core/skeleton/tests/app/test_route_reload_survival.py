@@ -130,14 +130,14 @@ def test_sibling_route_survives_a_leaf_reimport(plugin_dist: RouteRegistry) -> N
     # never re-fires: the declared route goes unregistered and the bind-time completeness
     # check must raise — the failure a rebuild that reimported the leaf alone would hit,
     # aborting boot rather than serving a route-dropping epoch.
-    registry.reset_shape_index()
+    registry.reset_generation()
     with pytest.raises(MountRegistrationError, match="never registered"), bind_module(_SIBLING_BINDING):
         import_or_reload_package(_SIBLING_LEAF)
 
     # Popping the owner's recorded sibling too re-fires it under the SAME binding: the
     # declared route re-registers and the route is back in the table the rebuilt epoch
     # serves. Per-owner scoping keeps the reimport to exactly this sibling.
-    registry.reset_shape_index()
+    registry.reset_generation()
     extra = _reload_extra(registry, _SIBLING_OWNER, _SIBLING_LEAF)
     assert extra == frozenset({_SIBLING_MODULE})
     with bind_module(_SIBLING_BINDING):
@@ -163,7 +163,7 @@ def test_multi_router_distribution_reloads_each_module_under_its_own_binding(plu
     assert _reload_extra(registry, _LOGIN_OWNER, _LOGIN_LEAF) == frozenset()
     assert _reload_extra(registry, _USERS_OWNER, _USERS_LEAF) == frozenset()
 
-    registry.reset_shape_index()
+    registry.reset_generation()
     _regprobe.exec_count.clear()
 
     # A full epoch rebuild re-imports EVERY manifest module — here both leaves, each
@@ -273,7 +273,7 @@ def test_update_that_deletes_the_sibling_reloads_cleanly(monkeypatch: pytest.Mon
         # Reload under the binding with the stale extra: the sibling is dropped (its file is
         # gone), the leaf re-fires v2's own registration, and the route is back — no
         # ModuleNotFoundError, no ``MountRegistrationError`` boot-abort.
-        registry.reset_shape_index()
+        registry.reset_generation()
         with bind_module(_EPS_BINDING):
             reloaded = import_or_reload_package(leaf, extra)
         assert reloaded == [leaf]
@@ -302,7 +302,7 @@ def test_dual_route_leaf_and_sibling_both_survive_a_rebuild(plugin_dist: RouteRe
     extra = _reload_extra(registry, _DUAL_OWNER, _DUAL_LEAF)
     assert extra == frozenset({_DUAL_SIBLING})
 
-    registry.reset_shape_index()
+    registry.reset_generation()
     _regprobe.exec_count.clear()
 
     # A rebuild pops+reimports the leaf and its sibling extra under the one binding: both
@@ -435,7 +435,7 @@ def test_accounts_shape_runs_each_route_module_body_exactly_once_per_pass(
 
     def _one_pass() -> None:
         _regprobe.exec_count.clear()
-        registry.reset_shape_index()
+        registry.reset_generation()
         executed: set[str] = set()
         nothing_installed = InstalledPackages(top_levels={}, editable_sources={}, distributions={})
         # Lifecycle loop: the root package sweeps in both route submodules under their bindings.

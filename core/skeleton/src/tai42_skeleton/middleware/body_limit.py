@@ -40,7 +40,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tai42_skeleton.access_control.path_canon import strip_root_path
-from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, load_all_routes, route_registry
+from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, route_registry
 from tai42_skeleton.settings.body_limit import body_limit_settings
 
 
@@ -71,14 +71,10 @@ def _project_body_cap(meta: RouteMetadata) -> _RouteBodyCap | None:
     return _RouteBodyCap(max_bytes=meta.max_body_bytes, refusal=meta.max_body_refusal)
 
 
-# The compiled per-route body-bound table, memoized against the registry version that
-# produced it: a reload re-records the route surface and bumps that version, so the next
-# request rebuilds instead of matching against the previous deployment's declarations.
-_body_limit_route_matchers_obj: RouteMatcherTable[_RouteBodyCap] = RouteMatcherTable(
-    _project_body_cap,
-    load_routes=lambda: load_all_routes(),
-    version_of=lambda: route_registry.version,
-)
+# The compiled per-route body-bound table of the committed route generation: a reload commits a
+# new generation and bumps the registry version, so the next request rebuilds from the
+# declarations of the routes the epoch serves.
+_body_limit_route_matchers_obj: RouteMatcherTable[_RouteBodyCap] = RouteMatcherTable(_project_body_cap, route_registry)
 
 
 def _body_cap_for(path: str, method: str) -> _RouteBodyCap | None:

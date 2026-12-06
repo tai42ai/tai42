@@ -110,7 +110,8 @@ async def list_team_things(
 
     ``owners`` narrows to those principals' records, ``kind`` to one kind's; ``after`` is the
     previous page's ``next``. Each kind the page reaches is listed once, cut by its registration
-    at the rows the page still needs.
+    at one row more than the page still needs: a row past the page's size, never answered, is what
+    shows a next page exists.
     """
     if kind is not None:
         team_registration(kind)
@@ -128,13 +129,13 @@ async def list_team_things(
             caller=caller,
             owners=tuple(owners) if owners else None,
             after_name=after.name if after is not None and key == after.kind else None,
-            limit=size - len(items),
+            limit=size - len(items) + 1,
         )
         rows = await registration.list_for_existence(query)
         items.extend(TeamThingRow(name=row.name, kind=key, owner=row.owner, enabled=row.enabled) for row in rows)
-        if len(items) == size:
-            last = items[-1]
-            return TeamThingPage(items=items, next=TeamThingCursor(kind=last.kind, name=last.name))
+        if len(items) > size:
+            last = items[size - 1]
+            return TeamThingPage(items=items[:size], next=TeamThingCursor(kind=last.kind, name=last.name))
     return TeamThingPage(items=items, next=None)
 
 

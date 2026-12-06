@@ -39,7 +39,7 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "identity": NamedFactoryRegistry("Identity provider"),
         "accounts": NamedFactoryRegistry("Accounts provider"),
         "operation": StagedGeneration(dict),
-        "shapes": StagedGeneration(list),
+        "routes": StagedGeneration(list),
         "monitoring": StagedSlot(),
         "studio": StagedSlot(),
     }
@@ -48,7 +48,7 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(identity_registry, "_PROVIDERS", fresh["identity"])
     monkeypatch.setattr(accounts_registry, "_PROVIDERS", fresh["accounts"])
     monkeypatch.setattr(operation_registry, "_generation", fresh["operation"])
-    monkeypatch.setattr(route_registry, "_shapes", fresh["shapes"])
+    monkeypatch.setattr(route_registry, "_generation", fresh["routes"])
     monkeypatch.setattr(monitoring_registry, "_BACKEND", fresh["monitoring"])
     monkeypatch.setattr(studio_registry, "_REGISTRY", fresh["studio"])
     return fresh
@@ -60,7 +60,7 @@ def _write(fresh: dict[str, Any], marker: str) -> None:
     fresh["identity"].register("i", lambda: marker)
     fresh["accounts"].register("a", lambda: marker)
     fresh["operation"].write_target()["o"] = marker
-    fresh["shapes"].write_target().append(marker)
+    fresh["routes"].write_target().append(marker)
     fresh["monitoring"].set(_MarkedMonitoring(marker))
     fresh["studio"].set(marker)
 
@@ -72,14 +72,14 @@ def _committed(fresh: dict[str, Any]) -> dict[str, Any]:
         "identity": [name for name, _ in fresh["identity"].items()],
         "accounts": [name for name, _ in fresh["accounts"].items()],
         "operation": dict(fresh["operation"].committed()),
-        "shapes": list(fresh["shapes"].committed()),
+        "routes": list(fresh["routes"].committed()),
         "monitoring": fresh["monitoring"].current().marker,
         "studio": fresh["studio"].current(),
     }
 
 
 def _staging(fresh: dict[str, Any]) -> set[str]:
-    open_ = {name for name in ("connector", "connect_ask", "operation", "shapes") if fresh[name].staging}
+    open_ = {name for name in ("connector", "connect_ask", "operation", "routes") if fresh[name].staging}
     open_ |= {name for name in ("identity", "accounts") if fresh[name]._generation.staging}
     open_ |= {name for name in ("monitoring", "studio") if fresh[name]._staging}
     return open_
@@ -107,6 +107,6 @@ def test_commit_promotes_every_staged_generation(globals_: dict[str, Any]) -> No
     assert after["connector"] == {"c": "next"}
     assert after["connect_ask"] == ["next"]
     assert after["operation"] == {"o": "next"}
-    assert after["shapes"] == ["next"]
+    assert after["routes"] == ["next"]
     assert after["monitoring"] == "next"
     assert after["studio"] == "next"

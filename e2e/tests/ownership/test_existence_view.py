@@ -9,7 +9,8 @@ Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds lo
   disabled one listed;
 - the kind's own read answers the administrator ``404``;
 - the rows run in ``(kind, name)`` order across two kinds' stores, page after page through ``next`` given back as
-  ``after_kind`` and ``after_name``, and one call names two principals of a person with ``owner`` twice;
+  ``after_kind`` and ``after_name``, ``next`` ``null`` on the last page its rows fill exactly, and one call names
+  two principals of a person with ``owner`` twice;
 - a stored file's row is keyed by its ``resource_id``;
 - a member's read is refused ``403``.
 """
@@ -124,6 +125,7 @@ async def test_the_view_pages_across_two_kinds_stores_in_kind_then_name_order(
     }
     second = await team_things_page(admin.key, owners=[maker.owner_id], after=first["next"])
     assert [(row["kind"], row["name"]) for row in second["items"]] == expected[OWNERSHIP_VIEW_PAGE_SIZE:]
+    assert second["next"] is None
     rows = await team_things_rows(admin.key, owners=[maker.owner_id])
     assert [(row["kind"], row["name"]) for row in rows] == expected
 

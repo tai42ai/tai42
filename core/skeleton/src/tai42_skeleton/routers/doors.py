@@ -15,7 +15,7 @@ API_DOORS_DOOR = DoorDeclaration(
     identity="caller",
     thread="none",
     may_start=(),
-    studio_page=None,
+    studio_page="doors",
     owner=__name__,
 )
 register_door(API_DOORS_DOOR)

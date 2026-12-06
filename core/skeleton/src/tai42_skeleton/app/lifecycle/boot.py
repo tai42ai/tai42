@@ -138,12 +138,12 @@ class BootMixin(LifecycleState):
         # boot it clears the committed map.
         operation_registry.clear()
 
-        # Clear the route registry's write-target /api shape generation before the
-        # routers re-attach: an epoch build clears the fresh STAGED generation (the
-        # live match/collision surface stays untouched); at boot the committed one.
-        # The re-import below repopulates it, so an uninstalled/remapped route leaves
-        # the shape index by simply not re-registering.
-        _lifecycle.route_registry.reset_shape_index()
+        # Clear the route registry's write-target generation before the routers
+        # re-attach: an epoch build clears the fresh STAGED generation (the served
+        # surface stays untouched); at boot the committed one. The re-import below and
+        # the serving app's mounts repopulate it, so an uninstalled/remapped route leaves
+        # the served generation by simply not re-registering.
+        _lifecycle.route_registry.reset_generation()
 
         self._initialize_registries()
         await self._initialize_components(installed)

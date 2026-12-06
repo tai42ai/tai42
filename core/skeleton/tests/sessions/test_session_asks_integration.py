@@ -10,7 +10,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn, BridgeCallResult
+from tai42_contract.agent_kinds import (
+    AskAnswered,
+    AskExpired,
+    AskWithdrawn,
+    BackgroundFinishedEvent,
+    BridgeCallResult,
+    WorkFinished,
+)
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer
 from tai42_contract.states import StateContext
@@ -74,7 +81,7 @@ async def test_the_kind_s_ask_is_logged_waiting_and_its_answer_reaches_the_kind(
         "on_expiry": "resume",
     }
     assert "call_id" not in asked.data
-    assert "work_id" not in asked.data
+    assert (asked.work_id, "work_id" in asked.data) == (None, False)
     assert await world.state(session_id) == "waiting"
     ask_id = asked.data["ask_id"]
 
@@ -227,8 +234,33 @@ async def test_an_ask_of_open_work_with_kill_is_refused(asks_world: SessionWorld
     ask_id = await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="fw")
     (asked,) = await asks_stored(world, session_id)
     assert asked.data["ask_id"] == ask_id
-    assert asked.data["work_id"] == "w1"
+    assert (asked.work_id, "work_id" in asked.data) == ("w1", False)
     assert await world.state(session_id) == "idle"
+
+
+async def test_an_ask_of_open_work_its_acknowledgement_and_its_end_carry_the_work_s_id(
+    asks_world: SessionWorld,
+) -> None:
+    world = asks_world
+    world.kind.start_work = "w1"
+    session_id = await world.opened()
+    await world.send(session_id, "work")
+    await world.until_event(session_id, "background.started")
+    ask_id = await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="fw")
+    await asks_stored(world, session_id)
+
+    (acknowledged,) = (await logged_acknowledgement(session_id)).asks
+    assert (acknowledged.ask_id, acknowledged.turn, acknowledged.work_id) == (ask_id, 1, "w1")
+
+    finished = BackgroundFinishedEvent(frame_id="fw-end", data=WorkFinished(work_id="w1", ok=True, result="done"))
+    await world.runtime.work("w1").emit(finished)
+
+    (withdrawn,) = await world.until_event(session_id, "ask.withdrawn")
+    assert (withdrawn.turn, withdrawn.work_id, withdrawn.data) == (
+        1,
+        "w1",
+        {"ask_id": ask_id, "cause": "work ended"},
+    )
 
 
 async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged(asks_world: SessionWorld) -> None:

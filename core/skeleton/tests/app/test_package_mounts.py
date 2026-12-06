@@ -111,26 +111,26 @@ async def test_boot_serves_the_declared_base(registry: RouteRegistry) -> None:
 
 async def test_a_remap_reads_the_new_base_while_the_dedup_map_holds_both(registry: RouteRegistry) -> None:
     await _register_pass({})
-    registry.begin_shape_staging()
+    registry.begin_staging()
     await _register_pass({"acme/synthetic": {"synthetic": "synthetic-alt"}})
-    registry.commit_shape_staging()
+    registry.commit_staging()
     assert package_mounts(_PACKAGE, registry.live_routes()) == {"synthetic": "/api/synthetic-alt"}
     assert _bases_in_routes(registry) == {"/api/synthetic/ping", "/api/synthetic-alt/ping"}
 
 
 async def test_a_dropped_router_has_no_mount_while_the_dedup_map_keeps_its_rows(registry: RouteRegistry) -> None:
     await _register_pass({})
-    registry.begin_shape_staging()
-    registry.commit_shape_staging()
+    registry.begin_staging()
+    registry.commit_staging()
     assert package_mounts(_PACKAGE, registry.live_routes()) == {}
     assert _bases_in_routes(registry) == {"/api/synthetic/ping"}
 
 
 async def test_a_failed_build_keeps_the_previous_generation(registry: RouteRegistry) -> None:
     await _register_pass({})
-    registry.begin_shape_staging()
+    registry.begin_staging()
     await _register_pass({"acme/synthetic": {"synthetic": "synthetic-alt"}})
-    registry.abort_shape_staging()
+    registry.abort_staging()
     assert package_mounts(_PACKAGE, registry.live_routes()) == {"synthetic": "/api/synthetic"}
 
 

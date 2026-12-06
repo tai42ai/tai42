@@ -134,7 +134,7 @@ async def test_a_work_s_final_written_before_the_holder_was_lost_goes_to_no_addr
         await event(api, session_id, "turn.ended", count=2, deadline=TAKE_OVER_DEADLINE)
 
         finals = await events_named(api, session_id, "message.final")
-        (work_final,) = [final for final in finals if "work_id" in final["data"]]
+        (work_final,) = [final for final in finals if "work_id" in final]
         assert work_final["turn"] == 1
         assert [final["data"]["text"] for final in finals if final is not work_final] == ["echo: one", "echo: two"]
         assert _sent(stack, sender) == ["echo: one", "echo: two"]

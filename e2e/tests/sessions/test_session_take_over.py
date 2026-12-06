@@ -4,9 +4,10 @@ The worker is killed outright and respawned on the take-over stack, whose leases
 seconds. The fake kind's script names the state its engine reports at the take-over's ``attach``:
 ``idle`` leaves a running engine as it is, ``gone`` has the holder start it again (a ``keep_running``
 engine opening a turn of its own at each start counts them), and ``mid_turn`` hands the held turn
-back to the engine, which runs it on to its end. A bridge call in flight when its worker is lost is answered lost by
-the next holder and recorded on its turn's row. A holder whose worker stalled past its lease, frozen while the other
-replica takes the session over, is stopped by its fence when it goes on and writes nothing more.
+back to the engine, which runs it on to its end; a turn no engine runs ends ``worker lost`` with its own usage on its
+row, never its work's. A bridge call in flight when its worker is lost is answered lost by the next holder and
+recorded on its turn's row. A holder whose worker stalled past its lease, frozen while the other replica takes the
+session over, is stopped by its fence when it goes on and writes nothing more.
 """
 
 from __future__ import annotations
@@ -24,15 +25,18 @@ from tai42_e2e.session_driving import (
     event,
     event_names,
     events,
+    events_named,
     input_reply,
     lose_the_holder,
     opened,
     person,
+    respawn_after_the_engine_ended_it,
     state,
     template,
     turn_row,
 )
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_kinds.engine import WORK_TOKENS
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -102,6 +106,33 @@ async def test_a_turn_no_engine_runs_is_ended_as_lost_with_its_worker(
     # The input the lost holder took is never run again.
     names = await event_names(api, session_id)
     assert (names.count("turn.started"), "message.final" in names) == (1, False)
+    await close(api, session_id)
+
+
+async def test_a_turn_no_engine_runs_takes_its_own_usage_on_its_row_and_never_its_work_s(
+    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = sessions_takeover_stack
+    api = person(stack, uniq)
+    script = {
+        "worded_work": "after",
+        "lose_worker_at": "background.finished",
+        "drop_turn_at_loss": True,
+        "attach_state": "idle",
+    }
+    session_id = await opened(api, await template(api, uniq, kind_settings=script))
+    await api.post(f"/api/sessions/{session_id}/input", json={"text": "lost after its work"})
+    respawn_after_the_engine_ended_it(stack)
+    ended = await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
+    assert ended["data"] == {"stopped": True, "cause": "worker lost", "duration_ms": 0}
+    own, worked = await events_named(api, session_id, "usage")
+    assert (own["turn"], "work_id" in own) == (1, False)
+    assert (worked["turn"], worked["data"]["input_tokens"]) == (1, WORK_TOKENS)
+    assert worked["work_id"]
+    row = await turn_row(api, session_id, 1, ended=True)
+    # The turn's own usage, one token each way, beside its work's, added at the work's own write.
+    own_and_work = 1 + WORK_TOKENS
+    assert (row["inputTokens"], row["outputTokens"]) == (own_and_work, own_and_work), row
     await close(api, session_id)
 
 

@@ -82,7 +82,7 @@ API_MARKETPLACE_DOOR = DoorDeclaration(
     identity="caller",
     thread="one-shot",
     may_start=("tool-run",),
-    studio_page=None,
+    studio_page="marketplace",
     owner=__name__,
 )
 register_door(API_MARKETPLACE_DOOR)

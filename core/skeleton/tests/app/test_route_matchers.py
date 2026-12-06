@@ -1,10 +1,11 @@
 """The shared route matcher table the app-level middlewares build on: the projection-driven
 compile + specificity ordering (:func:`build_route_matchers`) and the registry-version memo
-(:class:`RouteMatcherTable`)."""
+(:class:`RouteMatcherTable`) over the committed generation, and its control-plane exclusion."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from dataclasses import replace
+from typing import Any, cast
 
 from tests._route_door import TEST_ROUTES_DOOR
 
@@ -61,16 +62,28 @@ def test_build_orders_most_specific_first_and_folds_head_into_get():
     assert "HEAD" in table[0].methods
 
 
+class _Registry:
+    """A stand-in registry: its served routes, its version, and the control plane its router holds."""
+
+    def __init__(self, routes: list[RouteMetadata], *, version: int = 1) -> None:
+        self.routes = routes
+        self.version = version
+        self.listed: list[int] = []
+
+    def live_routes(self) -> list[RouteMetadata]:
+        self.listed.append(self.version)
+        return self.routes
+
+    def under_control_plane(self, path: str) -> bool:
+        return path == "/api" or path.startswith("/api/")
+
+
+def _table(registry: _Registry) -> RouteMatcherTable[str]:
+    return RouteMatcherTable(lambda meta: meta.path, cast(Any, registry))
+
+
 def test_matcher_for_matches_the_most_specific_and_respects_method():
-    routes = [
-        _meta("/{spa_path:path}", ["GET"]),
-        _meta("/api/uploads", ["POST"]),
-    ]
-    table = RouteMatcherTable(
-        lambda meta: meta.path,
-        load_routes=lambda: routes,
-        version_of=lambda: 1,
-    )
+    table = _table(_Registry([_meta("/{spa_path:path}", ["GET"]), _meta("/api/uploads", ["POST"])]))
     # POST /api/uploads matches the concrete route, not the catch-all (which is GET-only anyway).
     post = table.matcher_for("POST", "/api/uploads")
     assert post is not None
@@ -83,43 +96,41 @@ def test_matcher_for_matches_the_most_specific_and_respects_method():
     assert table.matcher_for("DELETE", "/api/uploads") is None
 
 
+def test_a_route_held_out_of_the_control_plane_covers_no_control_plane_path():
+    catch_all = replace(_meta("/{spa_path:path}", ["GET"]), control_plane_excluded=True)
+    table = _table(_Registry([catch_all]))
+    assert table.matcher_for("GET", "/api/anything") is None
+    matched = table.matcher_for("GET", "/a/studio/page")
+    assert matched is not None
+    assert matched.payload == "/{spa_path:path}"
+
+
 def test_the_table_is_stamped_with_the_pre_build_registry_version():
-    # The version is read BEFORE the table compiles, so the memo can only ever UNDER-claim. A
-    # door can be recorded DURING a build (``load_routes`` imports router modules, and an epoch
-    # build records on its own thread): stamping the memo with the version read AFTER the build
-    # would claim doors the table does not hold, and that door would stay uncovered.
-    registry = SimpleNamespace(version=1)
-    built_at: list[int] = []
+    # The version is read BEFORE the table compiles, so the memo can only ever UNDER-claim: a
+    # route recorded while the table compiles (an epoch build records on its own thread) leaves
+    # the stored version behind the registry's, and the next lookup rebuilds.
+    class _Racing(_Registry):
+        def live_routes(self) -> list[RouteMetadata]:
+            listed = super().live_routes()
+            self.version += 1  # a route recorded while this build is compiling
+            return listed
 
-    def _load() -> list[RouteMetadata]:
-        built_at.append(registry.version)
-        registry.version += 1  # a route recorded while this build is compiling
-        return [_meta("/health", ["GET"])]
-
-    table: RouteMatcherTable[str] = RouteMatcherTable(
-        lambda meta: meta.path, load_routes=_load, version_of=lambda: registry.version
-    )
+    registry = _Racing([_meta("/health", ["GET"])])
+    table = _table(registry)
 
     table.matcher_for("GET", "/health")
     assert table._memo is not None
     assert table._memo[0] == 1  # the PRE-build version, never the post-build 2
-    # ... so the next lookup sees the memo lagging the registry and rebuilds against the
-    # surface that grew mid-build.
     table.matcher_for("GET", "/health")
-    assert built_at == [1, 2]
+    assert registry.listed == [1, 2]
 
 
 def test_reset_forces_a_recompile():
-    registry = SimpleNamespace(version=1)
-    builds: list[int] = []
-    table: RouteMatcherTable[str] = RouteMatcherTable(
-        lambda meta: meta.path,
-        load_routes=lambda: (builds.append(1), [_meta("/health", ["GET"])])[1],
-        version_of=lambda: registry.version,
-    )
+    registry = _Registry([_meta("/health", ["GET"])])
+    table = _table(registry)
     table.matcher_for("GET", "/health")
     table.matcher_for("GET", "/health")  # same version -> memo hit, no rebuild
-    assert len(builds) == 1
+    assert len(registry.listed) == 1
     table.reset()
     table.matcher_for("GET", "/health")  # reset dropped the memo -> rebuild
-    assert len(builds) == 2
+    assert len(registry.listed) == 2

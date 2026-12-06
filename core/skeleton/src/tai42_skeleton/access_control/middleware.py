@@ -7,6 +7,7 @@ from starlette.authentication import AuthCredentials, UnauthenticatedUser
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
+from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
 from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
@@ -23,6 +24,7 @@ from tai42_skeleton.access_control.role_gate import declares_any_authenticated, 
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz.execution import gate_off_deployment_identity_scope
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
+from tai42_skeleton.middleware.door_deposit import route_door
 from tai42_skeleton.settings.audit_log import audit_log_settings
 
 logger = logging.getLogger(__name__)
@@ -312,14 +314,15 @@ async def deny_request(
 
 
 class DeploymentPrincipalMiddleware:
-    """Bind the ``deployment`` principal for every request when access control is OFF.
+    """Bind the ``deployment`` principal for every request but a ``public`` door's when access control is OFF.
 
     With ``ACCESS_CONTROL_ENABLE=false`` no ``AuthAdapter`` is built, so ResourceGuard — and
     its per-request bind — never runs; the deployment's own account is then the one principal
     every request acts as. Installed only when access control is disabled, at the seam every
     HTTP door (REST + MCP transport) flows through and outside the audit entry, it binds for
     the request span the deployment's own identity
-    (:func:`~tai42_skeleton.authz.execution.gate_off_deployment_identity_scope`).
+    (:func:`~tai42_skeleton.authz.execution.gate_off_deployment_identity_scope`). A request on a
+    served route whose door's identity is ``public`` is served with nothing bound.
     """
 
     def __init__(self, app: ASGIApp):
@@ -328,8 +331,17 @@ class DeploymentPrincipalMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         """Bind the deployment principal for the request span, then run the wrapped app."""
-        if scope["type"] not in ("http", "websocket"):
+        if scope["type"] not in ("http", "websocket") or _addresses_a_public_door(scope):
             await self.app(scope, receive, send)
             return
         with gate_off_deployment_identity_scope():
             await self.app(scope, receive, send)
+
+
+def _addresses_a_public_door(scope: Scope) -> bool:
+    """Whether the request addresses a served route whose door's identity is ``public``.
+
+    The committed route generation names only doors of the committed door generation, so the lookup resolves.
+    """
+    door = route_door(scope)
+    return door is not None and lookup_door(door).identity == "public"

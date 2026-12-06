@@ -151,6 +151,11 @@ class RouteMetadata:
     # route, because every other route is matched by Starlette on the decoded path and
     # authz must never reason on a different form than the router.
     raw_path_matched: bool = False
+    # Whether the serving router holds this route out of the control-plane path spaces, so a
+    # path under a control-plane prefix is never served by it (the Studio SPA catch-all, see
+    # :meth:`RouteRegistry.mark_control_plane_excluded` and ``HttpSurface.use_spa_fallback_route``).
+    # Every table that attributes a request to a route reads the same exclusion.
+    control_plane_excluded: bool = False
     # The justification a route with no ``{"data": <model>}`` JSON body declares in
     # place of a ``response_model`` (mutually exclusive with it — see
     # :meth:`RouteRegistry.record`). The emitter surfaces it on the None-branch success

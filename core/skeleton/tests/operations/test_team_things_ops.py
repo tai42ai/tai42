@@ -43,11 +43,11 @@ async def test_the_view_answers_a_page_of_rows_and_the_next_page_s_cursor(
     monkeypatch.setenv("TAI_OWNERSHIP_VIEW_PAGE_SIZE", "1")
     reset_all_settings()
 
-    page = await ops.list_team_things(owner=[MAKER], kind="widgets")
+    page = await ops.list_team_things(owner=[MAKER], kind="gadgets")
 
     assert page.model_dump() == {
-        "items": [{"name": "w-maker-private", "kind": "widgets", "owner": MAKER, "enabled": True}],
-        "next": {"kind": "widgets", "name": "w-maker-private"},
+        "items": [{"name": "g-maker-private", "kind": "gadgets", "owner": MAKER, "enabled": True}],
+        "next": {"kind": "gadgets", "name": "g-maker-private"},
     }
 
 

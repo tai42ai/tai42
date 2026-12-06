@@ -54,7 +54,7 @@ API_CONFIG_DOOR = DoorDeclaration(
     identity="caller",
     thread="one-shot",
     may_start=("tool-run",),
-    studio_page=None,
+    studio_page="settings",
     owner=__name__,
 )
 register_door(API_CONFIG_DOOR)

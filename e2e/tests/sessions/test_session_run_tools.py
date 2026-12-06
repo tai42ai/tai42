@@ -1,23 +1,26 @@
 """A run's face of a session: ``session_input`` writes an input under the calling run's door, ``session_wait`` reads the
 turn it started — its end, or its oldest pending ask the answer door takes, never an ``external`` one —, and
 ``interaction_answer`` answers through the one answer door, its refusals the door's words. The runs here are started
-at ``api:tools`` by the session's owner, an administrator, or by a person's schedule firing under their key; the
-session's own engine calls the tools through its bridge.
+at ``api:tools`` by the session's owner, an administrator, a restricted key of the owner, or by a person's schedule
+firing under their key; the session's own engine calls the tools through its bridge. The read's message and usage are
+the turn's own: a work of that turn speaking before the turn's end is never in its answer.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from tai42_e2e.keys import provision_operator
+from tai42_e2e.keys import mint_owned, provision_operator
 from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL
 from tai42_e2e.manifests.sessions import SESSIONS_INPUT_WAIT_MAX_SECONDS
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
+    account,
     close,
     event,
     events_named,
@@ -30,6 +33,7 @@ from tai42_e2e.session_driving import (
 )
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_now, run_refused
+from tai42_e2e_kinds.engine import WORK_WORDS
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
@@ -72,6 +76,64 @@ async def test_an_input_from_a_run_at_api_tools_records_that_door_and_the_read_a
     assert ended["message"] == "echo: hi"
     assert set(ended["usage"]) == {"input_tokens", "output_tokens", "cost_usd"}
     await close(api, session_id)
+
+
+async def test_the_read_answers_the_turn_s_own_final_and_usage_never_its_work_s(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = sessions_stack.api()
+    session_id = await _session(api, uniq, kind_settings={"worded_work": "before"})
+    accepted = await _sent(api, session_id, "hi")
+
+    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    assert (ended["message"], ended["usage"]) == (
+        "echo: hi",
+        {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0},
+    )
+    worked = [frame for frame in await events_named(api, session_id, "message.final") if "work_id" in frame]
+    assert [(frame["turn"], frame["data"]["text"]) for frame in worked] == [(1, WORK_WORDS)]
+    await close(api, session_id)
+
+
+async def test_the_read_of_an_input_a_forced_close_dropped_answers_its_drop_at_once(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = sessions_stack.api()
+    session_id = await _session(api, uniq, kind_settings={"hold": True})
+    await _sent(api, session_id, "running")
+    await event(api, session_id, "turn.started")
+    queued = await _sent(api, session_id, "behind it")
+    assert queued["turn"] is None
+    await close(api, session_id)
+    dropped = await event(api, session_id, "input.dropped")
+    assert (dropped["data"]["input_id"], dropped["data"]["cause"]) == (queued["input_id"], "closed")
+
+    began = time.monotonic()
+    refused = await run_refused(api, "session_wait", session_id=session_id, input_id=queued["input_id"])
+    assert refused == (409, f"input {queued['input_id']} was dropped: closed")
+    assert time.monotonic() - began < SESSIONS_INPUT_WAIT_MAX_SECONDS
+
+
+@pytest.mark.needs("kind:accounts")
+async def test_a_restricted_key_reads_its_own_input_s_turn_in_its_principal_s_session_and_no_other_binding_s(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    _, owner = await account(sessions_stack, uniq)
+    _, raw = await mint_owned(owner, uniq)
+    keyed = sessions_stack.api().with_token(raw)
+    session_id = await _session(owner, uniq)
+    owners = await _sent(owner, session_id, "from the account")
+    await run_now(owner, "session_wait", session_id=session_id, input_id=owners["input_id"])
+
+    keys = await _sent(keyed, session_id, "from the key")
+    ended = await run_now(keyed, "session_wait", session_id=session_id, input_id=keys["input_id"])
+    assert (ended["turn"], ended["message"]) == (2, "echo: from the key")
+    assert set(ended["usage"]) == {"input_tokens", "output_tokens", "cost_usd"}
+    assert await run_refused(keyed, "session_wait", session_id=session_id, input_id=owners["input_id"]) == (
+        404,
+        f"input {owners['input_id']} is not yours or does not exist",
+    )
+    await close(owner, session_id)
 
 
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process", "setting:extension:schedule_task")

@@ -36,10 +36,10 @@ def _record(registry: RouteRegistry, path: str, name: str, owner: RouteOwner = C
 
 def test_a_core_route_of_the_operation_is_served_once_committed() -> None:
     registry = RouteRegistry()
-    registry.begin_shape_staging()
+    registry.begin_staging()
     _record(registry, "/api/gizmos/status", "gizmo_status")
     assert registry.serves_operation("gizmo_status") is False
-    registry.commit_shape_staging()
+    registry.commit_staging()
     assert registry.serves_operation("gizmo_status") is True
     assert registry.serves_operation("gizmo_other") is False
 
@@ -48,9 +48,9 @@ def test_a_generation_that_omits_the_route_no_longer_serves_it() -> None:
     registry = RouteRegistry()
     _record(registry, "/api/gizmos/status", "gizmo_status")
     assert registry.serves_operation("gizmo_status") is True
-    registry.begin_shape_staging()
+    registry.begin_staging()
     _record(registry, "/api/gizmos/other", "gizmo_other")
-    registry.commit_shape_staging()
+    registry.commit_staging()
     assert registry.serves_operation("gizmo_status") is False
     assert registry.serves_operation("gizmo_other") is True
 
@@ -58,8 +58,8 @@ def test_a_generation_that_omits_the_route_no_longer_serves_it() -> None:
 def test_an_aborted_generation_keeps_the_served_one() -> None:
     registry = RouteRegistry()
     _record(registry, "/api/gizmos/status", "gizmo_status")
-    registry.begin_shape_staging()
-    registry.abort_shape_staging()
+    registry.begin_staging()
+    registry.abort_staging()
     assert registry.serves_operation("gizmo_status") is True
 
 

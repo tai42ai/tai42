@@ -25,6 +25,10 @@ def _event(seq: int, turn: int, name: str, **data: Any) -> LoggedEvent:
     return LoggedEvent("s1", seq, turn, _NOW, name, data)
 
 
+def _work_event(seq: int, turn: int, work_id: str, name: str, **data: Any) -> LoggedEvent:
+    return LoggedEvent("s1", seq, turn, _NOW, name, data, work_id=work_id)
+
+
 def _read(*events: LoggedEvent) -> turn_wait._TurnRead:
     read = turn_wait._TurnRead("s1", "in1")
     for event in events:
@@ -58,13 +62,13 @@ def test_the_end_carries_the_turn_s_stop_its_last_final_and_its_usage() -> None:
     }
 
 
-def test_a_work_s_final_and_usage_are_not_the_turn_s() -> None:
+def test_a_work_s_final_and_usage_of_the_turn_are_never_the_turn_s_own() -> None:
     read = _read(
         _event(1, 2, "turn.started", input_id="in1"),
         _event(2, 2, "message.final", text="own"),
         _event(3, 2, "usage", input_tokens=1, output_tokens=2, cost_usd=0.5),
-        _event(4, 2, "message.final", text="the work's", work_id="w1"),
-        _event(5, 2, "usage", input_tokens=7, output_tokens=7, cost_usd=7.0, work_id="w1"),
+        _work_event(4, 2, "w1", "message.final", text="work"),
+        _work_event(5, 2, "w1", "usage", input_tokens=7, output_tokens=8, cost_usd=0.25),
         _event(6, 2, "turn.ended", stopped=False, duration_ms=9),
     )
     assert read.end() == {
@@ -86,7 +90,7 @@ def test_the_read_keeps_the_turn_s_answerable_asks_the_log_has_not_ended() -> No
         _event(1, 1, "turn.started", input_id="in1"),
         _event(2, 1, "ask", ask_id="a-confirm", answer_format="confirm"),
         _event(3, 1, "ask", ask_id="a-connect", answer_format="external", url="https://x"),
-        _event(4, 1, "ask", ask_id="a-work", answer_format="text", work_id="w1"),
+        _work_event(4, 1, "w1", "ask", ask_id="a-work", answer_format="text"),
         _event(5, 1, "ask", ask_id="a-call", answer_format="free", call_id="c1"),
         _event(6, 1, "ask", ask_id="a-ended", answer_format="text"),
         _event(7, 1, "ask.withdrawn", ask_id="a-ended", cause="stopped"),

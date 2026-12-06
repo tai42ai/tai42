@@ -137,6 +137,14 @@ WORK_RESULTS_DIR = ".work-results"
 #: The name of the event the engine emits outside the vocabulary.
 UNLISTED_EVENT = "engine.thought"
 
+#: The words a worded work's ``message.final`` carries, and the tokens of its ``usage``.
+WORK_WORDS = "the work's own words"
+WORK_TOKENS = 7
+
+#: Where a turn's worded work speaks: before anything else of the turn — under ``hold``, before the hold, the work left
+#: open —, or after the turn's own ``usage``, the work finished there.
+WordedWork = Literal["before", "after"]
+
 #: What a malformed turn emits in place of its message: an event outside the vocabulary, or a message
 #: carrying no frame id.
 Malformed = Literal["unlisted", "frameless"]
@@ -229,6 +237,8 @@ class ScriptSettings(BaseModel):
     work_ask: ScriptedAsk | None = None
     work_call_tool: str | None = None
     work_call_arguments: dict[str, Any] = Field(default_factory=dict)
+    worded_work: WordedWork | None = None
+    drop_turn_at_loss: bool = False
 
 
 class UnlistedEvent(BaseModel):
@@ -462,13 +472,13 @@ class ScriptedKind:
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         """Report the engine's state, matching what it holds to what the log acknowledged.
 
-        Turn frames it holds take up the log's open turn; an unfinished event is presented again — its
-        turn taken up where the log holds it open, opened anew where it does not."""
+        Turn frames it holds take up the log's open turn, unless the script drops the turn at the loss; an unfinished
+        event is presented again — its turn taken up where the log holds it open, opened anew where it does not."""
         self._runtimes[rt.session.id] = rt
         await self._hold(rt, "attach")
         await record_attach(rt.sandbox, acknowledged)
         state = await read_engine_state(rt.sandbox)
-        if state.frames and acknowledged.turn is not None:
+        if state.frames and acknowledged.turn is not None and not self._script(rt).drop_turn_at_loss:
             self._acknowledged[rt.session.id] = acknowledged.frame_id
             return "mid_turn"
         if state.asking is not None and acknowledged.turn is not None:
@@ -547,6 +557,21 @@ class ScriptedKind:
             )
         return frames
 
+    def _worded_work_frames(self, rt: SessionRuntime, *, finished: bool) -> list[EngineFrame]:
+        """A work the turn starts and the ``message.final`` and ``usage`` it emits through its runtime; ``finished`` its
+        ``background.finished`` after them."""
+        work_id = self._frame(rt)
+        frames = [
+            EngineFrame(event="background.started", frame_id=self._frame(rt), work_id=work_id),
+            EngineFrame(event="message.final", frame_id=self._frame(rt), work_id=work_id, text=WORK_WORDS),
+            EngineFrame(event="usage", frame_id=self._frame(rt), work_id=work_id, tokens=WORK_TOKENS),
+        ]
+        if finished:
+            frames.append(EngineFrame(event="background.finished", frame_id=self._frame(rt), work_id=work_id))
+        else:
+            self._open_work.setdefault(rt.session.id, []).append(work_id)
+        return frames
+
     async def _answer_frames(
         self, rt: SessionRuntime, script: ScriptSettings, turn_input: ResolvedInput
     ) -> list[EngineFrame]:
@@ -569,13 +594,18 @@ class ScriptedKind:
                 ]
             frames.append(EngineFrame(event="message.final", frame_id=self._frame(rt), text=reply))
         frames.append(EngineFrame(event="usage", frame_id=self._frame(rt), tokens=1))
+        if script.worded_work == "after":
+            frames += self._worded_work_frames(rt, finished=True)
         return frames
 
     async def _present(
         self, rt: SessionRuntime, state: SessionEngineState, frames: list[EngineFrame]
     ) -> AsyncIterator[KindEvent]:
         """Present each frame — a work's through its runtime —, ending the worker once, after the frame of the script's
-        event it numbers, counted over the session's turns."""
+        event it numbers, counted over the session's turns.
+
+        A frame naming a work is that work's, but for the ``background.started`` the turn yields for the work it starts.
+        """
         script = self._script(rt)
         for frame in frames:
             if _of_work(frame):
@@ -606,6 +636,8 @@ class ScriptedKind:
             frames = unacknowledged(state.frames, self._acknowledged.pop(rt.session.id))
         else:
             frames = await self._finishing_frames(rt)
+            if script.worded_work == "before":
+                frames += self._worded_work_frames(rt, finished=False)
             if script.hold:
                 async for event in self._present(rt, state, frames):
                     yield event
@@ -818,8 +850,8 @@ def _replies(text: str, count: int) -> list[str]:
 
 
 def _of_work(frame: EngineFrame) -> bool:
-    """Whether a work emits ``frame`` through its runtime: the work's end, and a final of its own."""
-    return frame.event == "background.finished" or (frame.event == "message.final" and frame.work_id is not None)
+    """Whether a work emits ``frame`` through its runtime: every frame naming a work but the turn's start of it."""
+    return frame.work_id is not None and frame.event != "background.started"
 
 
 def _malformed_event(malformed: Malformed) -> KindEvent:
@@ -864,6 +896,8 @@ __all__ = [
     "UNLISTED_EVENT",
     "WORK_ACTS_DIR",
     "WORK_RESULTS_DIR",
+    "WORK_TOKENS",
+    "WORK_WORDS",
     "EventCall",
     "FailingStep",
     "HeldCall",
@@ -873,5 +907,6 @@ __all__ = [
     "ScriptedCall",
     "ScriptedKind",
     "UnlistedEvent",
+    "WordedWork",
     "work_acts_path",
 ]

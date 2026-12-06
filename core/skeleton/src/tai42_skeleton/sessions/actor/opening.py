@@ -30,8 +30,8 @@ from tai42_skeleton.sessions.actor.turns import bridge_end_writer, resume_turn, 
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import (
+    newest_event,
     newest_frame_id,
-    newest_turn_own_event,
     open_turn_started,
     pending_asks,
     unanswered_bridge_calls,
@@ -97,9 +97,7 @@ async def logged_acknowledgement(session_id: str) -> Acknowledged:
     open_turn = None if started is None else AcknowledgedTurn(turn=started.turn, frame_id=started.frame_id)
     waited = [*await pending_asks(session_id), *await unhanded_asks(session_id)]
     asks = [
-        AcknowledgedAsk(
-            ask_id=asked.data["ask_id"], frame_id=asked.frame_id, turn=asked.turn, work_id=asked.data.get("work_id")
-        )
+        AcknowledgedAsk(ask_id=asked.data["ask_id"], frame_id=asked.frame_id, turn=asked.turn, work_id=asked.work_id)
         for asked in sorted(waited, key=lambda asked: asked.seq or 0)
         if asked.frame_id is not None and asked.data.get("call_id") is None
     ]
@@ -116,7 +114,7 @@ async def _answer_lost_calls(holder: Holder) -> None:
         )
         async with held.fenced() as write:
             await withdraw_call_asks(held, write, event.turn, call_id, "worker lost")
-        await end_bridge_call(bridge_end_writer(holder, event.turn), made, lost_result(call_id))
+        await end_bridge_call(bridge_end_writer(holder, event.turn, event.work_id), made, lost_result(call_id))
 
 
 async def _withdraw_unheld_asks(holder: Holder) -> None:
@@ -246,8 +244,8 @@ async def _taken_turn_command(held: HeldSession, open_turn: AcknowledgedTurn) ->
 
 
 async def _logged_usage(session_id: str, number: int) -> TokenUsage | None:
-    """The usage the kind reported for turn ``number`` itself, as the log holds it."""
-    usage = await newest_turn_own_event(session_id, "usage", number)
+    """The turn ``number``'s own usage the kind reported, as the log holds it: a work's is never it."""
+    usage = await newest_event(session_id, "usage", turn=number)
     return None if usage is None else reported_usage(usage.data)
 
 

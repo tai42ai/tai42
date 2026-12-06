@@ -2,7 +2,8 @@
 
 The deposit carries the route's door, no subject, no thread and the request's acting principal as actor;
 a tool operation that resolves a body subject deposits again under the same door with that subject.
-A request no registered route covers deposits nothing.
+A request no served route covers deposits nothing. The table is of the route registry's committed
+generation — the routes the epoch serves —, never of the map of every route the process recorded.
 """
 
 from __future__ import annotations
@@ -10,12 +11,17 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 from tai42_contract.states import StateContext, StateSubject
+from tests._route_door import TEST_ROUTES_DOOR
 
+from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.serving_core import MCP_DOOR, record_streamable_http_surface
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware, door_for_request
+from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware, door_for_request, route_door
 from tai42_skeleton.states.api_context import api_state_context, entered_door
 from tai42_skeleton.states.context import current_state_context
 
@@ -88,3 +94,77 @@ async def test_a_tool_operation_deposits_again_under_the_same_door_with_the_body
     assert context.candidates is not None
     assert (context.candidates.target_kind, context.candidates.target_name) == ("tool", "probe")
     assert dict(context.candidates.by_kind) == {"thread": "t1"}
+
+
+async def _handler(request: Request) -> Response:
+    """A plain handler."""
+    return JSONResponse({"data": {}})
+
+
+def _record_probe_route(path: str) -> None:
+    route_registry.record(
+        path=path,
+        methods=["GET"],
+        name=None,
+        handler=_handler,
+        summary="s",
+        tags=["t"],
+        authed=True,
+        action="read",
+        request_model=None,
+        response_model=None,
+        no_body_reason="test fixture: response body not under test",
+        door=TEST_ROUTES_DOOR.name,
+    )
+
+
+def _commit_a_generation_serving_nothing() -> None:
+    route_registry.begin_staging()
+    route_registry.reset_generation()
+    route_registry.commit_staging()
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_a_route_the_committed_generation_no_longer_serves_names_no_door() -> None:
+    _record_probe_route("/door-probe")
+    assert door_for_request("/door-probe", "GET") == TEST_ROUTES_DOOR.name
+
+    _commit_a_generation_serving_nothing()
+
+    assert any(meta.path == "/door-probe" for meta in route_registry.routes())
+    assert door_for_request("/door-probe", "GET") is None
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_a_mounted_surface_of_the_committed_generation_names_its_door() -> None:
+    record_streamable_http_surface("/mcp-probe", stateless=False)
+    assert door_for_request("/mcp-probe", "POST") == MCP_DOOR.name
+
+    _commit_a_generation_serving_nothing()
+
+    assert door_for_request("/mcp-probe", "POST") is None
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_the_studio_catch_all_names_its_door_where_it_is_served_and_none_where_it_is_not() -> None:
+    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
+
+    assert door_for_request("/some/studio/page", "GET") == "studio"
+
+    _commit_a_generation_serving_nothing()
+
+    assert door_for_request("/some/studio/page", "GET") is None
+
+
+@pytest.mark.usefixtures("streamable_http_mounted")
+@pytest.mark.parametrize("path", ["/api/no-such-route", "/mcp/no-such-route"])
+def test_an_unrouted_control_plane_get_names_no_door_as_the_router_serves_it_no_shell(path: str) -> None:
+    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
+
+    assert door_for_request(path, "GET") is None
+
+
+def test_the_scope_read_strips_the_root_path_and_names_no_door_without_a_method() -> None:
+    mounted = {**_scope("/api/presets"), "path": "/root/api/presets", "root_path": "/root"}
+    assert route_door(mounted) == "api:presets"
+    assert route_door({"type": "websocket", "path": "/api/presets", "root_path": ""}) is None

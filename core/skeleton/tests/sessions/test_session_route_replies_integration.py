@@ -113,7 +113,7 @@ async def test_a_work_s_final_carries_its_work_id_and_goes_to_no_address(
     await world.runtime.work("w1").emit(MessageFinalEvent(frame_id="fw-final", data=FinalMessage(text="later")))
 
     finals = await world.events_named(session_id, "message.final")
-    assert [(event.data["text"], event.data.get("work_id")) for event in finals] == [
+    assert [(event.data["text"], event.work_id) for event in finals] == [
         ("echo: work", None),
         ("later", "w1"),
     ]

@@ -6,6 +6,9 @@ declares ``model-call`` and records the door it ran under and the runs-index row
 ``api:tools`` (a run and a background submit), ``mcp``, ``sub-mcp``, ``api:conversations-messages``, the stub
 channel's door with a tool target, ``schedule``, ``hook``, ``trigger-link`` and a resume's ``continuation`` —
 that row's ``kind`` is ``model-call`` under that door. A preset over the probe carries its base tool's kind.
+
+Over ``access_controlled_doors_stack`` (access control on), a credential-less request a public pin lets through to
+``POST /api/run-tool`` is refused with the gate's one text for a dispatch with no caller, and leaves no runs-index row.
 """
 
 from __future__ import annotations
@@ -19,7 +22,9 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import submit
+from tai42_e2e.stack_postgres import connect_stack_postgres
+from tai42_e2e.tool_runs import run_refused, submit
+from tai42_e2e.waiting import wait_for_async
 
 from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
 
@@ -27,6 +32,10 @@ pytestmark = pytest.mark.needs("probe-tools", "setting:tool:e2e_door_context_mod
 
 _PROBE = "e2e_door_context_model_call"
 _PARK_PROBE = "e2e_door_context_park_model_call"
+
+# The gate's one refusal of an external dispatch with no caller bound.
+_NO_CALLER = (403, "access denied: no caller identity for an external tool dispatch")
+_RUN_TOOL = "/api/run-tool"
 
 
 async def _observed(stack: TaiStack, record_key: str) -> dict[str, Any]:
@@ -214,3 +223,33 @@ async def test_a_model_call_continuation_through_a_resume(doors_stack: TaiStack,
 
     (resumed,) = await wait_decoded_records(doors_stack, f"door_context_resume_model_call:{park['interaction_id']}")
     await _assert_a_model_call_under(doors_stack, resumed, "continuation")
+
+
+def _unbound_probe_rows(stack: TaiStack) -> int:
+    """The runs-index rows of the probe that carry no principal."""
+    with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM run_index WHERE tool_name = %s AND principal IS NULL", (_PROBE,))
+        (count,) = cur.fetchone() or (0,)
+    return int(count)
+
+
+@pytest.mark.needs("kind:identity", "setting:seeded-access-control")
+async def test_a_credential_less_request_a_public_pin_lets_through_to_the_tools_door_is_refused_with_no_row(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = access_controlled_doors_stack
+    root = stack.api()
+    anonymous = ApiClient(stack.base_url())
+    record_key = uniq("mc-no-caller")
+    await root.post("/api/auth/public-routes", json={"url": _RUN_TOOL})
+    try:
+
+        async def let_through() -> tuple[int, str] | None:
+            answer = await run_refused(anonymous, _PROBE, record_key=record_key)
+            return answer if answer[0] != 401 else None
+
+        refused = await wait_for_async(let_through, deadline=30.0, message="the public pin never let a request through")
+    finally:
+        await root.delete("/api/auth/public-routes", json={"url": _RUN_TOOL})
+    assert refused == _NO_CALLER
+    assert _unbound_probe_rows(stack) == 0

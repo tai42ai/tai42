@@ -27,7 +27,9 @@ class _Write:
     def __init__(self, events: list[str]) -> None:
         self._events = events
 
-    async def append(self, session_id: str, turn: int, event: str, data: dict[str, Any]) -> None:
+    async def append(
+        self, session_id: str, turn: int, event: str, data: dict[str, Any], *, work_id: str | None = None
+    ) -> None:
         self._events.append(event)
 
 

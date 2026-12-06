@@ -279,10 +279,12 @@ async def test_slashed_key_record_door_is_gated_like_a_plain_key_never_public(mo
 async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_and_resets_after():
     """With access control disabled no ResourceGuard runs, so the gate-off entry binds the
     deployment principal — its caller id and its execution identity, which opens the
-    secret-read capability — for the request, and restores the defaults once it unwinds."""
+    secret-read capability — for a request on a ``caller`` route, and restores the defaults once it unwinds."""
+    import tai42_skeleton.routers.tools  # noqa: F401 — registers the ``api:tools`` routes
+
     captured: dict = {}
     mw = DeploymentPrincipalMiddleware(_make_app(captured))
-    sent = await _drive(mw, _http_scope())
+    sent = await _drive(mw, _http_scope("/api/tools"))
     assert _status(sent) == 200
     assert captured["user_id_in_ctx"] == "deployment"
     assert captured["identity_in_ctx"] is DEPLOYMENT_IDENTITY
@@ -293,13 +295,39 @@ async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_an
 
 
 @pytest.mark.usefixtures("access_control_off")
+async def test_gate_off_middleware_binds_nothing_on_a_public_door_route():
+    """A ``public`` door binds no identity: with access control off its route runs with nothing bound."""
+    import tai42_skeleton.routers.health  # noqa: F401 — registers the public ``health`` door's routes
+
+    captured: dict = {}
+    mw = DeploymentPrincipalMiddleware(_make_app(captured))
+    sent = await _drive(mw, _http_scope("/health"))
+    assert _status(sent) == 200
+    assert captured["user_id_in_ctx"] is None
+    assert captured["identity_in_ctx"] is None
+    assert captured["secret_capable_in_ctx"] is False
+
+
+@pytest.mark.usefixtures("access_control_off")
+async def test_gate_off_middleware_binds_the_deployment_principal_where_no_served_route_covers_the_request():
+    captured: dict = {}
+    mw = DeploymentPrincipalMiddleware(_make_app(captured))
+    sent = await _drive(mw, _http_scope("/no-route-here", method="DELETE"))
+    assert _status(sent) == 200
+    assert captured["user_id_in_ctx"] == "deployment"
+    assert captured["identity_in_ctx"] is DEPLOYMENT_IDENTITY
+
+
+@pytest.mark.usefixtures("access_control_off")
 async def test_gate_off_middleware_resets_its_binds_when_downstream_raises():
+    import tai42_skeleton.routers.tools  # noqa: F401 — registers the ``api:tools`` routes
+
     async def raising_app(scope, receive, send):
         raise RuntimeError("downstream boom")
 
     mw = DeploymentPrincipalMiddleware(raising_app)
     with pytest.raises(RuntimeError, match="downstream boom"):
-        await _drive(mw, _http_scope())
+        await _drive(mw, _http_scope("/api/tools"))
     assert get_current_user_id() is None
     assert get_execution_identity() is None
     assert caller_may_read_secrets() is False

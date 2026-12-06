@@ -226,7 +226,7 @@ async def test_per_route_bound_honoured_for_declared_route(monkeypatch):
     # A route declaring max_body_bytes accepts a body over the global cap and rejects one over its
     # OWN bound; a route declaring none still enforces the global cap. Both guards honour the bound.
     _patch_cap(monkeypatch, 10)  # the app-wide default
-    monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
+    monkeypatch.setattr(body_limit.route_registry, "live_routes", _uploads_surface)
     body_limit._reset_body_limit_route_matchers_cache()
     try:
         # 20 bytes: over the 10-byte global, under the route's 30-byte bound → accepted.
@@ -268,7 +268,7 @@ async def test_per_route_bound_matched_under_a_prefix_stripping_proxy(monkeypatc
     # (unchanged here — it never carried the prefix), so the route's declared 30-byte bound
     # is still found: a 20-byte body over the 10-byte global cap but under it is accepted.
     _patch_cap(monkeypatch, 10)
-    monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
+    monkeypatch.setattr(body_limit.route_registry, "live_routes", _uploads_surface)
     body_limit._reset_body_limit_route_matchers_cache()
     try:
         scope = {
@@ -294,7 +294,7 @@ async def test_per_route_bound_matched_when_prefix_carried_in_path(monkeypatch):
     # ``/x/api/channels/web/uploads`` resolves to the same door and its 30-byte bound
     # applies: a 20-byte body over the 10-byte global cap is accepted, a 40-byte one is 413.
     _patch_cap(monkeypatch, 10)
-    monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
+    monkeypatch.setattr(body_limit.route_registry, "live_routes", _uploads_surface)
     body_limit._reset_body_limit_route_matchers_cache()
     try:
         scope = {
@@ -322,7 +322,7 @@ async def test_per_route_bound_not_applied_under_a_different_prefix(monkeypatch)
     # under ``/y`` while ``root_path`` is ``/x`` is left intact, so it resolves to no
     # declared door and the app-wide 10-byte cap applies — a 20-byte body is 413.
     _patch_cap(monkeypatch, 10)
-    monkeypatch.setattr(body_limit, "load_all_routes", _uploads_surface)
+    monkeypatch.setattr(body_limit.route_registry, "live_routes", _uploads_surface)
     body_limit._reset_body_limit_route_matchers_cache()
     try:
         scope = {

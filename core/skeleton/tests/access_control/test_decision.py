@@ -27,7 +27,6 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.middleware import door_deposit as door_deposit_module
 
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
@@ -175,7 +174,7 @@ async def test_a_rebuild_with_no_authority_refuses_503_with_the_bind_text_before
         raise AssertionError("a condition rendered with no identity bound")
 
     monkeypatch.setattr(decision_module, "rebuild_execution_identity", _rebuild)
-    monkeypatch.setattr(door_deposit_module, "door_for_request", lambda path, method: "api:tools")
+    monkeypatch.setattr(decision_module, "route_door", lambda scope: "api:tools")
     monkeypatch.setattr("tai42_skeleton.access_control.backend.render_condition", _never_rendered)
     ac_env.add_policy("key-1", scopes=["*"], condition={"content": "true"})
     seen: dict[str, Any] = {}
@@ -199,7 +198,7 @@ async def test_the_bind_refusal_names_the_caller_door_when_no_route_covers_the_r
         return None
 
     monkeypatch.setattr(decision_module, "rebuild_execution_identity", _rebuild)
-    monkeypatch.setattr(door_deposit_module, "door_for_request", lambda path, method: None)
+    monkeypatch.setattr(decision_module, "route_door", lambda scope: None)
     ac_env.add_policy("key-1", scopes=["*"])
     status, body = await _request(_stack({}), "key-1")
     assert status == 503

@@ -308,7 +308,7 @@ async def test_a_call_completed_before_the_loss_stays_on_the_row_of_the_turn_tak
     assert (await world.event_names(session_id)).count("bridge.result") == 1
 
 
-async def test_a_call_of_open_work_after_its_turn_ended_is_on_that_turn_s_row(
+async def test_a_call_of_open_work_after_its_turn_ended_is_on_that_turn_s_row_its_events_the_work_s(
     world: SessionWorld, probe_tools: _ProbeTools
 ) -> None:
     session_id = await world.opened()
@@ -321,6 +321,12 @@ async def test_a_call_of_open_work_after_its_turn_ended_is_on_that_turn_s_row(
     row = await _ended_row(world, session_id, 1)
     (entry,) = row.calls
     assert (entry["call_id"], entry["name"], entry["ok"], entry["result"]) == ("c-w", _ECHO, True, "later")
+    stamped = [
+        (event.event, event.turn, event.work_id)
+        for event in await world.events(session_id)
+        if event.event in {"bridge.call", "bridge.result"}
+    ]
+    assert stamped == [("bridge.call", 1, "w1"), ("bridge.result", 1, "w1")]
 
 
 class _AnsweredAfter(_NotingInOrder[BridgeCallResult]):

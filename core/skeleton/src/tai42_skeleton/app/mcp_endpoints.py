@@ -1,6 +1,7 @@
 """The MCP endpoint a request path addresses — the endpoint a client configures as its server URL.
 
-Derived from the live route registry's mounted transport records, read by record name, and
+Derived from the mounted transport records of the route registry's committed generation (the
+surfaces the epoch serves), read by record name, and
 from path SHAPE under the sub-MCP mount — never from a path literal: a deployment that
 serves the streamable-HTTP transport at a configured path is covered by construction. The
 sub-MCP rule never asks whether a slug exists, so every well-formed slug gets the same
@@ -60,7 +61,7 @@ def _build_table() -> _EndpointTable:
     sse_streams: set[str] = set()
     message_prefixes: set[str] = set()
     sub_mcp_prefixes: list[str] = []
-    for meta in route_registry.routes():
+    for meta in route_registry.live_routes():
         if not meta.mounted:
             continue
         if meta.name == STREAMABLE_HTTP_RECORD:
@@ -88,7 +89,7 @@ def _build_table() -> _EndpointTable:
 
 
 def _endpoint_table() -> _EndpointTable:
-    """The endpoint table derived from the registry, rebuilt whenever the registry records anything."""
+    """The endpoint table of the committed generation, rebuilt whenever the registry version moves."""
     global _table
     version = route_registry.version
     if _table is None or _table[0] != version:

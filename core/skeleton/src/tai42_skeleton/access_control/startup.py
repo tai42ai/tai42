@@ -327,7 +327,6 @@ def _classify_spa_shell_routes(acknowledged: frozenset[str], derived: frozenset[
     See :func:`check_spa_shell_public` for the rule each bucket encodes.
     """
     from tai42_skeleton.access_control.path_canon import canonicalize_path
-    from tai42_skeleton.access_control.verifier import under_control_plane
     from tai42_skeleton.app.route_registry import route_registry
 
     audit = _SpaShellAudit()
@@ -342,7 +341,7 @@ def _classify_spa_shell_routes(acknowledged: frozenset[str], derived: frozenset[
         # SpaFallbackRoute), so the shell tier never reaches it. The literal REGISTERED prefix
         # decides (registered paths carry clean, un-encoded prefixes), so a templated /api
         # route is excluded too.
-        if under_control_plane(registered):
+        if route_registry.under_control_plane(registered):
             continue
         templated = "{" in registered
         # Acknowledgment is REGISTRY-LEVEL: the REGISTERED path — the template string for a

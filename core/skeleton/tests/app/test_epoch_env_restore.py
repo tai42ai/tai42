@@ -64,7 +64,7 @@ def _no_open_staged_generation() -> bool:
             identity_registry._PROVIDERS._generation.staging,
             accounts_registry._PROVIDERS._generation.staging,
             operation_registry._generation.staging,
-            route_registry._shapes.staging,
+            route_registry._generation.staging,
             monitoring_registry._BACKEND._staging,
             studio_registry._REGISTRY._staging,
         )

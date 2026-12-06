@@ -163,9 +163,10 @@ def _ensure_routers_imported() -> None:
 def load_api_routes() -> list[RouteMetadata]:
     """The shared route-enumeration primitive: every registered ``/api/*`` route.
 
-    Imports the enumeration universe if needed, then returns its metadata. In a STARTED
-    process that universe is the deployment's effective router set (so this enumerates
-    exactly the served surface); offline it is the whole router package. Both the OpenAPI
+    Imports the enumeration universe if needed, then returns its metadata from the registry's
+    dedup map: in a STARTED process every route the process recorded since it started, not only
+    the routes the epoch serves (those are :meth:`RouteRegistry.live_routes`); offline the whole
+    router package. Both the OpenAPI
     emitter/coverage gate and the CLI↔route parity gate call this so they enumerate the
     API surface identically.
     """
@@ -178,10 +179,10 @@ def load_all_routes() -> list[RouteMetadata]:
 
     Covers ``/api/*`` and the non-``/api`` operational routes (``/health``,
     ``/ready``, …) alike. Imports the enumeration universe if needed, then
-    returns its metadata. In a STARTED
-    process that universe is the deployment's effective router set, so this enumerates
-    exactly the served surface and never pulls an un-mounted router into the live route
-    table; offline it is the whole router package. The access-control resolver derives its
+    returns its metadata from the registry's dedup map: in a STARTED process every route the
+    process recorded since it started — it never pulls an un-mounted router into the live route
+    table, and the routes the epoch serves are :meth:`RouteRegistry.live_routes` —; offline the
+    whole router package. The access-control resolver derives its
     SPA-shell reserved set from the non-``/api`` GET routes surfaced here, so a route added
     to a router joins the reserved set with no static list to maintain.
     """

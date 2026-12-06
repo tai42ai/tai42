@@ -74,20 +74,38 @@ async def test_a_full_page_names_its_last_row_and_the_next_page_goes_on_from_it(
     assert second.next is None
 
 
+async def test_a_last_page_its_rows_fill_exactly_names_no_next_page(
+    stores: dict[str, TeamKindStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAI_OWNERSHIP_VIEW_PAGE_SIZE", "5")
+    reset_all_settings()
+
+    page = await list_team_things(ADMIN, owners=None, kind=None, after=None)
+
+    assert [row.name for row in page.items] == [
+        "g-maker-private",
+        "g-maker-shared-disabled",
+        "g-other-private",
+        "g-own-disabled",
+        "w-maker-private",
+    ]
+    assert page.next is None
+
+
 @pytest.mark.parametrize(
     ("after", "gadgets_asked", "widgets_asked"),
     [
-        (None, [(4, None)], []),
+        (None, [(5, None)], [(1, None)]),
         (
             TeamThingCursor(kind="gadgets", name="g-maker-shared-disabled"),
-            [(4, "g-maker-shared-disabled")],
-            [(2, None)],
+            [(5, "g-maker-shared-disabled")],
+            [(3, None)],
         ),
-        (TeamThingCursor(kind="widgets", name="w-a"), [], [(4, "w-a")]),
+        (TeamThingCursor(kind="widgets", name="w-a"), [], [(5, "w-a")]),
     ],
     ids=["first-page", "cursor-in-the-first-kind", "cursor-in-the-second-kind"],
 )
-async def test_each_kind_the_page_reaches_is_asked_for_the_rows_the_page_still_needs(
+async def test_each_kind_the_page_reaches_is_asked_for_one_row_more_than_the_page_still_needs(
     stores: dict[str, TeamKindStore],
     monkeypatch: pytest.MonkeyPatch,
     after: TeamThingCursor | None,

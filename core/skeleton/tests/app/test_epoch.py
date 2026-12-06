@@ -281,7 +281,7 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
     async def _rebuild(_epoch: Epoch) -> None:
         # The re-import left the plugin's route module cached, so the staged generation
         # dropped its route while the manifest still declares it — the audit raises.
-        registry.reset_shape_index()
+        registry.reset_generation()
         registry.audit_plugin_routes_preserved({owner})
 
     with pytest.raises(EpochRouteAuditError, match="acme/one:web"):

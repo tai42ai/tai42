@@ -60,7 +60,10 @@ class _TurnRead:
     asks: dict[str, LoggedEvent] = field(default_factory=dict[str, LoggedEvent])
 
     def take(self, event: LoggedEvent) -> bool:
-        """Learn ``event``; ``True`` where it starts the input's turn, so the turn's own events are read next."""
+        """Learn ``event``; ``True`` where it starts the input's turn, so the turn's own events are read next.
+
+        A turn's own events are those of its number with no ``work_id``: a work's event is never the turn's.
+        """
         if event.seq is not None:
             self.after = event.seq
         data = event.data
@@ -69,16 +72,16 @@ class _TurnRead:
         elif event.event == "turn.started" and data.get("input_id") == self.input_id:
             self.turn = event.turn
             return True
-        elif event.turn != self.turn or self.turn is None:
+        elif event.turn != self.turn or self.turn is None or event.work_id is not None:
             return False
         elif event.event == "turn.ended":
             self.ended = data
-        elif event.event == "message.final" and "work_id" not in data:
+        elif event.event == "message.final":
             text = data.get("text")
             self.final = text if isinstance(text, str) and text else None
-        elif event.event == "usage" and "work_id" not in data:
+        elif event.event == "usage":
             self.usage = {name: data[name] for name in ("input_tokens", "output_tokens", "cost_usd")}
-        elif event.event == "ask" and "work_id" not in data and data.get("answer_format") != AnswerFormat.EXTERNAL:
+        elif event.event == "ask" and data.get("answer_format") != AnswerFormat.EXTERNAL:
             self.asks[str(data["ask_id"])] = event
         elif event.event in ASK_END_EVENTS:
             self.asks.pop(str(data["ask_id"]), None)

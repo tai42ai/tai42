@@ -64,7 +64,7 @@ async def test_an_ask_of_open_work_leaves_the_session_idle_and_its_answer_reache
         api, uniq, work_call_tool=ASK_TOOL, work_call_arguments={"question": uniq("keep-the-cache")}
     )
     asked = await event(api, session_id, "ask")
-    assert asked["data"]["work_id"] == work_id
+    assert (asked["work_id"], "work_id" in asked["data"]) == (work_id, False)
     assert asked["data"]["call_id"]
     await state(api, session_id, "idle")
 
@@ -134,9 +134,7 @@ async def test_a_work_s_end_withdraws_its_own_ask_and_leaves_a_second_work_s_ask
     assert started[0]["data"]["work_id"] == ending
     staying = str(started[1]["data"]["work_id"])
     await event(api, session_id, "ask", count=2)
-    asks = {
-        frame["data"]["work_id"]: str(frame["data"]["ask_id"]) for frame in await events_named(api, session_id, "ask")
-    }
+    asks = {frame["work_id"]: str(frame["data"]["ask_id"]) for frame in await events_named(api, session_id, "ask")}
     await state(api, session_id, "idle")
 
     # The next turn ends the older work alone, the younger one still open beside it.
@@ -146,8 +144,8 @@ async def test_a_work_s_end_withdraws_its_own_ask_and_leaves_a_second_work_s_ask
     await event(api, session_id, "turn.ended", count=2)
     finished = [frame["data"]["work_id"] for frame in await events_named(api, session_id, "background.finished")]
     assert finished == [ending]
-    work_ended = [frame["data"] for frame in await events_named(api, session_id, "ask.withdrawn")]
-    assert work_ended == [{"ask_id": asks[ending], "cause": "work ended"}]
+    work_ended = [(frame["work_id"], frame["data"]) for frame in await events_named(api, session_id, "ask.withdrawn")]
+    assert work_ended == [(ending, {"ask_id": asks[ending], "cause": "work ended"})]
     await left_the_inbox(api, asks[ending])
     ended_acts = await _work_acts(api, session_id, ending)
     assert ended_acts["bridge.call"]["error"] == f"ask {asks[ending]} was withdrawn (work ended)"

@@ -197,6 +197,19 @@ def test_a_tool_door_may_start_a_model_call_beside_a_tool_run(declared: dict[str
     assert {"tool-run", "model-call"} <= set(declared[name].may_start)
 
 
-@pytest.mark.parametrize("name", ["api:ownership", "api:limits"])
-def test_a_door_of_the_members_page_names_it(declared: dict[str, DoorDeclaration], name: str) -> None:
-    assert declared[name].studio_page == "members"
+@pytest.mark.parametrize(
+    ("name", "page"),
+    [
+        ("api:ownership", "members"),
+        ("api:limits", "members"),
+        ("api:doors", "doors"),
+        ("api:schedules", "scheduling"),
+        ("api:states", "states"),
+        ("api:templates", "storage"),
+        ("api:manifest", "manifest"),
+        ("api:config", "settings"),
+        ("api:marketplace", "marketplace"),
+    ],
+)
+def test_a_door_names_the_studio_page_that_shows_it(declared: dict[str, DoorDeclaration], name: str, page: str) -> None:
+    assert declared[name].studio_page == page
