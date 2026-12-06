@@ -43,7 +43,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 async def deployment(pg: FakeAccessControlPg) -> dict[str, Any]:
     await seed_default_roles()
-    await roles.create_deployment_principal(EDITOR_ROLE)
+    await roles.seed_deployment_principal(EDITOR_ROLE)
     return pg.policy_body(DEPLOYMENT_PRINCIPAL)
 
 

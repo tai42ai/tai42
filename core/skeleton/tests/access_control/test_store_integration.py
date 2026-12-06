@@ -29,6 +29,7 @@ from tests._store_sql import execute_store_sql
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.db import skeleton_entry
 
 from .._real_pg_opt_in import require_real_pg
@@ -265,7 +266,7 @@ async def test_principal_crud_round_trips(store: tuple[PostgresAccessControlStor
     assert got is not None
     assert got["user_id"] == uid
     assert any(p["user_id"] == uid for p in await s.list_principals())
-    assert await s.any_principal_exists() is True
+    assert await s.any_added_principal_exists() is True
 
     renamed = await s.update_principal_display_name(uid, "Renamed")
     assert renamed is not None
@@ -287,18 +288,27 @@ async def test_guard_create_principal_duplicate_raises_valueerror(
         await _create_principal(s, uid, "human", "X", None)
 
 
-async def test_create_first_principal_inserts_only_when_empty(store: tuple[PostgresAccessControlStore, str]) -> None:
+async def test_create_first_principal_inserts_only_when_no_added_principal_exists(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
     s, token = store
-    # The count-then-insert under the advisory lock keys on an EMPTY principals table; this
+    # The read-then-insert under the advisory lock keys on a table holding no added principal; this
     # test owns the integration DB, so it clears the table to exercise the first-owner mint.
     await execute_store_sql("DELETE FROM access_control_principals")
-    owner = f"{token}-owner"
-    first = await s.create_first_principal(owner, "human", "Owner")
-    assert first is not None
-    assert first["user_id"] == owner
-    assert first["created_by"] is None
-    # A second attempt finds a principal already present and returns None (the door's 409).
-    assert await s.create_first_principal(f"{token}-owner2", "human", "Owner2") is None
+    try:
+        async with s.principal_guard_txn() as guard:
+            await guard.create_deployment_principal()
+        assert await s.any_added_principal_exists() is False
+        owner = f"{token}-owner"
+        first = await s.create_first_principal(owner, "human", "Owner")
+        assert first is not None
+        assert first["user_id"] == owner
+        assert first["created_by"] is None
+        assert await s.any_added_principal_exists() is True
+        # A second attempt finds an added principal present and returns None (the door's 409).
+        assert await s.create_first_principal(f"{token}-owner2", "human", "Owner2") is None
+    finally:
+        await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (DEPLOYMENT_PRINCIPAL,))
 
 
 async def test_guard_set_disabled_writes_both_homes(store: tuple[PostgresAccessControlStore, str]) -> None:

@@ -3,8 +3,7 @@
 The real app is served through :func:`serve_stdio` and FastMCP's stdio transport; only the process's
 pipes are replaced by in-memory streams an MCP client session drives. Each outermost run's row is
 captured at the runs-index chokepoint with the door's deposited context. With access control on the
-access-control store and its Redis are fakes, and the deployment's own principal is created as the
-setup door creates it.
+access-control store and its Redis are fakes, and the serve's boot seeds the deployment's own principal.
 """
 
 from __future__ import annotations
@@ -26,9 +25,11 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import backup as ac_backup
 from tai42_skeleton.access_control import policy_version, roles
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
@@ -71,9 +72,9 @@ def access_control_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessCon
     reset_all_settings()
 
 
-async def _create_the_deployment_s_own() -> None:
+async def _seed_the_deployment_s_own() -> None:
     await roles.seed_default_roles()
-    await roles.create_deployment_principal(roles.EDITOR_ROLE)
+    await roles.seed_deployment_principal(roles.EDITOR_ROLE)
 
 
 @pytest.fixture
@@ -132,10 +133,26 @@ async def test_with_access_control_off_a_stdio_call_runs_as_the_deployment(
     assert (row["door"], row["principal"], row["key"], row["actor"]) == ("mcp", "deployment", None, "deployment")
 
 
-async def test_with_access_control_on_a_stdio_call_runs_as_the_deployment_s_own_principal(
+async def test_with_access_control_on_a_fresh_deployment_s_stdio_call_runs_as_its_own_principal(
     monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
-    await _create_the_deployment_s_own()
+    result = await _call_over_stdio(monkeypatch, _TOOL, {"text": "hi"})
+
+    assert not result.isError, result.content
+    [row] = recorded_runs
+    assert (row["door"], row["principal"], row["key"], row["actor"]) == ("mcp", "deployment", None, "deployment")
+
+
+async def test_with_access_control_on_a_deployment_whose_principals_were_created_with_it_off_serves_as_its_own(
+    monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
+) -> None:
+    # The roles stand from an earlier boot with access control on; a principal is created with it off.
+    await roles.seed_default_roles()
+    with monkeypatch.context() as gate:
+        gate.setenv("ACCESS_CONTROL_ENABLE", "false")
+        reset_all_settings()
+        await principals_ops.create_principal("alice", "human", "alice", roles.RESERVED_ADMIN_ROLE)
+    reset_all_settings()
 
     result = await _call_over_stdio(monkeypatch, _TOOL, {"text": "hi"})
 
@@ -144,16 +161,15 @@ async def test_with_access_control_on_a_stdio_call_runs_as_the_deployment_s_own_
     assert (row["door"], row["principal"], row["key"], row["actor"]) == ("mcp", "deployment", None, "deployment")
 
 
-async def test_with_access_control_on_a_deployment_not_set_up_refuses_the_serve(
+async def test_with_access_control_on_a_deployment_s_own_principal_with_no_policy_refuses_the_serve(
     monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
+    access_control_on.add_principal(DEPLOYMENT_PRINCIPAL, kind=DEPLOYMENT_KIND, display_name=DEPLOYMENT_PRINCIPAL)
+
     with pytest.raises(IdentityBindError) as refused:
         await mcp_app.serve_stdio(app, _manifest())
 
-    assert str(refused.value) == (
-        "the mcp door's identity cannot be bound: the deployment is not set up yet; "
-        "set it up with `tai setup` (or POST /api/setup)"
-    )
+    assert str(refused.value) == "the mcp door's identity cannot be bound: its principal has no policy"
     assert recorded_runs == []
 
 
@@ -161,7 +177,7 @@ async def test_with_access_control_on_a_deployment_restored_with_it_off_serves_a
     monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
     # A set-up deployment's archive restored into a fresh one with access control off, then served with it on.
-    await _create_the_deployment_s_own()
+    await _seed_the_deployment_s_own()
     archive = await ac_backup.export_access_control()
     with monkeypatch.context() as fresh:
         install_access_control_stores(fresh, FakeAccessControlPg(), FakeRedis())
@@ -183,7 +199,7 @@ async def test_with_access_control_on_a_deployment_restored_with_it_off_serves_a
 async def test_with_access_control_on_a_disabled_deployment_s_own_principal_refuses_the_serve(
     monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
-    await _create_the_deployment_s_own()
+    await _seed_the_deployment_s_own()
     await _set_the_deployment_s_own_disabled(True)
 
     with pytest.raises(IdentityBindError) as refused:
@@ -196,7 +212,7 @@ async def test_with_access_control_on_a_disabled_deployment_s_own_principal_refu
 async def test_with_access_control_on_a_disable_mid_serve_refuses_the_next_stdio_call(
     monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
-    await _create_the_deployment_s_own()
+    await _seed_the_deployment_s_own()
 
     async with _stdio_client(monkeypatch) as client:
         served = await client.call_tool(_TOOL, {"text": "hi"})
@@ -213,7 +229,7 @@ async def test_with_access_control_on_a_disable_mid_serve_refuses_the_next_stdio
 async def test_with_access_control_on_a_re_enable_mid_serve_serves_the_next_stdio_call(
     monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
-    await _create_the_deployment_s_own()
+    await _seed_the_deployment_s_own()
 
     async with _stdio_client(monkeypatch) as client:
         await _set_the_deployment_s_own_disabled(True)

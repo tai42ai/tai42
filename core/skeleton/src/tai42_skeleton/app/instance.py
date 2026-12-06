@@ -26,6 +26,7 @@ from tai42_skeleton.access_control.startup import (
     check_route_rows_canonical,
     check_spa_shell_public,
     probe_identity_provider,
+    seed_deployment_principal,
     seed_roles,
 )
 from tai42_skeleton.access_control.verifier import reset_registered_reserved_paths
@@ -460,11 +461,14 @@ def build_app() -> TaiMCP:
         # The control-plane role templates (admin/editor/viewer) are seeded before
         # traffic, so a bootstrap ``apply_role`` can never KeyError on a fresh deploy.
         app.lifecycle.on_startup(_when_access_control_enabled(seed_roles))
+        # The deployment's own principal is seeded under the seeded editor role, so every door that names
+        # it — the stdio serve, a transfer, the feed — finds its row in every process served with the gate on.
+        app.lifecycle.on_startup(_when_access_control_enabled(seed_deployment_principal))
         # The route table is read once per epoch build: a row stored in a form no request
         # path reduces to fails the boot loudly, naming the rows to correct or delete.
         app.lifecycle.on_startup(_when_access_control_enabled(check_route_rows_canonical))
         # The setup token is fixed once (SET NX on the shared AC Redis) and logged once
-        # by the winner while no principal exists, so a fresh deployment can initialize
+        # by the winner while no added principal exists, so a fresh deployment can initialize
         # itself through the public POST /api/setup door. Runs after the providers are
         # probed and roles seeded so the serviceability check can resolve the mint
         # provider and the mint path is ready.

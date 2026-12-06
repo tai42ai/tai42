@@ -74,6 +74,7 @@ from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.sandbox.conformance_harness import ledger_on
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
 
+import tai42_skeleton.access_control.policy_version as policy_version
 import tai42_skeleton.channels.notifications_sink as notifications_sink
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
 import tai42_skeleton.db.boot_gate as boot_gate
@@ -849,14 +850,17 @@ def _offline_run_index_store(monkeypatch: pytest.MonkeyPatch) -> None:
 def _offline_access_control_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """An access-control-enabled boot with the skeleton database configured audits the route
     table (``check_route_rows_canonical``) through the policy store's own pooled
-    ``client_ctx``, so an offline app-boot test would otherwise open a real Postgres and fail
-    on the non-dialable host. Fake the store's seam with an empty in-memory
-    ``FakeAccessControlPg`` so the real audit runs against it; the access-control suites
-    re-patch this seam with their own seeded fake. Stands down under the real-Postgres
-    integration opt-in (``TAI42_SKELETON_REAL_PG``)."""
+    ``client_ctx`` and seeds the deployment's own principal, whose policy write bumps the
+    policy version on the access-control Redis; an offline app-boot test would otherwise open
+    a real Postgres and Redis. Fake the store's seam with an empty in-memory
+    ``FakeAccessControlPg`` and the policy-version counter's with an in-memory Redis so the
+    real audit and seed run against them; the access-control suites re-patch these seams with
+    their own fakes. Stands down under the real-Postgres integration opt-in
+    (``TAI42_SKELETON_REAL_PG``)."""
     if real_pg_opted_in():
         return
     install_access_control_pg(monkeypatch, FakeAccessControlPg())
+    monkeypatch.setattr(policy_version, "client_ctx", client_ctx_yielding(AccessControlRedis(strings={})))
 
 
 class _ProbeRedis:

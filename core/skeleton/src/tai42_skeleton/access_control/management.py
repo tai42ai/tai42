@@ -336,9 +336,12 @@ async def principal_display_name(user_id: str) -> str:
     return row["display_name"]
 
 
-async def any_principal_exists() -> bool:
-    """Whether ANY principal exists — the ``needs_setup`` / setup-door 409 predicate."""
-    return await access_control_store().any_principal_exists()
+async def any_added_principal_exists() -> bool:
+    """Whether the deployment is initialised — the ``needs_setup`` / setup-door 409 predicate.
+
+    It is once a principal other than the deployment's own exists.
+    """
+    return await access_control_store().any_added_principal_exists()
 
 
 def hold_principal_condition_files(

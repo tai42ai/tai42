@@ -659,8 +659,6 @@ class _PgCursor:
         elif norm.startswith(("SELECT pg_advisory_xact_lock", "SELECT count(pg_advisory_xact_lock(")):
             # A no-op in the single-threaded fake — it cannot model advisory locks.
             self._one = (None,)
-        elif norm.startswith("SELECT count(*) FROM access_control_principals"):
-            self._one = (len(pg.principals),)
         elif norm.startswith(
             "SELECT pr.user_id, pr.kind, p.scopes, p.policy_data, p.condition FROM access_control_principals pr JOIN"
         ):
@@ -718,8 +716,9 @@ class _PgCursor:
         elif norm.startswith(_PRINCIPAL_SELECT) and "ORDER BY" in norm:
             ordered = sorted(pg.principals, key=lambda pr: (pr["created_at"], pr["user_id"]))
             self._all = [_principal_tuple(pr) for pr in ordered]
-        elif norm.startswith("SELECT 1 FROM access_control_principals LIMIT 1"):
-            self._one = (1,) if pg.principals else None
+        elif norm.startswith("SELECT 1 FROM access_control_principals WHERE kind <> %s LIMIT 1"):
+            (deployment_kind,) = params
+            self._one = (1,) if any(pr["kind"] != deployment_kind for pr in pg.principals) else None
         elif norm.startswith("UPDATE access_control_principals SET display_name"):
             display_name, user_id = params
             pr = next((pr for pr in pg.principals if pr["user_id"] == user_id), None)

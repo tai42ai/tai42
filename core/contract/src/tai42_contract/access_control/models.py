@@ -122,9 +122,10 @@ class Principal(BaseModel):
     ``human`` (authenticates through an accounts provider), ``service`` (holds
     keys only, never logs in interactively) or ``deployment`` (the deployment's
     own, which the stdio transport serves as). ``display_name`` is the operator-
-    facing label. ``created_by`` is the principal id that created this one, or
-    ``None`` for the two principals the setup door creates: the owner and the
-    deployment's own. ``disabled`` turns off every credential the principal owns.
+    facing label. ``created_by`` is the principal id that created this one,
+    ``None`` for the owner the setup door creates, or the platform's own id in the
+    ``system:`` namespace for the deployment's own, which the platform seeds at boot.
+    ``disabled`` turns off every credential the principal owns.
     ``created_at`` is timezone-aware (UTC).
     """
 

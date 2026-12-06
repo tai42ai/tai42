@@ -88,13 +88,13 @@ async def ensure_setup_token() -> None:
     set, so it neither regenerates nor re-logs. Read, never regenerated, on every subsequent
     request.
 
-    While ``TAI_SETUP_OPEN`` is set and no principal exists, the gate is ungated: warn
+    While ``TAI_SETUP_OPEN`` is set and no added principal exists, the gate is ungated: warn
     loudly every boot so a deployment never silently ships an open setup door.
     """
     settings = access_control_settings()
     setup = setup_settings()
     if setup.open:
-        if settings.enable and not await _any_principal_exists_quietly():
+        if settings.enable and not await _any_added_principal_exists_quietly():
             logger.warning(
                 "setup: TAI_SETUP_OPEN is set — POST /api/setup accepts ANY token and initializes "
                 "the deployment without one; unset it outside local/dev"
@@ -121,12 +121,12 @@ async def ensure_setup_token() -> None:
         )
 
 
-async def _any_principal_exists_quietly() -> bool:
-    """Best-effort principal-existence read for the open-window warning; a store fault never breaks boot."""
+async def _any_added_principal_exists_quietly() -> bool:
+    """Best-effort added-principal-existence read for the open-window warning; a store fault never breaks boot."""
     from tai42_skeleton.access_control import management
 
     try:
-        return await management.any_principal_exists()
+        return await management.any_added_principal_exists()
     except Exception:
         logger.debug("setup: could not read principal existence for the open-window warning", exc_info=True)
         return False

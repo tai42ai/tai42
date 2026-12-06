@@ -93,9 +93,9 @@ async def add_principal(user_id: str, *, kind: str = "human", admin: bool = Fals
 
 
 async def add_deployment_principal() -> None:
-    """The deployment's own principal, created as the setup door creates it: under the seeded editor role."""
+    """The deployment's own principal, seeded as the boot seeds it: under the seeded editor role."""
     await roles.seed_default_roles()
-    await roles.create_deployment_principal(roles.EDITOR_ROLE)
+    await roles.seed_deployment_principal(roles.EDITOR_ROLE)
 
 
 async def add_session(owner: str, *, ended: bool = False) -> str:

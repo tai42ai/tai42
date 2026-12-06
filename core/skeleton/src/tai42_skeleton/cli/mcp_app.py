@@ -157,7 +157,7 @@ async def serve_stdio(app: "TaiMCP", manifest: "Manifest") -> None:
     No guard fronts stdio, so no request binds an identity: the serve binds the deployment's own once,
     and every request it handles inherits it — with access control off the one principal there is,
     with it on the identity its live grant builds. A deployment's own that cannot carry authority
-    (not set up, disabled) raises :class:`~tai42_skeleton.authz.execution.IdentityBindError` before
+    (disabled, or with no policy) raises :class:`~tai42_skeleton.authz.execution.IdentityBindError` before
     any request is served.
     """
     async with app.app_context(manifest), deployment_identity_scope(MCP_DOOR.name):

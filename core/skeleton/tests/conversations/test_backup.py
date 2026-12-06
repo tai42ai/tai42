@@ -17,7 +17,6 @@ from tai42_contract.conversations import ApiConversationRoute, ChannelConversati
 from tai42_contract.template import TemplatedText
 from tests.agent._memoryless import MemorylessTestAgent
 
-from tai42_skeleton.access_control.standing import StandingDenyReason
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
@@ -48,10 +47,7 @@ class _RefusingScan:
 
     refused = "revoked"
     error: Exception = IdentityAuthorityError(
-        "access denied: key 'revoked' has no policy",
-        principal="revoked",
-        defect="has no policy",
-        reason=StandingDenyReason.NO_POLICY,
+        "access denied: key 'revoked' has no policy", principal="revoked", defect="has no policy"
     )
 
     def __init__(self) -> None:

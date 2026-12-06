@@ -53,7 +53,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AccessPolicy, AddedPrincipalKind, RoleDefinition
@@ -84,7 +84,7 @@ _KIND = "role"
 # never be locked out of the control plane from either direction.
 RESERVED_ADMIN_ROLE = "admin"
 
-# The seeded role the setup door creates the deployment's own principal under: never an administrator.
+# The seeded role the deployment's own principal is created under: never an administrator.
 EDITOR_ROLE = "editor"
 
 # The policy_data key holding a user's LIVE role pointer — the role NAME whose CURRENT
@@ -531,25 +531,30 @@ async def principal_roles(user_ids: Sequence[str]) -> dict[str, str | None]:
     return result
 
 
-async def _create_under_role(
-    user_id: str, role: str, create: Callable[[PrincipalGuard], Awaitable[dict[str, Any]]]
-) -> dict[str, Any]:
+async def _create_under_role[P: (dict[str, Any], dict[str, Any] | None)](
+    user_id: str, role: str, create: Callable[[PrincipalGuard], Awaitable[P]]
+) -> P:
     """Insert ``user_id``'s principal row with ``create`` and apply ``role`` in one guarded transaction.
 
     The role is read and refused as :func:`apply_role` refuses it before any write; a raise inside
-    the transaction rolls both back. A raise after the commit — the hold's release, the version
-    bump, the version-history write — propagates with both landed. Returns the created row.
+    the transaction rolls both back. ``create`` answers ``None`` when there is nothing to create:
+    then nothing is written and ``None`` is returned. A raise after the commit — the hold's
+    release, the version bump, the version-history write — propagates with both landed. Returns
+    the created row.
     """
     first_read = await _active_role_body(role)
     _assignable_role(role, first_read)
 
-    async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> tuple[dict[str, Any], dict[str, Any]]:
+    async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> tuple[P, dict[str, Any]] | None:
         principal = await create(guard)
+        if principal is None:
+            return None
         return principal, await _assign_role(guard, holds, user_id, role, first_read)
 
-    principal, committed = await management.write_principal_policy_held(
-        access_control_store().principal_guard_txn(), write
-    )
+    written = await management.write_principal_policy_held(access_control_store().principal_guard_txn(), write)
+    if written is None:
+        return cast(P, None)
+    principal, committed = written
     await ac_policy_store().write(user_id, committed)
     return principal
 
@@ -574,12 +579,20 @@ async def create_principal(
     return await _create_under_role(user_id, role, create)
 
 
-async def create_deployment_principal(role: str) -> dict[str, Any]:
-    """Create the deployment's own principal row under ``role`` in one guarded transaction: both land or neither.
+async def seed_deployment_principal(role: str) -> bool:
+    """Create the deployment's own principal row under ``role`` unless it exists; answer whether it was created.
 
-    A second create raises ``ValueError``; the rest as :func:`_create_under_role`. Returns the row.
+    Idempotent create-only: under the principal guard, a row present is left as it is, its policy
+    untouched; an absent one lands with its role in one transaction, the rest as
+    :func:`_create_under_role`. Concurrent seeds serialise on the guard's lock, so exactly one creates.
     """
-    return await _create_under_role(DEPLOYMENT_PRINCIPAL, role, lambda guard: guard.create_deployment_principal())
+
+    async def create(guard: PrincipalGuard) -> dict[str, Any] | None:
+        if await guard.read(DEPLOYMENT_PRINCIPAL) is not None:
+            return None
+        return await guard.create_deployment_principal()
+
+    return await _create_under_role(DEPLOYMENT_PRINCIPAL, role, create) is not None
 
 
 class EnforcementNotRefreshedError(CompletionOwedError):
@@ -705,8 +718,9 @@ async def delete_principal(user_id: str, *, person: str | None = None) -> None:
     bump as :class:`EnforcementNotRefreshedError`, the end's completion as ``complete_end`` names it,
     the end left to the ownership completer. The principal is expected to EXIST: a missing policy row
     or principal row is an invariant breach and raises ``KeyError`` (loud) rather than proceeding
-    silently. The deployment's own principal is never removed: nothing recreates it, so its removal
-    raises :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalRemovalError`, nothing written.
+    silently. The deployment's own principal, the identity the stdio transport serves as, is never
+    removed: its removal raises :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalRemovalError`,
+    nothing written.
     """
     # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import complete_end

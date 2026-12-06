@@ -21,7 +21,7 @@ class LoginMethodsListing(BaseModel):
     """The aggregated login surface.
 
     Each method is dumped ``exclude_none`` so an unset optional (icon/autocomplete) is
-    OMITTED, never ``null``. ``needs_setup`` is the one platform fact "no principal exists"
+    OMITTED, never ``null``. ``needs_setup`` is the one platform fact "no added principal exists"
     (the login screen renders the setup entry instead of sign-in forms while true).
     ``setup_login`` names what the setup door can attach, or ``null`` when no login-attaching
     provider is configured. ``claim_fragment_key`` is the key a claim link carries its token

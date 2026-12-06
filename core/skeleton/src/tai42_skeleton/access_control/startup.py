@@ -4,8 +4,8 @@ The policy RULES live in Postgres and the live-context/version-counter surfaces 
 plain Redis reads that fail closed at request time, so neither needs a boot probe.
 What DOES get boot-time treatment lives here: when access control is enabled, the
 configured identity providers' OWN storage is probed; the roles the control plane hands
-out are seeded; the pre-auth surface is enumerated and guarded
-against an authenticated route on it; and a registered accounts provider left
+out are seeded, and the deployment's own principal under the editor role; the pre-auth
+surface is enumerated and guarded against an authenticated route on it; and a registered accounts provider left
 out of the resolution chain fails the boot rather than minting dead sessions.
 """
 
@@ -93,9 +93,10 @@ def validate_declared_display_names(providers: Iterable[tuple[str, IdentityProvi
 
 
 async def seed_roles() -> None:
-    """Seed the default role templates (admin/editor/viewer) at startup whenever access control is enabled.
+    """Seed the default role templates (admin/editor/viewer) at startup.
 
-    Idempotent create-only: an operator-edited template is never overwritten. Runs
+    Registered to run only while access control is enabled. Idempotent create-only: an
+    operator-edited template is never overwritten. Runs
     before the server accepts traffic so a bootstrap ``apply_role(user_id, "admin")``
     can never ``KeyError`` on a fresh deployment. A seeding failure fails the boot
     loudly, the same posture as the provider probe.
@@ -114,6 +115,26 @@ async def seed_roles() -> None:
     from tai42_skeleton.access_control.roles import seed_default_roles
 
     await seed_default_roles()
+
+
+async def seed_deployment_principal() -> None:
+    """Seed the deployment's own principal at startup, under the editor role, never an administrator.
+
+    Registered to run only while access control is enabled, after :func:`seed_roles`: the
+    platform's own principal exists in every access-controlled deployment before any door is
+    served. Idempotent create-only, a row present left as it is. Gated like :func:`seed_roles` —
+    skipped when no skeleton store is configured.
+    """
+    from tai42_kit.db import component_store_configured
+
+    from tai42_skeleton.db import SKELETON_COMPONENT
+
+    if not component_store_configured(SKELETON_COMPONENT):
+        return
+    from tai42_skeleton.access_control import roles
+
+    if await roles.seed_deployment_principal(roles.EDITOR_ROLE):
+        logger.info("access_control: seeded the deployment's own principal under the %r role", roles.EDITOR_ROLE)
 
 
 async def check_route_rows_canonical() -> None:

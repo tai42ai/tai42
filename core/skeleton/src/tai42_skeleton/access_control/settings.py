@@ -88,7 +88,7 @@ class AccessControlSettings(TaiBaseSettings):
     # ``TAI_SETUP_OPEN``); these are the shared coordination keys the gate uses. The
     # auto-token is fixed once at startup via SET NX on ``setup_token_key`` (shared across
     # workers, logged once by the winner) so ``POST /api/setup`` can initialize a fresh
-    # deployment while access control is enabled and no principal exists yet.
+    # deployment while access control is enabled and no added principal exists yet.
     setup_token_key: str = "ac:setup:token"  # noqa: S105 constant identifier, not a secret value
 
     # The mint mutex: the existence-check-and-owner-mint runs under this single AC-Redis

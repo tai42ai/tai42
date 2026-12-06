@@ -2,10 +2,9 @@
 
 A fresh deployment with access control ON has no authenticated door to create its first
 credential. ``POST /api/setup`` is that public, one-shot door: gated by a boot-time token
-(see :mod:`tai42_skeleton.access_control.setup_gate`), it refuses once any principal
+(see :mod:`tai42_skeleton.access_control.setup_gate`), it refuses once any added principal
 exists, and it initializes the deployment atomically — it creates the OWNER principal
-(``kind=human``, admin role) and the deployment's own principal (``kind=deployment``, editor
-role), mints the owner's first key owned by the owner, and, when a
+(``kind=human``, admin role), mints the owner's first key owned by the owner, and, when a
 configured accounts provider can attach an interactive login, attaches the owner's login
 from the request. The raw key is returned exactly once.
 
@@ -25,7 +24,7 @@ from tai42_contract.accounts.models import LoginAttachment, LoginCredential
 from tai42_contract.setup import SetupRequest, SetupResult
 
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version, roles
-from tai42_skeleton.access_control.roles import EDITOR_ROLE, RESERVED_ADMIN_ROLE
+from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.setup_gate import (
     SetupContendedError,
@@ -37,7 +36,7 @@ from tai42_skeleton.access_control.setup_gate import (
     verify_setup_token,
 )
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, ReservedPrincipalIdError
+from tai42_skeleton.access_control.user import ReservedPrincipalIdError
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -67,17 +66,14 @@ def _active_login_attaching_provider() -> LoginAttachingProvider | None:
 async def _compensate(owner_user_id: str, key_user_id: str, *, key_minted: bool) -> None:
     """Best-effort teardown after a setup step failed past the owner-principal create.
 
-    Deletes the freshly-minted key (if any), the deployment's own policy and principal rows
-    (none stood before the owner's create), the owner's policy row, and the owner's principal
-    row so setup stays retriable. A teardown fault is logged loudly (the original failure is
-    re-raised by the caller); it never masks the initializing error.
+    Deletes the freshly-minted key (if any), the owner's policy row, and the owner's
+    principal row so setup stays retriable. A teardown fault is logged loudly (the original
+    failure is re-raised by the caller); it never masks the initializing error.
     """
     store = access_control_store()
     try:
         if key_minted:
             await api_key_lifecycle.revoke_api_key(key_user_id)
-        await store.delete_policy(DEPLOYMENT_PRINCIPAL)
-        await store.delete_principal(DEPLOYMENT_PRINCIPAL)
         await store.delete_policy(owner_user_id)
         await store.delete_principal(owner_user_id)
         await policy_version.bump_policy_version()
@@ -109,15 +105,13 @@ async def setup_deployment(
     identity provider, or the access-control Redis unset. The per-IP backoff is consulted
     BEFORE the token, so a wrong-token flood escalates a lockout that turns further attempts away
     without ever comparing; a wrong/absent token is a generic 403 (no oracle for the
-    initialized state). Under one mint mutex: 409 "Already initialized" when ANY principal
+    initialized state). Under one mint mutex: 409 "Already initialized" when any added principal
     exists, 409 for an owner id that is the deployment's own or lies in the platform's reserved
     ``system:`` namespace, and 409 for a ``key_user_id`` in that namespace (the owner created
     before it is compensated); else the owner principal (``kind=human``) is created, granted the
-    admin role, the deployment's own principal (``kind=deployment``, the identity the stdio
-    transport serves as) is created under the editor role, the owner's first key (owned by the
-    owner) is minted and returned ONCE, and — when a configured
-    accounts provider can attach a login and the request carries one — the owner's login is
-    attached (a password set now, or an invite whose one-time link is returned). A failure
+    admin role, its first key (owned by the owner) is minted and returned ONCE, and — when a
+    configured accounts provider can attach a login and the request carries one — the owner's
+    login is attached (a password set now, or an invite whose one-time link is returned). A failure
     past the owner create is compensated so setup stays retriable; a correctable login
     credential is compensated then mapped to the caller (a too-short password → 400, a
     login/email collision → 409) rather than surfaced as a 500.
@@ -142,12 +136,11 @@ async def setup_deployment(
         async with setup_lock():
             owner = await access_control_store().create_first_principal(owner_id, "human", owner_display_name)
             if owner is None:
-                # A principal already exists — the deployment is initialized. Generic text, no oracle.
+                # An added principal exists — the deployment is initialized. Generic text, no oracle.
                 raise ConflictError("Already initialized")
             key_minted = False
             try:
                 await roles.apply_role(owner_id, RESERVED_ADMIN_ROLE)
-                await roles.create_deployment_principal(EDITOR_ROLE)
                 raw_key, _body, key_fingerprint = await api_key_lifecycle.add_user_api_key(
                     key_id, key_description, [UNIVERSAL_SCOPE], owner_user_id=owner_id
                 )

@@ -458,9 +458,8 @@ async def test_delete_service_principal_revokes_owned_keys(
 async def test_delete_the_deployment_s_own_principal_is_409_and_removes_nothing(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:
-    # Nothing recreates the deployment's own principal: its removal would leave the stdio transport unservable.
     await _seed_roles(pg)
-    await roles.create_deployment_principal("editor")
+    await roles.seed_deployment_principal("editor")
     with pytest.raises(ConflictError) as exc:
         await principals_ops.delete_principal(user_id="deployment")
     assert exc.value.message == "principal 'deployment' is the deployment's own and cannot be removed"
@@ -472,7 +471,7 @@ async def test_an_accounts_provider_s_removal_of_the_deployment_s_own_principal_
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
     await _seed_roles(pg)
-    await roles.create_deployment_principal("editor")
+    await roles.seed_deployment_principal("editor")
     with pytest.raises(DeploymentPrincipalRemovalError):
         await roles.SkeletonAccountsAdminServices().remove_policy("deployment")
     assert pg.principal("deployment") is not None

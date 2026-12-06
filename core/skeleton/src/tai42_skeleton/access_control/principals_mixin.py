@@ -41,6 +41,7 @@ from tai42_skeleton.access_control.policy_rows import (
     write_policy_body,
 )
 from tai42_skeleton.access_control.user import (
+    DEPLOYMENT_CREATED_BY,
     DEPLOYMENT_KIND,
     DEPLOYMENT_PRINCIPAL,
     DeploymentPrincipalAdminError,
@@ -54,6 +55,10 @@ LAST_ADMIN_MESSAGE = "the last enabled admin principal cannot be demoted, disabl
 
 # The principal row shape every principal read/insert returns, in one place.
 _PRINCIPAL_COLUMNS = "user_id, kind, display_name, created_by, disabled, created_at"
+
+# Whether the deployment is initialised: a principal other than the deployment's own exists. Its one parameter is
+# ``DEPLOYMENT_KIND``.
+_ADDED_PRINCIPAL_EXISTS_SQL = "SELECT 1 FROM access_control_principals WHERE kind <> %s LIMIT 1"
 
 
 def _holds_admin_standing(body: dict[str, Any]) -> bool:
@@ -259,7 +264,7 @@ class PrincipalGuard:
     async def create_deployment_principal(self) -> dict[str, Any]:
         """Insert the deployment's own principal row under the guard and return it; a second raises ``ValueError``."""
         return await _insert_principal_on_cursor(
-            self._cur, DEPLOYMENT_PRINCIPAL, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL, None
+            self._cur, DEPLOYMENT_PRINCIPAL, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL, DEPLOYMENT_CREATED_BY
         )
 
     async def read(self, user_id: str) -> dict[str, Any] | None:
@@ -396,20 +401,19 @@ class PrincipalsStoreMixin(ABC):
         """
 
     async def create_first_principal(self, user_id: str, kind: str, display_name: str) -> dict[str, Any] | None:
-        """Insert the FIRST principal (the setup door's owner) under an advisory lock, or ``None``.
+        """Insert the FIRST added principal (the setup door's owner) under an advisory lock, or ``None``.
 
-        One transaction: take ``pg_advisory_xact_lock`` on :data:`FIRST_PRINCIPAL_LOCK_KEY`,
-        count principals, and insert only when the count is zero. Returns the inserted row,
-        or ``None`` when any principal already exists — the setup door's 409 signal. The
-        owner has no creator, so ``created_by`` is ``NULL``. A reserved identity is refused as
-        :meth:`PrincipalGuard.create_principal` refuses it.
+        One transaction: take ``pg_advisory_xact_lock`` on :data:`FIRST_PRINCIPAL_LOCK_KEY`, and
+        insert only when no added principal exists; the deployment's own does not count. Returns
+        the inserted row, or ``None`` when an added principal already exists — the setup door's 409
+        signal. The owner has no creator, so ``created_by`` is ``NULL``. A reserved identity is
+        refused as :meth:`PrincipalGuard.create_principal` refuses it.
         """
         pool = await self._guard_pool()
         async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute("SELECT pg_advisory_xact_lock(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))
-            await cur.execute("SELECT count(*) FROM access_control_principals")
-            count_row = await cur.fetchone()
-            if count_row is None or count_row[0] != 0:
+            await cur.execute(_ADDED_PRINCIPAL_EXISTS_SQL, (DEPLOYMENT_KIND,))
+            if await cur.fetchone() is not None:
                 return None
             return await _insert_principal_on_cursor(cur, user_id, kind, display_name, None)
 
@@ -498,14 +502,17 @@ class PrincipalsStoreMixin(ABC):
             rows = await cur.fetchall()
         return [_principal_row(row) for row in rows]
 
-    async def any_principal_exists(self) -> bool:
-        """Whether ANY principal row exists — the ``needs_setup`` / setup-door 409 predicate."""
+    async def any_added_principal_exists(self) -> bool:
+        """Whether the deployment is initialised — the ``needs_setup`` / setup-door 409 predicate.
+
+        It is once a principal other than the deployment's own exists.
+        """
         async with (
             self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
-            await cur.execute("SELECT 1 FROM access_control_principals LIMIT 1")
+            await cur.execute(_ADDED_PRINCIPAL_EXISTS_SQL, (DEPLOYMENT_KIND,))
             return await cur.fetchone() is not None
 
     async def update_principal_display_name(self, user_id: str, display_name: str) -> dict[str, Any] | None:

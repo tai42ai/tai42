@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.authz.identity import CallerIdentity
 
 # The deployment's own principal, in both modes: the one principal with access control off; with it on, a
-# principal row the setup door creates beside the owner.
+# principal row the platform seeds at boot.
 DEPLOYMENT_PRINCIPAL = "deployment"
 DEPLOYMENT_KIND: PrincipalKind = "deployment"
 
@@ -19,13 +19,16 @@ DEPLOYMENT_KIND: PrincipalKind = "deployment"
 # namespace, and no principal or key id does.
 PLATFORM_PROVENANCE_PREFIX = "system:"
 
+# The creator the platform writes on the deployment's own principal row.
+DEPLOYMENT_CREATED_BY = f"{PLATFORM_PROVENANCE_PREFIX}boot"
+
 
 class ReservedPrincipalIdError(ValueError):
     """A create naming a reserved identity: the deployment's own id or kind on another, or a provenance user id."""
 
 
 class DeploymentPrincipalRemovalError(Exception):
-    """A removal naming the deployment's own principal: nothing recreates it, so it is never removed."""
+    """A removal naming the deployment's own principal, the identity the stdio transport serves as: never removed."""
 
     def __init__(self) -> None:
         """Carry the one refusal text."""

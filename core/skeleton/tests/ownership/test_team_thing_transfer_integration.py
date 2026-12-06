@@ -14,6 +14,10 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control import backup as ac_backup
+from tai42_skeleton.access_control import roles, startup
+from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.ownership import team_things, tells
 from tai42_skeleton.ownership.completer import complete_once
@@ -208,6 +212,43 @@ async def test_a_deployment_restored_with_access_control_off_has_its_owned_recor
     reset_all_settings()
 
     assert report.errors == []
+    assert (moved.owner, world.gadgets.records["g-seeded"].owner) == (world.admin, world.admin)
+    assert (
+        await column(
+            "SELECT former_owner || '/' || former_owner_name || '/' || former_owner_kind FROM owner_transfers "
+            "WHERE name = 'g-seeded'"
+        )
+        == "deployment/deployment/deployment"
+    )
+
+
+async def test_a_deployment_whose_principals_were_created_with_access_control_off_has_its_owned_record_transferred(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The roles stand from an earlier boot with access control on. With it off a principal is created and a record
+    # made the deployment's; then the deployment boots with access control on.
+    world = receivers
+    created_off = f"{world.maker}-gate-off"
+    await roles.seed_default_roles()
+    try:
+        with monkeypatch.context() as gate:
+            gate.setenv("ACCESS_CONTROL_ENABLE", "false")
+            reset_all_settings()
+            await principals_ops.create_principal(created_off, "human", "Cy", roles.RESERVED_ADMIN_ROLE)
+            world.gadgets.records["g-seeded"] = gadget("deployment")
+            gate.setenv("ACCESS_CONTROL_ENABLE", "true")
+            reset_all_settings()
+
+            await startup.seed_deployment_principal()
+            first = await access_control_store().create_first_principal(f"{world.maker}-owner", "human", "Owner")
+            moved = await transfer_team_thing(world.admin, "gadgets", "g-seeded", None)
+        reset_all_settings()
+    finally:
+        await execute_store_sql("DELETE FROM access_control_policies WHERE user_id = %s", (created_off,))
+        await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (created_off,))
+
+    assert first is None
+    assert (await roles.principal_roles([DEPLOYMENT_PRINCIPAL])) == {DEPLOYMENT_PRINCIPAL: roles.EDITOR_ROLE}
     assert (moved.owner, world.gadgets.records["g-seeded"].owner) == (world.admin, world.admin)
     assert (
         await column(

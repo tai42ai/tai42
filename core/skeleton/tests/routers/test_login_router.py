@@ -32,13 +32,19 @@ import tai42_skeleton.routers.login as login_router
 from tai42_skeleton.access_control import management as management_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.access_control.user import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 
 from .._fakes.access_control_gate import set_access_control
 from .._http_requests import http_request
 from .._http_responses import response_data, response_json
 from .._identity_provider import install_sole_identity_provider
 from .._process_app import record_active_auth_provider
-from ..access_control.conftest import FakeRedis, install_access_control_redis
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_redis,
+    install_access_control_stores,
+)
 
 # login_methods/logout fan out over the CURRENT epoch's recorded providers, so a
 # test records into (and is isolated on) the serving core's active_auth_providers.
@@ -134,6 +140,10 @@ class _FakeLoginAttaching(LoginAttachingProvider):
         return LoginAttachment(attached=True)
 
 
+# The real predicate, kept before the autouse fixture below replaces it.
+_ANY_ADDED_PRINCIPAL_EXISTS = management_module.any_added_principal_exists
+
+
 @pytest.fixture(autouse=True)
 def _no_principals(monkeypatch: pytest.MonkeyPatch) -> None:
     """Default the login surface to needs_setup=True; a test wanting a principal overrides it."""
@@ -141,7 +151,7 @@ def _no_principals(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _none() -> bool:
         return False
 
-    monkeypatch.setattr(management_module, "any_principal_exists", _none)
+    monkeypatch.setattr(management_module, "any_added_principal_exists", _none)
 
 
 def _request(headers: dict[str, str] | None = None) -> Request:
@@ -158,7 +168,7 @@ def _form_method(mid: str) -> LoginMethod:
 async def test_methods_empty_registry():
     resp = await login_router.login_methods(_request())
 
-    # No principal exists → needs_setup; no login-attaching provider → setup_login null.
+    # No added principal exists → needs_setup; no login-attaching provider → setup_login null.
     assert response_json(resp) == {
         "data": {"methods": [], "needs_setup": True, "setup_login": None, "claim_fragment_key": "claim"}
     }
@@ -171,17 +181,26 @@ async def test_methods_concatenated_and_needs_setup_from_principals():
 
     data = response_data(resp)
     assert [m["id"] for m in data["methods"]] == ["m1", "m2"]
-    # needs_setup is the platform "no principal exists" fact, not a per-provider flag.
+    # needs_setup is the platform "no added principal exists" fact, not a per-provider flag.
     assert data["needs_setup"] is True
     # No login-attaching provider is registered → the setup door can attach nothing.
     assert data["setup_login"] is None
+
+
+async def test_methods_needs_setup_with_the_deployment_s_own_principal_alone(monkeypatch):
+    monkeypatch.setattr(management_module, "any_added_principal_exists", _ANY_ADDED_PRINCIPAL_EXISTS)
+    pg = FakeAccessControlPg()
+    install_access_control_stores(monkeypatch, pg, FakeRedis(strings={}))
+    pg.add_principal(DEPLOYMENT_PRINCIPAL, kind=DEPLOYMENT_KIND, created_by=DEPLOYMENT_CREATED_BY)
+    resp = await login_router.login_methods(_request())
+    assert response_data(resp)["needs_setup"] is True
 
 
 async def test_methods_needs_setup_false_when_a_principal_exists(monkeypatch):
     async def _one() -> bool:
         return True
 
-    monkeypatch.setattr(management_module, "any_principal_exists", _one)
+    monkeypatch.setattr(management_module, "any_added_principal_exists", _one)
     record_active_auth_provider("a", _FakeAccounts(methods=[_form_method("m1")]))
     resp = await login_router.login_methods(_request())
     assert response_data(resp)["needs_setup"] is False

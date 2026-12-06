@@ -35,7 +35,6 @@ from tai42_kit.interactions.park_kill import register_park_kill_handler
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy_version, roles
-from tai42_skeleton.access_control.standing import StandingDenyReason
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.authz import execution as execution_module
@@ -102,12 +101,7 @@ def keys(monkeypatch) -> SimpleNamespace:
 
 
 def _disabled_key() -> IdentityAuthorityError:
-    return IdentityAuthorityError(
-        f"access denied: key {_KEY!r} is disabled",
-        principal=_KEY,
-        defect="is disabled",
-        reason=StandingDenyReason.DISABLED,
-    )
+    return IdentityAuthorityError(f"access denied: key {_KEY!r} is disabled", principal=_KEY, defect="is disabled")
 
 
 class _Tools:
@@ -429,14 +423,14 @@ async def test_a_park_captured_with_access_control_off_rebinds_as_the_deployment
 
 @pytest.fixture
 async def deployment_grant(monkeypatch) -> FakeAccessControlPg:
-    """Access control on over a faked store holding the deployment's own principal, created as setup creates it."""
+    """Access control on over a faked store holding the deployment's own principal, seeded as the boot seeds it."""
     set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     install_access_control_stores(monkeypatch, pg, AccessControlRedis())
     roles_store = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: roles_store)
     await roles.seed_default_roles()
-    await roles.create_deployment_principal(roles.EDITOR_ROLE)
+    await roles.seed_deployment_principal(roles.EDITOR_ROLE)
     return pg
 
 

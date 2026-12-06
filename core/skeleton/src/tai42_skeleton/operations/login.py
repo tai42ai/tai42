@@ -60,7 +60,7 @@ async def login_methods() -> dict:
     never verified, so a stale one cannot lock a caller out of login. Each method is
     serialized with ``model_dump(exclude_none=True)`` so a ``None``-valued optional
     (icon/autocomplete) is OMITTED, never ``null`` (the Studio's zod schemas accept absent but reject
-    ``null``). ``needs_setup`` is the one platform fact "no principal exists"; ``setup_login``
+    ``null``). ``needs_setup`` is the one platform fact "no added principal exists"; ``setup_login``
     names what the setup door can attach (``kinds`` from a configured login-attaching
     provider, ``null`` when none); ``claim_fragment_key`` the declared claim-link fragment key.
     Provider errors propagate (loud, never a silently empty
@@ -72,7 +72,7 @@ async def login_methods() -> dict:
         methods.extend(method.model_dump(exclude_none=True) for method in provider.login_methods())
         if isinstance(provider, LoginAttachingProvider):
             has_login_attaching = True
-    needs_setup = not await management.any_principal_exists()
+    needs_setup = not await management.any_added_principal_exists()
     setup_login = {"kinds": list(_SETUP_LOGIN_KINDS)} if has_login_attaching else None
     return {
         "methods": methods,

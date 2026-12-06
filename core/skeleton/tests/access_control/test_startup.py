@@ -5,7 +5,9 @@ refuses an accounts provider whose declared display name is not one non-blank li
 awaits each ``healthcheck()`` (any failure fails the boot loudly);
 ``check_accounts_providers_configured`` refuses to boot when a registered accounts
 provider is left out of the resolution chain; ``check_always_public_routes`` enumerates
-the always-public login surface and refuses an authed mount beneath it.
+the always-public login surface and refuses an authed mount beneath it; ``seed_roles`` and
+``seed_deployment_principal`` seed the role templates and the deployment's own principal when
+the skeleton store is configured.
 """
 
 from __future__ import annotations
@@ -29,9 +31,14 @@ from tai42_skeleton.access_control.startup import (
     check_raw_path_routes_resolvable,
     check_spa_shell_public,
     probe_identity_provider,
+    seed_deployment_principal,
     seed_roles,
     validate_declared_display_names,
 )
+from tai42_skeleton.access_control.user import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
+
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 # -- provider healthcheck probe ----------------------------------------------
 
@@ -238,6 +245,64 @@ async def test_seed_roles_skips_when_no_versioned_store(monkeypatch: pytest.Monk
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
     monkeypatch.setattr(roles, "seed_default_roles", _seed)
     await seed_roles()  # no raise, no seed
+
+
+# -- the deployment's own principal seed ----------------------------------------
+
+
+@pytest.fixture
+def seeded_store(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
+    """A configured skeleton store over fakes, its role templates seeded as a gate-on boot seeds them."""
+    import tai42_skeleton.versioning as versioning_module
+
+    pg = FakeAccessControlPg()
+    install_access_control_stores(monkeypatch, pg, FakeRedis(strings={}))
+    roles_store = MemoryVersionedStore()
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: roles_store)
+    return pg
+
+
+async def test_seed_deployment_principal_creates_its_row_under_the_editor_role(
+    seeded_store: FakeAccessControlPg,
+) -> None:
+    from tai42_skeleton.access_control import roles
+
+    await roles.seed_default_roles()
+    await seed_deployment_principal()
+
+    row = seeded_store.principal(DEPLOYMENT_PRINCIPAL)
+    assert (row["kind"], row["display_name"], row["created_by"], row["disabled"]) == (
+        DEPLOYMENT_KIND,
+        DEPLOYMENT_PRINCIPAL,
+        DEPLOYMENT_CREATED_BY,
+        False,
+    )
+    assert await roles.principal_roles([DEPLOYMENT_PRINCIPAL]) == {DEPLOYMENT_PRINCIPAL: roles.EDITOR_ROLE}
+
+
+async def test_seed_deployment_principal_leaves_an_edited_policy_as_it_is(seeded_store: FakeAccessControlPg) -> None:
+    from tai42_skeleton.access_control import roles
+
+    await roles.seed_default_roles()
+    await seed_deployment_principal()
+    await roles.apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
+    edited = seeded_store.policy_body(DEPLOYMENT_PRINCIPAL)
+
+    await seed_deployment_principal()
+
+    assert seeded_store.policy_body(DEPLOYMENT_PRINCIPAL) == edited
+    assert [row["user_id"] for row in seeded_store.principals] == [DEPLOYMENT_PRINCIPAL]
+
+
+async def test_seed_deployment_principal_skips_when_no_skeleton_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tai42_skeleton.access_control.roles as roles
+
+    async def _seed(role: str) -> bool:
+        raise AssertionError("seed_deployment_principal must not run without a skeleton store")
+
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
+    monkeypatch.setattr(roles, "seed_deployment_principal", _seed)
+    await seed_deployment_principal()  # no raise, no seed
 
 
 # -- canonical route-row audit -------------------------------------------------

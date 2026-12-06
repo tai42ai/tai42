@@ -52,7 +52,7 @@ with one — so the deployment is initialized through the public, one-shot
 owner's first key, and returns the raw `sk-…` key once. It is gated by a
 boot-time token: set `TAI_SETUP_TOKEN`, or let the platform auto-generate one and
 read it from the startup log (`setup token: …`). The door refuses with `409
-Already initialized` once any principal exists.
+Already initialized` once any principal other than the deployment's own exists.
 
 ```bash
 tai setup --display-name alice --token -

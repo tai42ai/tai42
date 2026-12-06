@@ -233,13 +233,13 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
     together, so the record never outlives the principal. A principal no provider claims
     (service, hand-provisioned OIDC human, keys-only owner) is deleted here; deleting the last
     enabled admin principal is refused (409) by the last-admin guard, and so is an end that holds
-    things nobody can receive, and so is the deployment's own principal, which nothing recreates.
-    A removal that landed whose completion is owed — its owned keys' revocation, its enforcement
-    refresh, its end's step or notification — answers 503 with the principal removed, the error
-    naming what landed and what is owed; what stands then, and what finishes it, each kind of
-    :class:`~tai42_contract.errors.CompletionOwedError` states. A missing principal is a 404. A
-    ``human`` principal no provider claims is its own person: its per-person settings override
-    goes with it.
+    things nobody can receive, and so is the deployment's own principal, the identity the stdio
+    transport serves as. A removal that landed whose completion is owed — its owned keys'
+    revocation, its enforcement refresh, its end's step or notification — answers 503 with the
+    principal removed, the error naming what landed and what is owed; what stands then, and what
+    finishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. A missing
+    principal is a 404. A ``human`` principal no provider claims is its own person: its per-person
+    settings override goes with it.
     """
     caller = await resolve_caller()
     require_admin(caller)
