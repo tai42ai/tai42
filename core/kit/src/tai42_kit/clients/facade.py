@@ -42,7 +42,6 @@ def client_ctx[T](
 
 @asynccontextmanager
 async def _fresh_client[T](client_cls: type[PooledClient[T]], kw: dict) -> AsyncIterator[T]:
-    """Yield a one-shot client, closed on exit through :meth:`PooledClient._close_to_its_end`."""
     inst = client_cls()
     client = await inst._create(**kw)
     try:

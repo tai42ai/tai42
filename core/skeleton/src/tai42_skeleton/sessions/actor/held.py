@@ -256,13 +256,28 @@ class HeldSession:
 
     @asynccontextmanager
     async def _locked_write(self) -> AsyncIterator[_LockedWrite]:
-        hold = self.hold
-        async with hold._writes:
+        hold = await self._writes_of_the_hold()
+        try:
             async with self.acting(), fenced_write(self.token, self.fence_ids) as write:
                 locked = _LockedWrite(write)
                 yield locked
             if locked.ends_the_hold:
                 hold.ended = True
+        finally:
+            hold._writes.release()
+
+    async def _writes_of_the_hold(self) -> Hold:
+        """The hold this session is held under, its writes lock acquired.
+
+        A fork-opened view takes a hold of its own at the fork's end: a lock acquired on a hold the view has left since
+        is let go and the view's own is taken.
+        """
+        while True:
+            hold = self.hold
+            await hold._writes.acquire()
+            if hold is self.hold:
+                return hold
+            hold._writes.release()
 
     async def lease_is_lost(self) -> bool:
         """Whether the lease on the session is no longer this holder's, read from the store and nothing written.

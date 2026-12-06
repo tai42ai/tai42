@@ -125,6 +125,41 @@ async def test_a_fork_opened_session_s_own_hold_after_the_fork_is_not_ended_by_i
     assert opened == [("t-1", ("frk",))]
 
 
+async def test_a_fork_opened_view_s_write_waiting_across_the_fork_s_end_runs_under_its_own_hold_s_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+
+    @asynccontextmanager
+    async def fenced_write(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[object]:
+        order.append(f"enter {fence_ids}")
+        yield object()
+        await asyncio.sleep(0)
+        order.append(f"exit {fence_ids}")
+
+    async def ends(write: object) -> bool:
+        return True
+
+    monkeypatch.setattr(held_module, "fenced_write", fenced_write)
+    source = held_session(Hold("t-1"), session_id="src")
+    forked = held_session(source.hold, session_id="frk", held_under="src")
+    await source.hold._writes.acquire()
+
+    async def kind_write() -> None:
+        async with forked.fenced():
+            await asyncio.sleep(0)
+
+    writing = asyncio.create_task(kind_write())
+    await asyncio.sleep(0)
+    forked.held_under = None
+    forked.hold = Hold(forked.token)
+    source.hold._writes.release()
+    await asyncio.sleep(0)
+    assert await forked.write_ending_the_lease(ends) is True
+    await writing
+    assert order == ["enter ('frk',)", "exit ('frk',)", "enter ('frk',)", "exit ('frk',)"]
+
+
 async def test_an_act_an_ended_hold_refuses_is_never_in_flight_through_it() -> None:
     hold = Hold("t-1", ended=True)
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):

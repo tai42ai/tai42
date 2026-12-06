@@ -457,7 +457,7 @@ class PooledClient[T]:
                 del clients[key]
                 entries.append(entry)
         errors: list[Exception] = []
-        await _close_detached_entries(self, entries, errors)
+        await _close_detached([(self, entries)], errors)
         if errors:
             raise ExceptionGroup(f"Errors closing pooled {type(self).__name__} clients", errors)
         return len(entries)
@@ -493,38 +493,40 @@ class PooledClient[T]:
         return isinstance(exc, self._disconnection_exceptions())
 
 
-async def _close_epoch_clients(per_epoch: dict[type, dict[str, _ClientEntry]], errors: list[Exception]) -> None:
-    """Force-close every pooled client of a detached epoch map, regardless of held leases.
+def _detached_batch(
+    per_epochs: list[dict[type, dict[str, _ClientEntry]]],
+) -> list[tuple[PooledClient, list[_ClientEntry]]]:
+    """Every pooled client of detached epoch maps, by its class, each map emptied.
 
-    Each close failure is collected into ``errors`` so none is dropped.
-    The map must already be detached from the live registry (its entries are
-    unreachable to a concurrent lease release), so marking each entry closing and
-    closing it here cannot race a second teardown.
+    The maps must already be detached from the live registry (their entries are unreachable to a concurrent lease
+    release), so closing them cannot race a second teardown.
     """
-    for cls, clients in per_epoch.items():
-        await _close_detached_entries(cls(), list(clients.values()), errors)
-        clients.clear()
+    batch: list[tuple[PooledClient, list[_ClientEntry]]] = []
+    for per_epoch in per_epochs:
+        for cls, clients in per_epoch.items():
+            batch.append((cls(), list(clients.values())))
+            clients.clear()
+    return batch
 
 
-async def _close_detached_entries(closer: PooledClient, entries: list[_ClientEntry], errors: list[Exception]) -> None:
-    """Mark each detached entry closing and close it through ``closer``, collecting each failure into ``errors``.
+async def _close_detached(batch: list[tuple[PooledClient, list[_ClientEntry]]], errors: list[Exception]) -> None:
+    """Mark each detached entry closing and close it through its class, collecting each failure into ``errors``.
 
-    Every entry is closed through every cancellation of the caller; the first cancellation met is raised after the
-    last close.
+    The whole batch is closed through every cancellation of the caller; the first cancellation met is raised after
+    the last close.
     """
-    await finish_through_cancellation(
-        _close_each(closer, entries, errors), what=f"closing detached {type(closer).__name__} clients"
-    )
+    await finish_through_cancellation(_close_each(batch, errors), what="closing detached clients")
 
 
-async def _close_each(closer: PooledClient, entries: list[_ClientEntry], errors: list[Exception]) -> None:
-    for entry in entries:
-        entry.closing = True
-        try:
-            await closer._close_to_its_end(entry.client)
-        except Exception as e:
-            logger.exception("Error closing client %s", type(entry.client).__name__)
-            errors.append(e)
+async def _close_each(batch: list[tuple[PooledClient, list[_ClientEntry]]], errors: list[Exception]) -> None:
+    for closer, entries in batch:
+        for entry in entries:
+            entry.closing = True
+            try:
+                await closer._close_to_its_end(entry.client)
+            except Exception as e:
+                logger.exception("Error closing client %s", type(entry.client).__name__)
+                errors.append(e)
 
 
 async def _wait_for_epoch_leases(loop: AbstractEventLoop, epoch: int, deadline: float) -> None:
@@ -588,7 +590,7 @@ async def drain_epoch(epoch: int, deadline: float) -> None:
         return
 
     errors: list[Exception] = []
-    await _close_epoch_clients(per_epoch, errors)
+    await _close_detached(_detached_batch([per_epoch]), errors)
     if errors:
         raise ExceptionGroup(f"Errors force-closing client epoch {epoch}", errors)
 
@@ -616,8 +618,7 @@ async def _shutdown_all_clients() -> None:
         return
 
     errors: list[Exception] = []
-    for per_epoch in per_loop.values():
-        await _close_epoch_clients(per_epoch, errors)
+    await _close_detached(_detached_batch(list(per_loop.values())), errors)
 
     if errors:
         raise ExceptionGroup("Errors while shutting down clients", errors)

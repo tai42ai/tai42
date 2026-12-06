@@ -283,11 +283,7 @@ class Holder:
                 pass
 
     async def run_lease_ending_write(self, ends_lease: Callable[[SessionWrite], Awaitable[bool]]) -> bool:
-        """Run ``ends_lease`` in one fenced write and end the hold where it answers that the lease ended; its answer.
-
-        The hold ends in the same lock as the write, once it committed, so a renewal waiting on it finds the hold ended
-        and never a row this holder no longer holds.
-        """
+        """The hold's lease-ending write (``HeldSession.write_ending_the_lease``), its end noted as this holder's."""
         ended = await self.held.write_ending_the_lease(ends_lease)
         if ended:
             self._ended_own_lease = True

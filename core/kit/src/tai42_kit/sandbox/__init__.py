@@ -40,8 +40,7 @@ Every provider feeds a one-shot exec's stdin while it reads the exec's output, w
 caller is cancelled (a cleanup kill, the teardown of a half-built session) is awaited through
 :func:`~tai42_kit.utils.uncancellable_wait.wait_through_cancellation`, or, once the caller
 failed or was cancelled, run within a bound with the failure raised after it through
-:func:`~tai42_kit.utils.uncancellable_wait.finish_after_failure`, imported from its module,
-which this package does not load either.
+:func:`~tai42_kit.utils.uncancellable_wait.finish_after_failure`.
 
 It lives in kit and not the skeleton because a provider plugin may not import the
 skeleton, and not the contract because the contract carries no logic. Kit is the

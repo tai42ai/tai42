@@ -613,9 +613,10 @@ async def test_a_failure_after_this_holder_released_its_lease_is_raised_with_no_
 
 
 def _first_write_held_past_its_commit(
-    monkeypatch: pytest.MonkeyPatch, seconds: float, landed: Callable[[], int]
+    monkeypatch: pytest.MonkeyPatch, held_until: Callable[[], Awaitable[object]], landed: Callable[[], int]
 ) -> None:
-    """Hold the first fenced write in which ``landed``'s count grew ``seconds`` past its commit, before it returns."""
+    """Hold the first fenced write in which ``landed``'s count grew past its commit until ``held_until`` returns, before
+    it returns."""
     fenced_write = held_module.fenced_write
     held: list[writes.SessionWrite] = []
 
@@ -626,16 +627,18 @@ def _first_write_held_past_its_commit(
             yield write
         if landed() > before and not held:
             held.append(write)
-            await asyncio.sleep(seconds)
+            await held_until()
 
     monkeypatch.setattr(held_module, "fenced_write", held_once_committed)
 
 
-def _release_held_past_its_commit(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[bool]:
-    """Hold the first release's fenced write ``seconds`` past its commit, before the release returns; what each release
-    returned."""
+def _release_held_past_its_commit(
+    monkeypatch: pytest.MonkeyPatch, held_until: Callable[[], Awaitable[object]]
+) -> list[bool]:
+    """Hold the first release's fenced write past its commit until ``held_until`` returns, before the release returns;
+    what each release returned."""
     outcomes = release_outcomes(monkeypatch)
-    _first_write_held_past_its_commit(monkeypatch, seconds, lambda: len(outcomes))
+    _first_write_held_past_its_commit(monkeypatch, held_until, lambda: len(outcomes))
     return outcomes
 
 
@@ -664,7 +667,7 @@ async def test_a_renewal_due_as_the_hold_releases_cleanly_waits_the_release_out_
     session_id = await world.opened()
     await world.released(session_id)
     # A renewal is due every third of the lease: one comes due while the release is held.
-    outcomes = _release_held_past_its_commit(monkeypatch, 0.7)
+    outcomes = _release_held_past_its_commit(monkeypatch, lambda: asyncio.sleep(0.7))
     caplog.set_level(logging.INFO)
     await world.send(session_id, "hi")
     task = _HOLDERS[session_id][1]
@@ -682,7 +685,18 @@ async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_
 ) -> None:
     session_id = await world.opened()
     await world.released(session_id)
-    outcomes = _release_held_past_its_commit(monkeypatch, 0.5)
+
+    async def a_write_waits_on_the_hold() -> None:
+        holder = held_here(session_id)
+        assert holder is not None
+        lock = holder.held.hold._writes
+
+        async def waiting() -> bool:
+            return bool(lock._waiters)
+
+        await world.until(waiting)
+
+    outcomes = _release_held_past_its_commit(monkeypatch, a_write_waits_on_the_hold)
     caplog.set_level(logging.INFO)
     await world.send(session_id, "hi")
     task = _HOLDERS[session_id][1]
@@ -1146,7 +1160,7 @@ async def test_a_renewal_due_as_the_remove_deletes_the_record_waits_it_out_and_l
     session_id = await _expired_and_due_for_removal(world)
     deleted = _record_deletes(monkeypatch)
     # A renewal is due every third of the lease: one comes due while the remove's delete is held.
-    _first_write_held_past_its_commit(monkeypatch, 0.7, lambda: len(deleted))
+    _first_write_held_past_its_commit(monkeypatch, lambda: asyncio.sleep(0.7), lambda: len(deleted))
     caplog.set_level(logging.INFO)
     await walked(session_id)
     await _removed_clean(session_id)

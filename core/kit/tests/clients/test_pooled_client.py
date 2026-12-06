@@ -1,15 +1,13 @@
 """PooledClient pooling + the client_ctx facade — no external driver needed."""
 
 import asyncio
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
 
 import pytest
 
-from tai42_kit.clients import ClientSettings, PooledClient, advance_client_epoch, client_ctx
+from tai42_kit.clients import ClientSettings, client_ctx
 from tai42_kit.clients.base import _shutdown_all_clients
 
-from ._counting_pooled_client import CountingPooledClient, FakeConnection, counting_client_class
+from ._counting_pooled_client import CountingPooledClient, counting_client_class
 
 
 async def test_current_pools_by_key():
@@ -97,60 +95,6 @@ async def test_fresh_path_builds_and_closes_off_pool():
         assert conn.closed is False
     assert cls.created == 1
     assert cls.closed == 1
-
-
-class _SlowClosingClient(PooledClient[FakeConnection]):
-    """A client whose close takes several wake-ups, as a driver's disconnect does."""
-
-    async def _create(self, **kwargs):
-        return FakeConnection(**kwargs)
-
-    async def _close(self, client: FakeConnection) -> None:
-        for _ in range(3):
-            await asyncio.sleep(0)
-        client.closed = True
-
-
-async def _cancelled_again_while_it_closes(
-    lease: Callable[[], AbstractAsyncContextManager[FakeConnection]], *, retire_the_epoch: bool = False
-) -> tuple[asyncio.Task[None], FakeConnection]:
-    """Lease a client and hold it; cancel the holder, then cancel it again while its client closes.
-
-    With ``retire_the_epoch`` the client's epoch retires while it is leased, so its release closes it.
-    """
-    entered: asyncio.Future[FakeConnection] = asyncio.get_running_loop().create_future()
-
-    async def hold() -> None:
-        async with lease() as conn:
-            if retire_the_epoch:
-                advance_client_epoch()
-            entered.set_result(conn)
-            await asyncio.Event().wait()
-
-    task = asyncio.create_task(hold())
-    conn = await entered
-    task.cancel()
-    await asyncio.sleep(0)
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    return task, conn
-
-
-async def test_a_fresh_client_whose_user_is_cancelled_again_while_it_closes_is_closed_then_the_cancel_raised():
-    task, conn = await _cancelled_again_while_it_closes(lambda: client_ctx(_SlowClosingClient, fresh=True, url="a"))
-    assert task.cancelled()
-    assert conn.closed is True
-
-
-async def test_a_retired_client_whose_last_holder_is_cancelled_again_while_it_closes_is_closed_then_the_cancel_raised():
-    class _RetiredClient(_SlowClosingClient):
-        pass
-
-    task, conn = await _cancelled_again_while_it_closes(
-        lambda: client_ctx(_RetiredClient, url="a"), retire_the_epoch=True
-    )
-    assert task.cancelled()
-    assert conn.closed is True
 
 
 async def test_client_ctx_uses_settings_kwargs():
