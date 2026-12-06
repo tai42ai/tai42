@@ -2,9 +2,10 @@
 
 Two stand-ins, no real backends:
 
-* :class:`FakeRedis` — the plain-Redis operations the access_control modules call,
-  installed behind a module's ``client_ctx`` seam (for the policy, API-key lifecycle,
-  policy-version and identity-provider modules by :func:`install_access_control_redis`).
+* :class:`FakeRedis` — the plain-Redis operations the access_control modules and the
+  Redis identity provider call, installed behind a module's ``client_ctx`` seam (for
+  the policy, API-key lifecycle, policy-version and identity-provider modules by
+  :func:`install_access_control_redis`).
 * :class:`FakeAccessControlPg` — a stateful in-memory Postgres modelling the two
   policy tables (``access_control_policies`` + ``access_control_routes``), mirroring
   ``tests/versioning/conftest.py``'s ``FakeVersioningPg``: it interprets the store's
@@ -54,7 +55,7 @@ def _default_database(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeRedis:
-    """Matches exactly the redis operations the access_control modules call."""
+    """Matches exactly the redis operations the access_control modules and the Redis identity provider call."""
 
     def __init__(
         self,
