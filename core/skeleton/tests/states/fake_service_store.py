@@ -20,6 +20,7 @@ from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
 from tai42_kit.states.apply import apply_ops as apply_path_ops
+from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
@@ -314,13 +315,17 @@ class FakeStatesStore:
             for (s, _template), m in self.attachments.items()
             if s == state and m["template"] in self.templates
         ]
+        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
+        current = self.records.get(key)
+        applied_ops, guarded_skipped = partition_guarded(current or {}, ops)
+        if not applied_ops:
+            return (True, current, None if current is None else 1.0, guarded_skipped)
         traced = _traced_paths(attach_rows)
         if traced:
-            stamp_trace(ops, traced, trace_stamp(origin))
-        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
-        doc = apply_path_ops(self.records.get(key, {}), ops)
+            stamp_trace(applied_ops, traced, trace_stamp(origin))
+        doc = apply_path_ops(current or {}, applied_ops)
         self.records[key] = doc
-        return (True, doc, 1.0, [])
+        return (True, doc, 1.0, guarded_skipped)
 
     async def restore_records(self, state, rows, *, origin, catalog, admit_persons_in_txn):
         _decl, entry = await self._entry(catalog, state)

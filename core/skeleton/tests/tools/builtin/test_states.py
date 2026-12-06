@@ -31,6 +31,7 @@ from tai42_contract.tools import (
     set_current_tool_invocation,
 )
 from tai42_kit.states.apply import apply_ops as apply_path_ops
+from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
 from tai42_skeleton.states import service as service_mod
@@ -105,12 +106,17 @@ class _FakeStore:
             raise StateNotFoundError(f"no state declared as {state!r}")
         # The real store validates the subject in-txn from the locked declaration's kinds.
         await validate_subject_in_txn(list(decl["subject_kinds"]), subject)
-        self._seq += 1
         key = self._key(state, subject)
-        doc = apply_path_ops(self.records.get(key, {"data": {}})["data"], ops)
+        row = self.records.get(key)
+        current = {} if row is None else row["data"]
+        applied_ops, guarded_skipped = partition_guarded(current, ops)
+        if not applied_ops:
+            return (True, None, None, guarded_skipped) if row is None else (True, current, row["seq"], guarded_skipped)
+        self._seq += 1
+        doc = apply_path_ops(current, applied_ops)
         self.records[key] = {"data": doc, "seq": self._seq}
-        self._append_write(state, subject, origin, [list(op["path"]) for op in ops])
-        return (True, doc, self._seq, [])
+        self._append_write(state, subject, origin, [list(op["path"]) for op in applied_ops])
+        return (True, doc, self._seq, guarded_skipped)
 
     def _append_write(self, state, subject, origin, paths) -> None:
         self.write_rows.setdefault(self._key(state, subject), []).append(
@@ -302,6 +308,21 @@ async def test_origin_is_consumer_only_writes_row_stamped_by_platform(app, svc: 
     assert origin.actor == "user-7"
     assert origin.turn_id == "turn-9"
     assert entries[0].paths == [["n"]]
+
+
+async def test_state_apply_a_failing_guard_leaves_the_record_and_reports_one_guard_skip(
+    app, svc: StatesService
+) -> None:
+    guarded = {"op": "set", "path": ["n"], "value": 2, "guard": {"path": ["n"], "expected": 5}}
+    with state_context(_context(thread="t-1")):
+        await builtin_states.state_merge("notes", {"n": 1})
+        result = await builtin_states.state_apply("notes", [guarded])
+    assert result["skipped"] == [{"op": "set", "path": ["n"], "reason": "guard"}]
+    subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t-1")
+    view = await svc.read("notes", subject)
+    assert view is not None
+    assert view.data == {"n": 1}
+    assert len((await svc.writes("notes", subject)).items) == 1
 
 
 def test_state_apply_input_schema() -> None:

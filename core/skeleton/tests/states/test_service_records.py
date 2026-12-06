@@ -66,6 +66,17 @@ async def test_apply_empty_ops_is_a_noop_result(svc: StatesService) -> None:
     assert result.data is None
 
 
+async def test_apply_a_failing_guard_leaves_the_record_and_reports_one_guard_skip(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.replace("alerts", _subject(), {"n": 1}, origin=_ORIGIN)
+    guarded = {"op": "set", "path": ["n"], "value": 2, "guard": {"path": ["n"], "expected": 5}}
+    result = await svc.apply("alerts", _subject(), [guarded], op_id=None, origin=_ORIGIN)
+    assert result.skipped == [{"op": "set", "path": ["n"], "reason": "guard"}]
+    view = await svc.read("alerts", _subject())
+    assert view is not None
+    assert view.data == {"n": 1}
+
+
 async def test_erase_removes_the_record(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     await svc.replace("alerts", _subject(), {"n": 1}, origin=_ORIGIN)
