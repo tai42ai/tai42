@@ -96,7 +96,7 @@ def test_platform_login_doors_declare_pre_auth() -> None:
 
 
 @pytest.mark.parametrize("path", ["/api/auth/me", "/api/me/limits", "/api/doors"])
-def test_a_route_every_session_reads_declares_any_authenticated(path: str) -> None:
+def test_a_route_any_authenticated_identity_reaches_declares_so(path: str) -> None:
     meta = _by_pair()[("GET", path)]
     assert meta.any_authenticated is True  # type: ignore[attr-defined]
     assert meta.authed is True  # type: ignore[attr-defined]
