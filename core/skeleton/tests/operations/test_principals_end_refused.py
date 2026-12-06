@@ -33,8 +33,8 @@ def refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ops, "resolve_caller", admin)
     monkeypatch.setattr(ops, "access_control_store", _Principals)
     monkeypatch.setattr(ops, "_refuse_if_claimed", unclaimed)
-    monkeypatch.setattr(ops.roles, "set_principal_disabled", refuse)
-    monkeypatch.setattr(ops.roles, "delete_principal", refuse)
+    monkeypatch.setattr(ops.principal_lifecycle, "set_principal_disabled", refuse)
+    monkeypatch.setattr(ops.principal_lifecycle, "delete_principal", refuse)
 
 
 async def test_a_disable_nobody_can_receive_is_a_conflict() -> None:

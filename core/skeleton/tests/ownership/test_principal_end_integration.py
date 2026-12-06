@@ -15,14 +15,14 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
 from tai42_contract.sessions import ExpiryCause
 
-from tai42_skeleton.access_control import policy_version, roles
-from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
-from tai42_skeleton.access_control.roles import (
+from tai42_skeleton.access_control import policy_version, principal_lifecycle
+from tai42_skeleton.access_control.principal_lifecycle import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
     PolicyHistoryNotWrittenError,
     SkeletonAccountsAdminServices,
 )
+from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.operations import principals as principals_door
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.ownership import end_steps, tells
@@ -130,7 +130,7 @@ async def test_the_re_enabled_principal_reads_one_notification_of_its_end(acts_w
     world.gadgets.records["g-private"] = gadget(world.maker)
     await disable_the_maker(world)
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, False)
+        await principal_lifecycle.set_principal_disabled(world.maker, False)
 
     await complete_once()
     await complete_once()
@@ -147,7 +147,7 @@ async def test_a_removal_takes_the_personal_records_with_the_account(acts_world:
     world = acts_world
     _stock(world)
     with acting_as(world.admin):
-        await roles.delete_principal(world.maker, person=world.maker)
+        await principal_lifecycle.delete_principal(world.maker, person=world.maker)
 
     assert await column("SELECT count(*) FROM access_control_principals WHERE user_id = %s", world.maker) == 0
     assert sorted(world.removed) == ["c-old", "c-private", "c-refused"]
@@ -161,7 +161,7 @@ async def test_a_removal_takes_the_personal_records_with_the_account(acts_world:
 async def test_an_end_that_holds_nothing_writes_no_record(acts_world: ActsWorld) -> None:
     world = acts_world
     with acting_as(None):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 0
     assert world.told == []
 
@@ -170,7 +170,7 @@ async def test_an_end_nobody_can_receive_is_refused_with_nothing_written(acts_wo
     world = acts_world
     world.gadgets.records["g-private"] = gadget(world.maker)
     with acting_as(None), pytest.raises(PrincipalEndRefusedError) as refused:
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
 
     assert str(refused.value) == f"principal {world.maker} holds 1 things and no administrator is bound to receive them"
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
@@ -182,7 +182,7 @@ async def test_a_self_removal_holding_things_is_refused(acts_world: ActsWorld) -
     world = acts_world
     world.gadgets.records["g-own"] = gadget(world.second_admin)
     with acting_as(world.second_admin), pytest.raises(PrincipalEndRefusedError) as refused:
-        await roles.delete_principal(world.second_admin)
+        await principal_lifecycle.delete_principal(world.second_admin)
     assert str(refused.value) == (
         f"principal {world.second_admin} holds 1 things and they would pass to nobody: another administrator removes it"
     )
@@ -196,7 +196,7 @@ async def test_a_self_disabled_administrator_passes_nothing_and_every_other_admi
     world.gadgets.records["g-own"] = gadget(world.second_admin)
     world.links.records["c-own"] = link(world.second_admin)
     with acting_as(world.second_admin):
-        await roles.set_principal_disabled(world.second_admin, True)
+        await principal_lifecycle.set_principal_disabled(world.second_admin, True)
 
     assert world.gadgets.records["g-own"].owner == world.second_admin
     assert world.revoked == ["c-own"]
@@ -210,7 +210,7 @@ async def test_a_failed_step_leaves_the_record_to_the_completer(acts_world: Acts
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
     with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError) as refused:
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
 
     assert refused.value.status == 503
     assert (
@@ -441,10 +441,10 @@ async def test_an_administrator_told_again_after_the_owner_s_tell_failed_reads_o
 
     monkeypatch.setattr(tells, "record_notification", _feed_down)
     with acting_as(world.admin), pytest.raises(PrincipalEndNotToldError):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     monkeypatch.setattr(tells, "record_notification", recorded)
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, False)
+        await principal_lifecycle.set_principal_disabled(world.maker, False)
 
     monkeypatch.setattr(tells, "record_notification", the_maker_s_feed_down)
     await lapse_ends(world.maker)
@@ -493,7 +493,7 @@ def _history_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         written.append(user_id)
         return True
 
-    monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=write))
+    monkeypatch.setattr(principal_lifecycle, "ac_policy_store", lambda: SimpleNamespace(write=write))
     return written
 
 
@@ -534,7 +534,7 @@ async def test_a_disable_whose_history_write_fails_raises_bumped_and_leaves_its_
     async def versioned_store_down(*_args: Any) -> bool:
         raise ConnectionError("versioned store down")
 
-    monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=versioned_store_down))
+    monkeypatch.setattr(principal_lifecycle, "ac_policy_store", lambda: SimpleNamespace(write=versioned_store_down))
     with acting_as(world.admin), pytest.raises(PolicyHistoryNotWrittenError) as refused:
         await SkeletonAccountsAdminServices().set_user_disabled(world.maker, True)
 
@@ -582,7 +582,7 @@ async def test_a_removal_whose_key_revocation_fails_raises_unbumped_and_leaves_i
     async def identity_provider_down(*_args: Any) -> None:
         raise RuntimeError("identity provider down")
 
-    monkeypatch.setattr(roles, "revoke_owned_keys", identity_provider_down)
+    monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", identity_provider_down)
     with acting_as(world.admin), pytest.raises(OwnedKeysNotRevokedError) as refused:
         await SkeletonAccountsAdminServices().remove_policy(world.maker)
 
@@ -758,7 +758,7 @@ async def test_an_end_whose_connection_is_gone_before_its_revocation_tallies_not
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
     with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     del world.links.records["c-down"]
     await lapse_ends(world.maker)
     await complete_once()
@@ -775,7 +775,7 @@ async def test_a_removal_lost_after_its_removals_is_completed_without_removing_a
 
     async def remove_the_maker() -> None:
         with acting_as(world.admin):
-            await roles.delete_principal(world.maker)
+            await principal_lifecycle.delete_principal(world.maker)
 
     landed = _lost_at_a_step_s_write(monkeypatch, lambda row: bool(row.removed_with_account))
     await lost_at(landed, remove_the_maker())
@@ -837,7 +837,7 @@ async def test_a_disable_again_while_the_first_end_is_not_done_writes_no_second_
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
     with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     world.failing.clear()
 
     await disable_the_maker(world)
@@ -858,9 +858,9 @@ async def test_an_ended_receiver_s_pending_receipts_re_point_to_the_administrato
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
     with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     with acting_as(world.admin):
-        await roles.delete_principal(world.second_admin)
+        await principal_lifecycle.delete_principal(world.second_admin)
 
     record = (
         "SELECT administrator || '/' || administrator_name || '/' || performed_by FROM principal_ends "
@@ -882,9 +882,9 @@ async def test_an_enable_ends_an_act_not_done_and_its_steps_write_no_more(acts_w
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
     with acting_as(world.admin), pytest.raises(PrincipalEndNotCompleteError):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, False)
+        await principal_lifecycle.set_principal_disabled(world.maker, False)
 
     assert await column(
         "SELECT done_at IS NOT NULL AND holder IS NULL FROM principal_ends WHERE principal = %s", world.maker
@@ -903,8 +903,8 @@ async def test_a_service_principal_s_end_is_read_by_the_administrators(acts_worl
     world = acts_world
     world.gadgets.records["g-bot"] = gadget(world.service)
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.service, True)
-        await roles.set_principal_disabled(world.service, False)
+        await principal_lifecycle.set_principal_disabled(world.service, True)
+        await principal_lifecycle.set_principal_disabled(world.service, False)
     await complete_once()
 
     told = [call for call in world.told if call["address"].principal == world.service]
@@ -919,9 +919,9 @@ async def test_a_receiver_who_disabled_itself_reads_the_record_once_enabled_agai
     world.links.records["c-down"] = link(world.maker)
     world.failing.add("c-down")
     with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     with acting_as(world.second_admin):
-        await roles.set_principal_disabled(world.second_admin, True)
+        await principal_lifecycle.set_principal_disabled(world.second_admin, True)
     world.failing.clear()
     await lapse_ends(world.maker)
     await complete_once()
@@ -929,7 +929,7 @@ async def test_a_receiver_who_disabled_itself_reads_the_record_once_enabled_agai
     assert world.gadgets.records["g-private"].owner == world.second_admin
     assert not [text for text in world.told_to(world.second_admin) if text.startswith("Max's")]
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.second_admin, False)
+        await principal_lifecycle.set_principal_disabled(world.second_admin, False)
     await complete_once()
     assert len([text for text in world.told_to(world.second_admin) if text.startswith("Max's")]) == 1
 
@@ -945,11 +945,11 @@ async def test_a_removal_while_a_disable_is_not_done_and_the_disable_each_name_t
     world.gadgets.records["g-private"] = gadget(world.maker)
     world.failing.add("c-down")
     with acting_as(disabler), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     world.failing.clear()
 
     with acting_as(removed_by):
-        await roles.delete_principal(world.maker)
+        await principal_lifecycle.delete_principal(world.maker)
     await lapse_ends(world.maker)
     await complete_once()
 
@@ -988,7 +988,7 @@ async def test_a_removal_after_a_disable_s_worker_lost_after_its_pass_leaves_the
     await lapse_ends(world.maker)
 
     with acting_as(world.admin):
-        await roles.delete_principal(world.maker)
+        await principal_lifecycle.delete_principal(world.maker)
     await complete_once()
 
     assert sorted(world.told_to(world.admin)) == [
@@ -1008,7 +1008,7 @@ async def test_a_removal_after_a_disable_s_worker_lost_after_its_revocation_leav
     await lapse_ends(world.maker)
 
     with acting_as(world.admin):
-        await roles.delete_principal(world.maker)
+        await principal_lifecycle.delete_principal(world.maker)
     await complete_once()
 
     assert sorted(world.told_to(world.admin)) == [
@@ -1027,7 +1027,7 @@ async def test_an_enable_after_a_disable_s_worker_lost_after_its_pass_names_the_
     await lapse_ends(world.maker)
 
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, False)
+        await principal_lifecycle.set_principal_disabled(world.maker, False)
     await complete_once()
 
     assert world.told_to(world.admin) == ["Max's account was disabled. Passed to you: 1 gadgets (g-private)."]

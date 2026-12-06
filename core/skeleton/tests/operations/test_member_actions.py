@@ -40,8 +40,8 @@ from tai42_contract.errors import CompletionOwedError, OperationError
 from tai42_contract.template import TemplatedText
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.access_control import roles
-from tai42_skeleton.access_control.roles import (
+from tai42_skeleton.access_control import principal_lifecycle
+from tai42_skeleton.access_control.principal_lifecycle import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
     PolicyHistoryNotWrittenError,
@@ -495,8 +495,8 @@ def _ends_landed_owing(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], Co
     async def removed_owing(user_id: str, *, person: str | None = None) -> None:
         raise owed(user_id)
 
-    monkeypatch.setattr(roles, "set_principal_disabled", disabled_owing)
-    monkeypatch.setattr(roles, "delete_principal", removed_owing)
+    monkeypatch.setattr(principal_lifecycle, "set_principal_disabled", disabled_owing)
+    monkeypatch.setattr(principal_lifecycle, "delete_principal", removed_owing)
 
 
 def _end_landed_untold(monkeypatch: pytest.MonkeyPatch) -> None:

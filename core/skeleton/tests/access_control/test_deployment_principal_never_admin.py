@@ -16,7 +16,7 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, management, roles
+from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle, roles
 from tai42_skeleton.access_control.roles import EDITOR_ROLE, RESERVED_ADMIN_ROLE, ROLE_POINTER_KEY, seed_default_roles
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, DeploymentPrincipalAdminError
@@ -43,7 +43,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 async def deployment(pg: FakeAccessControlPg) -> dict[str, Any]:
     await seed_default_roles()
-    await roles.seed_deployment_principal(EDITOR_ROLE)
+    await principal_lifecycle.seed_deployment_principal(EDITOR_ROLE)
     return pg.policy_body(DEPLOYMENT_PRINCIPAL)
 
 
@@ -71,7 +71,7 @@ async def test_an_accounts_provider_s_admin_role_is_refused(
     pg: FakeAccessControlPg, deployment: dict[str, Any]
 ) -> None:
     with pytest.raises(DeploymentPrincipalAdminError, match=_REFUSAL):
-        await roles.SkeletonAccountsAdminServices().apply_role(DEPLOYMENT_PRINCIPAL, RESERVED_ADMIN_ROLE)
+        await principal_lifecycle.SkeletonAccountsAdminServices().apply_role(DEPLOYMENT_PRINCIPAL, RESERVED_ADMIN_ROLE)
     assert pg.policy_body(DEPLOYMENT_PRINCIPAL) == deployment
 
 

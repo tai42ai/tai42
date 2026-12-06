@@ -21,14 +21,16 @@ from tai42_kit.utils.data import run_jq_first
 import tai42_skeleton.versioning as versioning_module
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-from tai42_skeleton.access_control.roles import (
+from tai42_skeleton.access_control.principal_lifecycle import (
     OwnedKeysNotRevokedError,
     SkeletonAccountsAdminServices,
-    apply_role,
     create_principal,
+    revoke_owned_keys,
+)
+from tai42_skeleton.access_control.roles import (
+    apply_role,
     editor_jq,
     grantable_feature_tags,
-    revoke_owned_keys,
     role_store,
     seed_default_roles,
     viewer_jq,
@@ -587,7 +589,7 @@ async def test_services_remove_policy_of_a_principal_owning_no_key_bumps_the_pol
 async def test_services_remove_policy_whose_owned_keys_revocation_fails_raises_it_and_does_not_bump(
     mem, pg: FakeAccessControlPg, provider, redis, monkeypatch
 ):
-    import tai42_skeleton.access_control.roles as roles_module
+    import tai42_skeleton.access_control.principal_lifecycle as principal_lifecycle
 
     pg.add_principal("bob")
     await access_control_store().create_policy("bob", [])
@@ -595,7 +597,7 @@ async def test_services_remove_policy_whose_owned_keys_revocation_fails_raises_i
     async def identity_provider_down(_user_id: str) -> None:
         raise RuntimeError("identity provider down")
 
-    monkeypatch.setattr(roles_module, "revoke_owned_keys", identity_provider_down)
+    monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", identity_provider_down)
     before = redis.policy_version()
     with pytest.raises(OwnedKeysNotRevokedError) as raised:
         await SkeletonAccountsAdminServices().remove_policy("bob")

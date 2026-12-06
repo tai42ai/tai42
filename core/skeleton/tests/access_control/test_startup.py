@@ -295,13 +295,13 @@ async def test_seed_deployment_principal_leaves_an_edited_policy_as_it_is(seeded
 
 
 async def test_seed_deployment_principal_skips_when_no_skeleton_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    import tai42_skeleton.access_control.roles as roles
+    import tai42_skeleton.access_control.principal_lifecycle as principal_lifecycle
 
     async def _seed(role: str) -> bool:
         raise AssertionError("seed_deployment_principal must not run without a skeleton store")
 
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
-    monkeypatch.setattr(roles, "seed_deployment_principal", _seed)
+    monkeypatch.setattr(principal_lifecycle, "seed_deployment_principal", _seed)
     await seed_deployment_principal()  # no raise, no seed
 
 

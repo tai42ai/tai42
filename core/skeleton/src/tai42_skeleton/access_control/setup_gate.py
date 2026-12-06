@@ -94,7 +94,7 @@ async def ensure_setup_token() -> None:
     settings = access_control_settings()
     setup = setup_settings()
     if setup.open:
-        if settings.enable and not await _any_added_principal_exists_quietly():
+        if settings.enable and not await _deployment_known_initialised():
             logger.warning(
                 "setup: TAI_SETUP_OPEN is set — POST /api/setup accepts ANY token and initializes "
                 "the deployment without one; unset it outside local/dev"
@@ -121,14 +121,21 @@ async def ensure_setup_token() -> None:
         )
 
 
-async def _any_added_principal_exists_quietly() -> bool:
-    """Best-effort added-principal-existence read for the open-window warning; a store fault never breaks boot."""
+async def _deployment_known_initialised() -> bool:
+    """Whether an added principal is read to exist, for the open-door warning.
+
+    A store fault is logged as a warning and answers ``False``, so the open-door warning is
+    still given: the warning errs toward being shown, and the fault never breaks boot.
+    """
     from tai42_skeleton.access_control import management
 
     try:
         return await management.any_added_principal_exists()
     except Exception:
-        logger.debug("setup: could not read principal existence for the open-window warning", exc_info=True)
+        logger.warning(
+            "setup: could not read whether the deployment is initialised; warning of the open setup door regardless",
+            exc_info=True,
+        )
         return False
 
 

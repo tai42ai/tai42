@@ -30,7 +30,7 @@ from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.access_control import policy_version, roles
+from tai42_skeleton.access_control import policy_version, principal_lifecycle, roles
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
@@ -95,7 +95,7 @@ async def add_principal(user_id: str, *, kind: str = "human", admin: bool = Fals
 async def add_deployment_principal() -> None:
     """The deployment's own principal, seeded as the boot seeds it: under the seeded editor role."""
     await roles.seed_default_roles()
-    await roles.seed_deployment_principal(roles.EDITOR_ROLE)
+    await principal_lifecycle.seed_deployment_principal(roles.EDITOR_ROLE)
 
 
 async def add_session(owner: str, *, ended: bool = False) -> str:
@@ -156,7 +156,7 @@ async def interleave(held: Held, first: Awaitable[Any], second: Callable[[], Awa
 async def disable_the_maker(world: ActsWorld) -> None:
     """The administrator disables the maker."""
     with acting_as(world.admin):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
 
 
 def held_at_the_pass_s_lock(monkeypatch: pytest.MonkeyPatch) -> Held:
@@ -244,7 +244,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
     monkeypatch.setattr(end_steps, "hold_and_serve", serve)
     monkeypatch.setattr(tells, "record_notification", notify)
     monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=history_written))
-    monkeypatch.setattr(roles, "revoke_owned_keys", step_done)
+    monkeypatch.setattr(principal_lifecycle, "ac_policy_store", lambda: SimpleNamespace(write=history_written))
+    monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", step_done)
     monkeypatch.setattr(policy_version, "bump_policy_version", step_done)
     monkeypatch.setattr(completer, "_complete_lock", lock)
 

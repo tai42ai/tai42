@@ -131,9 +131,9 @@ async def seed_deployment_principal() -> None:
 
     if not component_store_configured(SKELETON_COMPONENT):
         return
-    from tai42_skeleton.access_control import roles
+    from tai42_skeleton.access_control import principal_lifecycle, roles
 
-    if await roles.seed_deployment_principal(roles.EDITOR_ROLE):
+    if await principal_lifecycle.seed_deployment_principal(roles.EDITOR_ROLE):
         logger.info("access_control: seeded the deployment's own principal under the %r role", roles.EDITOR_ROLE)
 
 

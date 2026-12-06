@@ -34,7 +34,7 @@ from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.errors import CompletionOwedError
 
-from tai42_skeleton.access_control import management, roles
+from tai42_skeleton.access_control import management, principal_lifecycle
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError, operation
@@ -149,7 +149,7 @@ async def create_principal(user_id: str | None, kind: AddedPrincipalKind, displa
     require_admin(caller)
     resolved_id = user_id or f"usr-{token_urlsafe(8)}"
     try:
-        created = await roles.create_principal(
+        created = await principal_lifecycle.create_principal(
             resolved_id, kind=kind, display_name=display_name, created_by=caller.caller_id, role=role
         )
     except ValueError as exc:
@@ -201,7 +201,7 @@ async def update_principal(user_id: str, display_name: str | None = None, disabl
         await _refuse_if_claimed(user_id, _login_attaching_providers(), change="disable or enable it")
         try:
             with _guarded_act_refusals_answered(user_id):
-                await roles.set_principal_disabled(user_id, disabled)
+                await principal_lifecycle.set_principal_disabled(user_id, disabled)
         except CompletionOwedError:
             await _write_display_name(user_id, display_name)
             raise
@@ -249,5 +249,5 @@ async def delete_principal(user_id: str) -> dict[str, Any]:
         raise NotFoundError(f"principal not found: {user_id!r}")
     await _refuse_if_claimed(user_id, _login_owning_providers(), change="remove it")
     with _guarded_act_refusals_answered(user_id):
-        await roles.delete_principal(user_id, person=user_id)
+        await principal_lifecycle.delete_principal(user_id, person=user_id)
     return {"user_id": user_id, "deleted": True}

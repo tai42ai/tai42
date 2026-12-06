@@ -34,8 +34,9 @@ from tests._store_sql import execute_store_sql, fetch_store_value
 import tai42_skeleton.versioning.backup as versioning_backup
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import management, policy_version
+from tai42_skeleton.access_control.principal_lifecycle import create_principal
 from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
-from tai42_skeleton.access_control.roles import apply_role, create_principal
+from tai42_skeleton.access_control.roles import apply_role
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
 from tai42_skeleton.db import skeleton_entry

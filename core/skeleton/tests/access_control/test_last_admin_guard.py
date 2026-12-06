@@ -21,7 +21,7 @@ from tai42_contract.accounts.errors import LastAdminError
 from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, management, roles
+from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle, roles
 from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE, ROLE_POINTER_KEY, seed_default_roles
 from tai42_skeleton.operations import api_keys as api_keys_ops
 from tai42_skeleton.operations._authority import Caller
@@ -118,32 +118,32 @@ async def test_apply_role_unknown_role_is_a_key_error(pg: FakeAccessControlPg) -
 async def test_disabling_the_last_admin_is_refused(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     with pytest.raises(LastAdminError, match="last enabled admin"):
-        await roles.set_principal_disabled("a", True)
+        await principal_lifecycle.set_principal_disabled("a", True)
     assert pg.principal("a")["disabled"] is False
 
 
 async def test_disabling_an_admin_while_another_remains_is_allowed(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     _admin(pg, "b")
-    await roles.set_principal_disabled("a", True)
+    await principal_lifecycle.set_principal_disabled("a", True)
     assert pg.principal("a")["disabled"] is True
 
 
 async def test_re_enabling_needs_no_count(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a", disabled=True)
-    await roles.set_principal_disabled("a", False)
+    await principal_lifecycle.set_principal_disabled("a", False)
     assert pg.principal("a")["disabled"] is False
 
 
 async def test_disabling_an_unknown_principal_is_a_key_error(pg: FakeAccessControlPg) -> None:
     with pytest.raises(KeyError):
-        await roles.set_principal_disabled("ghost", True)
+        await principal_lifecycle.set_principal_disabled("ghost", True)
 
 
 async def test_deleting_the_last_admin_is_refused(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     with pytest.raises(LastAdminError, match="last enabled admin"):
-        await roles.delete_principal("a")
+        await principal_lifecycle.delete_principal("a")
     assert pg.principal("a") is not None
     assert pg.policy("a") is not None
 
@@ -151,7 +151,7 @@ async def test_deleting_the_last_admin_is_refused(pg: FakeAccessControlPg) -> No
 async def test_deleting_an_admin_while_another_remains_is_allowed(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     _admin(pg, "b")
-    await roles.delete_principal("a")
+    await principal_lifecycle.delete_principal("a")
     assert pg.principal("a") is None
 
 
@@ -160,7 +160,7 @@ async def test_a_keys_only_admin_counts(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     pg.add_principal("owner", kind="human", display_name="owner")
     pg.add_policy("owner", scopes=["*"])
-    await roles.set_principal_disabled("a", True)
+    await principal_lifecycle.set_principal_disabled("a", True)
     assert pg.principal("a")["disabled"] is True
 
 
@@ -227,7 +227,7 @@ async def test_key_door_edit_clearing_policy_data_keeps_a_disabled_principal_dis
 ) -> None:
     _admin(pg, "a")
     _admin(pg, "b")
-    await roles.set_principal_disabled("b", True)
+    await principal_lifecycle.set_principal_disabled("b", True)
     committed = await api_key_lifecycle.edit_user_payload("b", policy_data=cleared)
     assert committed == {"scopes": ["*"], "policy_data": {"disabled": True}, "condition": None}
     assert pg.policy_body("b")["policy_data"] == {"disabled": True}
@@ -322,11 +322,11 @@ async def test_rollback_to_a_body_without_the_marker_keeps_a_disabled_principal_
 async def test_an_admin_whose_policy_carries_the_disabled_marker_is_not_counted(pg: FakeAccessControlPg) -> None:
     _admin(pg, "a")
     _admin(pg, "b")
-    await roles.set_principal_disabled("b", True)
+    await principal_lifecycle.set_principal_disabled("b", True)
     with pytest.raises(LastAdminError, match="last enabled admin"):
-        await roles.set_principal_disabled("a", True)
+        await principal_lifecycle.set_principal_disabled("a", True)
     with pytest.raises(LastAdminError, match="last enabled admin"):
-        await roles.delete_principal("a")
+        await principal_lifecycle.delete_principal("a")
     with pytest.raises(LastAdminError, match="last enabled admin"):
         await api_key_lifecycle.edit_user_payload("a", condition=TemplatedText(content="true"))
     assert pg.principal("a")["disabled"] is False
@@ -338,8 +338,8 @@ async def test_changing_an_admin_whose_policy_carries_the_disabled_marker_needs_
 ) -> None:
     _admin(pg, "a")
     _admin(pg, "b")
-    await roles.set_principal_disabled("b", True)
-    await roles.delete_principal("b")
+    await principal_lifecycle.set_principal_disabled("b", True)
+    await principal_lifecycle.delete_principal("b")
     assert pg.principal("b") is None
 
 
@@ -375,7 +375,9 @@ async def test_a_principal_is_never_created_over_a_minted_key_id(pg: FakeAccessC
     await api_key_lifecycle.add_user_api_key("k5", "d", ["*"], None, owner_user_id="a")
     key_body = pg.policy_body("k5")
     with pytest.raises(ValueError, match=_KEY_ID_REFUSAL):
-        await roles.create_principal("k5", kind="service", display_name="K5", created_by="a", role="admin")
+        await principal_lifecycle.create_principal(
+            "k5", kind="service", display_name="K5", created_by="a", role="admin"
+        )
     assert pg.principal("k5") is None
     assert pg.policy_body("k5") == key_body
 

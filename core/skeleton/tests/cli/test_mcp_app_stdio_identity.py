@@ -23,7 +23,7 @@ from tai42_kit.settings import reset_all_settings
 import tai42_skeleton.cli.mcp_app as mcp_app
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import backup as ac_backup
-from tai42_skeleton.access_control import policy_version, roles
+from tai42_skeleton.access_control import policy_version, principal_lifecycle, roles
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
@@ -74,7 +74,7 @@ def access_control_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessCon
 
 async def _seed_the_deployment_s_own() -> None:
     await roles.seed_default_roles()
-    await roles.seed_deployment_principal(roles.EDITOR_ROLE)
+    await principal_lifecycle.seed_deployment_principal(roles.EDITOR_ROLE)
 
 
 @pytest.fixture

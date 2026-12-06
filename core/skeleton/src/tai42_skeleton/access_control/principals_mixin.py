@@ -240,8 +240,8 @@ class PrincipalGuard:
     gates commit or roll back together — never a count in one transaction and the write in
     another. The identity-provider revocation a delete also needs touches Redis and cannot
     join this transaction; the caller runs it AFTER the guarded transaction commits (see
-    :func:`~tai42_skeleton.access_control.roles.delete_principal`). Another store's write joins the
-    transaction on :attr:`connection`.
+    :func:`~tai42_skeleton.access_control.principal_lifecycle.delete_principal`). Another store's
+    write joins the transaction on :attr:`connection`.
     """
 
     def __init__(self, conn: AsyncConnection[TupleRow], cur: Any, store: Any) -> None:

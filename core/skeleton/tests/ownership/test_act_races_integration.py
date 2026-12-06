@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.access_control import roles
+from tai42_skeleton.access_control import principal_lifecycle
 from tai42_skeleton.ownership import end_steps, team_thing_transfer, team_things
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError
@@ -90,7 +90,7 @@ async def test_a_transfer_and_the_end_of_the_owner_tell_whom_the_record_was_take
 
     async def end_the_maker() -> None:
         with acting_as(world.second_admin):
-            await roles.set_principal_disabled(world.maker, True)
+            await principal_lifecycle.set_principal_disabled(world.maker, True)
 
     transferred, ended = await interleave(
         held, transfer_team_thing(world.admin, "gadgets", "g-private", None), end_the_maker
@@ -111,7 +111,7 @@ async def test_a_transfer_and_an_end_s_pass_move_one_record_once(
     world.links.records["c-down"] = link(world.maker)
     world.failing.add("c-down")
     with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
-        await roles.set_principal_disabled(world.maker, True)
+        await principal_lifecycle.set_principal_disabled(world.maker, True)
     world.failing.clear()
     await lapse_ends(world.maker)
     held = _held_receiver(monkeypatch)
@@ -135,7 +135,7 @@ async def test_a_transfer_of_a_removed_owner_s_record_before_the_removal_s_pass_
     world.links.records["c-down"] = link(world.maker)
     world.failing.add("c-down")
     with acting_as(world.second_admin), pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
-        await roles.delete_principal(world.maker)
+        await principal_lifecycle.delete_principal(world.maker)
     world.failing.clear()
     await lapse_ends(world.maker)
     held = _held_receiver(monkeypatch)
@@ -188,7 +188,7 @@ async def test_an_administrator_s_tell_lands_on_the_record_naming_the_administra
 
     async def remove_the_administrator() -> None:
         with acting_as(world.second_admin):
-            await roles.delete_principal(world.admin)
+            await principal_lifecycle.delete_principal(world.admin)
 
     ended, removed = await interleave(held, disable_the_maker(world), remove_the_administrator)
 
@@ -248,11 +248,11 @@ async def test_a_receiver_removed_between_the_pass_and_the_tell_leaves_the_tell_
 
     async def end_the_maker() -> None:
         with acting_as(world.second_admin):
-            await roles.set_principal_disabled(world.maker, True)
+            await principal_lifecycle.set_principal_disabled(world.maker, True)
 
     async def remove_the_receiver() -> None:
         with acting_as(world.admin):
-            await roles.delete_principal(world.second_admin)
+            await principal_lifecycle.delete_principal(world.second_admin)
 
     ended, removed = await interleave(held, end_the_maker(), remove_the_receiver)
 
@@ -281,7 +281,7 @@ async def test_a_transfer_of_a_record_an_open_end_claims_takes_it_out_of_the_end
     await transfer_team_thing(world.admin, "gadgets", "g-private", None)
     await complete_once()
     with acting_as(world.second_admin):
-        await roles.set_principal_disabled(world.maker, False)
+        await principal_lifecycle.set_principal_disabled(world.maker, False)
     await complete_once()
 
     assert world.told_to(world.admin) == ["Max's account was disabled."]

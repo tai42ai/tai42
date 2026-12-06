@@ -22,8 +22,8 @@ from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import PolicyVersionScopeMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import MalformedPathError, request_canonical_path
+from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
 from tai42_skeleton.access_control.role_gate import refusal_route
-from tai42_skeleton.access_control.roles import SkeletonAccountsAdminServices
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.reload_gate import reload_gate

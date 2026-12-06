@@ -11,6 +11,8 @@ compensates a failure past the owner-create) and the gate lifecycle.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from pydantic import BaseModel, SecretStr
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
@@ -29,6 +31,7 @@ from tai42_contract.accounts.models import (
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.access_control import management, principal_lifecycle
 from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
@@ -183,7 +186,7 @@ async def test_setup_initializes_a_deployment_holding_its_own_principal(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
 ) -> None:
     await roles_module.seed_default_roles()
-    await roles_module.seed_deployment_principal(roles_module.EDITOR_ROLE)
+    await principal_lifecycle.seed_deployment_principal(roles_module.EDITOR_ROLE)
 
     result = await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner")
 
@@ -298,6 +301,40 @@ async def test_setup_open_bypasses_the_token(
     monkeypatch.setattr(setup_settings(), "open", True)
     result = await setup_deployment(setup_token="anything", owner_user_id="owner", owner_display_name="Owner")
     assert result["owner_user_id"] == "owner"
+
+
+@pytest.mark.parametrize(("initialised", "warned"), [(False, True), (True, False)])
+async def test_an_open_setup_door_is_warned_of_at_boot_until_the_deployment_is_initialised(
+    initialised: bool, warned: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(access_control_settings(), "enable", True)
+    monkeypatch.setattr(setup_settings(), "open", True)
+
+    async def any_added_principal_exists() -> bool:
+        return initialised
+
+    monkeypatch.setattr(management, "any_added_principal_exists", any_added_principal_exists)
+    with caplog.at_level(logging.WARNING, logger=setup_gate_mod.__name__):
+        await setup_gate_mod.ensure_setup_token()
+    assert any("TAI_SETUP_OPEN is set" in record.getMessage() for record in caplog.records) is warned
+
+
+async def test_an_open_setup_door_whose_initialised_read_fails_logs_the_fault_and_is_warned_of(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(access_control_settings(), "enable", True)
+    monkeypatch.setattr(setup_settings(), "open", True)
+    down = ConnectionError("the access-control store is down")
+
+    async def store_down() -> bool:
+        raise down
+
+    monkeypatch.setattr(management, "any_added_principal_exists", store_down)
+    with caplog.at_level(logging.WARNING, logger=setup_gate_mod.__name__):
+        await setup_gate_mod.ensure_setup_token()
+    warnings = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert [record.exc_info[1] for record in warnings if record.exc_info is not None] == [down]
+    assert any("TAI_SETUP_OPEN is set" in record.getMessage() for record in warnings)
 
 
 async def test_setup_refused_when_gate_is_off(
