@@ -67,6 +67,7 @@ from tai42_kit.utils.client_address import (
 
 from tai42_skeleton.access_control.path_canon import strip_root_path
 from tai42_skeleton.app.route_registry import (
+    GenerationView,
     RouteMatcher,
     RouteMatcherTable,
     RouteMetadata,
@@ -231,18 +232,8 @@ def check_rate_limit_families() -> None:
     family_budgets(route_registry.pending_routes())
 
 
-# The family budgets of the committed generation, memoized against the registry version that
-# produced them (a reload commits a new generation and bumps it).
-_family_budgets_memo: tuple[int, dict[str, RateLimitBudget | None]] | None = None
-
-
-def _live_family_budgets() -> dict[str, RateLimitBudget | None]:
-    """The committed generation's family budgets, rebuilt when the registry version moves."""
-    global _family_budgets_memo
-    version = route_registry.version
-    if _family_budgets_memo is None or _family_budgets_memo[0] != version:
-        _family_budgets_memo = (version, family_budgets(route_registry.live_routes()))
-    return _family_budgets_memo[1]
+# The family budgets of the committed generation, rebuilt when the registry version moves.
+_family_budgets_view: GenerationView[dict[str, RateLimitBudget | None]] = GenerationView(route_registry, family_budgets)
 
 
 # The compiled route-matcher table of the committed route generation: a reload commits a new
@@ -261,15 +252,13 @@ def _matcher_for(path: str, method: str) -> RouteMatcher[_RouteLimitSpec] | None
 
 
 def _reset_route_matchers_cache() -> None:
-    """Drop the memoized table so the next request recompiles it.
+    """Drop the matcher table and the family budgets so the next request rebuilds both.
 
     Production invalidation rides the registry version; this is for a test that swaps the
-    route surface underneath the middleware without recording into the live registry. The
-    memoized family budgets drop with it.
+    route surface underneath the middleware without recording into the live registry.
     """
-    global _family_budgets_memo
     _route_matchers_obj.reset()
-    _family_budgets_memo = None
+    _family_budgets_view.reset()
 
 
 async def _retry_after(r: AsyncRedis, prefix: str, family: str, bucket: str, limit: int, burst: int) -> int | None:
@@ -326,7 +315,7 @@ async def _refusal(scope: Scope) -> JSONResponse | None:
     if matcher is None or matcher.payload.authed:
         return None
     family = matcher.payload.family
-    budget = settings.budget_for(family, declared=_live_family_budgets().get(family))
+    budget = settings.budget_for(family, declared=_family_budgets_view.current().get(family))
     # A disabled family means pass through, not block: an off switch opens the
     # family it names, it never closes it.
     if not budget.enabled:

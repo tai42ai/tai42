@@ -3,7 +3,7 @@
 The deposit carries the route's door, no subject, no thread and the request's acting principal as actor;
 a tool operation that resolves a body subject deposits again under the same door with that subject.
 A request no served route covers deposits nothing. The table is of the route registry's committed
-generation — the routes the epoch serves —, never of the map of every route the process recorded.
+generation, the routes the epoch serves, never of the map of every route the process recorded.
 """
 
 from __future__ import annotations

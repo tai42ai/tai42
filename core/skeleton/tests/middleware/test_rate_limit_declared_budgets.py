@@ -20,7 +20,7 @@ from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteRegistry
+from tai42_skeleton.app.route_registry import GenerationView, RouteMatcherTable, RouteRegistry
 from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.settings.rate_limit import RateLimitSettings
 
@@ -72,7 +72,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> RouteRegistry:
     fresh = RouteRegistry()
     monkeypatch.setattr(rate_limit, "route_registry", fresh)
     monkeypatch.setattr(rate_limit, "_route_matchers_obj", RouteMatcherTable(rate_limit._project_family, fresh))
-    monkeypatch.setattr(rate_limit, "_family_budgets_memo", None)
+    monkeypatch.setattr(rate_limit, "_family_budgets_view", GenerationView(fresh, rate_limit.family_budgets))
     return fresh
 
 

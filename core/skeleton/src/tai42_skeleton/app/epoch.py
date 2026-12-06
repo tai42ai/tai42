@@ -644,12 +644,9 @@ async def _discard_build(
     committed state: the staged registrations are discarded, the env is restored
     (:func:`~tai42_skeleton.app.applied_env.restore_env`), the respawn-class bindings a settings
     group the build registered made are dropped
-    (:func:`~tai42_kit.settings.restore_respawn_class_bindings`), the settings accessor cache is cleared,
-    and the route index is re-derived from the live route registry (a partial reimport may have
-    added routes — the spine route registry dedups and is never rolled back). A lifespan the
-    build entered belongs to the discarded generation and is closed with it.
+    (:func:`~tai42_kit.settings.restore_respawn_class_bindings`), and the settings accessor cache is
+    cleared. A lifespan the build entered belongs to the discarded generation and is closed with it.
     """
-    from tai42_skeleton.access_control.role_gate import reset_route_index
     from tai42_skeleton.app.registry_staging import abort_staging_all
     from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
@@ -660,7 +657,6 @@ async def _discard_build(
     restore_env(snapshot, loaded_before)
     restore_respawn_class_bindings(bindings_before)
     reset_all_settings()
-    reset_route_index()
     await new_epoch.close_transports()
 
 

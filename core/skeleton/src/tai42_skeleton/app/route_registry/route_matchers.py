@@ -109,7 +109,7 @@ class RouteMatcherTable[T]:
         for matcher in self._view.current():
             if method not in matcher.methods or not matcher.pattern.fullmatch(path):
                 continue
-            if matcher.control_plane_excluded and self._registry.under_control_plane(path):
+            if self._registry.holds_out(path, control_plane_excluded=matcher.control_plane_excluded):
                 continue
             return matcher
         return None

@@ -45,7 +45,7 @@ async def list_routes(routes: list[Any]) -> list[dict[str, Any]]:
     scope writer refuses to map it.
 
     Each entry is JOINED with its :class:`RouteMetadata` (from the route registry's committed
-    generation — the routes the epoch serves —, a separate collection) to also carry the
+    generation, the routes the epoch serves: a separate collection) to also carry the
     route's feature ``tags`` + ``summary`` + authorization ``action`` — the data the
     Studio Roles page groups the per-tag tri-state by and marks the ``fenced``/``secret``
     (admin-only) routes it must never offer a grant for. The join is keyed on the route

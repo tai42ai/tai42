@@ -72,8 +72,8 @@ class _Registry:
     def live_routes(self) -> list[RouteMetadata]:
         return self.routes
 
-    def under_control_plane(self, path: str) -> bool:
-        return path == "/api" or path.startswith("/api/")
+    def holds_out(self, path: str, *, control_plane_excluded: bool) -> bool:
+        return control_plane_excluded and (path == "/api" or path.startswith("/api/"))
 
 
 def _table(registry: _Registry) -> RouteMatcherTable[str]:

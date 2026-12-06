@@ -100,23 +100,37 @@ def seed_principal_policy(resources: StackResources, *, user_id: str, scopes: Se
 
 
 def seed_editor_key(infra: Infra, resources: StackResources, *, owner_id: str, key_id: str) -> str:
-    """Seed an owner principal holding the seeded ``editor`` role and its ``*``-scope key.
+    """Seed an owner principal holding the stack's ``editor`` role and its key.
 
-    The owner's policy carries what ``roles.apply_role(owner, "editor")`` writes: the editor
-    base-tier jq ceiling as its condition and the ``editor`` role pointer in ``policy_data``;
-    the key inherits both through its owner. Writes rows only, so it may run before or after
-    boot (the role template itself is seeded at boot). Returns the raw ``sk-...`` token.
+    The owner's policy is what ``roles.apply_role(owner, "editor")`` writes: the stored
+    ``editor`` role's scopes and condition, and the ``editor`` role pointer in ``policy_data``;
+    the key inherits both through its owner. The role is read from the stack's role store, which
+    the stack seeds at boot, so this runs once the stack has booted; a stack holding no active
+    ``editor`` role raises. Returns the raw ``sk-...`` token.
     """
-    from tai42_contract.template import TemplatedText
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, editor_jq
+    from tai42_contract.access_control.models import RoleDefinition
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
     raw = seed_owner_and_key(infra, resources, owner_id=owner_id, key_id=key_id, scopes=["*"])
-    condition = TemplatedText(content=editor_jq()).model_dump()
     with connect_stack_postgres(resources) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE access_control_policies SET condition = %s, policy_data = %s WHERE user_id = %s",
-                (Json(condition), Json({ROLE_POINTER_KEY: "editor"}), owner_id),
+                "SELECT v.body FROM versioned_documents d "
+                "JOIN versioned_document_versions v ON v.document_id = d.id AND v.version = d.active_version "
+                "WHERE d.kind = 'role' AND d.is_active AND d.name = %s",
+                ("editor",),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise RuntimeError(
+                    "the stack holds no active 'editor' role: seed an editor key once the stack has booted"
+                )
+            role = RoleDefinition(**row[0])
+            if role.condition is None:
+                raise RuntimeError("the stack's 'editor' role carries no condition: apply_role refuses to assign it")
+            cur.execute(
+                "UPDATE access_control_policies SET scopes = %s, condition = %s, policy_data = %s WHERE user_id = %s",
+                (list(role.scopes), Json(role.condition.model_dump()), Json({ROLE_POINTER_KEY: "editor"}), owner_id),
             )
         conn.commit()
     return raw

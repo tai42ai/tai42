@@ -453,7 +453,7 @@ async def check_fenced_routes_resolvable() -> None:
     from tai42_skeleton.app.route_registry import route_registry
 
     routes = route_registry.pending_routes()
-    index = RouteIndex(routes)
+    index = RouteIndex(routes, route_registry)
     unresolvable: list[str] = []
     for meta in routes:
         if meta.action not in ("fenced", "secret"):
@@ -497,7 +497,7 @@ async def check_raw_path_routes_resolvable() -> None:
         return re.sub(r"\{[^}]+\}", lambda m: "a/b" if ":path" in m.group(0) else "a%2Fb", template)
 
     routes = route_registry.pending_routes()
-    index = RouteIndex(routes)
+    index = RouteIndex(routes, route_registry)
     unresolvable: list[str] = []
     for meta in routes:
         if not meta.raw_path_matched:

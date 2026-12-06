@@ -26,6 +26,7 @@ from tai42_skeleton.access_control.path_canon import ENCODED_SLASH, MalformedPat
 from tai42_skeleton.app.route_registry import (
     GenerationView,
     RouteMetadata,
+    RouteRegistry,
     method_to_action,
     route_registry,
 )
@@ -170,10 +171,13 @@ class RouteIndex:
     :meth:`resolve_served` consults them alongside the handler index so the scope layer can
     recognise a mounted transport as the authenticated surface the registry declares it to be,
     the configured transport paths covered with no hard-coded literal.
+
+    A route ``registry`` holds out of a path (:meth:`RouteRegistry.holds_out`) never resolves there.
     """
 
-    def __init__(self, routes: Iterable[RouteMetadata]) -> None:
-        """Index ``routes``."""
+    def __init__(self, routes: Iterable[RouteMetadata], registry: RouteRegistry) -> None:
+        """Index ``routes``, each held out where ``registry`` holds it out."""
+        self._registry = registry
         self._concrete: dict[tuple[str, str], RouteMetadata] = {}
         self._templated: list[tuple[re.Pattern[str], frozenset[str], RouteMetadata]] = []
         self._mounted_concrete: dict[tuple[str, str], RouteMetadata] = {}
@@ -198,10 +202,10 @@ class RouteIndex:
             return None
         carries_encoded_slash = ENCODED_SLASH in canonical
         exact = self._concrete.get((canonical, method))
-        if exact is not None:
+        if exact is not None and self._serves(exact, canonical):
             return _fail_closed_on_encoded_slash(exact, canonical, carries_encoded_slash)
         for pattern, methods, meta in self._templated:
-            if method in methods and pattern.fullmatch(canonical):
+            if method in methods and pattern.fullmatch(canonical) and self._serves(meta, canonical):
                 return _fail_closed_on_encoded_slash(meta, canonical, carries_encoded_slash)
         return None
 
@@ -225,19 +229,25 @@ class RouteIndex:
         except MalformedPathError:
             return None
         exact = self._mounted_concrete.get((canonical, method))
-        if exact is not None:
+        if exact is not None and self._serves(exact, canonical):
             return exact
         for pattern, methods, meta in self._mounted_templated:
-            if method in methods and pattern.fullmatch(canonical):
+            if method in methods and pattern.fullmatch(canonical) and self._serves(meta, canonical):
                 return meta
         return handler
+
+    def _serves(self, meta: RouteMetadata, canonical: str) -> bool:
+        """Whether route ``meta`` serves the canonical path, the registry holding it out of none of it."""
+        return not self._registry.holds_out(canonical, control_plane_excluded=meta.control_plane_excluded)
 
 
 # The index of the committed generation — the routes the epoch serves — rebuilt when the
 # registry version moves, so a route a reload attaches resolves the moment its generation
 # commits and a route it drops stops resolving then. A mount the serving app records at boot
 # lands in the committed generation, so it resolves though the boot audits ran before it.
-_served_index: GenerationView[RouteIndex] = GenerationView(route_registry, RouteIndex)
+_served_index: GenerationView[RouteIndex] = GenerationView(
+    route_registry, lambda routes: RouteIndex(routes, route_registry)
+)
 
 
 @register_settings_reset

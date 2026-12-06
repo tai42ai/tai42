@@ -12,6 +12,7 @@ the skeleton store is configured.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +23,7 @@ from tai42_contract.accounts.provider import AccountsProvider
 from tai42_kit.access_control import registry
 from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.settings import reset_all_settings
-from tests._route_generations import ProbeRoute, commit_generation, stage_generation
+from tests._route_generations import ProbeRoute, commit_generation, record_route, stage_generation
 
 import tai42_skeleton.access_control.startup as startup
 from tai42_skeleton.access_control.startup import (
@@ -681,29 +682,56 @@ async def test_check_fenced_routes_resolvable_raises_when_a_fence_does_not_resol
         await check_fenced_routes_resolvable()
 
 
+def _record_unresolvable_routes() -> None:
+    """Record into the generation being built one fenced and one raw-path route that do not resolve to themselves.
+
+    Each is shadowed by a same-owner sibling of the same shape that the index lists first.
+    """
+    from tai42_skeleton.app.route_registry import route_registry
+
+    record_route(route_registry, ProbeRoute("/probe-fence/{a}"))
+    record_route(route_registry, ProbeRoute("/probe-fence/{b}", action="fenced"))
+    record_route(route_registry, ProbeRoute("/probe-raw/{key}"))
+    route_registry.mark_raw_path_matched("/probe-raw/")
+    record_route(route_registry, ProbeRoute("/probe-raw/{a}"))
+
+
+_AUDITS = [
+    pytest.param(check_fenced_routes_resolvable, "fail open", id="fenced"),
+    pytest.param(check_raw_path_routes_resolvable, "do not resolve back to themselves", id="raw-path"),
+]
+
+
+@pytest.mark.parametrize(("audit", "refusal"), _AUDITS)
 @pytest.mark.usefixtures("route_registry_restored")
-async def test_the_audits_judge_the_routes_a_reload_adds_before_their_generation_commits() -> None:
+async def test_the_audits_judge_the_routes_a_reload_adds_before_their_generation_commits(
+    audit: Callable[[], Awaitable[None]], refusal: str
+) -> None:
     from tai42_skeleton.app.route_registry import route_registry
 
     commit_generation(route_registry)
-    stage_generation(route_registry, ProbeRoute("/probe-fence", action="fenced"), ProbeRoute("/probe-raw/{key}"))
-    route_registry.mark_raw_path_matched("/probe-raw/")
+    stage_generation(route_registry)
+    _record_unresolvable_routes()
     try:
-        await check_fenced_routes_resolvable()
-        await check_raw_path_routes_resolvable()
+        with pytest.raises(RuntimeError, match=refusal):
+            await audit()
     finally:
         route_registry.abort_staging()
 
 
+@pytest.mark.parametrize(
+    "audit", [check_fenced_routes_resolvable, check_raw_path_routes_resolvable], ids=["fenced", "raw-path"]
+)
 @pytest.mark.usefixtures("route_registry_restored")
-async def test_the_audits_do_not_judge_a_route_the_reload_drops() -> None:
-    # Audited against the generation being built, a dropped fenced route would resolve to nothing.
+async def test_the_audits_do_not_judge_a_route_the_reload_drops(audit: Callable[[], Awaitable[None]]) -> None:
     from tai42_skeleton.app.route_registry import route_registry
 
-    commit_generation(route_registry, ProbeRoute("/probe-fence", action="fenced"))
+    stage_generation(route_registry)
+    _record_unresolvable_routes()
+    route_registry.commit_staging()
     stage_generation(route_registry)
     try:
-        await check_fenced_routes_resolvable()
+        await audit()
     finally:
         route_registry.abort_staging()
 

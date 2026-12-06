@@ -194,9 +194,13 @@ async def test_authed_non_api_route_resolves_universal_scope(monkeypatch) -> Non
     registry = RouteRegistry()
     _record(registry, "/inbound", ["POST"], public=False, owner=CORE_OWNER)
     _wire(monkeypatch, registry, FakeAccessControlPg())
-    monkeypatch.setattr(role_gate, "_served_index", GenerationView(registry, role_gate.RouteIndex))
+    monkeypatch.setattr(
+        role_gate, "_served_index", GenerationView(registry, lambda routes: role_gate.RouteIndex(routes, registry))
+    )
     assert await v.resolve_resource_ids("/inbound", "POST") == ["*"]
     empty = RouteRegistry()
     monkeypatch.setattr(verifier_module, "route_registry", empty)
-    monkeypatch.setattr(role_gate, "_served_index", GenerationView(empty, role_gate.RouteIndex))
+    monkeypatch.setattr(
+        role_gate, "_served_index", GenerationView(empty, lambda routes: role_gate.RouteIndex(routes, empty))
+    )
     assert await v.resolve_resource_ids("/inbound", "POST") == []

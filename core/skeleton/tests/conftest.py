@@ -669,9 +669,9 @@ def _generation_number_of_its_own() -> None:
 def route_registry_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Give every test the process route registry's records as they stood, and put them back after it.
 
-    The dedup map is never cleared and a boot, a reload or a record writes the route generation —
-    a cold boot clears the committed one in place —, so a route a test adds or a generation it
-    builds would otherwise outlive the test.
+    The dedup map is never cleared and a boot, a reload or a record writes the route generation (a
+    cold boot clears the committed one in place), so a route a test adds or a generation it builds
+    would otherwise outlive the test.
     """
     from tai42_skeleton.app.route_registry import route_registry
 

@@ -148,12 +148,6 @@ class BootMixin(LifecycleState):
         self._initialize_registries()
         await self._initialize_components(installed)
 
-        # Drop the route index once the reimport has re-attached every route, so the next
-        # lookup rebuilds it against this surface.
-        from tai42_skeleton.access_control.role_gate import reset_route_index
-
-        reset_route_index()
-
         # Every plugin is imported now, so every settings group is registered: the env this
         # boot or reload applied refuses when it names an unknown setting under an owned prefix
         # (a reload's build is then discarded and the live epoch keeps serving).

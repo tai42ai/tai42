@@ -290,6 +290,14 @@ class RouteRegistry:
         """Whether the router-relative ``path`` lies under one of :meth:`control_plane_prefixes`."""
         return any(under_prefix(path, prefix) for prefix in self.control_plane_prefixes())
 
+    def holds_out(self, path: str, *, control_plane_excluded: bool) -> bool:
+        """Whether a route is held out of the router-relative ``path``, as its serving router holds it.
+
+        ``control_plane_excluded`` is the route's flag (:meth:`mark_control_plane_excluded`): such a
+        route is held out of every path under the control plane, and any other route of none.
+        """
+        return control_plane_excluded and self.under_control_plane(path)
+
     def mark_raw_path_matched(self, path_prefix: str) -> None:
         """Mark every recorded route whose template starts with ``path_prefix`` as raw-path-matched.
 

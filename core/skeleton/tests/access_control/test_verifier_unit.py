@@ -910,8 +910,8 @@ async def test_declared_protection_tier_claims_a_mounted_transport_from_the_regi
     row resolves to the universal scope via the registry-derived mounted matcher. The matcher
     is built from the served generation, so a CONFIGURED (non-default) transport path is
     covered with no hard-coded literal. A GET here would otherwise fall to the public SPA shell
-    (it is not under /api or /mcp); the tier claims it as an authenticated surface instead —
-    the signed-off transport tightening. A method the mount does not serve stays unresolved."""
+    (it is not under /api or /mcp); the tier claims it as an authenticated surface instead. A
+    method the mount does not serve stays unresolved."""
     import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
     from tai42_skeleton.access_control import role_gate
     from tai42_skeleton.app.route_registry import route_registry
@@ -920,7 +920,7 @@ async def test_declared_protection_tier_claims_a_mounted_transport_from_the_regi
         path="/xport-sse", methods=["GET"], name="x-sse", summary="transport", door=TEST_ROUTES_DOOR.name
     )
     # A TEMPLATED sub-MCP mount (``/xport-app/{path:path}``) — a concrete GET beneath it must
-    # also win over the catch-all (the sub-MCP GET exposure the fix closes).
+    # also win over the catch-all, else a GET beneath the sub-MCP mount stays shell-public.
     route_registry.record_mounted(
         path="/xport-app/{path:path}", methods=["GET"], name="x-app", summary="sub-mcp", door=TEST_ROUTES_DOOR.name
     )
@@ -934,7 +934,7 @@ async def test_declared_protection_tier_claims_a_mounted_transport_from_the_regi
     assert app_mount.authed
     # The served generation carries the public SPA catch-all ``/{spa_path:path}`` that matches
     # every GET path ALONGSIDE the mounts — a mount must win over the catch-all, else a GET
-    # transport stays shell-public (the fresh-deploy transport bug).
+    # transport stays shell-public.
     assert any(m.public and "{" in m.path for m in served), "expected the SPA catch-all in the registry"
 
     # The served-surface resolver returns the MOUNT, not the catch-all, for the GET.

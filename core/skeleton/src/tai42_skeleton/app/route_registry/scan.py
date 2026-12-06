@@ -180,8 +180,8 @@ def load_all_routes() -> list[RouteMetadata]:
     Covers ``/api/*`` and the non-``/api`` operational routes (``/health``,
     ``/ready``, …) alike. Imports the enumeration universe if needed, then
     returns its metadata from the registry's dedup map: in a STARTED process every route the
-    process recorded since it started — it never pulls an un-mounted router into the live route
-    table, and the routes the epoch serves are :meth:`RouteRegistry.live_routes` —; offline the
+    process recorded since it started (it never pulls an un-mounted router into the live route
+    table, and the routes the epoch serves are :meth:`RouteRegistry.live_routes`); offline the
     whole router package.
     """
     _ensure_routers_imported()

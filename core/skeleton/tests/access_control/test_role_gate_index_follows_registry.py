@@ -80,7 +80,21 @@ def test_a_route_of_a_staged_uncommitted_generation_does_not_resolve_on_the_requ
     try:
         assert role_gate.resolve_route_meta("/probe-staged", "GET") is None
         assert role_gate.resolve_served_surface("/probe-staged", "GET") is None
-        building = role_gate.RouteIndex(route_registry.pending_routes())
+        building = role_gate.RouteIndex(route_registry.pending_routes(), route_registry)
         assert _resolved_path(building.resolve_handler("/probe-staged", "GET")) == "/probe-staged"
     finally:
         route_registry.abort_staging()
+
+
+def test_an_unrouted_control_plane_get_resolves_to_no_route_with_the_studio_catch_all_served() -> None:
+    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
+    from tai42_skeleton.middleware.audit_log import UNMATCHED_ROUTE
+
+    catch_all = next(meta.path for meta in route_registry.live_routes() if meta.public and meta.path.startswith("/{"))
+    route_registry.mark_control_plane_excluded(catch_all)
+
+    assert role_gate.resolve_route_meta("/api/probe-unrouted", "GET") is None
+    assert role_gate.resolve_served_surface("/api/probe-unrouted", "GET") is None
+    assert role_gate.refusal_route("/api/probe-unrouted", "GET") == UNMATCHED_ROUTE
+    # Outside the control plane the catch-all still serves the path.
+    assert _resolved_path(role_gate.resolve_route_meta("/probe-page", "GET")) == catch_all
