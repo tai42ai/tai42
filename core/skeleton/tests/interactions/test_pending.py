@@ -61,7 +61,7 @@ async def test_pending_returns_order_and_reconciles_state(fake_redis):
     pending = await store.pending(fake_redis)
 
     # Only the live questions surface, in group-creation then stream order.
-    assert [r.interaction_id for r in pending] == ["live", "b1"]
+    assert [q.request.interaction_id for q in pending] == ["live", "b1"]
 
     # Phantom group C pruned from BOTH indexes.
     assert "C" not in fake_redis._zsets.get(store.pending_key, {})
@@ -94,7 +94,7 @@ async def test_pending_batches_state_reads_one_pipeline_per_group(fake_redis):
     fake_redis.pipeline = counting_pipeline
 
     pending = await store.pending(fake_redis)
-    assert [r.interaction_id for r in pending] == ["i0", "i1", "i2"]
+    assert [q.request.interaction_id for q in pending] == ["i0", "i1", "i2"]
     # Exactly ONE pipeline batches the group's three state reads — not three
     # separate HGETALL round trips (the N+1 the refactor removed).
     assert pipelines["count"] == 1

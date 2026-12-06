@@ -9222,7 +9222,7 @@
         "type": "object"
       },
       "InteractionWindow": {
-        "description": "One page of pending questions.\n\n``truncated`` is always false (the pending index is the whole set, sliced in\nmemory); ``next_page`` is ``null`` on the last page.",
+        "description": "One page of pending questions.\n\n``truncated`` is always false (the pending index is the whole set, sliced in\nmemory); ``next_cursor`` is ``null`` on the last page.",
         "properties": {
           "items": {
             "items": {
@@ -9231,21 +9231,16 @@
             "title": "Items",
             "type": "array"
           },
-          "next_page": {
+          "next_cursor": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Next Page"
-          },
-          "page": {
-            "title": "Page",
-            "type": "integer"
+            "title": "Next Cursor"
           },
           "page_size": {
             "title": "Page Size",
@@ -9263,8 +9258,8 @@
         "required": [
           "items",
           "total",
-          "page",
           "page_size",
+          "next_cursor",
           "truncated"
         ],
         "title": "InteractionWindow",
@@ -11047,7 +11042,7 @@
         "type": "object"
       },
       "MessageSearchEnvelope": {
-        "description": "A page of a route's message-search matches (admin-only, so always full records).\n\n``unreadable`` counts the scanned members whose row was gone or unparseable, omitted from the results.",
+        "description": "A page of a route's message-search matches (admin-only, so always full records).\n\n``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was\ngone or unparseable, omitted from the results.",
         "properties": {
           "items": {
             "items": {
@@ -11056,20 +11051,16 @@
             "title": "Items",
             "type": "array"
           },
-          "next_page": {
+          "next_cursor": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Next Page"
-          },
-          "page": {
-            "title": "Page",
-            "type": "integer"
+            "title": "Next Cursor"
           },
           "page_size": {
             "title": "Page Size",
@@ -11092,9 +11083,8 @@
         "required": [
           "items",
           "total",
-          "page",
           "page_size",
-          "next_page",
+          "next_cursor",
           "truncated"
         ],
         "title": "MessageSearchEnvelope",
@@ -17329,7 +17319,7 @@
         "type": "object"
       },
       "RunsPage": {
-        "description": "One page of the platform runs index; ``nextPage`` is ``null`` on the last page.",
+        "description": "One page of the platform runs index; ``next_cursor`` is ``null`` on the last page.",
         "properties": {
           "items": {
             "items": {
@@ -17338,26 +17328,21 @@
             "title": "Items",
             "type": "array"
           },
-          "nextPage": {
+          "next_cursor": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Nextpage"
-          },
-          "page": {
-            "title": "Page",
-            "type": "integer"
+            "title": "Next Cursor"
           }
         },
         "required": [
           "items",
-          "page"
+          "next_cursor"
         ],
         "title": "RunsPage",
         "type": "object"
@@ -23574,7 +23559,7 @@
         "type": "object"
       },
       "ThreadSummaryEnvelope": {
-        "description": "A page of thread summaries.\n\n``next_page`` is ``null`` on the last page; ``truncated`` is ``true`` when a filtered scan spent its\nbudget before the page filled; ``unreadable`` counts the threads with no readable record, omitted\nfrom the page.",
+        "description": "A page of thread summaries.\n\n``next_cursor`` is ``null`` on the last page; ``truncated`` is ``true`` when a filtered scan spent its\nbudget before the page filled; ``unreadable`` counts the threads with no readable record, omitted\nfrom the page.",
         "properties": {
           "items": {
             "items": {
@@ -23583,20 +23568,16 @@
             "title": "Items",
             "type": "array"
           },
-          "next_page": {
+          "next_cursor": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Next Page"
-          },
-          "page": {
-            "title": "Page",
-            "type": "integer"
+            "title": "Next Cursor"
           },
           "page_size": {
             "title": "Page Size",
@@ -23619,9 +23600,8 @@
         "required": [
           "items",
           "total",
-          "page",
           "page_size",
-          "next_page",
+          "next_cursor",
           "truncated"
         ],
         "title": "ThreadSummaryEnvelope",
@@ -24553,7 +24533,7 @@
         "type": "object"
       },
       "TranscriptEnvelope": {
-        "description": "A page of a thread's records (admin full records or the caller_view subset).\n\n``order`` is the direction served; ``next_page`` is ``null`` on the last page; ``unreadable`` counts\nthe members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked\nperson a person thread aggregates (``null`` for a route-keyed thread).",
+        "description": "A page of a thread's records (admin full records or the caller_view subset).\n\n``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts\nthe members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked\nperson a person thread aggregates (``null`` for a route-keyed thread).",
         "properties": {
           "items": {
             "items": {
@@ -24562,16 +24542,16 @@
             "title": "Items",
             "type": "array"
           },
-          "next_page": {
+          "next_cursor": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Next Page"
+            "title": "Next Cursor"
           },
           "order": {
             "enum": [
@@ -24580,10 +24560,6 @@
             ],
             "title": "Order",
             "type": "string"
-          },
-          "page": {
-            "title": "Page",
-            "type": "integer"
           },
           "page_size": {
             "title": "Page Size",
@@ -24617,9 +24593,8 @@
         "required": [
           "items",
           "total",
-          "page",
           "page_size",
-          "next_page",
+          "next_cursor",
           "order",
           "truncated",
           "person_id"
@@ -33769,7 +33744,7 @@
     },
     "/api/conversations/{route_name}/messages/search": {
       "get": {
-        "description": "Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.\n\nAcross ALL the route's threads.\nThe search spans every caller and address on the route, so it is admin-only, and each item\nis the WHOLE record (the same shape the transcript serves an admin). ``q`` is REQUIRED and\nnon-blank. There is no per-route record index, so the search is a BOUNDED nested scan of\nthe route's threads and their records; a page that spent its scan budget answers\n``truncated: true`` LOUDLY, never a silent cut.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the same\nway whether the name routes or not. An unknown route is a loud 404 to an admin; a blank\n``q``, a ``page``/``page_size`` below 1, or a ``page`` above the served maximum, is a 400.\nReturns ``{\"items\", \"total\", \"page\", \"page_size\", \"next_page\", \"truncated\", \"unreadable\"}``,\nwhere ``total`` is the matches the bounded scan found and ``unreadable`` counts the scanned\nmembers whose row was gone or unparseable.",
+        "description": "Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.\n\nAcross ALL the route's threads.\nThe search spans every caller and address on the route, so it is admin-only, and each item\nis the WHOLE record (the same shape the transcript serves an admin). ``q`` is REQUIRED and\nnon-blank. There is no per-route record index, so the search is a BOUNDED nested scan of\nthe route's threads and their records; a page that spent its scan budget answers\n``truncated: true`` LOUDLY, never a silent cut.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the same\nway whether the name routes or not. An unknown route is a loud 404 to an admin; a blank\n``q``, a ``page_size`` below 1, or a ``cursor`` no page returned, is a 400. Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where ``total``\nis the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and\n``unreadable`` counts the scanned members whose row was gone or unparseable.",
         "operationId": "get_api_conversations_route_name_messages_search",
         "parameters": [
           {
@@ -33781,16 +33756,13 @@
             }
           },
           {
-            "description": "1-based page number, newest activity first.",
+            "description": "The next_cursor of a prior page; the first page has none.",
             "in": "query",
-            "name": "page",
+            "name": "cursor",
             "required": false,
             "schema": {
-              "default": 1,
-              "maximum": 1000000,
-              "minimum": 1,
-              "title": "Page",
-              "type": "integer"
+              "title": "Cursor",
+              "type": "string"
             }
           },
           {
@@ -34523,7 +34495,7 @@
     },
     "/api/conversations/{route_name}/threads": {
       "get": {
-        "description": "The threads of ``route_name``, newest activity first, one page at a time.\n\nA thread listing spans every caller and address on the route, so it is admin-only. Each\nitem carries ``thread_id``, ``client_address``, ``message_count``\nand ``last_delivery_status`` summarized from the thread's newest readable record, plus\n``last_activity_at`` — the route index's own score, which is what this listing SORTS by,\nso the moment shown and the position it is shown in always agree. That score is stamped\nwhen a record is created and again when its turn completes; a later delivery transition\non the same record moves the record's ``updated_at`` but not the thread's activity.\n\n``status`` (one of the delivery-status vocabulary) keeps only threads whose summary status\nmatches; ``address`` keeps only threads whose id client-address suffix contains that\nsubstring. Neither has a direct index — the per-status indexes are GLOBAL over\n``message_id``s, not per-route thread ids — so a filter is a BOUNDED app-side post-scan\nand a page that spent its scan budget answers ``truncated: true`` LOUDLY, never a silent\ncut. An unknown ``status`` is a loud 400.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the\nsame way whether the name routes or not — a 404-here/403-there pair would answer which\nroute names exist to a caller with no business knowing. An unknown route is a loud 404\nto an admin; a ``page`` or ``page_size`` below 1, or a ``page`` above the served\nmaximum, is a 400. Returns\n``{\"items\", \"total\", \"page\", \"page_size\", \"next_page\", \"truncated\", \"unreadable\"}``, where\n``total`` counts the route's indexed threads for an unfiltered listing, or the matches the\nbounded scan found for a filtered one, and ``unreadable`` counts the threads with no readable\nrecord.",
+        "description": "The threads of ``route_name``, newest activity first, one page at a time after ``cursor``.\n\nA thread listing spans every caller and address on the route, so it is admin-only. Each\nitem carries ``thread_id``, ``client_address``, ``message_count``\nand ``last_delivery_status`` summarized from the thread's newest readable record, plus\n``last_activity_at`` — the route index's own score, which is what this listing SORTS by,\nso the moment shown and the position it is shown in always agree. That score is stamped\nwhen a record is created and again when its turn completes; a later delivery transition\non the same record moves the record's ``updated_at`` but not the thread's activity.\n\n``status`` (one of the delivery-status vocabulary) keeps only threads whose summary status\nmatches; ``address`` keeps only threads whose id client-address suffix contains that\nsubstring. Neither has a direct index — the per-status indexes are GLOBAL over\n``message_id``s, not per-route thread ids — so a filter is a BOUNDED app-side post-scan\nand a page that spent its scan budget answers ``truncated: true`` LOUDLY, never a silent\ncut. An unknown ``status`` is a loud 400.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the\nsame way whether the name routes or not — a 404-here/403-there pair would answer which\nroute names exist to a caller with no business knowing. An unknown route is a loud 404\nto an admin; a ``page_size`` below 1 or a ``cursor`` no page of a listing returned is a 400.\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where\n``total`` counts the route's indexed threads for an unfiltered listing, or the matches the\nbounded scan found for a filtered one, ``next_cursor`` is ``None`` on the last page, and\n``unreadable`` counts the threads with no readable record.",
         "operationId": "get_api_conversations_route_name_threads",
         "parameters": [
           {
@@ -34535,16 +34507,13 @@
             }
           },
           {
-            "description": "1-based page number, newest activity first.",
+            "description": "The next_cursor of a prior page; the first page has none.",
             "in": "query",
-            "name": "page",
+            "name": "cursor",
             "required": false,
             "schema": {
-              "default": 1,
-              "maximum": 1000000,
-              "minimum": 1,
-              "title": "Page",
-              "type": "integer"
+              "title": "Cursor",
+              "type": "string"
             }
           },
           {
@@ -34663,7 +34632,7 @@
     },
     "/api/conversations/{route_name}/transcript": {
       "get": {
-        "description": "One thread's records under ``route_name``, one page at a time.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because page 1 then\nalways holds the latest messages. ``page``/``page_size`` window that order from its own\nend, so page 1 of ``desc`` is the newest page and never the oldest.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY. A ``q`` read never 404s: the unknown-thread\n404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one that\nmatched nothing alike read as an EMPTY page.\n\nAn admin reads whole records; a non-admin reads the caller-safe projection, which\nwithholds the internal detail of the route key's run. An unknown ``route_name`` is a loud\n404. A thread that is absent or keyed to another route answers the uniform thread\nnot-found. A ``page`` or ``page_size`` below 1, a ``page`` above the served maximum, a\nblank ``thread_id`` or an unknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nReturns ``{\"items\", \"total\", \"page\", \"page_size\", \"next_page\", \"order\", \"truncated\",\n\"unreadable\", \"person_id\"}``, where ``total`` counts the thread's indexed records for an\nunfiltered read, or the matches a bounded ``q`` scan found, ``unreadable`` counts the members\nwhose row was gone or unparseable, and ``person_id`` names the linked person of a person\nthread (``None`` for a route-keyed thread).",
+        "description": "One thread's records under ``route_name``, one page at a time after ``cursor``.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because the first page\nthen always holds the latest messages. Each page continues after the cursor's place in that\norder, so a message written between two reads moves no later page.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY. A ``q`` read never 404s: the unknown-thread\n404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one that\nmatched nothing alike read as an EMPTY page.\n\nAn admin reads whole records; a non-admin reads the caller-safe projection, which\nwithholds the internal detail of the route key's run. An unknown ``route_name`` is a loud\n404. A thread that is absent or keyed to another route answers the uniform thread\nnot-found. A ``page_size`` below 1, a ``cursor`` no page returned, a blank ``thread_id`` or an\nunknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"order\", \"truncated\",\n\"unreadable\", \"person_id\"}``, where ``total`` counts the thread's indexed records for an\nunfiltered read, or the matches a bounded ``q`` scan found, ``next_cursor`` is ``None`` on the\nlast page, ``unreadable`` counts the members whose row was gone or unparseable, and\n``person_id`` names the linked person of a person thread (``None`` for a route-keyed thread).",
         "operationId": "get_api_conversations_route_name_transcript",
         "parameters": [
           {
@@ -34675,16 +34644,13 @@
             }
           },
           {
-            "description": "1-based page number, in the requested ``order``.",
+            "description": "The next_cursor of a prior page; the first page has none.",
             "in": "query",
-            "name": "page",
+            "name": "cursor",
             "required": false,
             "schema": {
-              "default": 1,
-              "maximum": 1000000,
-              "minimum": 1,
-              "title": "Page",
-              "type": "integer"
+              "title": "Cursor",
+              "type": "string"
             }
           },
           {
@@ -36651,20 +36617,17 @@
     },
     "/api/interactions": {
       "get": {
-        "description": "The pending questions the inbox shows, one page at a time.\n\nThe initial-load surface a client reads BEFORE applying the live stream\n(``GET /api/interactions/stream``).\n\nOrder is the store's pending order (each group's most-recent question ``created_at``,\nthen stream order within a group). A caller sees only the questions it reads\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so\n``total`` is honest. A ``page`` or ``page_size`` below 1,\nor a ``page`` above the served maximum, is a 400; a ``page_size`` above the cap is\ncapped, never refused. The pending read reconciles phantom/abandoned questions as it\ngoes (phantom-group prune, abandoned past-deadline prune, answered/missing skip). Returns\n``{\"items\", \"total\", \"page\", \"page_size\", \"next_page\", \"truncated\"}`` — ``items``\ncarry the same shape as the stream's add frames, and ``truncated`` is always\n``false`` (the pending index is the whole set, sliced in memory).",
+        "description": "The pending questions the inbox shows, one page at a time.\n\nThe initial-load surface a client reads BEFORE applying the live stream\n(``GET /api/interactions/stream``).\n\nOrder is the store's pending order (each group's most-recent question ``created_at``,\nthen stream order within a group). A caller sees only the questions it reads\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so\n``total`` is honest. A ``page_size`` below 1, or a ``cursor`` no page returned, is a 400; a\n``page_size`` above the cap is capped, never refused. A page continues after the cursor's\nplace, so a question answered or added ahead of it moves no later page. The pending read\nreconciles phantom/abandoned questions as it goes (phantom-group prune, abandoned\npast-deadline prune, answered/missing skip). Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\"}`` — ``items``\ncarry the same shape as the stream's add frames, ``next_cursor`` is ``None`` on the last\npage, and ``truncated`` is always ``false`` (the pending index is the whole set, sliced in\nmemory).",
         "operationId": "get_api_interactions",
         "parameters": [
           {
-            "description": "1-based page number, pending order.",
+            "description": "The next_cursor of a prior page; the first page has none.",
             "in": "query",
-            "name": "page",
+            "name": "cursor",
             "required": false,
             "schema": {
-              "default": 1,
-              "maximum": 1000000,
-              "minimum": 1,
-              "title": "Page",
-              "type": "integer"
+              "title": "Cursor",
+              "type": "string"
             }
           },
           {
@@ -44076,7 +44039,7 @@
     },
     "/api/runs": {
       "get": {
-        "description": "A newest-first, filterable page of the runs index under the caller's scope.\n\nWith the store OFF the honest answer is the empty page.",
+        "description": "A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.\n\n``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.",
         "operationId": "get_api_runs",
         "parameters": [
           {
@@ -44167,15 +44130,13 @@
             }
           },
           {
-            "description": "1-based page number.",
+            "description": "The next_cursor of a prior page; the first page has none.",
             "in": "query",
-            "name": "page",
+            "name": "cursor",
             "required": false,
             "schema": {
-              "default": 1,
-              "minimum": 1,
-              "title": "Page",
-              "type": "integer"
+              "title": "Cursor",
+              "type": "string"
             }
           },
           {

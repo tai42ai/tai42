@@ -109,16 +109,15 @@ class ThreadSummaryRow(BaseModel):
 class ThreadSummaryEnvelope(BaseModel):
     """A page of thread summaries.
 
-    ``next_page`` is ``null`` on the last page; ``truncated`` is ``true`` when a filtered scan spent its
+    ``next_cursor`` is ``null`` on the last page; ``truncated`` is ``true`` when a filtered scan spent its
     budget before the page filled; ``unreadable`` counts the threads with no readable record, omitted
     from the page.
     """
 
     items: list[ThreadSummaryRow]
     total: int
-    page: int
     page_size: int
-    next_page: int | None
+    next_cursor: str | None
     truncated: bool
     unreadable: int = 0
 
@@ -126,16 +125,15 @@ class ThreadSummaryEnvelope(BaseModel):
 class TranscriptEnvelope(BaseModel):
     """A page of a thread's records (admin full records or the caller_view subset).
 
-    ``order`` is the direction served; ``next_page`` is ``null`` on the last page; ``unreadable`` counts
+    ``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts
     the members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked
     person a person thread aggregates (``null`` for a route-keyed thread).
     """
 
     items: list[ConversationRecordView]
     total: int
-    page: int
     page_size: int
-    next_page: int | None
+    next_cursor: str | None
     order: TranscriptOrder
     truncated: bool
     unreadable: int = 0
@@ -145,14 +143,14 @@ class TranscriptEnvelope(BaseModel):
 class MessageSearchEnvelope(BaseModel):
     """A page of a route's message-search matches (admin-only, so always full records).
 
-    ``unreadable`` counts the scanned members whose row was gone or unparseable, omitted from the results.
+    ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was
+    gone or unparseable, omitted from the results.
     """
 
     items: list[ConversationRecordView]
     total: int
-    page: int
     page_size: int
-    next_page: int | None
+    next_cursor: str | None
     truncated: bool
     unreadable: int = 0
 

@@ -329,7 +329,31 @@ class FakeRecordRedis:
         maximum: str | float,
         start: int | None = None,
         num: int | None = None,
-    ) -> list[str]:
+        withscores: bool = False,
+    ) -> list:
+        return self._by_score(self._ordered(key), key, minimum, maximum, start, num, withscores)
+
+    async def zrevrangebyscore(
+        self,
+        key: str,
+        maximum: str | float,
+        minimum: str | float,
+        start: int | None = None,
+        num: int | None = None,
+        withscores: bool = False,
+    ) -> list:
+        return self._by_score(list(reversed(self._ordered(key))), key, minimum, maximum, start, num, withscores)
+
+    def _by_score(
+        self,
+        ordered: list[str],
+        key: str,
+        minimum: str | float,
+        maximum: str | float,
+        start: int | None,
+        num: int | None,
+        withscores: bool,
+    ) -> list:
         low, low_inclusive = self._score_bound(minimum)
         high, high_inclusive = self._score_bound(maximum)
 
@@ -338,11 +362,10 @@ class FakeRecordRedis:
             below = score <= high if high_inclusive else score < high
             return above and below
 
-        matched = [m for m in self._ordered(key) if _in_range(self._zsets[key][m])]
-        if start is None and num is None:
-            return matched
+        matched = [m for m in ordered if _in_range(self._zsets[key][m])]
         offset = start or 0
-        return matched[offset : offset + num] if num is not None else matched[offset:]
+        window = matched[offset : offset + num] if num is not None else matched[offset:]
+        return [(member, self._zsets[key][member]) for member in window] if withscores else window
 
     async def zcard(self, key: str) -> int:
         return len(self._zsets.get(key, {}))

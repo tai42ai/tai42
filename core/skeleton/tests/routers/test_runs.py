@@ -22,10 +22,20 @@ import pytest
 
 import tai42_skeleton.operations.runs as ops
 from tai42_skeleton.routers import runs as router
-from tai42_skeleton.runs.models import RunIndexFilter, RunOutcome, RunRow, RunScope, ScopedRunRow
+from tai42_skeleton.runs.models import (
+    RunIndexCursor,
+    RunIndexFilter,
+    RunIndexPage,
+    RunOutcome,
+    RunRow,
+    RunScope,
+    ScopedRunRow,
+)
 
 from .._http_requests import http_request
 from .._http_responses import response_data, response_error, response_json
+
+_ORDER_KEY = "5f0c6f8e-6a43-4d47-9a54-0c2b8f1d2e3a"
 
 
 def _q(**params) -> str:
@@ -40,10 +50,16 @@ class _SpyStore:
         self.pruned_cutoff: datetime | None = None
 
     async def list(
-        self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, offset: int = 0
-    ) -> list[ScopedRunRow]:
-        self.list_calls.append({"scope": scope, "filter": filter_, "limit": limit, "offset": offset})
-        return self.rows[:limit]
+        self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, after: RunIndexCursor | None = None
+    ) -> RunIndexPage:
+        self.list_calls.append({"scope": scope, "filter": filter_, "limit": limit, "after": after})
+        page = self.rows[:limit]
+        if len(self.rows) <= limit:
+            return RunIndexPage(rows=page, next=None)
+        last = page[-1].row
+        return RunIndexPage(
+            rows=page, next=RunIndexCursor(started_at=datetime.fromisoformat(last.started_at), order_key=last.order_key)
+        )
 
     async def reads_trace(self, scope: RunScope, trace_id: str) -> bool:
         self.trace_scopes.append(scope)
@@ -85,6 +101,7 @@ def _row(
         calls=[],
         connections=[{"connection_id": "c-1", "shared": False}],
         resumed_interactions=resumed_interactions or [],
+        order_key=_ORDER_KEY,
     )
     return ScopedRunRow(row=row, whole=whole)
 
@@ -203,18 +220,42 @@ async def test_list_parses_time_range(store, caller):
     assert f.t1 == datetime(2026, 1, 2, tzinfo=UTC)
 
 
-async def test_list_paging_and_next_page(store, caller):
-    store.rows = [_row(f"r{i}") for i in range(2)]
-    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(page="2", pageSize="2")))
-    data = response_data(resp)
-    assert (store.list_calls[0]["limit"], store.list_calls[0]["offset"]) == (2, 2)
-    assert data["nextPage"] == 3  # a full page implies a possible next
+async def test_a_page_with_rows_past_it_answers_the_cursor_its_next_page_reads_after(store, caller):
+    store.rows = [_row(f"r{i}") for i in range(3)]
+    first = response_data(await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="2"))))
+    assert [item["runId"] for item in first["items"]] == ["r0", "r1"]
+    assert first["next_cursor"] is not None
+    await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="2", cursor=first["next_cursor"])))
+    assert store.list_calls[0]["after"] is None
+    assert store.list_calls[1]["after"] == RunIndexCursor(
+        started_at=datetime(2026, 1, 1, 12, tzinfo=UTC), order_key=_ORDER_KEY
+    )
+
+
+async def test_the_last_page_answers_no_cursor(store, caller):
+    store.rows = [_row("r0"), _row("r1")]
+    data = response_data(await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="2"))))
+    assert data["next_cursor"] is None
+
+
+@pytest.mark.parametrize("cursor", ["not-a-cursor", "MjAyNg", "bm90LWEtZGF0ZQBub3QtYS11dWlk"])
+async def test_a_malformed_cursor_is_400(store, caller, cursor):
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(cursor=cursor)))
+    assert resp.status_code == 400
+    assert response_error(resp) == "'cursor' is malformed; use only a next_cursor a prior page returned"
+    assert store.list_calls == []
 
 
 async def test_list_page_size_is_clamped_to_cap(store, caller, monkeypatch):
     monkeypatch.setattr(ops, "run_index_settings", lambda: SimpleNamespace(retention_days=None, max_page_size=50))
     await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="9999")))
     assert store.list_calls[0]["limit"] == 50
+
+
+async def test_a_page_size_below_one_is_400(store, caller):
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="0")))
+    assert resp.status_code == 400
+    assert response_error(resp) == "page_size must be >= 1, got page_size=0"
 
 
 async def test_list_bad_version_is_400(store, caller):
@@ -239,7 +280,7 @@ async def test_list_store_off_is_empty_page(monkeypatch):
     monkeypatch.setattr(ops, "component_store_configured", lambda _c: False)
     resp = await router.list_runs(http_request("GET", "/api/runs"))
     data = response_data(resp)
-    assert data == {"items": [], "page": 1, "nextPage": None}
+    assert data == {"items": [], "next_cursor": None}
 
 
 # -- trace check -------------------------------------------------------------
@@ -260,13 +301,13 @@ async def test_the_trace_check_reads_the_callers_whole_scope_and_no_preset_recor
 async def test_export_json_is_the_list_unpaged_under_the_same_scope_and_views(store, caller):
     store.rows = [_row("r1"), _row("r2", whole=False)]
     resp = await router.export_runs(
-        http_request("GET", "/api/runs", query=_q(format="json", outcome="success", page="5"))
+        http_request("GET", "/api/runs", query=_q(format="json", outcome="success", cursor="ignored"))
     )
     assert resp.status_code == 200
     body = response_json(resp)
     assert [item.get("runId") for item in body["items"]] == ["r1", None]
     call = store.list_calls[0]
-    assert (call["limit"], call["offset"], call["filter"].outcome) == (4, 0, "success")
+    assert (call["limit"], call["after"], call["filter"].outcome) == (3, None, "success")
     assert call["scope"] == RunScope(principal="person-1", presets=("wx",))
 
 

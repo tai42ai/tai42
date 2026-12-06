@@ -672,12 +672,10 @@ class FakeRedis:
     async def zcard(self, key) -> int:
         return len(self._zsets.get(key, {}))
 
-    async def zrange(self, key, start, stop) -> list[str]:
-        members = sorted(self._zsets.get(key, {}).items(), key=lambda kv: kv[1])
-        ordered = [m for m, _ in members]
-        if stop == -1:
-            return ordered[start:]
-        return ordered[start : stop + 1]
+    async def zrange(self, key, start, stop, withscores=False) -> list:
+        members = sorted(self._zsets.get(key, {}).items(), key=lambda kv: (kv[1], kv[0]))
+        window = members[start:] if stop == -1 else members[start : stop + 1]
+        return [(m, float(score)) for m, score in window] if withscores else [m for m, _ in window]
 
     async def blpop(self, keys, timeout=0):
         # The timeout is satisfied by EITHER clock: real elapsed time (tests

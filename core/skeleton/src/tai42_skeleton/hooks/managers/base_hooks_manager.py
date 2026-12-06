@@ -40,7 +40,9 @@ from tai42_skeleton.hooks.runs.models import (
     HookRun,
     HookRunActed,
     HookRunCounts,
+    HookRunsCursor,
     HookRunsPage,
+    HookRunsSection,
     ReplayClaim,
     RetryResult,
     StartSpec,
@@ -425,9 +427,9 @@ class BaseHooksManager(ABC):
 
     @abstractmethod
     async def list_hook_runs(
-        self, status: Literal["outstanding", "failed"] | None, limit: int, cursor: str | None
+        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
     ) -> HookRunsPage:
-        """One page of hook runs, ordered as :class:`HookRunsPage` states.
+        """One page of hook runs after ``after``, ordered as :class:`HookRunsPage` states.
 
         ``outstanding`` lists the pending and running runs, ``failed`` the failed ones and ``None``
         every run.

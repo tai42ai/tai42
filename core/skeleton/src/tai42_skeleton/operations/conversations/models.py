@@ -22,19 +22,14 @@ _SECTIONS_ADAPTER = TypeAdapter(list[OptionSection])
 #: valid data, not an error — so one read can never ask for an unbounded slice.
 MAX_THREAD_PAGE_SIZE = 200
 
-#: The highest page number either thread read door serves. A page past it names a rank the
-#: index cannot be sliced at, which the backend answers with an error of its own; it is a
-#: malformed window and is refused as one here.
-MAX_THREAD_PAGE = 1_000_000
-
 
 class ThreadWindowQuery(BaseModel):
-    """The ``?page=``/``?pageSize=`` window the route thread listing takes.
+    """The ``?cursor=``/``?pageSize=`` window every thread read door takes.
 
     Spec metadata only — the door parses its query at the HTTP edge.
     """
 
-    page: int = Field(default=1, ge=1, le=MAX_THREAD_PAGE, description="1-based page number, newest activity first.")
+    cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
         default=50,
         ge=1,
@@ -71,9 +66,6 @@ class TranscriptQuery(ThreadWindowQuery):
     answered 400.
     """
 
-    page: int = Field(
-        default=1, ge=1, le=MAX_THREAD_PAGE, description="1-based page number, in the requested ``order``."
-    )
     thread_id: str = Field(min_length=1, pattern=r"\S", description="The thread to read, as the send door returned it.")
     order: TranscriptOrder = Field(
         default="asc",

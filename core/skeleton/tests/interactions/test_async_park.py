@@ -173,7 +173,7 @@ async def test_async_park_past_expiry_is_not_sync_pruned_in_pending(fake_redis):
         expiry_at=past,
     )
     await store.add(fake_redis, req, idle_ttl=86400, continuation_fingerprint="fp-1")
-    assert [r.interaction_id for r in await store.pending(fake_redis)] == ["ap1"]
+    assert [q.request.interaction_id for q in await store.pending(fake_redis)] == ["ap1"]
     state = await store.get_state(fake_redis, "ap1")
     assert state is not None
     assert state.status == "pending"  # not pruned
@@ -368,7 +368,7 @@ async def test_persisted_caller_ask_is_hidden_from_the_read_filter(monkeypatch, 
         reset()
     assert isinstance(user_park, SuspendedInteraction)
     assert isinstance(caller_park, SuspendedInteraction)
-    pending_ids = [req.interaction_id for req in await store.pending(fake_redis)]
+    pending_ids = [q.request.interaction_id for q in await store.pending(fake_redis)]
     assert user_park.interaction_id in pending_ids
     assert caller_park.interaction_id not in pending_ids
 

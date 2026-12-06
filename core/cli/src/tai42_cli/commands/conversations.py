@@ -594,7 +594,7 @@ def get_message(
 def list_threads(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    page: Annotated[int, typer.Option("--page", help="Page number, from 1.")] = 1,
+    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
     page_size: Annotated[int, typer.Option("--page-size", help="Threads per page (capped server-side).")] = 50,
     status: Annotated[
         str | None,
@@ -611,10 +611,12 @@ def list_threads(
     that spent its scan budget reports ``truncated: true`` (matches may lie beyond it). An
     unknown ``--status`` is refused (400).
 
-    Example: ``tai conversations threads chat-line --page 1 --status failed``
+    Example: ``tai conversations threads chat-line --status failed``
     """
     ctx_obj = app_context(ctx)
-    params: dict = {"page": page, "pageSize": page_size}
+    params: dict = {"pageSize": page_size}
+    if cursor is not None:
+        params["cursor"] = cursor
     if status is not None:
         params["status"] = status
     if address is not None:
@@ -630,7 +632,7 @@ def search_messages(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
     q: Annotated[str, typer.Option("--q", help="The text to search the route's records for.")],
-    page: Annotated[int, typer.Option("--page", help="Page number, from 1.")] = 1,
+    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
     page_size: Annotated[int, typer.Option("--page-size", help="Records per page (capped server-side).")] = 50,
 ) -> None:
     """Search a route's answer records by text, across all its threads (admin only).
@@ -641,11 +643,11 @@ def search_messages(
     Example: ``tai conversations search chat-line --q widget``
     """
     ctx_obj = app_context(ctx)
+    params: dict = {"q": q, "pageSize": page_size}
+    if cursor is not None:
+        params["cursor"] = cursor
     with ctx_obj.client() as client:
-        data = client.get(
-            f"/api/conversations/{seg(route_name)}/messages/search",
-            params={"q": q, "page": page, "pageSize": page_size},
-        )
+        data = client.get(f"/api/conversations/{seg(route_name)}/messages/search", params=params)
     emit_records(ctx_obj, data, route=("GET", "/api/conversations/{route_name}/messages/search"))
 
 
@@ -655,7 +657,7 @@ def get_transcript(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
     thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
-    page: Annotated[int, typer.Option("--page", help="Page number, from 1.")] = 1,
+    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
     page_size: Annotated[int, typer.Option("--page-size", help="Records per page (capped server-side).")] = 50,
     order: Annotated[str, typer.Option("--order", help="Record order: 'asc' (oldest first) or 'desc'.")] = "asc",
     q: Annotated[
@@ -669,8 +671,8 @@ def get_transcript(
     unknown thread or route is a plain 404.
 
     ``--order asc`` (the default) reads oldest first; ``--order desc`` reads newest first,
-    so page 1 always holds the latest messages — the order a live tail wants. The window
-    pages that order from its own end. ``--q`` filters to matching records with a bounded
+    so the first page always holds the latest messages — the order a live tail wants. Each page
+    reads on in that order from the cursor a prior page printed. ``--q`` filters to matching records with a bounded
     server-side scan; a page that spent its budget reports ``truncated: true``, and under
     ``--q`` a thread with no match reads as an empty page rather than a 404.
 
@@ -680,7 +682,9 @@ def get_transcript(
     Example: ``tai conversations transcript chat-line bridge:chat-line:+15550001111``
     """
     ctx_obj = app_context(ctx)
-    params: dict = {"thread_id": thread_id, "page": page, "pageSize": page_size, "order": order}
+    params: dict = {"thread_id": thread_id, "pageSize": page_size, "order": order}
+    if cursor is not None:
+        params["cursor"] = cursor
     if q is not None:
         params["q"] = q
     with ctx_obj.client() as client:

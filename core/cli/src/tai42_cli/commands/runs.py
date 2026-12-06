@@ -51,7 +51,7 @@ def list_runs(
     to: Annotated[
         str | None, typer.Option("--to", help="Inclusive upper bound on the run start as an ISO-8601 instant.")
     ] = None,
-    page: Annotated[int | None, typer.Option("--page", help="Page number (1-based).")] = None,
+    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
     export: Annotated[bool, typer.Option("--export", help="Download the filtered list instead of paging it.")] = False,
     fmt: Annotated[
@@ -80,16 +80,16 @@ def list_runs(
         }
     )
     if export:
-        if page is not None or page_size is not None:
-            raise typer.BadParameter("the export is unpaged; drop --page and --page-size", param_hint="--export")
+        if cursor is not None or page_size is not None:
+            raise typer.BadParameter("the export is unpaged; drop --cursor and --page-size", param_hint="--export")
         if fmt is not None:
             params["format"] = fmt
         typer.echo(fetch_download(ctx_obj, "GET", "/api/runs/export", params=params))
         return
     if fmt is not None:
         raise typer.BadParameter("--format applies only with --export", param_hint="--format")
-    if page is not None:
-        params["page"] = str(page)
+    if cursor is not None:
+        params["cursor"] = cursor
     if page_size is not None:
         params["pageSize"] = str(page_size)
     with ctx_obj.client() as client:

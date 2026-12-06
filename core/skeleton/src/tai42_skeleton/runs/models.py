@@ -7,9 +7,12 @@ nothing else of a row.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, get_args
+
+from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor, unpack_cursor
 
 # The closed outcome vocabulary the ``run_index_outcome_check`` constraint enforces:
 # ``running`` is the dispatch-start state (``ended_at`` still NULL); ``success`` /
@@ -77,6 +80,7 @@ class RunRow:
     calls: list[dict[str, Any]]
     connections: list[dict[str, Any]]
     resumed_interactions: list[str]
+    order_key: str
 
 
 @dataclass(frozen=True)
@@ -125,3 +129,36 @@ class ScopedRunRow:
 
     row: RunRow
     whole: bool
+
+
+@dataclass(frozen=True)
+class RunIndexCursor:
+    """The position a list page continues after: the last row's ``(started_at, order_key)``."""
+
+    started_at: datetime
+    order_key: str
+
+    def to_token(self) -> str:
+        """The opaque cursor token a page answers as its ``next_cursor``."""
+        return pack_cursor(self.started_at.isoformat(), self.order_key)
+
+    @classmethod
+    def from_token(cls, token: str) -> RunIndexCursor:
+        """The position ``token`` names; :class:`MalformedCursorError` for a token no page answered."""
+        started_at, order_key = unpack_cursor(token, 2)
+        try:
+            instant = datetime.fromisoformat(started_at)
+            uuid.UUID(order_key)
+        except ValueError:
+            raise MalformedCursorError("the cursor is malformed") from None
+        if instant.tzinfo is None:
+            raise MalformedCursorError("the cursor is malformed")
+        return cls(started_at=instant, order_key=order_key)
+
+
+@dataclass(frozen=True)
+class RunIndexPage:
+    """One page of the list: its rows, and the cursor of the next page (``None``: no row lies past it)."""
+
+    rows: list[ScopedRunRow]
+    next: RunIndexCursor | None

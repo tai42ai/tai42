@@ -175,13 +175,11 @@ async def test_aggregated_read_merges_two_routes_in_both_orders(fake):
     await create_record(store, _person_record("a2", "line-a", door="channel:twilio", created_at=30.0))
     await create_record(store, _person_record("b2", "line-b", door="channel:twilio", created_at=40.0))
 
-    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=0, limit=10)
+    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10)
     assert [r.message_id for r in asc.records] == ["a1", "b1", "a2", "b2"]
     assert asc.total == 4
 
-    desc, _ = await store.list_person_thread_records(
-        ["line-a", "line-b"], _THREAD, offset=0, limit=10, newest_first=True
-    )
+    desc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10, newest_first=True)
     assert [r.message_id for r in desc.records] == ["b2", "a2", "b1", "a1"]
 
 
@@ -206,11 +204,42 @@ async def test_aggregated_read_pages_across_the_index_boundary(fake):
     await create_record(store, _person_record("b1", "line-b", door="channel:twilio", created_at=20.0))
     await create_record(store, _person_record("a2", "line-a", door="channel:twilio", created_at=30.0))
 
-    page1, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=0, limit=2)
-    page2, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=2, limit=2)
+    page1, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=2)
+    page2, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=2, after=page1.next)
     assert [r.message_id for r in page1.records] == ["a1", "b1"]
     assert [r.message_id for r in page2.records] == ["a2"]
     assert page1.total == page2.total == 3
+    assert page2.next is None
+
+
+async def test_a_message_written_ahead_of_a_newest_first_aggregate_between_pages_repeats_none(fake):
+    fake.seed_route("line-a")
+    fake.seed_route("line-b")
+    store = _store()
+    _seed_person(
+        fake,
+        _person(
+            [
+                _addr(
+                    door="channel:twilio",
+                    address="+2000",
+                    routes=["line-a", "line-b"],
+                    our_identity="+15550009999",
+                )
+            ]
+        ),
+    )
+    await create_record(store, _person_record("a1", "line-a", door="channel:twilio", created_at=10.0))
+    await create_record(store, _person_record("b1", "line-b", door="channel:twilio", created_at=20.0))
+    await create_record(store, _person_record("a2", "line-a", door="channel:twilio", created_at=30.0))
+    await create_record(store, _person_record("b2", "line-b", door="channel:twilio", created_at=40.0))
+
+    routes = ["line-a", "line-b"]
+    page1, _ = await store.list_person_thread_records(routes, _THREAD, limit=2, newest_first=True)
+    await create_record(store, _person_record("a9", "line-a", door="channel:twilio", created_at=90.0))
+    page2, _ = await store.list_person_thread_records(routes, _THREAD, limit=2, after=page1.next, newest_first=True)
+    assert [r.message_id for r in page1.records] == ["b2", "a2"]
+    assert [r.message_id for r in page2.records] == ["b1", "a1"]
 
 
 async def test_aggregated_read_breaks_equal_created_at_ties_deterministically(fake):
@@ -234,17 +263,15 @@ async def test_aggregated_read_breaks_equal_created_at_ties_deterministically(fa
     await create_record(store, _person_record("m-aaa", "line-a", door="channel:twilio", created_at=50.0))
     await create_record(store, _person_record("m-bbb", "line-b", door="channel:twilio", created_at=50.0))
 
-    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=0, limit=10)
+    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10)
     assert [r.message_id for r in asc.records] == ["m-aaa", "m-bbb"]
-    desc, _ = await store.list_person_thread_records(
-        ["line-a", "line-b"], _THREAD, offset=0, limit=10, newest_first=True
-    )
+    desc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10, newest_first=True)
     assert [r.message_id for r in desc.records] == ["m-bbb", "m-aaa"]
 
 
 async def test_aggregated_read_of_an_empty_person_is_total_zero(fake):
     fake.seed_route("line-a")
-    page, _ = await _store().list_person_thread_records(["line-a"], _THREAD, offset=0, limit=10)
+    page, _ = await _store().list_person_thread_records(["line-a"], _THREAD, limit=10)
     assert page.total == 0
     assert page.records == []
 
@@ -274,7 +301,7 @@ async def test_aggregated_read_skips_a_missing_or_corrupt_row_keeping_the_total(
     fake._zsets[thread_key]["corrupt"] = 30.0
     fake.seed_hash(settings.keyspace.record_key("corrupt"), {"data": "{}"})  # indexed, unparseable row
 
-    page, unreadable = await store.list_person_thread_records(["line-a"], _THREAD, offset=0, limit=10)
+    page, unreadable = await store.list_person_thread_records(["line-a"], _THREAD, limit=10)
     assert [r.message_id for r in page.records] == ["a1"]
     assert page.total == 3
     assert unreadable == 2

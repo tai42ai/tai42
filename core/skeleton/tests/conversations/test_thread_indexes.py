@@ -123,7 +123,7 @@ async def test_the_thread_listing_summarizes_each_thread_from_its_newest_record(
     await create_record(line_record_store, _record("m2", created_at=now + 10, delivery_status=DeliveryStatus.FAILED))
     await create_record(line_record_store, _record("o1", created_at=now + 20, thread_id="bridge:line:+15550009999"))
 
-    page, _ = await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10)
+    page, _ = await line_record_store.list_route_threads(_ROUTE, limit=10)
 
     assert page.total == 2
     # Newest activity first.
@@ -148,7 +148,7 @@ async def test_the_listed_activity_moment_is_the_key_the_listing_sorts_by(line_r
     assert await line_record_store.complete_turn(_record("m1", created_at=now, updated_at=now + 30)) == 1
     assert await line_record_store.mark_delivered("m1", [], attempts=1, now=now + 900, token="worker-1") == 1
 
-    (summary,) = (await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10))[0].threads
+    (summary,) = (await line_record_store.list_route_threads(_ROUTE, limit=10))[0].threads
 
     # An absolute tolerance: these moments are ~1.8e9 apart from zero, so the default
     # RELATIVE one would swallow the whole 870-second discrepancy this test exists to catch.
@@ -163,12 +163,44 @@ async def test_the_thread_listing_pages(line_record_store):
             line_record_store, _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+1555000{index}")
         )
 
-    first, _ = await line_record_store.list_route_threads(_ROUTE, offset=0, limit=2)
-    second, _ = await line_record_store.list_route_threads(_ROUTE, offset=2, limit=2)
+    first, _ = await line_record_store.list_route_threads(_ROUTE, limit=2)
+    second, _ = await line_record_store.list_route_threads(_ROUTE, limit=2, after=first.next)
 
     assert [thread.thread_id for thread in first.threads] == ["bridge:line:+15550002", "bridge:line:+15550001"]
     assert [thread.thread_id for thread in second.threads] == ["bridge:line:+15550000"]
     assert first.total == second.total == 3
+    assert second.next is None
+
+
+async def test_a_thread_active_ahead_of_the_listing_between_pages_repeats_no_thread_and_skips_none(line_record_store):
+    now = time.time()
+    for index in range(4):
+        await create_record(
+            line_record_store, _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+1555000{index}")
+        )
+    first, _ = await line_record_store.list_route_threads(_ROUTE, limit=2)
+    await create_record(line_record_store, _record("m9", created_at=now + 9, thread_id="bridge:line:+15550009"))
+    second, _ = await line_record_store.list_route_threads(_ROUTE, limit=2, after=first.next)
+
+    assert [thread.thread_id for thread in first.threads] == ["bridge:line:+15550003", "bridge:line:+15550002"]
+    assert [thread.thread_id for thread in second.threads] == ["bridge:line:+15550001", "bridge:line:+15550000"]
+
+
+async def test_a_thread_joining_a_filtered_listing_ahead_between_pages_repeats_no_thread_and_skips_none(
+    line_record_store,
+):
+    now = time.time()
+    for index in range(4):
+        await create_record(
+            line_record_store, _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+1555000{index}")
+        )
+    first, _ = await line_record_store.list_route_threads(_ROUTE, limit=2, address="+1555")
+    await create_record(line_record_store, _record("m9", created_at=now + 9, thread_id="bridge:line:+15550009"))
+    second, _ = await line_record_store.list_route_threads(_ROUTE, limit=2, after=first.next, address="+1555")
+
+    assert [thread.thread_id for thread in first.threads] == ["bridge:line:+15550003", "bridge:line:+15550002"]
+    assert [thread.thread_id for thread in second.threads] == ["bridge:line:+15550001", "bridge:line:+15550000"]
+    assert second.next is None
 
 
 async def test_the_transcript_reads_oldest_first_and_pages(line_record_store):
@@ -176,12 +208,13 @@ async def test_the_transcript_reads_oldest_first_and_pages(line_record_store):
     for index in range(3):
         await create_record(line_record_store, _record(f"m{index}", created_at=now + index))
 
-    first, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=2)
-    second, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=2, limit=2)
+    first, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=2)
+    second, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=2, after=first.next)
 
     assert [record.message_id for record in first.records] == ["m0", "m1"]
     assert [record.message_id for record in second.records] == ["m2"]
     assert first.total == 3
+    assert second.next is None
     assert first.records[0].inbound_text == "inbound m0"
 
 
@@ -192,16 +225,35 @@ async def test_the_transcript_reads_newest_first_and_pages_from_that_end(line_re
     for index in range(3):
         await create_record(line_record_store, _record(f"m{index}", created_at=now + index))
 
-    first, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=2, newest_first=True)
-    second, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=2, limit=2, newest_first=True)
+    first, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=2, newest_first=True)
+    second, _ = await line_record_store.list_thread_records(
+        _ROUTE, _THREAD, limit=2, after=first.next, newest_first=True
+    )
 
     assert [record.message_id for record in first.records] == ["m2", "m1"]
     assert [record.message_id for record in second.records] == ["m0"]
     assert first.total == second.total == 3
 
 
+async def test_a_message_written_ahead_of_a_newest_first_read_between_pages_repeats_none_and_skips_none(
+    line_record_store,
+):
+    now = time.time()
+    for index in range(4):
+        await create_record(line_record_store, _record(f"m{index}", created_at=now + index))
+
+    first, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=2, newest_first=True)
+    await create_record(line_record_store, _record("m9", created_at=now + 9))
+    second, _ = await line_record_store.list_thread_records(
+        _ROUTE, _THREAD, limit=2, after=first.next, newest_first=True
+    )
+
+    assert [record.message_id for record in first.records] == ["m3", "m2"]
+    assert [record.message_id for record in second.records] == ["m1", "m0"]
+
+
 async def test_an_unknown_thread_reads_as_an_empty_index(line_record_store):
-    page, _ = await line_record_store.list_thread_records(_ROUTE, "bridge:line:nobody", offset=0, limit=10)
+    page, _ = await line_record_store.list_thread_records(_ROUTE, "bridge:line:nobody", limit=10)
     assert page.total == 0
     assert page.records == []
 
@@ -218,7 +270,7 @@ async def test_a_transcript_read_leaves_a_rowless_member_for_the_prune_pass(
     # The row swept by the retention TTL from under its index.
     line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key("m1"))
 
-    page, unreadable = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=10)
+    page, unreadable = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=10)
 
     assert [record.message_id for record in page.records] == ["m2"]
     # The index is untouched: the read reports what it walked over and reclaims nothing.
@@ -231,8 +283,8 @@ async def test_a_transcript_read_leaves_a_rowless_member_for_the_prune_pass(
 async def test_paging_a_transcript_holding_rowless_members_never_skips_a_live_record(
     line_record_store, line_record_redis
 ):
-    # A read that unindexed as it walked shortened the index UNDER its own offsets, so the
-    # next page started past records it had never returned.
+    # Each page reads on from the last one's place, whatever members it could not read, so no
+    # live record behind an unreadable one is passed over.
     now = time.time()
     for index in range(6):
         await create_record(line_record_store, _record(f"m{index}", created_at=now + index))
@@ -240,10 +292,12 @@ async def test_paging_a_transcript_holding_rowless_members_never_skips_a_live_re
         line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key(gone))
 
     seen: list[str] = []
-    for page in range(3):
-        window, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=page * 2, limit=2)
+    after = None
+    for _ in range(3):
+        window, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=2, after=after)
         seen.extend(record.message_id for record in window.records)
         assert window.total == 6
+        after = window.next
 
     assert seen == ["m1", "m3", "m4", "m5"]
 
@@ -255,7 +309,7 @@ async def test_a_thread_listing_leaves_a_thread_with_no_readable_record_for_the_
     await create_record(line_record_store, _record("m1", created_at=now))
     line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key("m1"))
 
-    page, unreadable = await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10)
+    page, unreadable = await line_record_store.list_route_threads(_ROUTE, limit=10)
 
     # Not shown — it has nothing to summarize — but not unindexed by the read either, and
     # counted as unreadable rather than silently omitted.
@@ -278,10 +332,12 @@ async def test_paging_a_thread_listing_holding_dead_threads_never_skips_a_live_o
         line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key(gone))
 
     seen: list[str] = []
-    for page in range(3):
-        window, _ = await line_record_store.list_route_threads(_ROUTE, offset=page * 2, limit=2)
+    after = None
+    for _ in range(3):
+        window, _ = await line_record_store.list_route_threads(_ROUTE, limit=2, after=after)
         seen.extend(thread.thread_id for thread in window.threads)
         assert window.total == 5
+        after = window.next
 
     assert seen == ["bridge:line:+15550003", "bridge:line:+15550001", "bridge:line:+15550000"]
 
@@ -329,13 +385,13 @@ async def test_the_prune_pass_reclaims_the_expired_members_of_an_ACTIVE_thread(l
     await create_record(line_record_store, _record("live", created_at=now))
     for index in range(3):
         line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key(f"old{index}"))
-    assert (await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10))[0].threads[0].message_count == 4
+    assert (await line_record_store.list_route_threads(_ROUTE, limit=10))[0].threads[0].message_count == 4
 
     await line_record_store.prune_expired_terminal_indexes([_ROUTE])
 
     assert await line_record_redis.zrange(_thread_key(), 0, -1) == ["live"]
     assert await line_record_redis.zrange(_route_threads_key(), 0, -1) == [_THREAD]
-    assert (await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10))[0].threads[0].message_count == 1
+    assert (await line_record_store.list_route_threads(_ROUTE, limit=10))[0].threads[0].message_count == 1
 
 
 async def test_the_prune_pass_reads_a_thread_in_bounded_batches(line_record_store, line_record_redis, monkeypatch):
@@ -556,7 +612,7 @@ async def test_a_create_landing_after_the_route_delete_indexes_nothing(line_reco
 
 async def test_the_prune_pass_reclaims_a_thread_whose_index_is_already_empty(line_record_store, line_record_redis):
     # A thread that can offer no candidate at all is examined and skipped by every pass,
-    # so nothing ever drops it: the route's ``total`` over-counts it forever, ``next_page``
+    # so nothing ever drops it: the route's ``total`` over-counts it forever, ``next_cursor``
     # points at an all-omitted page, and a door edit is blocked behind a count with no
     # visible thread.
     now = time.time()
@@ -676,7 +732,7 @@ async def test_the_thread_listing_scans_past_a_corrupt_record_to_the_next_readab
         {"data": "{not json", "delivery_status": "delivered", "outbound_ids": "[]", "attempts": "0", "updated_at": "0"},
     )
 
-    page, _ = await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10)
+    page, _ = await line_record_store.list_route_threads(_ROUTE, limit=10)
 
     assert [thread.thread_id for thread in page.threads] == [_THREAD]
     assert page.threads[0].message_count == 2
@@ -695,7 +751,7 @@ async def test_a_transcript_skips_a_corrupt_record_and_keeps_the_readable_ones(
         {"data": "{not json", "delivery_status": "delivered", "outbound_ids": "[]", "attempts": "0", "updated_at": "0"},
     )
 
-    page, unreadable = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=10)
+    page, unreadable = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=10)
 
     assert [record.message_id for record in page.records] == ["m0", "m2"]
     # The index is left alone, so the total the caller pages against is unchanged.

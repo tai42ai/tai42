@@ -97,9 +97,8 @@ def test_a_served_transcript_page_matches_the_declared_envelope(spec: dict, audi
     page = {
         "items": [r.view() if audience == "admin" else r.caller_view() for r in built],
         "total": len(built),
-        "page": 1,
         "page_size": 50,
-        "next_page": None,
+        "next_cursor": None,
         "order": "asc",
         "truncated": False,
         "unreadable": 0,

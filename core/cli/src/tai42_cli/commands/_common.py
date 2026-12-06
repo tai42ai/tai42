@@ -379,7 +379,8 @@ def emit_records(
 
     ``items_key`` pulls the row list out of an ``{items, total}``-style envelope for
     the table while the ``--json`` form still emits the whole payload. A row that is
-    a bare scalar (a list of names) is wrapped under the first column.
+    a bare scalar (a list of names) is wrapped under the first column. An envelope whose
+    ``next_cursor`` is set prints, after the table, the flag that reads the next page.
     """
     if route is not None:
         if columns is not None or items_key is not None:
@@ -402,6 +403,9 @@ def emit_records(
     rows: Any = data.get(items_key, []) if items_key is not None and isinstance(data, Mapping) else data
     normalized = [row if isinstance(row, Mapping) else {columns[0]: row} for row in rows]
     print_records(normalized, columns, json_output=False)
+    next_cursor = data.get("next_cursor") if isinstance(data, Mapping) else None
+    if next_cursor is not None:
+        print(f"Next page: --cursor {strip_control(str(next_cursor))}")
 
 
 def emit_result(ctx_obj: AppContext, data: Any) -> None:

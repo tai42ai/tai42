@@ -142,13 +142,13 @@ async def test_an_unknown_order_is_a_loud_400(client):
 async def test_the_thread_listing_answers_the_envelope(client):
     await _seed()
 
-    response = client.get("/api/conversations/chat/threads?page=1&pageSize=1")
+    response = client.get("/api/conversations/chat/threads?pageSize=1")
 
     assert response.status_code == 200
     body = response.json()["data"]
     assert body["items"][0]["thread_id"] == _THREAD
-    assert body["page"] == 1
     assert body["page_size"] == 1
+    assert body["next_cursor"] is None
     # The envelope carries the LOUD truncation flag; an unfiltered listing is never truncated.
     assert body["truncated"] is False
 
@@ -205,26 +205,25 @@ async def test_the_transcript_q_filters_over_the_query(client):
     assert miss.json()["data"]["items"] == []
 
 
-@pytest.mark.parametrize("query", ["?page=nope", "?pageSize=many"])
-async def test_a_non_integer_page_is_a_loud_400(client, query):
-    response = client.get(f"/api/conversations/chat/threads{query}")
+async def test_a_non_integer_page_size_is_a_loud_400(client):
+    response = client.get("/api/conversations/chat/threads?pageSize=many")
 
     assert response.status_code == 400
-    assert "must be integers" in response.json()["error"]
+    assert "must be an integer" in response.json()["error"]
 
 
-async def test_a_page_below_one_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/threads?page=0")
+async def test_a_page_size_below_one_is_a_loud_400(client):
+    response = client.get("/api/conversations/chat/threads?pageSize=0")
 
     assert response.status_code == 400
     assert "must be >= 1" in response.json()["error"]
 
 
-async def test_a_page_past_the_maximum_is_a_loud_400(client):
-    response = client.get(f"/api/conversations/chat/threads?page={2**62}")
+async def test_a_malformed_cursor_is_a_loud_400(client):
+    response = client.get("/api/conversations/chat/threads?cursor=not-a-cursor")
 
     assert response.status_code == 400
-    assert "page must be <=" in response.json()["error"]
+    assert "'cursor' is malformed" in response.json()["error"]
 
 
 # -- the item-level thread delete door ------------------------------------------------------

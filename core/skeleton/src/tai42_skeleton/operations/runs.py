@@ -29,9 +29,10 @@ from tai42_kit.db import component_store_configured
 from tai42_skeleton.access_control.user import acting_principal, restricted_identity
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, PayloadTooLargeError, operation
+from tai42_skeleton.operations._paging import page_limit
 from tai42_skeleton.operations.response_models.runs import RunsPage, RunsPruneResult
 from tai42_skeleton.ownership import acts_as_every_owner
-from tai42_skeleton.runs.models import RunIndexFilter, RunOutcome, RunScope, ScopedRunRow
+from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunOutcome, RunScope, ScopedRunRow
 from tai42_skeleton.runs.settings import run_index_settings, runs_export_settings
 from tai42_skeleton.runs.store import get_run_index_store
 
@@ -68,7 +69,7 @@ class RunsListQuery(RunsFilterQuery):
     Spec metadata only — the router parses the query at the HTTP edge.
     """
 
-    page: int = Field(default=1, ge=1, description="1-based page number.")
+    cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
         default=50, ge=1, alias="pageSize", description="Items per page; clamped to the deployment cap, never refused."
     )
@@ -180,23 +181,23 @@ async def list_runs(
     outcome: str | None,
     t0: datetime | None,
     t1: datetime | None,
-    page: int,
+    cursor: RunIndexCursor | None,
     page_size: int,
 ) -> dict:
-    """A newest-first, filterable page of the runs index under the caller's scope.
+    """A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.
 
-    With the store OFF the honest answer is the empty page.
+    ``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.
     """
     if not component_store_configured(SKELETON_COMPONENT):
-        return {"items": [], "page": page, "nextPage": None}
+        return {"items": [], "next_cursor": None}
 
-    page_size = min(page_size, run_index_settings().max_page_size)
+    limit = page_limit(page_size, max_page_size=run_index_settings().max_page_size)
     run_filter = _run_filter(preset, version, principal, session, interaction, outcome, t0, t1)
-    rows = await get_run_index_store().list(
-        await _list_scope(), run_filter, limit=page_size, offset=(page - 1) * page_size
-    )
-    next_page = page + 1 if len(rows) >= page_size else None
-    return {"items": [_row_view(r) for r in rows], "page": page, "nextPage": next_page}
+    page = await get_run_index_store().list(await _list_scope(), run_filter, limit=limit, after=cursor)
+    return {
+        "items": [_row_view(r) for r in page.rows],
+        "next_cursor": page.next.to_token() if page.next is not None else None,
+    }
 
 
 async def export_run_views(
@@ -218,10 +219,10 @@ async def export_run_views(
         return []
     bound = runs_export_settings().max_rows
     run_filter = _run_filter(preset, version, principal, session, interaction, outcome, t0, t1)
-    rows = await get_run_index_store().list(await _list_scope(), run_filter, limit=bound + 1)
-    if len(rows) > bound:
+    page = await get_run_index_store().list(await _list_scope(), run_filter, limit=bound)
+    if page.next is not None:
         raise PayloadTooLargeError(f"the export exceeds TAI_RUNS_EXPORT_MAX_ROWS ({bound}); narrow the filters")
-    return [_row_view(r) for r in rows]
+    return [_row_view(r) for r in page.rows]
 
 
 async def caller_reads_trace(trace_id: str) -> bool:

@@ -23,19 +23,22 @@ from tai42_skeleton.hooks.managers.redis_hook_runs import (
     RESCHEDULE_LUA,
     RETRY_LUA,
 )
+from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
     ClaimIntent,
     HookRun,
     HookRunActed,
     HookRunCounts,
+    HookRunsCursor,
     HookRunsPage,
+    HookRunsSection,
     ReplayClaim,
     RetryResult,
     StartSpec,
-    page_offset,
 )
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
 
 logger = logging.getLogger(__name__)
 
@@ -374,34 +377,25 @@ class RedisHooksManager(BaseHooksManager):
         )
 
     async def list_hook_runs(
-        self, status: Literal["outstanding", "failed"] | None, limit: int, cursor: str | None
+        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
     ) -> HookRunsPage:
         """One page of hook runs: outstanding ones soonest due first, then failed ones most recent first."""
-        offset = page_offset(cursor)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            ids: list[str] = []
-            if status in (None, "outstanding"):
-                ids = list(await awaited(r.zrange(self.settings.hook_runs_due_key, offset, offset + limit - 1)))
-            if status in (None, "failed") and len(ids) < limit:
-                failed_offset = offset
-                if status is None:
-                    due_count = int(await awaited(r.zcard(self.settings.hook_runs_due_key)))
-                    failed_offset = max(0, offset - due_count)
-                ids += list(
-                    await awaited(
-                        r.zrevrange(
-                            self.settings.hook_runs_failed_key,
-                            failed_offset,
-                            failed_offset + limit - len(ids) - 1,
-                        )
-                    )
-                )
+
+            async def section_after(
+                section: HookRunsSection, place: SortedSetPosition | None, count: int
+            ) -> list[SortedSetPosition]:
+                settings = self.settings
+                key = settings.hook_runs_due_key if section == "outstanding" else settings.hook_runs_failed_key
+                return await members_after(r, key, place, count, descending=section_descends(section))
+
+            ids, following = await walk_hook_runs(section_after, status, limit, after)
             pipe = r.pipeline()
             for run_id in ids:
                 pipe.hgetall(self.settings.hook_run_key(run_id))
             rows = await pipe.execute() if ids else []
         items = tuple(HookRun.from_fields(row) for row in rows if row)
-        return HookRunsPage(items=items, next_cursor=str(offset + limit) if len(ids) == limit else None)
+        return HookRunsPage(items=items, next_cursor=following.to_token() if following is not None else None)
 
     async def count_hook_runs(self) -> HookRunCounts:
         """How many hook runs are outstanding and how many are failed."""

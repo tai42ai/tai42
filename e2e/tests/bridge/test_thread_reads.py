@@ -112,9 +112,8 @@ async def test_threads_and_transcript_read_back_a_bridge_conversation(
 
     listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
     assert listing["total"] == 1
-    assert listing["page"] == 1
     assert listing["page_size"] == 50
-    assert listing["next_page"] is None
+    assert listing["next_cursor"] is None
     (thread,) = listing["items"]
     assert thread["client_address"] == BRIDGE_TWILIO_CLIENT
     assert thread["message_count"] == len(exchanges)
@@ -124,9 +123,8 @@ async def test_threads_and_transcript_read_back_a_bridge_conversation(
     thread_id = thread["thread_id"]
     transcript = await bridge.api().get(transcript_path(route_name, thread_id))
     assert transcript["total"] == len(exchanges)
-    assert transcript["page"] == 1
     assert transcript["page_size"] == 50
-    assert transcript["next_page"] is None
+    assert transcript["next_cursor"] is None
     # Oldest first by default, both halves of each exchange, in the order they were sent —
     # and the answer echoes the direction it was read in.
     assert transcript["order"] == "asc"
@@ -134,24 +132,26 @@ async def test_threads_and_transcript_read_back_a_bridge_conversation(
     assert all(item["thread_id"] == thread_id for item in transcript["items"])
 
     # ``order=desc`` reads the same thread newest first — the direction a live tail wants,
-    # because page 1 then always holds the latest messages (the Studio monitor's read).
+    # because the first page then always holds the latest messages (the Studio monitor's read).
     newest = await bridge.api().get(transcript_path(route_name, thread_id, order="desc"))
     assert newest["order"] == "desc"
     assert newest["total"] == len(exchanges)
     assert [(item["inbound_text"], item["answer"]) for item in newest["items"]] == exchanges[::-1]
-    # The window applies to that direction from ITS own end: page 1 of desc is the newest
+    # The pages run in that direction from ITS own end: the first page of desc is the newest
     # page and never the oldest.
-    newest_page = await bridge.api().get(transcript_path(route_name, thread_id, order="desc", page=1, pageSize=1))
+    newest_page = await bridge.api().get(transcript_path(route_name, thread_id, order="desc", pageSize=1))
     assert [item["inbound_text"] for item in newest_page["items"]] == [exchanges[-1][0]]
-    assert newest_page["next_page"] == 2
+    assert newest_page["next_cursor"] is not None
 
-    # A page that does not exhaust the thread advertises the next one; a page size above
-    # the server cap is capped rather than refused.
-    first = await bridge.api().get(transcript_path(route_name, thread_id, page=1, pageSize=1))
+    # A page that does not exhaust the thread names the cursor of the next one, which reads on
+    # from it; a page size above the server cap is capped rather than refused.
+    first = await bridge.api().get(transcript_path(route_name, thread_id, pageSize=1))
     assert first["total"] == len(exchanges)
     assert first["page_size"] == 1
-    assert first["next_page"] == 2
     assert [item["inbound_text"] for item in first["items"]] == [exchanges[0][0]]
+    second = await bridge.api().get(transcript_path(route_name, thread_id, pageSize=1, cursor=first["next_cursor"]))
+    assert [item["inbound_text"] for item in second["items"]] == [exchanges[1][0]]
+    assert second["next_cursor"] is None
     capped = await bridge.api().get(f"/api/conversations/{route_name}/threads?pageSize=5000")
     assert capped["page_size"] == 200
 

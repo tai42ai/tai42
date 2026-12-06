@@ -10,18 +10,21 @@ from tai42_contract.hooks.models import HookParams, TopicVerifierBinding
 from tai42_contract.interactions import VisitAct
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
+from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
     ClaimIntent,
     HookRun,
     HookRunActed,
     HookRunCounts,
+    HookRunsCursor,
     HookRunsPage,
+    HookRunsSection,
     ReplayClaim,
     RetryResult,
     StartSpec,
-    page_offset,
 )
 from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 logger = logging.getLogger(__name__)
 
@@ -341,18 +344,27 @@ class InMemoryHooksManager(BaseHooksManager):
         return True
 
     async def list_hook_runs(
-        self, status: Literal["outstanding", "failed"] | None, limit: int, cursor: str | None
+        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
     ) -> HookRunsPage:
         """One page of hook runs: outstanding ones soonest due first, then failed ones most recent first."""
-        offset = page_offset(cursor)
-        ordered: list[str] = []
-        if status in (None, "outstanding"):
-            ordered += sorted(self._due, key=lambda run_id: (self._due[run_id], run_id))
-        if status in (None, "failed"):
-            ordered += sorted(self._failed, key=lambda run_id: (-self._failed[run_id], run_id))
-        ids = ordered[offset : offset + limit]
+        ids, following = await walk_hook_runs(self._hook_run_section_after, status, limit, after)
         items = tuple(HookRun.from_fields(dict(self._runs[run_id])) for run_id in ids)
-        return HookRunsPage(items=items, next_cursor=str(offset + limit) if len(ids) == limit else None)
+        return HookRunsPage(items=items, next_cursor=following.to_token() if following is not None else None)
+
+    async def _hook_run_section_after(
+        self, section: HookRunsSection, after: SortedSetPosition | None, count: int
+    ) -> list[SortedSetPosition]:
+        """Up to ``count`` places of ``section`` in its order, past ``after``."""
+        scores = self._due if section == "outstanding" else self._failed
+        descending = section_descends(section)
+        ordered = sorted(
+            (SortedSetPosition(score=score, member=run_id) for run_id, score in scores.items()),
+            key=lambda position: (position.score, position.member),
+            reverse=descending,
+        )
+        if after is not None:
+            ordered = [position for position in ordered if position.follows(after, descending=descending)]
+        return ordered[:count]
 
     async def count_hook_runs(self) -> HookRunCounts:
         """How many hook runs are outstanding and how many are failed."""

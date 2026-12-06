@@ -52,11 +52,10 @@ class RunsExport(BaseModel):
 
 
 class RunsPage(BaseModel):
-    """One page of the platform runs index; ``nextPage`` is ``null`` on the last page."""
+    """One page of the platform runs index; ``next_cursor`` is ``null`` on the last page."""
 
     items: list[RunView]
-    page: int
-    nextPage: int | None = None
+    next_cursor: str | None
 
 
 class RunsPruneResult(BaseModel):

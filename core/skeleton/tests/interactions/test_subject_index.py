@@ -432,7 +432,7 @@ async def test_pending_and_list_pending_hide_caller_asks(fake_redis):
     await store.add(
         fake_redis, _park(store, "c1", gid="g2", candidates=_candidates(person="pC")), idle_ttl=86400, to="caller"
     )
-    pending_ids = [req.interaction_id for req in await store.pending(fake_redis)]
+    pending_ids = [q.request.interaction_id for q in await store.pending(fake_redis)]
     assert pending_ids == ["u1"]
     listed = await store.list_pending(fake_redis, now=datetime.now(UTC), readable=_every_park)
     assert [item["interaction_id"] for item in listed] == ["u1"]

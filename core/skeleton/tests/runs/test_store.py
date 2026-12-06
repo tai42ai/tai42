@@ -18,7 +18,7 @@ import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.monitoring import TokenUsage
 
-from tai42_skeleton.runs.models import RunIndexFilter, RunScope
+from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 _BASE = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
@@ -64,8 +64,12 @@ async def _seed(
     )
 
 
-async def _rows(store, scope=_EVERY, filter_=None, *, limit=10, offset=0):
-    return [scoped.row for scoped in await store.list(scope, filter_ or RunIndexFilter(), limit=limit, offset=offset)]
+async def _page(store, scope=_EVERY, filter_=None, *, limit=10, after=None):
+    return await store.list(scope, filter_ or RunIndexFilter(), limit=limit, after=after)
+
+
+async def _rows(store, scope=_EVERY, filter_=None, *, limit=10, after=None):
+    return [scoped.row for scoped in (await _page(store, scope, filter_, limit=limit, after=after)).rows]
 
 
 async def test_start_then_terminal_round_trip(pg, store):
@@ -180,15 +184,50 @@ async def test_duplicate_run_id_raises(pg, store):
         await _seed(store, pg, "dup")
 
 
-async def test_list_is_newest_first_and_paginates(pg, store):
+async def test_list_is_newest_first_and_pages_by_cursor(pg, store):
     for i in range(5):
         await _seed(store, pg, f"r{i}", at=i)
-    page1 = await _rows(store, limit=2, offset=0)
-    page2 = await _rows(store, limit=2, offset=2)
-    page3 = await _rows(store, limit=2, offset=4)
-    assert [r.run_id for r in page1] == ["r4", "r3"]
-    assert [r.run_id for r in page2] == ["r2", "r1"]
-    assert [r.run_id for r in page3] == ["r0"]
+    page1 = await _page(store, limit=2)
+    page2 = await _page(store, limit=2, after=page1.next)
+    page3 = await _page(store, limit=2, after=page2.next)
+    assert [s.row.run_id for s in page1.rows] == ["r4", "r3"]
+    assert [s.row.run_id for s in page2.rows] == ["r2", "r1"]
+    assert [s.row.run_id for s in page3.rows] == ["r0"]
+    assert page1.next == RunIndexCursor(
+        started_at=datetime.fromisoformat(_iso(3)), order_key=page1.rows[-1].row.order_key
+    )
+    assert page3.next is None
+
+
+async def test_a_page_exactly_its_limit_long_with_no_row_past_it_has_no_cursor(pg, store):
+    for i in range(2):
+        await _seed(store, pg, f"r{i}", at=i)
+    page = await _page(store, limit=2)
+    assert [s.row.run_id for s in page.rows] == ["r1", "r0"]
+    assert page.next is None
+
+
+async def test_a_row_written_ahead_of_the_listing_between_pages_repeats_no_row_and_skips_none(pg, store):
+    for i in range(4):
+        await _seed(store, pg, f"r{i}", at=i)
+    page1 = await _page(store, limit=2)
+    await _seed(store, pg, "newer", at=10)
+    page2 = await _page(store, limit=2, after=page1.next)
+    assert [s.row.run_id for s in page1.rows] == ["r3", "r2"]
+    assert [s.row.run_id for s in page2.rows] == ["r1", "r0"]
+
+
+async def test_a_row_joining_a_filtered_listing_ahead_between_pages_repeats_no_row_and_skips_none(pg, store):
+    for i in range(4):
+        await _seed(store, pg, f"r{i}", at=i)
+        await store.update_outcome(f"r{i}", "success", _iso(i), trace_id=None)
+    await _seed(store, pg, "joins", at=10)
+    only_success = RunIndexFilter(outcome="success")
+    page1 = await _page(store, filter_=only_success, limit=2)
+    await store.update_outcome("joins", "success", _iso(11), trace_id=None)
+    page2 = await _page(store, filter_=only_success, limit=2, after=page1.next)
+    assert [s.row.run_id for s in page1.rows] == ["r3", "r2"]
+    assert [s.row.run_id for s in page2.rows] == ["r1", "r0"]
 
 
 async def test_list_filters_every_dimension(pg, store):
@@ -257,7 +296,7 @@ async def _seed_two_principals(store, pg) -> None:
 
 async def test_an_unrestricted_reader_reads_its_own_rows_whole_and_a_readable_presets_rows_as_facts(pg, store):
     await _seed_two_principals(store, pg)
-    scoped = await store.list(RunScope(principal="alice", presets=("team",)), RunIndexFilter(), limit=10)
+    scoped = (await store.list(RunScope(principal="alice", presets=("team",)), RunIndexFilter(), limit=10)).rows
     assert {(s.row.run_id, s.whole) for s in scoped} == {
         ("alice-own", True),
         ("alice-key", True),
@@ -267,13 +306,13 @@ async def test_an_unrestricted_reader_reads_its_own_rows_whole_and_a_readable_pr
 
 async def test_a_restricted_key_reads_its_own_rows_alone(pg, store):
     await _seed_two_principals(store, pg)
-    scoped = await store.list(RunScope(key="k-alice", presets=("team",)), RunIndexFilter(), limit=10)
+    scoped = (await store.list(RunScope(key="k-alice", presets=("team",)), RunIndexFilter(), limit=10)).rows
     assert [(s.row.run_id, s.whole) for s in scoped] == [("alice-key", True)]
 
 
 async def test_every_row_is_read_whole_under_the_every_row_scope(pg, store):
     await _seed_two_principals(store, pg)
-    scoped = await store.list(_EVERY, RunIndexFilter(), limit=10)
+    scoped = (await store.list(_EVERY, RunIndexFilter(), limit=10)).rows
     assert len(scoped) == 5
     assert all(s.whole for s in scoped)
 
@@ -281,7 +320,7 @@ async def test_every_row_is_read_whole_under_the_every_row_scope(pg, store):
 async def test_a_row_with_no_principal_is_read_only_through_its_preset(pg, store):
     await _seed(store, pg, "platform-bare", preset=None, principal=None, at=0)
     await _seed(store, pg, "platform-preset", preset="team", principal=None, at=1)
-    scoped = await store.list(RunScope(principal="alice", presets=("team",)), RunIndexFilter(), limit=10)
+    scoped = (await store.list(RunScope(principal="alice", presets=("team",)), RunIndexFilter(), limit=10)).rows
     assert [(s.row.run_id, s.whole) for s in scoped] == [("platform-preset", False)]
 
 
@@ -289,10 +328,10 @@ async def test_a_filter_on_a_field_a_facts_read_withholds_matches_only_the_reade
     await _seed_two_principals(store, pg)
     alice = RunScope(principal="alice", presets=("team",))
     # A sharee filtering by another principal gets the empty page, never that principal's rows.
-    assert await store.list(alice, RunIndexFilter(principal="bob"), limit=10) == []
-    assert await store.list(alice, RunIndexFilter(version=4), limit=10) == []
+    assert (await store.list(alice, RunIndexFilter(principal="bob"), limit=10)).rows == []
+    assert (await store.list(alice, RunIndexFilter(version=4), limit=10)).rows == []
     # The preset is a fact every reader of the row reads.
-    assert [s.row.run_id for s in await store.list(alice, RunIndexFilter(preset="team"), limit=10)] == ["bob-shared"]
+    assert [s.row.run_id for s in (await _page(store, alice, RunIndexFilter(preset="team"))).rows] == ["bob-shared"]
 
 
 async def test_a_trace_is_read_through_the_row_naming_it(pg, store):

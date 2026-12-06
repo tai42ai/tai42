@@ -49,7 +49,7 @@ async def test_audience_round_trips_through_store(fake_redis):
     assert got_none is not None
     assert got_none.request.audience is None
 
-    pending = {req.interaction_id: req.audience for req in await store.pending(fake_redis)}
+    pending = {q.request.interaction_id: q.request.audience for q in await store.pending(fake_redis)}
     assert pending == {"i1": "alice", "i2": None}
 
 
@@ -313,7 +313,7 @@ async def test_media_round_trips_through_store(fake_redis):
     assert got_none is not None
     assert got_none.request.media is None
 
-    pending = {req.interaction_id: req.media for req in await store.pending(fake_redis)}
+    pending = {q.request.interaction_id: q.request.media for q in await store.pending(fake_redis)}
     assert pending == {"i1": media, "i2": None}
 
 

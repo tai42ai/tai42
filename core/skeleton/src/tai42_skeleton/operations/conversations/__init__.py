@@ -22,7 +22,7 @@ from tai42_skeleton.operations._authority import assert_runs_as_bindable as asse
 from tai42_skeleton.operations._authority import resolve_caller as resolve_caller
 
 from .mode import get_conversation_thread_mode, set_conversation_thread_mode
-from .models import MAX_THREAD_PAGE, MAX_THREAD_PAGE_SIZE
+from .models import MAX_THREAD_PAGE_SIZE
 from .operator_send import send_conversation_thread_message
 from .persons import get_conversation_person, set_conversation_person_locale
 from .routes import (
@@ -50,7 +50,6 @@ from .threads_read import (
 )
 
 __all__ = [
-    "MAX_THREAD_PAGE",
     "MAX_THREAD_PAGE_SIZE",
     "create_conversation_route",
     "delete_conversation_config",

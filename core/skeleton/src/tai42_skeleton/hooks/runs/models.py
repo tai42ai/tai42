@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from tai42_contract.states import StateBinding, StateContext
+from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor, unpack_cursor
+
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 HookRunStatus = Literal["pending", "running", "failed"]
 HookRunActed = Literal["", "cancel", "resume", "take", "start"]
@@ -253,13 +256,33 @@ class HookRunsPage:
     next_cursor: str | None
 
 
-def page_offset(cursor: str | None) -> int:
-    """The offset a hook-runs page cursor names; a cursor that is not a non-negative integer raises."""
-    if cursor is None:
-        return 0
-    if not cursor.isdigit():
-        raise ValueError(f"a hook-runs cursor is a non-negative integer, got {cursor!r}")
-    return int(cursor)
+#: The two sections a hook-runs listing walks, in its order.
+HookRunsSection = Literal["outstanding", "failed"]
+HOOK_RUNS_SECTIONS: tuple[HookRunsSection, ...] = ("outstanding", "failed")
+
+
+@dataclass(frozen=True, slots=True)
+class HookRunsCursor:
+    """The position a hook-runs page continues after: the last run's section and its place there.
+
+    The place's score is the run's due time in ``outstanding`` and its failure time in ``failed``, its
+    member the run id; ``outstanding`` reads in ascending order, ``failed`` in descending.
+    """
+
+    section: HookRunsSection
+    position: SortedSetPosition
+
+    def to_token(self) -> str:
+        """The opaque cursor token a page answers as its ``next_cursor``."""
+        return pack_cursor(self.section, *self.position.to_parts())
+
+    @classmethod
+    def from_token(cls, token: str) -> HookRunsCursor:
+        """The position ``token`` names; :class:`MalformedCursorError` for a token no page answered."""
+        section, score, run_id = unpack_cursor(token, 3)
+        if section not in HOOK_RUNS_SECTIONS:
+            raise MalformedCursorError("the cursor is malformed")
+        return cls(section=cast("HookRunsSection", section), position=SortedSetPosition.from_parts(score, run_id))
 
 
 RetryOutcome = Literal["ok", "missing", "not_failed", "refused"]
@@ -277,6 +300,7 @@ class RetryResult:
 
 
 __all__ = [
+    "HOOK_RUNS_SECTIONS",
     "AcceptResult",
     "ClaimAction",
     "ClaimIntent",
@@ -285,10 +309,11 @@ __all__ = [
     "HookRunActed",
     "HookRunCounts",
     "HookRunStatus",
+    "HookRunsCursor",
     "HookRunsPage",
+    "HookRunsSection",
     "ReplayClaim",
     "RetryOutcome",
     "RetryResult",
     "StartSpec",
-    "page_offset",
 ]

@@ -76,8 +76,8 @@ async def _lost_inside_the_start_row(world: SessionWorld, held: _HeldStartRow, s
 
 
 async def _turn_rows(session_id: str) -> list[RunRow]:
-    scoped = await get_run_index_store().list(RunScope(every_row=True), RunIndexFilter(session=session_id), limit=100)
-    return [entry.row for entry in scoped]
+    page = await get_run_index_store().list(RunScope(every_row=True), RunIndexFilter(session=session_id), limit=100)
+    return [entry.row for entry in page.rows]
 
 
 async def _started_turns(world: SessionWorld, session_id: str) -> list[int]:

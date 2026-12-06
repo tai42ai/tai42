@@ -17,6 +17,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, NotFoundError
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 from .conftest import ResolvedCaller, create_record, resolve_caller_as
 from .read_doors_harness import routed_record_redis, routed_record_store, serve_read_route_as_api
@@ -227,32 +228,34 @@ async def test_thread_listing_summarizes_and_pages(routed_record_store, monkeypa
         )
     resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
-    first = await ops.list_conversation_threads("chat", page=1, page_size=2)
+    first = await ops.list_conversation_threads("chat", page_size=2)
     assert first["total"] == 3
-    assert first["next_page"] == 2
+    assert first["next_cursor"] is not None
     assert [item["thread_id"] for item in first["items"]] == ["bridge:chat:+15550002", "bridge:chat:+15550001"]
     assert first["items"][0]["message_count"] == 1
     assert first["items"][0]["last_delivery_status"] == "delivered"
     assert first["items"][0]["client_address"] == "user-7"
 
-    last = await ops.list_conversation_threads("chat", page=2, page_size=2)
+    last = await ops.list_conversation_threads("chat", cursor=first["next_cursor"], page_size=2)
     assert [item["thread_id"] for item in last["items"]] == ["bridge:chat:+15550000"]
-    assert last["next_page"] is None
+    assert last["next_cursor"] is None
 
 
-async def test_thread_listing_refuses_an_unknown_route_and_a_bad_page(routed_record_store, monkeypatch):
+async def test_thread_listing_refuses_an_unknown_route_a_bad_page_size_and_a_malformed_cursor(
+    routed_record_store, monkeypatch
+):
     resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
     with pytest.raises(NotFoundError, match="conversation route not found"):
         await ops.list_conversation_threads("other-route")
     with pytest.raises(BadRequestError, match="must be >= 1"):
-        await ops.list_conversation_threads("chat", page=0)
-    with pytest.raises(BadRequestError, match="must be >= 1"):
-        await ops.list_conversation_threads("chat", page=1, page_size=0)
+        await ops.list_conversation_threads("chat", page_size=0)
+    with pytest.raises(BadRequestError, match="'cursor' is malformed"):
+        await ops.list_conversation_threads("chat", cursor="not-a-cursor")
 
 
 async def test_a_page_size_above_the_cap_is_capped_not_refused(routed_record_store, monkeypatch):
     resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
-    listed = await ops.list_conversation_threads("chat", page=1, page_size=10_000)
+    listed = await ops.list_conversation_threads("chat", page_size=10_000)
     assert listed["page_size"] == ops.MAX_THREAD_PAGE_SIZE
 
 
@@ -288,7 +291,7 @@ async def test_a_thread_reads_oldest_first_for_a_grant_holder(routed_record_stor
 
     assert [item["message_id"] for item in read["items"]] == ["t0", "t1"]
     assert read["total"] == 2
-    assert read["next_page"] is None
+    assert read["next_cursor"] is None
     assert read["order"] == "asc"
     # A route-keyed thread aggregates no linked person.
     assert read["person_id"] is None
@@ -347,16 +350,20 @@ async def test_a_channel_thread_reads_for_a_grant_holder(routed_record_store, mo
 
 
 async def test_reading_past_the_end_gets_an_empty_page_not_a_refusal(routed_record_store, monkeypatch):
-    # A page past the end of a thread that reads is valid data, never a 404.
+    # A cursor past the end of a thread that reads is valid data, never a 404.
     serve_read_route_as_api(monkeypatch)
     await _seed_thread(routed_record_store, caller_principal="alice")
     resolve_caller_as(monkeypatch, ResolvedCaller("alice", is_admin=False))
 
-    read = await ops.get_conversation_thread("chat", _THREAD, page=9, page_size=1)
+    whole = await ops.get_conversation_thread("chat", _THREAD, page_size=1)
+    last = await ops.get_conversation_thread("chat", _THREAD, cursor=whole["next_cursor"], page_size=1)
+    past = SortedSetPosition(score=4_000_000_000.0, member="zz").to_token()
+    read = await ops.get_conversation_thread("chat", _THREAD, cursor=past, page_size=1)
 
+    assert last["next_cursor"] is None
     assert read["items"] == []
     assert read["total"] == 2
-    assert read["next_page"] is None
+    assert read["next_cursor"] is None
 
 
 async def test_an_unknown_thread_is_404(routed_record_store, monkeypatch):
@@ -394,13 +401,13 @@ async def test_the_transcript_pages(routed_record_store, monkeypatch):
     await _seed_thread(routed_record_store, caller_principal="alice")
     resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
-    first = await ops.get_conversation_thread("chat", _THREAD, page=1, page_size=1)
-    second = await ops.get_conversation_thread("chat", _THREAD, page=2, page_size=1)
+    first = await ops.get_conversation_thread("chat", _THREAD, page_size=1)
+    second = await ops.get_conversation_thread("chat", _THREAD, cursor=first["next_cursor"], page_size=1)
 
     assert [item["message_id"] for item in first["items"]] == ["t0"]
-    assert first["next_page"] == 2
+    assert first["next_cursor"] is not None
     assert [item["message_id"] for item in second["items"]] == ["t1"]
-    assert second["next_page"] is None
+    assert second["next_cursor"] is None
 
 
 async def test_the_transcript_tails_newest_first_on_request(routed_record_store, monkeypatch):
@@ -409,14 +416,14 @@ async def test_the_transcript_tails_newest_first_on_request(routed_record_store,
     await _seed_thread(routed_record_store, caller_principal="alice")
     resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
-    first = await ops.get_conversation_thread("chat", _THREAD, page=1, page_size=1, order="desc")
-    second = await ops.get_conversation_thread("chat", _THREAD, page=2, page_size=1, order="desc")
+    first = await ops.get_conversation_thread("chat", _THREAD, page_size=1, order="desc")
+    second = await ops.get_conversation_thread("chat", _THREAD, cursor=first["next_cursor"], page_size=1, order="desc")
 
     assert [item["message_id"] for item in first["items"]] == ["t1"]
     assert first["order"] == "desc"
-    assert first["next_page"] == 2
+    assert first["next_cursor"] is not None
     assert [item["message_id"] for item in second["items"]] == ["t0"]
-    assert second["next_page"] is None
+    assert second["next_cursor"] is None
 
 
 async def test_the_transcript_refuses_an_unknown_order(routed_record_store, monkeypatch):
@@ -435,22 +442,13 @@ async def test_the_transcript_refuses_a_blank_thread_id(routed_record_store, mon
             await ops.get_conversation_thread("chat", blank)
 
 
-async def test_the_transcript_refuses_a_page_past_the_served_maximum(routed_record_store, monkeypatch):
-    # A page that big names an offset the index cannot be sliced at, which the backend
-    # answers with an error of its own — a malformed window, refused as one.
+async def test_the_transcript_refuses_a_malformed_cursor_and_a_bad_page_size(routed_record_store, monkeypatch):
     await _seed_thread(routed_record_store, caller_principal="alice")
     resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
-    with pytest.raises(BadRequestError, match="page must be <="):
-        await ops.get_conversation_thread("chat", _THREAD, page=2**62)
-    with pytest.raises(BadRequestError, match="page must be <="):
-        await ops.list_conversation_threads("chat", page=2**62)
-
-
-async def test_the_transcript_refuses_a_bad_page(routed_record_store, monkeypatch):
-    await _seed_thread(routed_record_store, caller_principal="alice")
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+    with pytest.raises(BadRequestError, match="'cursor' is malformed"):
+        await ops.get_conversation_thread("chat", _THREAD, cursor="not-a-cursor")
     with pytest.raises(BadRequestError, match="must be >= 1"):
-        await ops.get_conversation_thread("chat", _THREAD, page=0)
+        await ops.get_conversation_thread("chat", _THREAD, page_size=0)
 
 
 # -- list_failed_conversations: admin-tier ------------------------------------

@@ -15,7 +15,9 @@ the store leans on:
 * the scoped list reads its named params: the rows the reader reads whole (every row, a
   restricted key's own, an unrestricted reader's own) and, for an unrestricted reader, the
   rows of the presets it reads; a filter on a field only a whole read shows matches only a
-  row read whole; newest-first with a ``run_id`` tiebreak;
+  row read whole; newest-first over ``(started_at, order_key)``, after the cursor's position, at
+  most ``limit`` rows;
+* the ``order_key`` column takes a random UUID at insert, as its ``gen_random_uuid()`` default does;
 * ``UPDATE ... attempts = COALESCE(%s::jsonb, attempts)`` likewise sets the attempts;
 * each usage figure of the terminal write is added to the row's, a NULL on either side keeping the other.
 
@@ -26,6 +28,7 @@ and the prune cutoff compare as the real ``timestamptz`` column would; reads yie
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -67,6 +70,7 @@ _COLUMNS = (
     "calls",
     "connections",
     "resumed_interactions",
+    "order_key",
 )
 
 
@@ -150,6 +154,7 @@ class _FakeCursor:
                     "calls": [],
                     "connections": [],
                     "resumed_interactions": [],
+                    "order_key": str(uuid.uuid4()),
                 }
             )
         elif norm.startswith("UPDATE run_index SET"):
@@ -204,11 +209,15 @@ class _FakeCursor:
                     and (params["outcome"] is None or r["outcome"] == params["outcome"])
                     and (params["t0"] is None or r["started_at"] >= params["t0"])
                     and (params["t1"] is None or r["started_at"] <= params["t1"])
+                    and (
+                        params["after_started"] is None
+                        or (r["started_at"], r["order_key"]) < (params["after_started"], params["after_key"])
+                    )
                 ):
                     continue
                 matched.append((r, whole))
-            matched.sort(key=lambda pair: (pair[0]["started_at"], pair[0]["run_id"]), reverse=True)
-            window = matched[params["offset"] : params["offset"] + params["limit"]]
+            matched.sort(key=lambda pair: (pair[0]["started_at"], pair[0]["order_key"]), reverse=True)
+            window = matched[: params["limit"]]
             self._all = [(*(r[column] for column in _COLUMNS), whole) for r, whole in window]
         elif norm.startswith("SELECT 1 FROM run_index WHERE trace_id ="):
             hit = any(r["trace_id"] == params["trace_id"] and _reads_whole(r, params) for r in pg.rows)

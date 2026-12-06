@@ -522,7 +522,7 @@ async def test_a_reply_to_a_sensitive_ask_is_recorded_without_its_body(sensitive
     assert record.ask_reply.medium_message_id == "reply-mid-1"
     body = None if sensitive else "s3cret-reply"
     assert record.ask_reply.answer == body
-    page, unreadable = await lua_env.store.search_route_messages("line", offset=0, limit=10, q="s3cret-reply")
+    page, unreadable = await lua_env.store.search_route_messages("line", limit=10, q="s3cret-reply")
     assert unreadable == 0
     assert [found.message_id for found in page.records] == ([] if sensitive else [record.message_id])
     assert ("s3cret-reply" in json.dumps(record.view())) is not sensitive

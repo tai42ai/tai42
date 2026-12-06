@@ -4,7 +4,7 @@ Thin adapters over the operations in :mod:`tai42_skeleton.operations.runs`:
 
 * ``GET /api/runs`` — a paginated, filterable list of the runs the caller reads
   (``action="read"``). The query string is decoded into the operation's flat params HERE
-  at the HTTP edge (a bad filter/page raises ``BadRequestError`` → 400), then the operation
+  at the HTTP edge (a bad filter, cursor or page size raises ``BadRequestError`` → 400), then the operation
   runs request-free.
 * ``GET /api/runs/export?format=csv|json`` — the same list unpaged under the same scope,
   filters and reduction, as a downloadable file (``action="read"``); more rows than
@@ -27,6 +27,7 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
+from tai42_kit.utils.keyset_paging import MalformedCursorError
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -36,11 +37,12 @@ from tai42_skeleton.operations import (
     operation_metadata_of,
     register_operation_route,
 )
+from tai42_skeleton.operations._paging import MALFORMED_CURSOR
 from tai42_skeleton.operations.response_models.runs import RunView
 from tai42_skeleton.operations.runs import RunsFilterQuery, export_run_views
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op
 from tai42_skeleton.operations.runs import prune_runs as _prune_runs_op
-from tai42_skeleton.runs.models import RUN_OUTCOMES
+from tai42_skeleton.runs.models import RUN_OUTCOMES, RunIndexCursor
 
 #: The runs family's door.
 API_RUNS_DOOR = DoorDeclaration(
@@ -103,15 +105,15 @@ def _extract_runs_filter(request: Request) -> dict[str, Any]:
 async def _extract_runs_query(request: Request) -> dict[str, Any]:
     """Decode the runs-list query string into the operation's flat params.
 
-    Raises the door's explicit 400 on a malformed filter, page, or time bound.
+    Raises the door's explicit 400 on a malformed filter, cursor, page size or time bound.
     """
-    page = _int(request, "page", 1)
     page_size = _int(request, "pageSize", 50)
-    if page < 1:
-        raise BadRequestError("'page' must be >= 1")
-    if page_size < 1:
-        raise BadRequestError("'pageSize' must be >= 1")
-    return {**_extract_runs_filter(request), "page": page, "page_size": page_size}
+    token = request.query_params.get("cursor")
+    try:
+        cursor = RunIndexCursor.from_token(token) if token is not None else None
+    except MalformedCursorError:
+        raise BadRequestError(MALFORMED_CURSOR) from None
+    return {**_extract_runs_filter(request), "cursor": cursor, "page_size": page_size}
 
 
 list_runs = register_operation_route(

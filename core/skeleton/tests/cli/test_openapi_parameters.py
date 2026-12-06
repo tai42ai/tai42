@@ -12,7 +12,6 @@ from tai42_skeleton.cli.openapi import _operation as _emit_operation
 from tai42_skeleton.cli.openapi import (
     _query_parameters,
 )
-from tai42_skeleton.operations.conversations import MAX_THREAD_PAGE
 
 from .conftest import schemas_for, schemas_for_pairs
 
@@ -26,26 +25,21 @@ def test_the_thread_read_doors_document_their_query_parameters(spec: dict) -> No
     params = {p["name"]: p for p in threads["parameters"]}
     assert params["route_name"]["in"] == "path"
     # The listing also publishes its optional ``status``/``address`` filters.
-    assert {name for name, p in params.items() if p["in"] == "query"} == {"page", "pageSize", "status", "address"}
-    assert params["page"]["required"] is False
+    assert {name for name, p in params.items() if p["in"] == "query"} == {"cursor", "pageSize", "status", "address"}
+    assert params["cursor"]["required"] is False
     assert params["pageSize"]["required"] is False
     assert params["status"]["required"] is False
     assert params["address"]["required"] is False
-    # Both bounds the door enforces: a page below 1 or past MAX_THREAD_PAGE is a 400, so a
-    # generated client refuses the window before the round trip.
-    assert params["page"]["schema"]["minimum"] == 1
-    assert params["page"]["schema"]["maximum"] == MAX_THREAD_PAGE
 
     transcript = spec["paths"]["/api/conversations/{route_name}/transcript"]["get"]
     assert "requestBody" not in transcript
     read = {p["name"]: p for p in transcript["parameters"]}
     # The transcript also publishes its optional ``q`` text filter.
-    assert {name for name, p in read.items() if p["in"] == "query"} == {"thread_id", "page", "pageSize", "order", "q"}
+    assert {name for name, p in read.items() if p["in"] == "query"} == {"thread_id", "cursor", "pageSize", "order", "q"}
     # The one required query value: a client generated without it cannot call the door.
     assert read["thread_id"]["required"] is True
     assert read["thread_id"]["schema"]["type"] == "string"
-    assert read["page"]["schema"]["minimum"] == 1
-    assert read["page"]["schema"]["maximum"] == MAX_THREAD_PAGE
+    assert read["cursor"]["required"] is False
     assert read["order"]["required"] is False
     assert read["order"]["schema"]["enum"] == ["asc", "desc"]
 
@@ -91,7 +85,7 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
     "/api/observability/metrics": (set(), {"from", "to", "granularity"}, set()),
     "/api/runs": (
         set(),
-        {"preset", "version", "principal", "session", "interaction", "outcome", "from", "to", "page", "pageSize"},
+        {"preset", "version", "principal", "session", "interaction", "outcome", "from", "to", "cursor", "pageSize"},
         set(),
     ),
     "/api/runs/export": (
@@ -114,7 +108,7 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
         {"q", "kind", "category", "tags", "namespace", "tier", "contract", "sort", "page", "page_size"},
         {"tags"},
     ),
-    "/api/conversations/{route_name}/messages/search": ({"q"}, {"page", "pageSize"}, set()),
+    "/api/conversations/{route_name}/messages/search": ({"q"}, {"cursor", "pageSize"}, set()),
 }
 
 

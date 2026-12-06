@@ -33,17 +33,17 @@ app = typer.Typer(
 @covers(("GET", "/api/interactions"))
 def list_interactions(
     ctx: typer.Context,
-    page: Annotated[int | None, typer.Option("--page", help="Page number (1-based).")] = None,
+    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Items per page (capped at 200).")] = None,
 ) -> None:
     """Print one page of pending interactions.
 
-    Example: ``tai interactions list --page 1 --page-size 50``
+    Example: ``tai interactions list --page-size 50``
     """
     ctx_obj = app_context(ctx)
     params: dict[str, str] = {}
-    if page is not None:
-        params["page"] = str(page)
+    if cursor is not None:
+        params["cursor"] = cursor
     if page_size is not None:
         params["pageSize"] = str(page_size)
     with ctx_obj.client() as client:

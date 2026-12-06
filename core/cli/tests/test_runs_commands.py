@@ -28,8 +28,7 @@ def test_runs_list(monkeypatch: pytest.MonkeyPatch) -> None:
                         "resumedInteractions": ["i_7"],
                     }
                 ],
-                "page": 1,
-                "nextPage": None,
+                "next_cursor": None,
             }
         )
 
@@ -41,6 +40,26 @@ def test_runs_list(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "alice" in result.output  # the principal column is listed
     assert "k_1" in result.output  # the key column is listed
     assert "c_5" in result.output  # the connections column is listed
+    assert "Next page" not in result.output
+
+
+def test_runs_list_prints_the_flag_that_reads_the_next_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response({"items": [{"runId": "run_1"}], "next_cursor": "Y3Vyc29y"})
+
+    result = run_cli(monkeypatch, handler, ["runs", "list"])
+    assert result.exit_code == 0, result.output
+    assert result.output.rstrip().endswith("Next page: --cursor Y3Vyc29y")
+
+
+def test_runs_list_json_is_the_page_as_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response({"items": [], "next_cursor": "Y3Vyc29y"})
+
+    result = run_cli(monkeypatch, handler, ["runs", "list"], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert "Next page" not in result.output
+    assert '"next_cursor": "Y3Vyc29y"' in result.output
 
 
 def test_runs_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,9 +74,9 @@ def test_runs_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
         assert params.get("outcome") == "aborted"
         assert params.get("from") == "2026-01-01T00:00:00"
         assert params.get("to") == "2026-02-01T00:00:00"
-        assert params.get("page") == "2"
+        assert params.get("cursor") == "Y3Vyc29y"
         assert params.get("pageSize") == "25"
-        return data_response({"items": [{"runId": "run_9", "outcome": "aborted"}], "page": 2, "nextPage": None})
+        return data_response({"items": [{"runId": "run_9", "outcome": "aborted"}], "next_cursor": None})
 
     result = run_cli(
         monkeypatch,
@@ -81,8 +100,8 @@ def test_runs_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
             "2026-01-01T00:00:00",
             "--to",
             "2026-02-01T00:00:00",
-            "--page",
-            "2",
+            "--cursor",
+            "Y3Vyc29y",
             "--page-size",
             "25",
         ],
@@ -97,7 +116,7 @@ def test_runs_list_export_downloads_the_filtered_list_raw(monkeypatch: pytest.Mo
         assert request.url.path == "/api/runs/export"
         assert request.url.params.get("format") == fmt
         assert request.url.params.get("outcome") == "error"
-        assert "page" not in request.url.params
+        assert "cursor" not in request.url.params
         return httpx.Response(200, text="runId,kind\nrun_1,tool\n", headers={"content-type": "text/csv"})
 
     result = run_cli(monkeypatch, handler, ["runs", "list", "--outcome", "error", "--export", "--format", fmt])
@@ -105,14 +124,14 @@ def test_runs_list_export_downloads_the_filtered_list_raw(monkeypatch: pytest.Mo
     assert "run_1,tool" in result.output
 
 
-@pytest.mark.parametrize("paging", [["--page", "2"], ["--page-size", "10"]])
+@pytest.mark.parametrize("paging", [["--cursor", "Y3Vyc29y"], ["--page-size", "10"]])
 def test_runs_list_export_refuses_the_paging_flags(monkeypatch: pytest.MonkeyPatch, paging: list[str]) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("a refused export sends no request")
 
     result = run_cli(monkeypatch, handler, ["runs", "list", "--export", *paging])
     assert result.exit_code == 2
-    assert "drop --page and --page-size" in result.output
+    assert "drop --cursor and --page-size" in result.output
 
 
 def test_runs_list_export_prints_the_bound_refusal(monkeypatch: pytest.MonkeyPatch) -> None:

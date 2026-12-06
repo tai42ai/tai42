@@ -58,15 +58,18 @@ from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, Record
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 from tai42_kit.ownership import whole_store_registration
+from tai42_kit.utils.keyset_paging import MalformedCursorError
 
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_FEATURE
 from tai42_skeleton.hooks.runs import runtime as hook_runs_runtime
+from tai42_skeleton.hooks.runs.listing import listed_sections
 from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
-from tai42_skeleton.hooks.runs.models import HookRun, page_offset
+from tai42_skeleton.hooks.runs.models import HookRun, HookRunsCursor, HookRunsSection
 from tai42_skeleton.hooks.trigger_auth import webhook_trigger_auth
 from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
+from tai42_skeleton.operations._paging import MALFORMED_CURSOR
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
 from tai42_skeleton.operations.ownership_acts import (
@@ -499,6 +502,17 @@ def _refuse_absent(run_id: str, outcome: str) -> NoReturn:
     raise ConflictError(f"hook run {run_id} is not failed")
 
 
+def _hook_runs_cursor(token: str, status: HookRunsSection | None) -> HookRunsCursor:
+    """The position ``token`` names in a listing of ``status``; a token no page of that listing answered is refused."""
+    try:
+        after = HookRunsCursor.from_token(token)
+    except MalformedCursorError:
+        after = None
+    if after is None or after.section not in listed_sections(status):
+        raise ValidationRejectedError(MALFORMED_CURSOR)
+    return after
+
+
 @operation(
     summary="List hook runs",
     tags=["hooks"],
@@ -518,12 +532,9 @@ async def list_hook_runs(
         raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
     if not 1 <= limit <= _MAX_RUNS_LIMIT:
         raise ValidationRejectedError(f"limit is between 1 and {_MAX_RUNS_LIMIT}, got {limit}")
-    try:
-        page_offset(cursor)
-    except ValueError as exc:
-        raise ValidationRejectedError(str(exc)) from None
+    after = _hook_runs_cursor(cursor, status) if cursor is not None else None
     manager = get_hooks_manager()
-    page = await manager.list_hook_runs(status, limit, cursor)
+    page = await manager.list_hook_runs(status, limit, after)
     counts = await manager.count_hook_runs()
     return {
         "items": [hook_run_view(run) for run in page.items],

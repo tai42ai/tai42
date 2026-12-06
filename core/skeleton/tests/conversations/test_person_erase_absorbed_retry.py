@@ -664,7 +664,7 @@ async def test_a_send_in_the_erase_window_is_deleted_and_a_message_after_the_dro
     assert result["erased"] is True
     assert result["removed"] == len(p_ids) + 1
     assert await world.lua_env.store.get_record(chat) is None
-    page, _unreadable = await world.lua_env.store.list_thread_records(LINE.route_name, thread, offset=0, limit=50)
+    page, _unreadable = await world.lua_env.store.list_thread_records(LINE.route_name, thread, limit=50)
     assert [record.message_id for record in page.records] == [fresh]
 
 

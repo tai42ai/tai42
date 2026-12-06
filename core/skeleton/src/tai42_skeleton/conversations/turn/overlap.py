@@ -137,10 +137,10 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
     depth = store.settings.thread_queue_depth
     read: list[ConversationRecord] = []
     counted = 0
-    offset = 0
+    after = None
     while counted < depth:
         page, unreadable = await store.list_thread_records(
-            lead.route_name, lead.thread_id, offset=offset, limit=depth, newest_first=True
+            lead.route_name, lead.thread_id, limit=depth, after=after, newest_first=True
         )
         counted += unreadable
         for record in page.records:
@@ -149,9 +149,9 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
             if record.origin != "send":
                 read.append(record)
                 counted += 1
-        offset += depth
-        if offset >= page.total:
+        if page.next is None:
             break
+        after = page.next
     carried = [r for r in read if _is_superseded(r) and r.successor_id in member_ids]
     carried.sort(key=lambda r: (r.created_at, r.message_id))
     return carried

@@ -19,17 +19,17 @@ register_door(API_INTERACTIONS_DOOR)
 
 
 async def _extract_page_window(request: Request) -> dict:
-    """The ``?page=`` / ``?pageSize=`` window as the list door's flat arguments.
+    """The ``?cursor=`` / ``?pageSize=`` window as the list door's flat arguments.
 
-    A GET reads its parameters from the query string, never a body. A non-integer
-    is a loud 400 here; the operation range-checks the pair and caps the size.
+    A GET reads its parameters from the query string, never a body. A non-integer page size
+    is a loud 400 here; the operation unpacks the cursor, range-checks the size and caps it.
     """
-    page = request.query_params.get("page", "1")
     page_size = request.query_params.get("pageSize", "50")
     try:
-        return {"page": int(page), "page_size": int(page_size)}
+        size = int(page_size)
     except ValueError as exc:
-        raise BadRequestError(f"page and pageSize must be integers: page={page!r} pageSize={page_size!r}") from exc
+        raise BadRequestError(f"pageSize must be an integer: pageSize={page_size!r}") from exc
+    return {"cursor": request.query_params.get("cursor"), "page_size": size}
 
 
 list_interactions = register_operation_route(

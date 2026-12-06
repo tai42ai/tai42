@@ -32,7 +32,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
-from tai42_skeleton.runs.models import RunIndexFilter, RunScope
+from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 from .._real_pg_opt_in import require_real_pg
@@ -78,8 +78,8 @@ async def _start(store: PostgresRunIndexStore, token: str, run_id: str, **kw) ->
     )
 
 
-async def _rows(s: PostgresRunIndexStore, filter_: RunIndexFilter, *, limit: int = 10, offset: int = 0):
-    return [scoped.row for scoped in await s.list(_EVERY, filter_, limit=limit, offset=offset)]
+async def _rows(s: PostgresRunIndexStore, filter_: RunIndexFilter, *, limit: int = 10):
+    return [scoped.row for scoped in (await s.list(_EVERY, filter_, limit=limit)).rows]
 
 
 async def test_outcome_check_constraint_rejects_unknown_state(store: tuple[PostgresRunIndexStore, str]) -> None:
@@ -164,18 +164,51 @@ async def test_timestamptz_range_filter_is_inclusive(store: tuple[PostgresRunInd
     assert [r.run_id for r in rows] == [f"{token}-r3", f"{token}-r2", f"{token}-r1"]
 
 
-async def test_newest_first_paging_breaks_ties_on_run_id(store: tuple[PostgresRunIndexStore, str]) -> None:
+async def test_cursor_walked_pages_list_rows_sharing_a_start_once_each(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
     s, token = store
-    # Three rows share ONE ``started_at`` — the deterministic tiebreak is ``run_id DESC``, so
-    # a keyset-free page still yields a stable total order across equal timestamps.
-    await _start(s, token, f"{token}-a", started_at=_iso(0))
-    await _start(s, token, f"{token}-b", started_at=_iso(0))
-    await _start(s, token, f"{token}-c", started_at=_iso(0))
+    for name in ("a", "b", "c"):
+        await _start(s, token, f"{token}-{name}", started_at=_iso(0))
     seen: list[str] = []
-    for page in (1, 2, 3):
-        rows = await _rows(s, RunIndexFilter(preset=token), limit=1, offset=page - 1)
-        seen.extend(r.run_id for r in rows)
-    assert seen == [f"{token}-c", f"{token}-b", f"{token}-a"]
+    page = await s.list(_EVERY, RunIndexFilter(preset=token), limit=1)
+    seen.extend(r.row.run_id for r in page.rows)
+    while page.next is not None:
+        page = await s.list(_EVERY, RunIndexFilter(preset=token), limit=1, after=page.next)
+        seen.extend(r.row.run_id for r in page.rows)
+    assert sorted(seen) == [f"{token}-a", f"{token}-b", f"{token}-c"]
+
+
+async def test_a_boundary_row_with_microseconds_round_trips_through_its_cursor(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    instant = _BASE + timedelta(seconds=5, microseconds=123457)
+    await _start(s, token, f"{token}-older", started_at=(instant - timedelta(microseconds=1)).isoformat())
+    await _start(s, token, f"{token}-edge", started_at=instant.isoformat())
+    await _start(s, token, f"{token}-twin", started_at=instant.isoformat())
+    first = await s.list(_EVERY, RunIndexFilter(preset=token), limit=1)
+    assert first.next is not None
+    token_cursor = RunIndexCursor.from_token(first.next.to_token())
+    assert token_cursor.started_at == instant
+    second = await s.list(_EVERY, RunIndexFilter(preset=token), limit=2, after=token_cursor)
+    listed = [r.row.run_id for r in first.rows + second.rows]
+    assert sorted(listed[:2]) == [f"{token}-edge", f"{token}-twin"]
+    assert listed[2] == f"{token}-older"
+
+
+async def test_a_row_written_ahead_between_pages_repeats_no_row_and_skips_none(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    for i in range(4):
+        await _start(s, token, f"{token}-r{i}", started_at=_iso(i))
+    first = await s.list(_EVERY, RunIndexFilter(preset=token), limit=2)
+    await _start(s, token, f"{token}-newer", started_at=_iso(10))
+    second = await s.list(_EVERY, RunIndexFilter(preset=token), limit=2, after=first.next)
+    assert [r.row.run_id for r in first.rows] == [f"{token}-r3", f"{token}-r2"]
+    assert [r.row.run_id for r in second.rows] == [f"{token}-r1", f"{token}-r0"]
+    assert second.next is None
 
 
 async def test_prune_deletes_strictly_before_cutoff(store: tuple[PostgresRunIndexStore, str]) -> None:
@@ -255,15 +288,19 @@ async def test_the_list_statement_reads_under_the_readers_scope(store: tuple[Pos
     through_preset = RunScope(principal=f"{token}-carol", presets=(token,))
     restricted = RunScope(key=f"{token}-k", presets=(token,))
     filter_ = RunIndexFilter(preset=token)
-    assert [(r.row.run_id, r.whole) for r in await s.list(only_own, filter_, limit=10)] == [(f"{token}-alice", True)]
-    assert {(r.row.run_id, r.whole) for r in await s.list(through_preset, filter_, limit=10)} == {
+    assert [(r.row.run_id, r.whole) for r in (await s.list(only_own, filter_, limit=10)).rows] == [
+        (f"{token}-alice", True)
+    ]
+    assert {(r.row.run_id, r.whole) for r in (await s.list(through_preset, filter_, limit=10)).rows} == {
         (f"{token}-alice", False),
         (f"{token}-bob", False),
     }
-    assert [(r.row.run_id, r.whole) for r in await s.list(restricted, filter_, limit=10)] == [(f"{token}-alice", True)]
+    assert [(r.row.run_id, r.whole) for r in (await s.list(restricted, filter_, limit=10)).rows] == [
+        (f"{token}-alice", True)
+    ]
     # A filter on the principal matches only the rows the reader reads whole.
     by_alice = RunIndexFilter(preset=token, principal=f"{token}-alice")
-    assert await s.list(through_preset, by_alice, limit=10) == []
+    assert (await s.list(through_preset, by_alice, limit=10)).rows == []
     assert await s.reads_trace(only_own, f"{token}-t") is True
     assert await s.reads_trace(restricted, f"{token}-t") is True
     assert await s.reads_trace(through_preset, f"{token}-t") is False

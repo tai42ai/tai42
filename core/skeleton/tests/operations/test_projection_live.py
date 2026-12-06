@@ -342,9 +342,8 @@ def test_interactions_read_tools_are_agent_callable():
             assert page == {
                 "items": [],
                 "total": 0,
-                "page": 1,
                 "page_size": 50,
-                "next_page": None,
+                "next_cursor": None,
                 "truncated": False,
             }
             parked = await app.tools.run_tool("list_pending_interactions", {})

@@ -767,6 +767,9 @@ CREATE TABLE IF NOT EXISTS run_index (
     -- (nested inline resumes roll up here, as they open no row of their own). Written
     -- at the terminal write; `[]` for a run that resumed nothing.
     resumed_interactions JSONB   NOT NULL DEFAULT '[]'::jsonb,
+    -- The list's tie-break across equal `started_at`, and the second half of its page
+    -- cursor: random, so a cursor discloses neither a run id nor the run volume.
+    order_key      UUID         NOT NULL DEFAULT gen_random_uuid(),
     PRIMARY KEY (run_id),
     CONSTRAINT run_index_kind_check
         CHECK (kind IN ('tool', 'model-call', 'turn')),
@@ -774,11 +777,12 @@ CREATE TABLE IF NOT EXISTS run_index (
         CHECK (outcome IN ('running', 'success', 'error', 'parked', 'aborted'))
 );
 
--- The list door pages newest-first over `started_at` and the retention prune deletes
--- by `started_at` cutoff, so a DESC index backs both the ordered page scan and the
--- range delete. A row of a session that exists lives with the session.
+-- The list door pages newest-first over `(started_at, order_key)` from its cursor and the
+-- retention prune deletes by `started_at` cutoff, so one composite DESC index backs the
+-- ordered keyset seek and the range delete. A row of a session that exists lives with the
+-- session.
 CREATE INDEX IF NOT EXISTS run_index_started_at_idx
-    ON run_index (started_at DESC);
+    ON run_index (started_at DESC, order_key DESC);
 
 -- The remaining indexes back the list statement's scope predicates (principal, key,
 -- preset name) and its equality filters (preset name+version, session, lifecycle

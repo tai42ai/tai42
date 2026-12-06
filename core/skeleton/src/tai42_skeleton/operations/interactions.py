@@ -39,6 +39,7 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.utils.keyset_paging import MalformedCursorError, page_past
 
 from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.channels.settle import complete_owed_settle
@@ -55,6 +56,7 @@ from tai42_skeleton.interactions.readers import current_reader, refusal
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_PENDING, InteractionStore
 from tai42_skeleton.interactions.store.address import AskAddress
+from tai42_skeleton.interactions.store.pending_order import PendingPosition
 from tai42_skeleton.interactions.withdrawal import (
     cancel_session_ask,
     lost_claim_refusal,
@@ -70,7 +72,7 @@ from tai42_skeleton.operations import (
     UpstreamError,
     operation,
 )
-from tai42_skeleton.operations._paging import next_page, page_bounds
+from tai42_skeleton.operations._paging import MALFORMED_CURSOR, page_limit
 from tai42_skeleton.operations.response_models.interactions import (
     InteractionActionResult,
     InteractionWindow,
@@ -555,18 +557,14 @@ def pending_frame(request: InteractionRequest) -> dict:
 #: valid data, not an error — so one read can never ask for an unbounded slice.
 MAX_INTERACTIONS_PAGE_SIZE = 200
 
-#: The highest page number the pending-list door serves. A page past it names a rank the
-#: index cannot be sliced at; it is a malformed window and is refused as one.
-MAX_INTERACTIONS_PAGE = 1_000_000
-
 
 class InteractionWindowQuery(BaseModel):
-    """The ``?page=``/``?pageSize=`` window the pending-list door takes.
+    """The ``?cursor=``/``?pageSize=`` window the pending-list door takes.
 
     Spec metadata only — the door parses its query at the HTTP edge.
     """
 
-    page: int = Field(default=1, ge=1, le=MAX_INTERACTIONS_PAGE, description="1-based page number, pending order.")
+    cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
         default=50,
         ge=1,
@@ -583,7 +581,7 @@ class InteractionWindowQuery(BaseModel):
     request_model=InteractionWindowQuery,
     response_model=InteractionWindow,
 )
-async def list_interactions(page: int = 1, page_size: int = 50) -> dict:
+async def list_interactions(cursor: str | None = None, page_size: int = 50) -> dict:
     """The pending questions the inbox shows, one page at a time.
 
     The initial-load surface a client reads BEFORE applying the live stream
@@ -592,35 +590,41 @@ async def list_interactions(page: int = 1, page_size: int = 50) -> dict:
     Order is the store's pending order (each group's most-recent question ``created_at``,
     then stream order within a group). A caller sees only the questions it reads
     (:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so
-    ``total`` is honest. A ``page`` or ``page_size`` below 1,
-    or a ``page`` above the served maximum, is a 400; a ``page_size`` above the cap is
-    capped, never refused. The pending read reconciles phantom/abandoned questions as it
-    goes (phantom-group prune, abandoned past-deadline prune, answered/missing skip). Returns
-    ``{"items", "total", "page", "page_size", "next_page", "truncated"}`` — ``items``
-    carry the same shape as the stream's add frames, and ``truncated`` is always
-    ``false`` (the pending index is the whole set, sliced in memory).
+    ``total`` is honest. A ``page_size`` below 1, or a ``cursor`` no page returned, is a 400; a
+    ``page_size`` above the cap is capped, never refused. A page continues after the cursor's
+    place, so a question answered or added ahead of it moves no later page. The pending read
+    reconciles phantom/abandoned questions as it goes (phantom-group prune, abandoned
+    past-deadline prune, answered/missing skip). Returns
+    ``{"items", "total", "page_size", "next_cursor", "truncated"}`` — ``items``
+    carry the same shape as the stream's add frames, ``next_cursor`` is ``None`` on the last
+    page, and ``truncated`` is always ``false`` (the pending index is the whole set, sliced in
+    memory).
     """
-    offset, limit = page_bounds(
-        page, page_size, max_page=MAX_INTERACTIONS_PAGE, max_page_size=MAX_INTERACTIONS_PAGE_SIZE
-    )
+    limit = page_limit(page_size, max_page_size=MAX_INTERACTIONS_PAGE_SIZE)
+    try:
+        after = PendingPosition.from_token(cursor) if cursor is not None else None
+    except MalformedCursorError:
+        raise BadRequestError(MALFORMED_CURSOR) from None
     # OFF gate: with no store configured nothing is pending — the honest empty page
     # (the malformed-window 400 above still applies, so the door is no configured oracle).
     if not interactions_store_configured():
-        return {"items": [], "total": 0, "page": page, "page_size": limit, "next_page": None, "truncated": False}
+        return {"items": [], "total": 0, "page_size": limit, "next_cursor": None, "truncated": False}
     store = InteractionStore(interactions_settings().key_prefix)
     reader = current_reader()
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         pending = await store.pending(r)
     # Filtered BEFORE paging so the total counts what the caller may actually see.
-    pending = [req for req in pending if reader.reads(AskAddress.of_request(req))]
-    total = len(pending)
-    window = pending[offset : offset + limit]
+    pending = [question for question in pending if reader.reads(AskAddress.of_request(question.request))]
+    window, following = page_past(
+        [(question.position, question.request) for question in pending],
+        limit,
+        None if after is None else lambda position: position.follows(after),
+    )
     return {
-        "items": [pending_frame(req) for req in window],
-        "total": total,
-        "page": page,
+        "items": [pending_frame(request) for request in window],
+        "total": len(pending),
         "page_size": limit,
-        "next_page": next_page(page, limit, total),
+        "next_cursor": following.to_token() if following is not None else None,
         "truncated": False,
     }
 

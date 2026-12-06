@@ -40,20 +40,19 @@ def test_interactions_list_gets_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
     page = {
         "items": [{"interaction_id": "i1", "question": "one?"}],
         "total": 1,
-        "page": 2,
         "page_size": 25,
-        "next_page": None,
+        "next_cursor": None,
         "truncated": False,
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/interactions"
-        assert request.url.params.get("page") == "2"
+        assert request.url.params.get("cursor") == "Y3Vyc29y"
         assert request.url.params.get("pageSize") == "25"
         return httpx.Response(200, json={"data": page})
 
-    result = run_cli(monkeypatch, handler, ["interactions", "list", "--page", "2", "--page-size", "25"])
+    result = run_cli(monkeypatch, handler, ["interactions", "list", "--cursor", "Y3Vyc29y", "--page-size", "25"])
     assert result.exit_code == 0, result.output
     assert "i1" in result.output
 

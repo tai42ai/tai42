@@ -55,7 +55,7 @@ async def test_the_thread_listing_filters_by_summary_status(line_record_store):
     )
 
     page, _unreadable = await line_record_store.list_route_threads(
-        _ROUTE, offset=0, limit=10, status=frozenset({DeliveryStatus.FAILED})
+        _ROUTE, limit=10, status=frozenset({DeliveryStatus.FAILED})
     )
 
     assert [thread.thread_id for thread in page.threads] == ["bridge:line:+2000"]
@@ -71,7 +71,7 @@ async def test_the_thread_listing_filters_by_address_substring(line_record_store
     await create_record(line_record_store, _record("a0", created_at=now, thread_id="bridge:line:+15550002222"))
     await create_record(line_record_store, _record("a1", created_at=now + 1, thread_id="bridge:line:+15559990000"))
 
-    page, _unreadable = await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10, address="2222")
+    page, _unreadable = await line_record_store.list_route_threads(_ROUTE, limit=10, address="2222")
 
     assert [thread.thread_id for thread in page.threads] == ["bridge:line:+15550002222"]
     assert page.total == 1
@@ -84,7 +84,7 @@ async def test_the_address_filter_never_matches_a_person_thread(line_record_stor
     now = time.time()
     await create_record(line_record_store, _record("p0", created_at=now, thread_id="bridge:@person:abc"))
 
-    page, _unreadable = await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10, address="abc")
+    page, _unreadable = await line_record_store.list_route_threads(_ROUTE, limit=10, address="abc")
 
     assert page.threads == []
     assert page.total == 0
@@ -103,7 +103,7 @@ async def test_status_and_address_filters_compose(line_record_store):
     )
 
     page, _unreadable = await line_record_store.list_route_threads(
-        _ROUTE, offset=0, limit=10, status=frozenset({DeliveryStatus.FAILED}), address="2200"
+        _ROUTE, limit=10, status=frozenset({DeliveryStatus.FAILED}), address="2200"
     )
 
     assert [thread.thread_id for thread in page.threads] == ["bridge:line:+15550002200"]
@@ -123,11 +123,9 @@ async def test_a_filtered_listing_pages_over_matches(line_record_store):
         )
     await create_record(line_record_store, _record("d0", created_at=now + 9, thread_id="bridge:line:+9999"))
 
-    first, _ = await line_record_store.list_route_threads(
-        _ROUTE, offset=0, limit=2, status=frozenset({DeliveryStatus.FAILED})
-    )
+    first, _ = await line_record_store.list_route_threads(_ROUTE, limit=2, status=frozenset({DeliveryStatus.FAILED}))
     second, _ = await line_record_store.list_route_threads(
-        _ROUTE, offset=2, limit=2, status=frozenset({DeliveryStatus.FAILED})
+        _ROUTE, limit=2, after=first.next, status=frozenset({DeliveryStatus.FAILED})
     )
 
     assert first.total == 3
@@ -146,7 +144,7 @@ async def test_a_filter_scan_that_spends_its_budget_reports_truncated(line_recor
         )
 
     page, _unreadable = await line_record_store.list_route_threads(
-        _ROUTE, offset=0, limit=10, status=frozenset({DeliveryStatus.FAILED})
+        _ROUTE, limit=10, status=frozenset({DeliveryStatus.FAILED})
     )
 
     assert page.truncated is True
@@ -172,7 +170,7 @@ async def test_a_filter_scan_reads_the_route_index_in_bounded_windows(
 
     monkeypatch.setattr(line_record_redis, "zrevrange", _windowed)
 
-    await line_record_store.list_route_threads(_ROUTE, offset=0, limit=10, address="100")
+    await line_record_store.list_route_threads(_ROUTE, limit=10, address="100")
 
     assert windows
     assert all(end - start + 1 == 2 for start, end in windows)
@@ -194,7 +192,7 @@ async def test_a_transcript_q_search_keeps_only_matching_records(line_record_sto
         _record("m2", created_at=now + 2, thread_id=_THREAD, inbound_text="ok", answer="your WIDGET is on the way"),
     )
 
-    page, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=10, q="widget")
+    page, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=10, q="widget")
 
     # Case-insensitive, over BOTH inbound text and answer.
     assert [record.message_id for record in page.records] == ["m1", "m2"]
@@ -206,7 +204,7 @@ async def test_a_transcript_q_search_with_no_match_is_an_empty_page_not_total_ze
     now = time.time()
     await create_record(line_record_store, _record("m0", created_at=now, thread_id=_THREAD, inbound_text="hello"))
 
-    page, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=10, q="nothing")
+    page, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=10, q="nothing")
 
     assert page.records == []
     assert page.total == 0
@@ -221,7 +219,7 @@ async def test_a_transcript_q_search_reports_truncated_on_budget(line_record_sto
             _record(f"m{index}", created_at=now + index, thread_id=_THREAD, inbound_text="no match here"),
         )
 
-    page, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=10, q="widget")
+    page, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=10, q="widget")
 
     assert page.truncated is True
 
@@ -236,7 +234,7 @@ async def test_a_transcript_q_search_counts_an_unreadable_member(line_record_sto
     )
     line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key("m0"))
 
-    page, unreadable = await line_record_store.list_thread_records(_ROUTE, _THREAD, offset=0, limit=10, q="widget")
+    page, unreadable = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=10, q="widget")
 
     assert [record.message_id for record in page.records] == ["m1"]
     assert unreadable == 1
@@ -258,11 +256,30 @@ async def test_search_route_messages_spans_every_thread(line_record_store):
         line_record_store, _record("b0", created_at=now + 2, thread_id="bridge:line:+2000", answer="your widget posted")
     )
 
-    found, _ = await line_record_store.search_route_messages(_ROUTE, offset=0, limit=10, q="widget")
+    found, _ = await line_record_store.search_route_messages(_ROUTE, limit=10, q="widget")
 
     assert {record.message_id for record in found.records} == {"a0", "b0"}
     assert found.total == 2
     assert found.truncated is False
+
+
+async def test_a_match_written_ahead_of_a_route_search_between_pages_repeats_none_and_skips_none(line_record_store):
+    now = time.time()
+    for index in range(4):
+        await create_record(
+            line_record_store,
+            _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+100{index}", inbound_text="widget"),
+        )
+
+    first, _ = await line_record_store.search_route_messages(_ROUTE, limit=2, q="widget")
+    await create_record(
+        line_record_store, _record("m9", created_at=now + 9, thread_id="bridge:line:+1009", inbound_text="widget")
+    )
+    second, _ = await line_record_store.search_route_messages(_ROUTE, limit=2, after=first.next, q="widget")
+
+    assert [record.message_id for record in first.records] == ["m3", "m2"]
+    assert [record.message_id for record in second.records] == ["m1", "m0"]
+    assert second.next is None
 
 
 async def test_search_route_messages_reports_truncated_on_budget(line_record_store, monkeypatch):
@@ -274,7 +291,7 @@ async def test_search_route_messages_reports_truncated_on_budget(line_record_sto
             _record(f"m{index}", created_at=now + index, thread_id="bridge:line:+1000", inbound_text="no match"),
         )
 
-    found, _ = await line_record_store.search_route_messages(_ROUTE, offset=0, limit=10, q="widget")
+    found, _ = await line_record_store.search_route_messages(_ROUTE, limit=10, q="widget")
 
     assert found.truncated is True
 
@@ -289,7 +306,7 @@ async def test_search_route_messages_skips_a_rowless_member_loudly(line_record_s
     )
     line_record_redis._hashes.pop(ConversationsSettings().keyspace.record_key("a0"))
 
-    found, unreadable = await line_record_store.search_route_messages(_ROUTE, offset=0, limit=10, q="widget")
+    found, unreadable = await line_record_store.search_route_messages(_ROUTE, limit=10, q="widget")
 
     assert [record.message_id for record in found.records] == ["a1"]
     assert unreadable == 1
@@ -308,7 +325,7 @@ async def test_search_route_messages_bounds_the_thread_dimension_on_empty_indexe
     for index in range(10):
         line_record_redis._zsets.setdefault(route_key, {})[f"bridge:line:+{index}"] = float(index)
 
-    found, _ = await line_record_store.search_route_messages(_ROUTE, offset=0, limit=10, q="widget")
+    found, _ = await line_record_store.search_route_messages(_ROUTE, limit=10, q="widget")
 
     assert found.records == []
     assert found.total == 0

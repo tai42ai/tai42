@@ -77,9 +77,8 @@ async def test_collection_reads_answer_200_empty(off_stack: TaiStack) -> None:
     assert await api.get("/api/interactions") == {
         "items": [],
         "total": 0,
-        "page": 1,
         "page_size": 50,
-        "next_page": None,
+        "next_cursor": None,
         "truncated": False,
     }
 

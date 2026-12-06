@@ -115,28 +115,50 @@ async def test_list_add_carries_media(wired):
     assert page["items"][0]["media"] == _EXPECTED_MEDIA_FRAME
 
 
-async def test_list_pages_bounds_cap_and_next_page(wired):
+async def test_list_pages_by_cursor_bounds_and_caps(wired):
     from tai42_skeleton.operations import BadRequestError
 
     for i in range(3):
         await _seed_addressed(wired, f"p{i}", f"g{i}", None)
     with _identity(user_id="op1", is_admin=True):
-        page1 = await ops.list_interactions(page=1, page_size=2)
-        assert len(page1["items"]) == 2
+        page1 = await ops.list_interactions(page_size=2)
+        assert [item["interaction_id"] for item in page1["items"]] == ["p0", "p1"]
         assert page1["total"] == 3
-        assert page1["next_page"] == 2  # off the indexed total, not the returned count
         assert page1["truncated"] is False
-        page2 = await ops.list_interactions(page=2, page_size=2)
-        assert len(page2["items"]) == 1
-        assert page2["next_page"] is None  # last page
+        page2 = await ops.list_interactions(cursor=page1["next_cursor"], page_size=2)
+        assert [item["interaction_id"] for item in page2["items"]] == ["p2"]
+        assert page2["next_cursor"] is None  # last page
         # A page size above the cap is CAPPED to 200 (valid data), never refused.
-        capped = await ops.list_interactions(page=1, page_size=5000)
+        capped = await ops.list_interactions(page_size=5000)
         assert capped["page_size"] == 200
         # A malformed window is a loud 400.
-        with pytest.raises(BadRequestError):
-            await ops.list_interactions(page=0, page_size=1)
-        with pytest.raises(BadRequestError):
-            await ops.list_interactions(page=1, page_size=0)
+        with pytest.raises(BadRequestError, match="must be >= 1"):
+            await ops.list_interactions(page_size=0)
+        with pytest.raises(BadRequestError, match="'cursor' is malformed"):
+            await ops.list_interactions(cursor="not-a-cursor")
+
+
+async def test_a_question_answered_ahead_of_the_listing_between_pages_skips_none(wired):
+    for i in range(4):
+        await _seed_addressed(wired, f"p{i}", f"g{i}", None)
+    with _identity(user_id="op1", is_admin=True):
+        page1 = await ops.list_interactions(page_size=2)
+        await wired.store.prune_pending(wired.fake, "p0", "g0")
+        page2 = await ops.list_interactions(cursor=page1["next_cursor"], page_size=2)
+    assert [item["interaction_id"] for item in page1["items"]] == ["p0", "p1"]
+    assert [item["interaction_id"] for item in page2["items"]] == ["p2", "p3"]
+
+
+async def test_a_question_listed_ahead_of_the_cursor_between_pages_repeats_none(wired):
+    for i in range(4):
+        await _seed_addressed(wired, f"p{i}", f"g{i}", None)
+    with _identity(user_id="op1", is_admin=True):
+        page1 = await ops.list_interactions(page_size=2)
+        await _seed_addressed(wired, "early", "g-early", None)
+        wired.fake._zadd(wired.store.pending_key, {"g-early": 0.0})
+        page2 = await ops.list_interactions(cursor=page1["next_cursor"], page_size=2)
+    assert [item["interaction_id"] for item in page1["items"]] == ["p0", "p1"]
+    assert [item["interaction_id"] for item in page2["items"]] == ["p2", "p3"]
 
 
 async def test_list_off_store_answers_empty_page(wired, monkeypatch):
@@ -144,11 +166,13 @@ async def test_list_off_store_answers_empty_page(wired, monkeypatch):
 
     monkeypatch.setattr(ops, "interactions_store_configured", lambda: False)
     with _identity(user_id="op1", is_admin=True):
-        page = await ops.list_interactions(page=1, page_size=5000)
-        assert page == {"items": [], "total": 0, "page": 1, "page_size": 200, "next_page": None, "truncated": False}
+        page = await ops.list_interactions(page_size=5000)
+        assert page == {"items": [], "total": 0, "page_size": 200, "next_cursor": None, "truncated": False}
         # A malformed window is a 400 even with the store OFF — no configured-vs-off oracle.
         with pytest.raises(BadRequestError):
-            await ops.list_interactions(page=0, page_size=1)
+            await ops.list_interactions(page_size=0)
+        with pytest.raises(BadRequestError):
+            await ops.list_interactions(cursor="not-a-cursor")
 
 
 async def test_list_add_without_media_omits_key(wired):

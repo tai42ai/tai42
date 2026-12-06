@@ -47,14 +47,13 @@ class InteractionWindow(BaseModel):
     """One page of pending questions.
 
     ``truncated`` is always false (the pending index is the whole set, sliced in
-    memory); ``next_page`` is ``null`` on the last page.
+    memory); ``next_cursor`` is ``null`` on the last page.
     """
 
     items: list[InteractionFrame]
     total: int
-    page: int
     page_size: int
-    next_page: int | None = None
+    next_cursor: str | None
     truncated: bool
 
 

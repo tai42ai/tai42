@@ -23,8 +23,11 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
+
 from . import serde, ttl
 from .keys import _StoreKeys
+from .pending_order import PendingPosition, PendingQuestion
 from .records import (
     KillTarget,
     decode_chain_keys,
@@ -390,8 +393,8 @@ class _StoreReads(_StoreKeys):
         raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         return serde.state_from_raw(raw)
 
-    async def pending(self, r: Redis) -> list[InteractionRequest]:
-        """The full pending-question set the paged list door serves.
+    async def pending(self, r: Redis) -> list[PendingQuestion]:
+        """The full pending-question set the paged list door serves, each with its place in the order.
 
         Ordered by ``pending_key`` score (each group's most-recent question
         ``created_at``) then stream order within a group. Performs the same
@@ -410,9 +413,10 @@ class _StoreReads(_StoreKeys):
         per-question ``HGETALL`` calls.
         """
         now = datetime.now(UTC)
-        pending: list[InteractionRequest] = []
-        for raw_group in await r.zrange(self.pending_key, 0, -1):
+        pending: list[PendingQuestion] = []
+        for raw_group, group_score in await r.zrange(self.pending_key, 0, -1, withscores=True):
             group_id = serde.as_str(raw_group)
+            group = SortedSetPosition(score=float(group_score), member=group_id)
             entries = await r.xrange(self.group_key(group_id))
             if not entries:
                 # The group's stream expired but lingered in the indexes — prune
@@ -424,12 +428,13 @@ class _StoreReads(_StoreKeys):
                 InteractionRequest.model_validate_json(serde.as_str(fields.get("request") or fields.get(b"request")))
                 for _entry_id, fields in entries
             ]
+            places = [PendingPosition(group=group, entry_id=serde.as_str(entry_id)) for entry_id, _fields in entries]
             # One pipeline for the whole group's state hashes — no N+1.
             pipe = r.pipeline()
             for req in requests:
                 pipe.hgetall(self.state_key(req.interaction_id))
             raw_states = await pipe.execute()
-            for req, raw in zip(requests, raw_states, strict=True):
+            for place, req, raw in zip(places, requests, raw_states, strict=True):
                 state = serde.state_from_raw(raw)
                 if state is None or state.status != "pending":
                     continue
@@ -444,7 +449,7 @@ class _StoreReads(_StoreKeys):
                 if state.request.mode != "async" and now >= state.request.timeout_at:
                     await self.prune_pending(r, req.interaction_id, group_id)
                     continue
-                pending.append(req)
+                pending.append(PendingQuestion(position=place, request=req))
         return pending
 
     async def list_parked_for(self, r: Redis, candidates: SubjectCandidates) -> list[dict[str, Any]]:

@@ -843,27 +843,6 @@ async def test_the_orphan_unindex_drops_a_member_whose_row_is_gone(store, lua_re
     assert await _indexed_under(lua_redis, "m1") == []
 
 
-async def test_the_largest_served_page_is_a_rank_redis_will_take(store, lua_redis):
-    # Why the paging guard has an UPPER bound: an offset past redis's signed-64 rank range
-    # is a ResponseError, which is not a typed operation error and would escape the door as
-    # an unmapped 500. The largest window the door serves must sit inside that range.
-    from redis.exceptions import ResponseError
-
-    from tai42_skeleton.operations.conversations import MAX_THREAD_PAGE, MAX_THREAD_PAGE_SIZE
-
-    thread = "bridge:line:t"
-    await create_record(store, _aged("m1", thread, time.time()))
-
-    largest, _ = await store.list_thread_records(
-        "line", thread, offset=(MAX_THREAD_PAGE - 1) * MAX_THREAD_PAGE_SIZE, limit=MAX_THREAD_PAGE_SIZE
-    )
-    assert largest.records == []
-    assert largest.total == 1
-
-    with pytest.raises(ResponseError):
-        await store.list_thread_records("line", thread, offset=2**63, limit=MAX_THREAD_PAGE_SIZE)
-
-
 # -- the sweep-owned terminal write (conversations:record:unreadable) ----------
 
 

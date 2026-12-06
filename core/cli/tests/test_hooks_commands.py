@@ -387,13 +387,13 @@ def test_hook_runs_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) -> N
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/hook-runs"
-        assert dict(request.url.params) == {"status": "failed", "limit": "10", "cursor": "50"}
+        assert dict(request.url.params) == {"status": "failed", "limit": "10", "cursor": "ZmFpbGVk"}
         return data_response({"items": [_RUN], "next_cursor": None, "outstanding": 0, "failed": 1})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["hooks", "runs", "list", "--status", "failed", "--limit", "10", "--cursor", "50"],
+        ["hooks", "runs", "list", "--status", "failed", "--limit", "10", "--cursor", "ZmFpbGVk"],
         json_output=True,
     )
     assert result.exit_code == 0, result.output
@@ -412,6 +412,16 @@ def test_hook_runs_list_renders_a_table_of_the_runs(monkeypatch: pytest.MonkeyPa
     shown = visible(result.output)
     assert "r1" in shown
     assert "acted" in shown
+    assert "Next page" not in shown
+
+
+def test_hook_runs_list_names_the_flag_that_reads_the_next_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response({"items": [_RUN], "next_cursor": "ZmFpbGVk", "outstanding": 0, "failed": 2})
+
+    result = run_cli(monkeypatch, handler, ["hooks", "runs", "list"])
+    assert result.exit_code == 0, result.output
+    assert visible(result.output).rstrip().endswith("Next page: --cursor ZmFpbGVk")
 
 
 def test_hook_runs_retry_posts_to_the_run(monkeypatch: pytest.MonkeyPatch) -> None:

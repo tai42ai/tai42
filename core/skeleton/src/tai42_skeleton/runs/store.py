@@ -25,12 +25,21 @@ from tai42_kit.clients.impl.postgres import Json, PostgresClient
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.runs.models import RunIndexFilter, RunKind, RunOutcome, RunRow, RunScope, ScopedRunRow
+from tai42_skeleton.runs.models import (
+    RunIndexCursor,
+    RunIndexFilter,
+    RunIndexPage,
+    RunKind,
+    RunOutcome,
+    RunRow,
+    RunScope,
+    ScopedRunRow,
+)
 
 _COLUMNS = (
     "run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, session_id, turn, "
     "interaction_id, outcome, started_at, ended_at, cost_usd, input_tokens, output_tokens, attempts, "
-    "calls, connections, resumed_interactions"
+    "calls, connections, resumed_interactions, order_key"
 )
 
 # Whether the reader reads a row whole: every row, the rows whose ``key`` a restricted reader is, or
@@ -44,8 +53,9 @@ _WHOLE = (
 # The list statement under the reader's scope: the rows it reads whole, and, for an unrestricted
 # reader, the rows of the presets it reads. Each filter on a field only a whole read shows matches
 # only a row read whole; every filter's ``(%s IS NULL OR …)`` clause is inert when unset, so the
-# statement is one static shape. Newest-first with a ``run_id`` tiebreak, so paging is
-# deterministic across equal ``started_at``.
+# statement is one static shape. Newest-first with an ``order_key`` tie-break, paged by keyset after
+# the cursor's ``(started_at, order_key)``, so a row written between two reads moves no page. The
+# tie-break is not ``run_id``: a cursor names its boundary row, and a facts-only row withholds its id.
 _LIST_SQL = (
     f"SELECT {_COLUMNS}, whole FROM (SELECT *, {_WHOLE} AS whole FROM run_index) AS scoped "  # noqa: S608 -- constant fragments
     "WHERE (whole OR (%(key)s::text IS NULL AND preset_name = ANY(%(presets)s::text[]))) "
@@ -57,7 +67,9 @@ _LIST_SQL = (
     "AND (%(outcome)s::text IS NULL OR outcome = %(outcome)s) "
     "AND (%(t0)s::timestamptz IS NULL OR started_at >= %(t0)s) "
     "AND (%(t1)s::timestamptz IS NULL OR started_at <= %(t1)s) "
-    "ORDER BY started_at DESC, run_id DESC LIMIT %(limit)s OFFSET %(offset)s"
+    "AND (%(after_started)s::timestamptz IS NULL "
+    "OR (started_at, order_key) < (%(after_started)s::timestamptz, %(after_key)s::uuid)) "
+    "ORDER BY started_at DESC, order_key DESC LIMIT %(limit)s"
 )
 
 _GET_SQL = f"SELECT {_COLUMNS} FROM run_index WHERE run_id = %s"  # noqa: S608 -- constant fragment
@@ -312,11 +324,12 @@ class PostgresRunIndexStore:
         _refuse_missing_run(cur, run_id)
 
     async def list(
-        self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, offset: int = 0
-    ) -> list[ScopedRunRow]:
-        """A newest-first slice of the rows ``scope`` reads that match ``filter_``, each with whether it is read whole.
+        self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, after: RunIndexCursor | None = None
+    ) -> RunIndexPage:
+        """A newest-first page of the rows ``scope`` reads that match ``filter_``, each with whether it is read whole.
 
-        ``limit`` rows from ``offset``.
+        At most ``limit`` rows past ``after`` (from the newest without one), and the cursor of the next
+        page when a row lies past this one.
         """
         params = {
             **_scope_params(scope),
@@ -328,13 +341,20 @@ class PostgresRunIndexStore:
             "outcome": filter_.outcome,
             "t0": filter_.t0,
             "t1": filter_.t1,
-            "limit": limit,
-            "offset": offset,
+            "after_started": after.started_at if after is not None else None,
+            "after_key": after.order_key if after is not None else None,
+            "limit": limit + 1,
         }
         async with self._cursor() as cur:
             await cur.execute(_LIST_SQL, params)
             rows = await cur.fetchall()
-        return [ScopedRunRow(row=_row(r[:-1]), whole=bool(r[-1])) for r in rows]
+        page = [ScopedRunRow(row=_row(r[:-1]), whole=bool(r[-1])) for r in rows[:limit]]
+        if len(rows) <= limit:
+            return RunIndexPage(rows=page, next=None)
+        last = page[-1].row
+        return RunIndexPage(
+            rows=page, next=RunIndexCursor(started_at=datetime.fromisoformat(last.started_at), order_key=last.order_key)
+        )
 
     async def get(self, run_id: str) -> RunRow | None:
         """The row of run ``run_id``; ``None`` when the index holds none."""
@@ -399,6 +419,7 @@ def _row(row: Any) -> RunRow:
         calls,
         connections,
         resumed_interactions,
+        order_key,
     ) = row
     return RunRow(
         run_id=run_id,
@@ -423,6 +444,7 @@ def _row(row: Any) -> RunRow:
         calls=list(calls),
         connections=list(connections),
         resumed_interactions=list(resumed_interactions),
+        order_key=str(order_key),
     )
 
 

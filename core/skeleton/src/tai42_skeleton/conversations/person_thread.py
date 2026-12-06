@@ -31,14 +31,14 @@ async def newest_person_thread_record(
     """
     routes = sorted(person_routes(person))
     depth = store.settings.thread_queue_depth
-    offset = 0
+    after = None
     while True:
         page, _unreadable = await store.list_person_thread_records(
-            routes, thread_id, offset=offset, limit=depth, newest_first=True
+            routes, thread_id, limit=depth, after=after, newest_first=True
         )
         for record in page.records:
             if record.origin != "send":
                 return record
-        offset += depth
-        if offset >= page.total:
+        if page.next is None:
             return None
+        after = page.next

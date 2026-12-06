@@ -171,7 +171,7 @@ async def test_cancel_pending_succeeds_then_gone(wired):
     assert await ops.cancel_interaction("p1") == {"interaction_id": "p1", "status": "cancelled"}
     # The state is gone (withdrawn); it no longer appears pending.
     assert await wired.store.get_state(wired.fake, "p1") is None
-    assert [req.interaction_id for req in await wired.store.pending(wired.fake)] == []
+    assert [q.request.interaction_id for q in await wired.store.pending(wired.fake)] == []
     # Idempotent at the store seam: a re-cancel finds it gone → a clean 404, never a
     # double-teardown.
     with pytest.raises(NotFoundError, match="Interaction not found"):

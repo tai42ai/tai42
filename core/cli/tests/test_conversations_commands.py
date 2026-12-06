@@ -689,13 +689,16 @@ def test_conversations_get_message(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_conversations_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/conversations/chat/threads"
-        assert request.url.params["page"] == "2"
+        assert request.url.params["cursor"] == "Y3Vyc29y"
         assert request.url.params["pageSize"] == "10"
-        return data_response({"items": [{"thread_id": "t1"}]})
+        return data_response({"items": [{"thread_id": "t1"}], "next_cursor": "bmV4dA"})
 
-    result = run_cli(monkeypatch, handler, ["conversations", "threads", "chat", "--page", "2", "--page-size", "10"])
+    result = run_cli(
+        monkeypatch, handler, ["conversations", "threads", "chat", "--cursor", "Y3Vyc29y", "--page-size", "10"]
+    )
     assert result.exit_code == 0, result.output
     assert "t1" in result.output
+    assert result.output.rstrip().endswith("Next page: --cursor bmV4dA")
 
 
 def test_conversations_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -703,14 +706,27 @@ def test_conversations_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.url.path == "/api/conversations/chat/transcript"
         assert request.url.params["thread_id"] == "bridge:chat:+1"
         assert request.url.params["order"] == "desc"
-        return data_response({"items": [{"message_id": "m1"}]})
+        assert request.url.params["cursor"] == "Y3Vyc29y"
+        return data_response({"items": [{"message_id": "m1"}], "next_cursor": "bmV4dA"})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["conversations", "transcript", "chat", "bridge:chat:+1", "--order", "desc"],
+        ["conversations", "transcript", "chat", "bridge:chat:+1", "--order", "desc", "--cursor", "Y3Vyc29y"],
     )
     assert result.exit_code == 0, result.output
+    assert result.output.rstrip().endswith("Next page: --cursor bmV4dA")
+
+
+def test_conversations_search_reads_on_from_a_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/conversations/chat/messages/search"
+        assert dict(request.url.params) == {"q": "widget", "pageSize": "50", "cursor": "Y3Vyc29y"}
+        return data_response({"items": [{"message_id": "m1"}], "next_cursor": None})
+
+    result = run_cli(monkeypatch, handler, ["conversations", "search", "chat", "--q", "widget", "--cursor", "Y3Vyc29y"])
+    assert result.exit_code == 0, result.output
+    assert "Next page" not in result.output
 
 
 def test_conversations_failed(monkeypatch: pytest.MonkeyPatch) -> None:
