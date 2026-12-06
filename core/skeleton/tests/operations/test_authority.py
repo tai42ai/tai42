@@ -238,7 +238,7 @@ async def test_a_minted_key_binds_with_its_fingerprint(monkeypatch: pytest.Monke
     async def _evaluable(resolved: object) -> None:
         assert resolved is standing
 
-    monkeypatch.setattr(authority, "assert_key_carries_authority", _carries)
+    monkeypatch.setattr(authority, "assert_identity_carries_authority", _carries)
     monkeypatch.setattr(authority, "assert_runs_as_evaluable", _evaluable)
 
     assert (

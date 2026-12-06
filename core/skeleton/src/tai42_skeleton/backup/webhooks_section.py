@@ -16,7 +16,7 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.hooks import HookParams
 from tai42_contract.states.errors import StatesError
 
-from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
 from tai42_skeleton.hooks import cache as hooks_cache
@@ -103,7 +103,7 @@ async def _restore_hooks(
             # transferred hook keeps its former owner's key, which its fire's bind refuses)
             # and the pass-role half (this route is admin-only fenced).
             await scan.assert_usable("hook", params.runs_as, bound_fingerprint=params.runs_as_fingerprint)
-        except (RunsAsWriteError, KeyAuthorityError, TokenFreeConditionError) as exc:
+        except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
             # Only these are per-record faults; other types propagate as the section's failure.
             report.errors.append(f"hook {name!r}: {exc}")
             report.skipped += 1

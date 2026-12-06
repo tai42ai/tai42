@@ -20,9 +20,10 @@ from tai42_contract.secrets import SecretValue
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
 
+from tai42_skeleton.access_control.standing import StandingDenyReason
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.authz import execution as execution_module
-from tai42_skeleton.authz.execution import IdentityBindError, KeyAuthorityError
+from tai42_skeleton.authz.execution import IdentityAuthorityError, IdentityBindError
 from tai42_skeleton.authz.execution_identity import (
     capture_fire_identity,
     get_execution_identity,
@@ -257,7 +258,9 @@ async def test_a_key_the_builder_refuses_fails_the_call_with_the_continuation_do
     tools: _Tools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def _disabled(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
-        raise KeyAuthorityError("access denied", principal=runs_as, defect="is disabled")
+        raise IdentityAuthorityError(
+            "access denied", principal=runs_as, defect="is disabled", reason=StandingDenyReason.DISABLED
+        )
 
     set_execution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(execution_module, "build_execution_identity", _disabled)

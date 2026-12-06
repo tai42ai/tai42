@@ -52,7 +52,7 @@ from tai42_kit.utils.schedule_subject import (
     platform_schedule_write,
 )
 
-from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report, current_import_mode, defer_to_import_end
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
@@ -486,7 +486,7 @@ async def _check_schedule_rows(payload: Any, scan: RunsAsScan) -> tuple[Any, lis
                     kwargs.get(SCHEDULE_RUNS_AS_ARG),
                     bound_fingerprint=kwargs.get(SCHEDULE_RUNS_AS_FINGERPRINT_ARG),
                 )
-            except (RunsAsWriteError, KeyAuthorityError, TokenFreeConditionError) as exc:
+            except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
                 refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
                 continue
         raw = kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None

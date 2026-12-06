@@ -27,9 +27,9 @@ from tai42_skeleton.access_control.standing import StandingDenied, resolve_stand
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz.execution import (
     RUNS_AS_NOT_HELD,
-    KeyAuthorityError,
+    IdentityAuthorityError,
     RunsAsWriteError,
-    assert_key_carries_authority,
+    assert_identity_carries_authority,
     runs_as_to_bind,
 )
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
@@ -180,7 +180,7 @@ def _unevaluable_key_refusal(
     )
 
 
-def _unfireable_key_refusal(caller: Caller, key: str, exc: KeyAuthorityError) -> BadRequestError:
+def _unfireable_key_refusal(caller: Caller, key: str, exc: IdentityAuthorityError) -> BadRequestError:
     """Build the 400 the bind door owes a caller whose runs_as key cannot carry a fire at all.
 
     Names the failing PRINCIPAL only when that principal is the caller's to name.
@@ -242,8 +242,8 @@ async def assert_runs_as_bindable(caller: Caller, kind: str, runs_as: str | None
         raise OperationFailedError("access_control: internal key-fingerprint resolution failure")
 
     try:
-        standing = await assert_key_carries_authority(enforcer, key, bound_fingerprint=fingerprint)
-    except KeyAuthorityError as exc:
+        standing = await assert_identity_carries_authority(enforcer, key, bound_fingerprint=fingerprint)
+    except IdentityAuthorityError as exc:
         raise _unfireable_key_refusal(caller, key, exc) from exc
 
     try:

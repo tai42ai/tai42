@@ -10,8 +10,10 @@ from typing import Any, LiteralString
 
 import pytest
 from tai42_contract.ownership import OwnerEndedError
+from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
+from tai42_skeleton.access_control import backup as ac_backup
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.ownership import team_things, tells
 from tai42_skeleton.ownership.completer import complete_once
@@ -19,6 +21,8 @@ from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_refusals import PrincipalMissingError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 
+from .._identity_provider import install_sole_identity_provider
+from ..access_control.conftest import SpyApiKeyProvider
 from ._acts_world import ActsWorld, acts_world, add_deployment_principal, column, gadget
 
 pytestmark = pytest.mark.integration
@@ -178,3 +182,37 @@ async def test_a_deployment_owned_record_is_listed_and_transferred_naming_the_de
     told = [call for call in world.told if call["address"].principal == "deployment"]
     assert [call["address"].kind for call in told] == ["deployment"]
     assert told[0]["message"] == (f"Ada transferred your gadget g-seeded to Ada at {moved.transferred_at.isoformat()}.")
+
+
+async def test_a_deployment_restored_with_access_control_off_has_its_owned_record_transferred(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A set-up deployment's archive restored into one without the deployment's own principal, access control off;
+    # then, access control on, an administrator transfers a record the deployment owns.
+    world = receivers
+    install_sole_identity_provider(SpyApiKeyProvider())
+    await add_deployment_principal()
+    archive = await ac_backup.export_access_control()
+    [archived] = [row for row in archive["principals"] if row["user_id"] == "deployment"]
+    await execute_store_sql("DELETE FROM access_control_policies WHERE user_id = 'deployment'")
+    await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = 'deployment'")
+    world.gadgets.records["g-seeded"] = gadget("deployment")
+    with monkeypatch.context() as gate:
+        gate.setenv("ACCESS_CONTROL_ENABLE", "false")
+        reset_all_settings()
+        report = await ac_backup.import_access_control({"principals": [archived]}, "skip")
+        gate.setenv("ACCESS_CONTROL_ENABLE", "true")
+        reset_all_settings()
+
+        moved = await transfer_team_thing(world.admin, "gadgets", "g-seeded", None)
+    reset_all_settings()
+
+    assert report.errors == []
+    assert (moved.owner, world.gadgets.records["g-seeded"].owner) == (world.admin, world.admin)
+    assert (
+        await column(
+            "SELECT former_owner || '/' || former_owner_name || '/' || former_owner_kind FROM owner_transfers "
+            "WHERE name = 'g-seeded'"
+        )
+        == "deployment/deployment/deployment"
+    )

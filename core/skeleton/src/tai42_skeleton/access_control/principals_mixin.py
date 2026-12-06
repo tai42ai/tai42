@@ -45,7 +45,7 @@ from tai42_skeleton.access_control.user import (
     DEPLOYMENT_PRINCIPAL,
     DeploymentPrincipalAdminError,
     is_admin_policy,
-    refuse_reserved_principal_id,
+    refuse_reserved_principal_identity,
 )
 from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY
 
@@ -168,9 +168,10 @@ async def _insert_principal_on_cursor(
 ) -> dict[str, Any]:
     """Insert a principal row on ``cur`` and return it; a duplicate ``user_id`` raises ``ValueError``.
 
-    The ``PRIMARY KEY (user_id)`` rejects a racing duplicate as the authority, never a silent
-    second row.
+    A reserved identity is refused before the insert. The ``PRIMARY KEY (user_id)`` rejects a
+    racing duplicate as the authority, never a silent second row.
     """
+    refuse_reserved_principal_identity(user_id, kind)
     try:
         await cur.execute(
             f"INSERT INTO access_control_principals (user_id, kind, display_name, created_by) "  # noqa: S608 constant column list, not user input
@@ -249,10 +250,10 @@ class PrincipalGuard:
     ) -> dict[str, Any]:
         """Insert the principal row under the guard and return it.
 
-        A duplicate ``user_id`` raises ``ValueError``; the deployment's own id and an id in the
-        platform's reserved ``system:`` namespace are refused before the insert.
+        A duplicate ``user_id`` raises ``ValueError``; the deployment's own id under another kind, its
+        kind under another id and an id in the platform's reserved ``system:`` namespace are refused
+        before the insert.
         """
-        refuse_reserved_principal_id(user_id)
         return await _insert_principal_on_cursor(self._cur, user_id, kind, display_name, created_by)
 
     async def create_deployment_principal(self) -> dict[str, Any]:
@@ -400,10 +401,9 @@ class PrincipalsStoreMixin(ABC):
         One transaction: take ``pg_advisory_xact_lock`` on :data:`FIRST_PRINCIPAL_LOCK_KEY`,
         count principals, and insert only when the count is zero. Returns the inserted row,
         or ``None`` when any principal already exists — the setup door's 409 signal. The
-        owner has no creator, so ``created_by`` is ``NULL``. The deployment's own id and an id in
-        the platform's reserved ``system:`` namespace are refused before any write.
+        owner has no creator, so ``created_by`` is ``NULL``. A reserved identity is refused as
+        :meth:`PrincipalGuard.create_principal` refuses it.
         """
-        refuse_reserved_principal_id(user_id)
         pool = await self._guard_pool()
         async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute("SELECT pg_advisory_xact_lock(%s)", (FIRST_PRINCIPAL_LOCK_KEY,))

@@ -72,7 +72,7 @@ def test_a_service_principal_s_transfer_names_the_principal() -> None:
     )
 
 
-def test_the_deployment_s_own_principal_reads_the_transfer_of_its_thing_on_its_own_feed() -> None:
+def test_the_transfer_text_of_the_deployment_s_thing_reads_your_thing() -> None:
     row = _transfer(former_owner="deployment", former_owner_name="deployment", former_owner_kind="deployment")
     assert tells.transfer_text(row, "preset") == (
         "Ada transferred your preset weekly to Ada at 2026-12-04T10:00:00+00:00."
@@ -139,7 +139,7 @@ def test_a_re_enabled_service_principal_s_tell_names_the_principal() -> None:
     )
 
 
-def test_the_re_enabled_deployment_s_own_principal_reads_its_tell_on_its_own_feed() -> None:
+def test_the_tell_text_of_the_re_enabled_deployment_s_own_principal_reads_your_account() -> None:
     row = _end(principal="deployment", principal_name="deployment", principal_kind="deployment")
     assert tells.owner_text(row) == (
         "Ada disabled your account at 2026-12-04T10:00:00+00:00. Nothing of yours passed to Ada."

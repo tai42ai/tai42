@@ -9,7 +9,7 @@ from tai42_contract.access_control.models import AccessPolicy
 
 from tai42_skeleton.authz import execution as authz_execution
 from tai42_skeleton.authz.execution import (
-    KeyAuthorityError,
+    IdentityAuthorityError,
     assert_policy_matches_fingerprint,
     rebuild_execution_identity,
 )
@@ -30,13 +30,13 @@ def test_a_fingerprintless_principal_matches_the_empty_bound_fingerprint():
 
 def test_a_minted_key_never_matches_the_empty_bound_fingerprint():
     # A gate-off-era record ("" bound) can never bind a MINTED key once the gate is on.
-    with pytest.raises(KeyAuthorityError):
+    with pytest.raises(IdentityAuthorityError):
         assert_policy_matches_fingerprint(_policy(fingerprint="fp-mint"), "svc-key", bound_fingerprint="")
 
 
 def test_a_bound_fingerprint_never_matches_a_policy_without_one():
     # The key was reminted-away (or the record is foreign): stored None vs a real bound.
-    with pytest.raises(KeyAuthorityError):
+    with pytest.raises(IdentityAuthorityError):
         assert_policy_matches_fingerprint(_policy(), "svc-key", bound_fingerprint="fp-old")
 
 
@@ -119,5 +119,5 @@ async def test_rebuild_posture_for_a_minted_key_with_a_stripped_fingerprint(gate
 async def test_a_durable_record_still_refuses_a_stripped_key(gate_on):
     # The durable side of the posture: a record that captured the real per-mint
     # fingerprint never matches a policy that has since lost it.
-    with pytest.raises(KeyAuthorityError):
+    with pytest.raises(IdentityAuthorityError):
         assert_policy_matches_fingerprint(_policy(), "svc-key-stripped", bound_fingerprint="fp-captured-at-write")

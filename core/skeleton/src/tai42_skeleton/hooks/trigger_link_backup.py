@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
@@ -233,7 +233,7 @@ async def restore_trigger_link(*, name: str, token_hash: str, record: dict, scan
     # Asserted before the write; a record that revives nothing never has its key read.
     try:
         await scan.assert_usable(TRIGGER_LINK_KIND.noun.one, model.runs_as, bound_fingerprint=model.runs_as_fingerprint)
-    except (RunsAsWriteError, KeyAuthorityError, TokenFreeConditionError) as exc:
+    except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
         raise TriggerLinkError(400, str(exc)) from exc
 
     async with client_ctx(RedisClient, settings.redis) as r:

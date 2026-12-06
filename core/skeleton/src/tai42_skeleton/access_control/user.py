@@ -21,7 +21,7 @@ PLATFORM_PROVENANCE_PREFIX = "system:"
 
 
 class ReservedPrincipalIdError(ValueError):
-    """A create naming the deployment's own principal id, or a user id in the platform's provenance namespace."""
+    """A create naming a reserved identity: the deployment's own id or kind on another, or a provenance user id."""
 
 
 class DeploymentPrincipalRemovalError(Exception):
@@ -51,10 +51,18 @@ def refuse_provenance_user_id(user_id: str) -> None:
         )
 
 
-def refuse_reserved_principal_id(user_id: str) -> None:
-    """Raise :class:`ReservedPrincipalIdError` when ``user_id`` is reserved: the deployment's own, or a provenance."""
-    if user_id == DEPLOYMENT_PRINCIPAL:
+def refuse_reserved_principal_identity(user_id: str, kind: str) -> None:
+    """Raise :class:`ReservedPrincipalIdError` unless a principal row of ``user_id`` and ``kind`` may exist.
+
+    The deployment's own id and its kind belong together: either one on a row without the other is
+    refused, as is an id in the provenance namespace.
+    """
+    if user_id == DEPLOYMENT_PRINCIPAL and kind != DEPLOYMENT_KIND:
         raise ReservedPrincipalIdError(f"principal id {user_id!r} is the deployment's own; choose another id")
+    if kind == DEPLOYMENT_KIND and user_id != DEPLOYMENT_PRINCIPAL:
+        raise ReservedPrincipalIdError(
+            f"principal kind {DEPLOYMENT_KIND!r} is the deployment's own alone; {user_id!r} cannot take it"
+        )
     refuse_provenance_user_id(user_id)
 
 

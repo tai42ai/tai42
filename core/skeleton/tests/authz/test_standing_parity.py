@@ -37,9 +37,9 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz import check
 from tai42_skeleton.authz.execution import (
-    KeyAuthorityError,
+    IdentityAuthorityError,
     RunsAsScan,
-    assert_key_carries_authority,
+    assert_identity_carries_authority,
     authorize_execution_agent_run,
 )
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -206,10 +206,10 @@ async def _agent_run_fire(principal: str) -> bool:
 
 async def _key_assert(principal: str) -> bool:
     try:
-        await assert_key_carries_authority(
+        await assert_identity_carries_authority(
             policy_enforcer(_settings()), principal, bound_fingerprint=_fingerprint(principal)
         )
-    except KeyAuthorityError:
+    except IdentityAuthorityError:
         return False
     return True
 
@@ -217,7 +217,7 @@ async def _key_assert(principal: str) -> bool:
 async def _bind_scan(principal: str) -> bool:
     try:
         await RunsAsScan().assert_usable("hook", principal, bound_fingerprint=_fingerprint(principal))
-    except KeyAuthorityError:
+    except IdentityAuthorityError:
         return False
     return True
 

@@ -172,27 +172,60 @@ async def test_import_restores_principals_before_tokens(pg: FakeAccessControlPg,
     assert any(row["user_id"] == "k1" for row in report.details["new_api_keys"])
 
 
-async def test_import_refuses_a_principal_row_with_the_deployment_id(
+def _archived_principal(user_id: str, kind: str, scopes: list[str]) -> dict[str, Any]:
+    return {
+        "user_id": user_id,
+        "kind": kind,
+        "display_name": user_id,
+        "created_by": None,
+        "disabled": False,
+        "created_at": None,
+        "policy": {"scopes": scopes, "policy_data": {}, "condition": None},
+    }
+
+
+async def test_import_restores_the_deployment_s_own_principal_from_its_archive_row(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
-    payload = {
-        "principals": [
-            {
-                "user_id": "deployment",
-                "kind": "service",
-                "display_name": "D",
-                "created_by": None,
-                "disabled": False,
-                "created_at": None,
-                "policy": {"scopes": ["*"], "policy_data": {}, "condition": None},
-            }
-        ],
-        "tokens": [],
-    }
+    payload = {"principals": [_archived_principal("deployment", "deployment", [])], "tokens": []}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert report.errors == []
+    restored = pg.principal("deployment")
+    assert restored is not None
+    assert (restored["kind"], restored["display_name"], restored["created_by"]) == ("deployment", "deployment", None)
+    assert pg.policy_body("deployment") == {"scopes": [], "policy_data": {}, "condition": None}
+
+
+async def test_import_refuses_an_admin_policy_on_the_deployment_s_own_archive_row(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"principals": [_archived_principal("deployment", "deployment", ["*"])], "tokens": []}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert pg.principal("deployment") is None
+    assert pg.policy("deployment") is None
+    refusal = "principal 'deployment' is the deployment's own and is never made an admin"
+    assert report.errors == [f"principal 'deployment': {refusal}"]
+
+
+async def test_import_refuses_the_deployment_s_id_under_another_kind(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"principals": [_archived_principal("deployment", "service", [])], "tokens": []}
     report = await ac_backup.import_access_control(payload, "skip")
     assert pg.principal("deployment") is None
     refusal = "principal id 'deployment' is the deployment's own; choose another id"
     assert report.errors == [f"principal 'deployment': {refusal}"]
+
+
+async def test_import_refuses_the_deployment_kind_under_another_id(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"principals": [_archived_principal("bot-2", "deployment", [])], "tokens": []}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert pg.principal("bot-2") is None
+    assert pg.policy("bot-2") is None
+    refusal = "principal kind 'deployment' is the deployment's own alone; 'bot-2' cannot take it"
+    assert report.errors == [f"principal 'bot-2': {refusal}"]
 
 
 async def test_import_restores_a_key_owned_by_a_disabled_principal(

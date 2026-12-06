@@ -22,7 +22,7 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.conversations import ConversationRoute, ConversationRouteBody
 from tai42_contract.states.errors import StatesError
 
-from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.managers.base_conversations_manager import (
@@ -90,7 +90,7 @@ async def _authorize_row(route: ConversationRoute, scan: RunsAsScan, report: Bac
         # that the key is the owner's (a transferred route keeps its former owner's key, which
         # its fire's bind refuses) and the pass-role half (this route is admin-only fenced).
         await scan.assert_usable("route", route.runs_as, bound_fingerprint=route.runs_as_fingerprint)
-    except (RunsAsWriteError, KeyAuthorityError, TokenFreeConditionError) as exc:
+    except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
         # A property of the ROW, so it is rejected per row. Other types (a corrupt stored
         # policy, a store read error) propagate as the section's own failure.
         report.errors.append(f"route {route.route_name!r}: {exc}")

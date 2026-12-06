@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tai42_skeleton.access_control.standing import StandingDenyReason
 from tai42_skeleton.authz import execution
 from tai42_skeleton.hooks.runs.models import DispatchKey
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
@@ -23,8 +24,11 @@ def revoked(monkeypatch) -> set[str]:
 
     async def _build(runs_as, *, bound_fingerprint):
         if runs_as in keys:
-            raise execution.KeyAuthorityError(
-                f"access denied: key {runs_as!r} has no policy", principal=runs_as, defect="x"
+            raise execution.IdentityAuthorityError(
+                f"access denied: key {runs_as!r} has no policy",
+                principal=runs_as,
+                defect="x",
+                reason=StandingDenyReason.NO_POLICY,
             )
         return await real(runs_as, bound_fingerprint=bound_fingerprint)
 

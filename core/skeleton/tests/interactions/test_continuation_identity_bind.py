@@ -35,10 +35,11 @@ from tai42_kit.interactions.park_kill import register_park_kill_handler
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy_version, roles
+from tai42_skeleton.access_control.standing import StandingDenyReason
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.authz import execution as execution_module
-from tai42_skeleton.authz.execution import IdentityBindError, KeyAuthorityError, bind_execution_identity
+from tai42_skeleton.authz.execution import IdentityAuthorityError, IdentityBindError, bind_execution_identity
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -100,8 +101,13 @@ def keys(monkeypatch) -> SimpleNamespace:
     return state
 
 
-def _disabled_key() -> KeyAuthorityError:
-    return KeyAuthorityError(f"access denied: key {_KEY!r} is disabled", principal=_KEY, defect="is disabled")
+def _disabled_key() -> IdentityAuthorityError:
+    return IdentityAuthorityError(
+        f"access denied: key {_KEY!r} is disabled",
+        principal=_KEY,
+        defect="is disabled",
+        reason=StandingDenyReason.DISABLED,
+    )
 
 
 class _Tools:

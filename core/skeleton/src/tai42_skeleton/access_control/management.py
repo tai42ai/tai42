@@ -384,10 +384,11 @@ async def restore_principal(
     ``policy`` is written as the principal's own policy unless a policy row for ``user_id`` is
     there already, which is kept; the files a written policy's condition names are held through
     the commit and its invalidation. The flag is applied with no last-admin count, onto both
-    homes. A duplicate ``user_id``, a scope with no live route, a condition naming a stored
-    template id the store lacks or a stored file not shared with everyone raises ``ValueError``
-    and writes nothing; a raise after the commit propagates with everything landed. Returns the
-    principal row.
+    homes. A duplicate ``user_id``, a reserved identity, a scope with no live route, a condition
+    naming a stored template id the store lacks or a stored file not shared with everyone raises
+    ``ValueError``, and an admin policy on the deployment's own principal raises
+    :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalAdminError`, each writing
+    nothing; a raise after the commit propagates with everything landed. Returns the principal row.
     """
 
     async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any]:

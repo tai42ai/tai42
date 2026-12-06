@@ -22,7 +22,7 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import check
-from tai42_skeleton.authz.execution import assert_key_carries_authority, bind_execution_identity
+from tai42_skeleton.authz.execution import assert_identity_carries_authority, bind_execution_identity
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
@@ -100,7 +100,7 @@ def _bind_enforcer() -> PolicyEnforcer:
 
 async def _bind_scan(key: str) -> None:
     """The bind door's two record-level questions: the key stands, then its conditions are evaluable."""
-    standing = await assert_key_carries_authority(_bind_enforcer(), key, bound_fingerprint=f"fp-{key}")
+    standing = await assert_identity_carries_authority(_bind_enforcer(), key, bound_fingerprint=f"fp-{key}")
     await assert_runs_as_evaluable(standing)
 
 

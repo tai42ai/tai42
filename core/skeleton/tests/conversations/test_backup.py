@@ -17,8 +17,9 @@ from tai42_contract.conversations import ApiConversationRoute, ChannelConversati
 from tai42_contract.template import TemplatedText
 from tests.agent._memoryless import MemorylessTestAgent
 
+from tai42_skeleton.access_control.standing import StandingDenyReason
 from tai42_skeleton.app import instance
-from tai42_skeleton.authz.execution import KeyAuthorityError, RunsAsScan
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.conversations import backup
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -46,8 +47,11 @@ class _RefusingScan:
     other key clears, so a refusal is shown to be per row."""
 
     refused = "revoked"
-    error: Exception = KeyAuthorityError(
-        "access denied: key 'revoked' has no policy", principal="revoked", defect="has no policy"
+    error: Exception = IdentityAuthorityError(
+        "access denied: key 'revoked' has no policy",
+        principal="revoked",
+        defect="has no policy",
+        reason=StandingDenyReason.NO_POLICY,
     )
 
     def __init__(self) -> None:

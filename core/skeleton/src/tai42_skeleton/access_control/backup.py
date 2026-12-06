@@ -21,6 +21,7 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report
 
 # The policy a principal with no policy row exports, and the body a restored principal
@@ -75,7 +76,9 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
     identity and is never overwritten; a missing/empty id or a store failure is a loud
     per-principal error. A policy the store refuses (a scope with no live route, a condition
     naming a stored template id the store lacks or a stored file not shared with everyone, read
-    against the files as the storage section leaves them) leaves nothing of the principal.
+    against the files as the storage section leaves them), a reserved identity, and an admin policy
+    on the deployment's own principal leave nothing of the principal. The deployment's own
+    principal restores from its archive row as any other.
 
     A principal whose policy row already exists in Postgres (but whose principal row does
     not — a Redis-only loss recovered from a surviving Postgres) keeps the live policy: the
@@ -106,7 +109,7 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
                 principal.get("policy") or _default_policy_body(),
                 bool(principal.get("disabled")),
             )
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, DeploymentPrincipalAdminError) as exc:
             report.errors.append(f"principal {user_id!r}: {exc}")
             report.skipped += 1
             continue

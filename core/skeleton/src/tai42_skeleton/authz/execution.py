@@ -6,7 +6,7 @@ fire; every policy writer bumps that version, so any authority reduction on the 
 owner lands on the very next fire.
 
 * :func:`build_execution_identity` / :func:`rebuild_execution_identity` /
-  :func:`assert_key_carries_authority` — the tokenless analogue of the HTTP auth backend's
+  :func:`assert_identity_carries_authority` — the tokenless analogue of the HTTP auth backend's
   standing stage (the same :func:`~tai42_skeleton.access_control.standing.resolve_standing`),
   with the owner taken from the key's stored ``policy_data`` and no credential to compare it
   against; with access control off they build the deployment's own identity.
@@ -80,10 +80,10 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str) -> Calle
     credential. No ``effective_scopes`` is carried: the check re-derives the owner
     attenuation live at every dispatch, which is what makes a mid-fire de-scope land.
 
-    Raises :class:`PermissionDeniedError` when the key cannot carry authority at all (no stored
-    policy, disabled, disabled/policy-less owner, fingerprint mismatch) — refusing here,
-    rather than returning an authority-less identity, is what stops a capability-tool fire
-    from running under a key that no longer exists. The identity's principal is the owner
+    Raises :class:`IdentityAuthorityError` when the bound identity, a key or an account, cannot
+    carry authority at all (no stored policy, disabled, disabled/policy-less owner, fingerprint
+    mismatch) — refusing here, rather than returning an authority-less identity, is what stops a
+    capability-tool fire from running under an identity that no longer exists. The identity's principal is the owner
     the key's stored policy names, or the key itself when it names none.
 
     With access control disabled the deployment's own identity is built, whatever key is
@@ -93,7 +93,9 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str) -> Calle
     if not settings.enable:
         return DEPLOYMENT_IDENTITY
 
-    standing = await assert_key_carries_authority(policy_enforcer(settings), key, bound_fingerprint=bound_fingerprint)
+    standing = await assert_identity_carries_authority(
+        policy_enforcer(settings), key, bound_fingerprint=bound_fingerprint
+    )
     claims = {} if standing.owner is None else {OWNER_USER_ID_CLAIM: standing.owner}
     # The admin verdict for the KEY the fire runs AS, read live from its own (owner-capped)
     # grants — the SAME discriminator the HTTP edge stamps, so a fire and an authenticated
@@ -110,20 +112,23 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str) -> Calle
     )
 
 
-class KeyAuthorityError(PermissionDeniedError):
-    """A key cannot carry authority AT ALL — the refusal :func:`assert_key_carries_authority` raises.
+class IdentityAuthorityError(PermissionDeniedError):
+    """A bound identity, a key or an account, cannot carry authority AT ALL.
 
-    ``principal`` is whose defect it is (the key or account, or its owner); ``defect`` is the phrase
-    naming it ("is disabled") and carries NO principal id, so a door answering an untrusted
-    caller can compose a refusal naming only the party that caller may read. The message names a
-    fingerprint-less account a ``principal``, a minted key a ``key``.
+    The refusal :func:`assert_identity_carries_authority` raises. ``principal`` is whose defect it
+    is (the key or account, or its owner); ``defect`` is the phrase naming it ("is disabled") and
+    carries NO principal id, so a door answering an untrusted caller can compose a refusal naming
+    only the party that caller may read; ``reason`` is the standing refusal it answers, ``None``
+    for one no standing read made. The message names a fingerprint-less account a ``principal``, a
+    minted key a ``key``.
     """
 
-    def __init__(self, message: str, *, principal: str, defect: str) -> None:
-        """Build the refusal with ``message``, the offending ``principal``, and the ``defect`` phrase."""
+    def __init__(self, message: str, *, principal: str, defect: str, reason: StandingDenyReason | None) -> None:
+        """Build the refusal with ``message``, the offending ``principal``, its ``defect`` and its ``reason``."""
         super().__init__(message)
         self.principal = principal
         self.defect = defect
+        self.reason = reason
 
 
 class IdentityBindError(PermissionDeniedError):
@@ -165,15 +170,29 @@ def _bound_noun(bound_fingerprint: str) -> str:
     return "key" if bound_fingerprint else "principal"
 
 
-def _bind_refusal_cause(key: str, refusal: KeyAuthorityError, *, bound_fingerprint: str) -> str:
+# The deployment's own principal has a policy from its creation on: with none it is not set up yet.
+_DEPLOYMENT_NOT_SET_UP = "the deployment is not set up yet; set it up with `tai setup` (or POST /api/setup)"
+
+
+def _bind_refusal_cause(key: str, refusal: IdentityAuthorityError, *, bound_fingerprint: str) -> str:
+    if key == DEPLOYMENT_PRINCIPAL and not bound_fingerprint and refusal.reason is StandingDenyReason.NO_POLICY:
+        return _DEPLOYMENT_NOT_SET_UP
     noun = _bound_noun(bound_fingerprint)
     party = f"its {noun}" if refusal.principal == key else f"its {noun}'s owner"
     return f"{party} {refusal.defect}"
 
 
-def _authority_refusal(key: str, principal: str, defect: str, *, noun: str) -> KeyAuthorityError:
+def _authority_refusal(
+    key: str, principal: str, defect: str, *, noun: str, reason: StandingDenyReason | None
+) -> IdentityAuthorityError:
     subject = f"{noun} {key!r}" if principal == key else f"owner {principal!r} of {noun} {key!r}"
-    return KeyAuthorityError(f"access denied: {subject} {defect}", principal=principal, defect=defect)
+    return IdentityAuthorityError(
+        f"access denied: {subject} {defect}", principal=principal, defect=defect, reason=reason
+    )
+
+
+def _standing_refusal(key: str, principal: str, reason: StandingDenyReason, *, noun: str) -> IdentityAuthorityError:
+    return _authority_refusal(key, principal, _STANDING_DEFECTS[reason], noun=noun, reason=reason)
 
 
 # The defect phrase each standing refusal names, on the principal it is about.
@@ -187,38 +206,34 @@ _STANDING_DEFECTS = {
 }
 
 
-def key_authority_refusal(key: str, denied: StandingDenied, *, bound_fingerprint: str) -> KeyAuthorityError:
-    """The :class:`KeyAuthorityError` a standing refusal of ``key`` bound to ``bound_fingerprint`` answers."""
-    return _authority_refusal(
-        key, denied.subject, _STANDING_DEFECTS[denied.reason], noun=_bound_noun(bound_fingerprint)
-    )
+def identity_authority_refusal(key: str, denied: StandingDenied, *, bound_fingerprint: str) -> IdentityAuthorityError:
+    """The :class:`IdentityAuthorityError` a standing refusal of ``key`` bound to ``bound_fingerprint`` answers."""
+    return _standing_refusal(key, denied.subject, denied.reason, noun=_bound_noun(bound_fingerprint))
 
 
 def assert_policy_matches_fingerprint(policy: AccessPolicy, key: str, *, bound_fingerprint: str) -> None:
     """Assert the LIVE ``policy`` of ``key`` still carries the per-mint fingerprint the binding anchored to.
 
-    Raises :class:`KeyAuthorityError` otherwise. The equality is
+    Raises :class:`IdentityAuthorityError` otherwise. The equality is
     :func:`~tai42_skeleton.access_control.standing.resolve_standing`'s, the one every door
     reads a fire's bound key identity through.
     """
     if not _fingerprint_matches(policy, bound_fingerprint):
-        raise _authority_refusal(
-            key, key, _STANDING_DEFECTS[StandingDenyReason.FINGERPRINT_MISMATCH], noun=_bound_noun(bound_fingerprint)
-        )
+        raise _standing_refusal(key, key, StandingDenyReason.FINGERPRINT_MISMATCH, noun=_bound_noun(bound_fingerprint))
 
 
-async def assert_key_carries_authority(enforcer: PolicyEnforcer, key: str, *, bound_fingerprint: str) -> Standing:
-    """Assert ``key`` can carry authority at all and answer its standing.
+async def assert_identity_carries_authority(enforcer: PolicyEnforcer, key: str, *, bound_fingerprint: str) -> Standing:
+    """Assert the bound identity ``key``, a minted key or an account, can carry authority at all; answer its standing.
 
-    Also asserts it is still the SAME minted key the binding named. Raises
-    :class:`KeyAuthorityError` for a key with no stored policy, a disabled
-    key, an owner that is disabled or has no policy, or a live fingerprint that is not
-    ``bound_fingerprint``. The ONE spelling of that refusal set: write doors run it so no
-    record names a key every fire would refuse, and a capability-tool dispatch runs it to
-    re-assert liveness the per-call decision never re-reads.
+    Also asserts it is still the SAME identity the binding named: ``bound_fingerprint`` is a minted
+    key's per-mint fingerprint, ``""`` for an account. Raises :class:`IdentityAuthorityError` for an
+    identity with no stored policy, a disabled one, an owner that is disabled or has no policy, or
+    a live fingerprint that is not ``bound_fingerprint``. The ONE spelling of that refusal set:
+    write doors run it so no record names an identity every fire would refuse, and a
+    capability-tool dispatch runs it to re-assert liveness the per-call decision never re-reads.
 
-    Key and owner grants are read against ONE already-read store version, so both answer
-    from the same cache generation; the owner is the one the key's STORED policy names.
+    Identity and owner grants are read against ONE already-read store version, so both answer
+    from the same cache generation; the owner is the one the identity's STORED policy names.
     """
     version = await enforcer.current_policy_version()
     try:
@@ -226,7 +241,7 @@ async def assert_key_carries_authority(enforcer: PolicyEnforcer, key: str, *, bo
             enforcer, key, version=version, verified_claims=None, bound_fingerprint=bound_fingerprint
         )
     except StandingDenied as denied:
-        raise key_authority_refusal(key, denied, bound_fingerprint=bound_fingerprint) from denied
+        raise identity_authority_refusal(key, denied, bound_fingerprint=bound_fingerprint) from denied
 
 
 @contextmanager
@@ -301,8 +316,9 @@ async def bind_execution_identity(
     one of its keys. A door whose identity is no record's passes ``None``.
 
     Raises :class:`IdentityBindError` for ``door``, body never entered, when ``runs_as`` names
-    no key, names no fingerprint, the key cannot carry authority (fingerprint mismatch among
-    them), or the key's principal is not ``owner``.
+    no key, names no fingerprint, the bound identity, a key or an account, cannot carry authority
+    (fingerprint mismatch among them), or its principal is not ``owner``. The deployment's own
+    principal with no policy is refused as not set up.
     """
     if not access_control_settings().enable:
         identity = DEPLOYMENT_IDENTITY
@@ -313,7 +329,7 @@ async def bind_execution_identity(
     else:
         try:
             identity = await build_execution_identity(runs_as, bound_fingerprint=bound_fingerprint)
-        except KeyAuthorityError as refusal:
+        except IdentityAuthorityError as refusal:
             raise IdentityBindError(
                 door=door, cause=_bind_refusal_cause(runs_as, refusal, bound_fingerprint=bound_fingerprint)
             ) from refusal
@@ -428,13 +444,13 @@ class RunsAsScan:
 
     def __init__(self) -> None:
         """Build the scan with an empty per-key verdict cache."""
-        self._verdict: dict[tuple[str, str], KeyAuthorityError | ExecutionConditionError | None] = {}
+        self._verdict: dict[tuple[str, str], IdentityAuthorityError | ExecutionConditionError | None] = {}
 
     async def assert_usable(self, kind: str, runs_as: str | None, *, bound_fingerprint: str | None) -> None:
         """Assert a ``kind`` record may name ``runs_as`` under ``bound_fingerprint``, reusing a cached verdict.
 
         Raises :class:`RunsAsWriteError` for a record the write rule refuses,
-        :class:`KeyAuthorityError` for a key no fire could run under (a missing or
+        :class:`IdentityAuthorityError` for a key no fire could run under (a missing or
         mismatched fingerprint among them) and :class:`ExecutionConditionError` for one a
         tokenless fire could not evaluate. A refusal is cached AS a refusal, so every record
         naming an unusable key is still refused on its own terms.
@@ -449,25 +465,25 @@ class RunsAsScan:
         if key_id is None:
             return
         if bound_fingerprint is None:
-            raise _authority_refusal(key_id, key_id, "names no fingerprint", noun="key")
+            raise _authority_refusal(key_id, key_id, "names no fingerprint", noun="key", reason=None)
         key = (key_id, bound_fingerprint)
         if key in self._verdict:
             recorded = self._verdict[key]
             if isinstance(recorded, ExecutionConditionError):
                 raise ExecutionConditionError(str(recorded), principal=recorded.principal) from recorded
             if recorded is not None:
-                raise KeyAuthorityError(
-                    str(recorded), principal=recorded.principal, defect=recorded.defect
+                raise IdentityAuthorityError(
+                    str(recorded), principal=recorded.principal, defect=recorded.defect, reason=recorded.reason
                 ) from recorded
             return
         try:
             # Authority first: a key with no policy row has no condition, so the evaluable
             # question would pass vacuously and admit a record every fire then dies on.
-            standing = await assert_key_carries_authority(
+            standing = await assert_identity_carries_authority(
                 policy_enforcer(access_control_settings()), key_id, bound_fingerprint=bound_fingerprint
             )
             await assert_runs_as_evaluable(standing)
-        except (KeyAuthorityError, ExecutionConditionError) as exc:
+        except (IdentityAuthorityError, ExecutionConditionError) as exc:
             self._verdict[key] = exc
             raise
         self._verdict[key] = None
@@ -514,7 +530,7 @@ async def authorize_execution_tool_call(
             # for a fingerprint-less ACCOUNT principal (resolved by the ONE equality),
             # None never. Refuse rather than re-read with no anchor at all.
             raise PermissionDeniedError("access denied: bound execution identity carries no key fingerprint")
-        await assert_key_carries_authority(
+        await assert_identity_carries_authority(
             policy_enforcer(settings), user_id, bound_fingerprint=identity.key_fingerprint
         )
         return

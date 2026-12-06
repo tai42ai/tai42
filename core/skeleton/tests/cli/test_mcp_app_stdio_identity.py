@@ -23,6 +23,7 @@ from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 import tai42_skeleton.versioning as versioning_module
+from tai42_skeleton.access_control import backup as ac_backup
 from tai42_skeleton.access_control import policy_version, roles
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.app.instance import app
@@ -114,9 +115,9 @@ async def _call_over_stdio(monkeypatch: pytest.MonkeyPatch, name: str, arguments
         return await client.call_tool(name, arguments)
 
 
-async def _disable_the_deployment_s_own() -> None:
+async def _set_the_deployment_s_own_disabled(disabled: bool) -> None:
     async with access_control_store().principal_guard_txn() as guard:
-        await guard.set_disabled("deployment", True)
+        await guard.set_disabled("deployment", disabled)
     await policy_version.bump_policy_version()
 
 
@@ -149,15 +150,41 @@ async def test_with_access_control_on_a_deployment_not_set_up_refuses_the_serve(
     with pytest.raises(IdentityBindError) as refused:
         await mcp_app.serve_stdio(app, _manifest())
 
-    assert str(refused.value) == "the mcp door's identity cannot be bound: its principal has no policy"
+    assert str(refused.value) == (
+        "the mcp door's identity cannot be bound: the deployment is not set up yet; "
+        "set it up with `tai setup` (or POST /api/setup)"
+    )
     assert recorded_runs == []
+
+
+async def test_with_access_control_on_a_deployment_restored_with_it_off_serves_as_its_own_principal(
+    monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
+) -> None:
+    # A set-up deployment's archive restored into a fresh one with access control off, then served with it on.
+    await _create_the_deployment_s_own()
+    archive = await ac_backup.export_access_control()
+    with monkeypatch.context() as fresh:
+        install_access_control_stores(fresh, FakeAccessControlPg(), FakeRedis())
+        fresh.setenv("ACCESS_CONTROL_ENABLE", "false")
+        reset_all_settings()
+        report = await ac_backup.import_access_control(archive, "skip")
+        fresh.setenv("ACCESS_CONTROL_ENABLE", "true")
+        reset_all_settings()
+
+        result = await _call_over_stdio(fresh, _TOOL, {"text": "hi"})
+    reset_all_settings()
+
+    assert report.errors == []
+    assert not result.isError, result.content
+    [row] = recorded_runs
+    assert (row["door"], row["principal"], row["key"], row["actor"]) == ("mcp", "deployment", None, "deployment")
 
 
 async def test_with_access_control_on_a_disabled_deployment_s_own_principal_refuses_the_serve(
     monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
 ) -> None:
     await _create_the_deployment_s_own()
-    await _disable_the_deployment_s_own()
+    await _set_the_deployment_s_own_disabled(True)
 
     with pytest.raises(IdentityBindError) as refused:
         await mcp_app.serve_stdio(app, _manifest())
@@ -173,7 +200,7 @@ async def test_with_access_control_on_a_disable_mid_serve_refuses_the_next_stdio
 
     async with _stdio_client(monkeypatch) as client:
         served = await client.call_tool(_TOOL, {"text": "hi"})
-        await _disable_the_deployment_s_own()
+        await _set_the_deployment_s_own_disabled(True)
         refused = await client.call_tool(_TOOL, {"text": "hi"})
 
     assert not served.isError, served.content
@@ -181,3 +208,20 @@ async def test_with_access_control_on_a_disable_mid_serve_refuses_the_next_stdio
     [text] = refused.content
     assert isinstance(text, TextContent)
     assert text.text == "access denied: principal 'deployment' is disabled"
+
+
+async def test_with_access_control_on_a_re_enable_mid_serve_serves_the_next_stdio_call(
+    monkeypatch: pytest.MonkeyPatch, access_control_on: FakeAccessControlPg, recorded_runs: list[dict[str, Any]]
+) -> None:
+    await _create_the_deployment_s_own()
+
+    async with _stdio_client(monkeypatch) as client:
+        await _set_the_deployment_s_own_disabled(True)
+        refused = await client.call_tool(_TOOL, {"text": "hi"})
+        await _set_the_deployment_s_own_disabled(False)
+        served = await client.call_tool(_TOOL, {"text": "hi"})
+
+    assert refused.isError
+    assert not served.isError, served.content
+    row = recorded_runs[-1]
+    assert (row["door"], row["principal"], row["key"], row["actor"]) == ("mcp", "deployment", None, "deployment")
