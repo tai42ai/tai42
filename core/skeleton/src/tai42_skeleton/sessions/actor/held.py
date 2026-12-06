@@ -7,7 +7,7 @@ compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kin
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -108,11 +108,15 @@ class Hold:
     It ends when released, stopped by a fence that changed no row, by its worker's stop, or on a failure of the hold's
     work. ``stop_told`` is set when the worker stops; the holder reads it where it reads the queue. A fork-opened
     session's view shares its source's hold while the fork runs.
+
+    Its writes and its lease's end never run at once: every fenced write of the hold runs in the hold's writes lock,
+    and the hold ends in the lock acquisition of the write that ended its lease, once that write committed.
     """
 
     token: str
     ended: bool = False
     stop_told: bool = False
+    _writes: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
     _acts_in_flight: int = field(default=0, init=False, repr=False, compare=False)
     _acts_done: asyncio.Future[None] | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -136,6 +140,14 @@ class Hold:
         if self._acts_in_flight == 0 and not self._acts_done.done():
             self._acts_done.set_result(None)
         return self._acts_done
+
+
+@dataclass
+class _LockedWrite:
+    """A fenced write in its hold's writes lock; ``ends_the_hold`` ends the hold once the write committed."""
+
+    write: SessionWrite
+    ends_the_hold: bool = False
 
 
 @dataclass
@@ -231,10 +243,26 @@ class HeldSession:
     async def fenced(self) -> AsyncIterator[SessionWrite]:
         """A write fenced by this holder's lease on the session, and on the other session of a fork it runs.
 
-        Each write is an act through the hold (``acting``).
+        Each write is an act through the hold (``acting``), run in the hold's writes lock.
         """
-        async with self.acting(), fenced_write(self.token, self.fence_ids) as write:
-            yield write
+        async with self._locked_write() as locked:
+            yield locked.write
+
+    async def write_ending_the_lease(self, ends_lease: Callable[[SessionWrite], Awaitable[bool]]) -> bool:
+        """Run ``ends_lease`` in one fenced write and end the hold where it answers that the lease ended; its answer."""
+        async with self._locked_write() as locked:
+            locked.ends_the_hold = await ends_lease(locked.write)
+        return locked.ends_the_hold
+
+    @asynccontextmanager
+    async def _locked_write(self) -> AsyncIterator[_LockedWrite]:
+        hold = self.hold
+        async with hold._writes:
+            async with self.acting(), fenced_write(self.token, self.fence_ids) as write:
+                locked = _LockedWrite(write)
+                yield locked
+            if locked.ends_the_hold:
+                hold.ended = True
 
     async def lease_is_lost(self) -> bool:
         """Whether the lease on the session is no longer this holder's, read from the store and nothing written.

@@ -111,7 +111,7 @@ def _a_command_whose_fenced_write_holds_the_row_through_the_release(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch, kind: str, write_it: Callable[[], Coroutine[Any, Any, Any]]
 ) -> tuple[list[bool], list[asyncio.Task[Any]], list[str]]:
     """The first release meets a ``kind`` command ``write_it`` writes through the fence from a task of the kind's own:
-    the write holds the session's row from before the release until the release waits on it, then commits.
+    the write holds the hold's writes lock from before the release until the release waits on it, then commits.
 
     What each release returned, the writing task, and the token of the hold the first release ran under.
     """
@@ -120,7 +120,9 @@ def _a_command_whose_fenced_write_holds_the_row_through_the_release(
     tokens: list[str] = []
     row_held = asyncio.Event()
     commit = asyncio.Event()
+    release_waits = asyncio.Event()
     write_command = writes.SessionWrite.write_command
+    write_ending_the_lease = held_module.HeldSession.write_ending_the_lease
 
     async def write_held_open(self: writes.SessionWrite, session_id: str, written: str, payload: Any) -> int:
         command_id = await write_command(self, session_id, written, payload)
@@ -129,8 +131,13 @@ def _a_command_whose_fenced_write_holds_the_row_through_the_release(
             await commit.wait()
         return command_id
 
+    async def waited_out(self: held_module.HeldSession, ends_lease: Callable[[writes.SessionWrite], Any]) -> bool:
+        # Entered, the release's write waits on the hold's writes lock before its first await returns.
+        release_waits.set()
+        return await write_ending_the_lease(self, ends_lease)
+
     async def commit_once_the_release_waits() -> None:
-        await world.until(a_statement_waits_on_a_row_lock)
+        await release_waits.wait()
         commit.set()
 
     async def the_write_holding_the_row(released_id: str) -> None:
@@ -142,6 +149,7 @@ def _a_command_whose_fenced_write_holds_the_row_through_the_release(
         committing.append(asyncio.create_task(commit_once_the_release_waits()))
 
     monkeypatch.setattr(writes.SessionWrite, "write_command", write_held_open)
+    monkeypatch.setattr(held_module.HeldSession, "write_ending_the_lease", waited_out)
     before_the_release(monkeypatch, the_write_holding_the_row)
     return release_outcomes(monkeypatch), writing, tokens
 
@@ -662,6 +670,37 @@ async def test_a_renewal_due_as_the_hold_releases_cleanly_waits_the_release_out_
     task = _HOLDERS[session_id][1]
     assert await hold_ended(task) is None
     assert outcomes[:1] == [True]
+    assert lease_lost_lines(caplog) == []
+    record = await read_record(session_id)
+    assert record is not None
+    assert record.holder is None
+
+
+@pytest.mark.parametrize("written", ["engine_turn", "fail"], ids=["an engine turn", "a kind's failure"])
+async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_ended_and_writes_nothing(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, written: str
+) -> None:
+    session_id = await world.opened()
+    await world.released(session_id)
+    outcomes = _release_held_past_its_commit(monkeypatch, 0.5)
+    caplog.set_level(logging.INFO)
+    await world.send(session_id, "hi")
+    task = _HOLDERS[session_id][1]
+
+    async def releasing() -> bool:
+        return bool(outcomes)
+
+    await world.until(releasing)
+    writing = (
+        world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
+        if written == "engine_turn"
+        else world.runtime.fail(**LISTENER_LOST)
+    )
+    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+        await writing
+    assert await hold_ended(task) is None
+    assert outcomes[:1] == [True]
+    assert await commands_taken_by(session_id, written) == []
     assert lease_lost_lines(caplog) == []
     record = await read_record(session_id)
     assert record is not None

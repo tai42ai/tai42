@@ -6,6 +6,7 @@ OPT-IN (the harness in ``conftest.py``).
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 from fastmcp.exceptions import ToolError
@@ -26,9 +27,11 @@ from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import fork_session, get_session
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import engine_turns
+from tai42_skeleton.sessions.actor import holder as holder_module
 from tai42_skeleton.sessions.actor.held import HoldEndedError
 from tai42_skeleton.sessions.actor.running_holders import held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
+from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.streams import wake_holder
 
 from .conftest import (
@@ -68,11 +71,22 @@ async def test_an_engine_event_opens_a_turn_bound_as_the_session_under_the_engin
     assert ended.turn == 0
 
 
-async def test_an_engine_event_with_no_engine_up_under_the_holder_is_refused_at_turn_zero(world: SessionWorld) -> None:
+async def test_an_engine_event_with_no_engine_up_under_the_holder_is_refused_at_turn_zero(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
     session_id = await world.opened(keep_running=True)
     holder = held_here(session_id)
     assert holder is not None
-    holder.held.engine_up = False
+    write_command = writes.SessionWrite.write_command
+
+    async def the_engine_ends_once_written(self: writes.SessionWrite, session_id: str, kind: str, payload: Any) -> int:
+        # The engine's end is read before the drain executes its event's command: a command the release sees.
+        command_id = await write_command(self, session_id, kind, payload)
+        if kind == "engine_turn":
+            holder.held.engine_up = False
+        return command_id
+
+    monkeypatch.setattr(writes.SessionWrite, "write_command", the_engine_ends_once_written)
     with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe9")
     (refused,) = await world.until_event(session_id, "error")
@@ -171,35 +185,29 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
     assert [event for event in events if event.event == "error"] == []
 
 
-async def _engine_turn_command_taken(session_id: str) -> bool:
-    async with skeleton_transaction() as conn:
-        cursor = await conn.execute(
-            "SELECT count(*) FROM session_commands"
-            " WHERE session_id = %s AND kind = 'engine_turn' AND taken_at IS NOT NULL",
-            (session_id,),
-        )
-        (taken,) = await cursor.fetchone()
-    return int(taken) == 1
-
-
-async def test_an_engine_turn_whose_command_runs_before_its_wake_is_published_answers_its_call(
+async def test_an_engine_turn_whose_command_is_read_before_its_wake_is_published_answers_its_call(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session_id = await world.opened(keep_running=True)
     holder = held_here(session_id)
     assert holder is not None
-    wake_released = asyncio.Event()
+    read = asyncio.Event()
+    pending_commands = holder_module.pending_commands
+
+    async def read_noted(read_id: str) -> list[Command]:
+        commands = await pending_commands(read_id)
+        if any(command.kind == "engine_turn" for command in commands):
+            read.set()
+        return commands
 
     async def held_wake(woken: str, command_id: int) -> None:
         holder.poke()
-        await wake_released.wait()
+        await read.wait()
         await wake_holder(woken, command_id)
 
+    monkeypatch.setattr(holder_module, "pending_commands", read_noted)
     monkeypatch.setattr(writes, "wake_holder", held_wake)
-    opener = asyncio.create_task(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"))
-    await world.until(lambda: _engine_turn_command_taken(session_id))
-    wake_released.set()
-    turn = await asyncio.wait_for(opener, timeout=10)
+    turn = await asyncio.wait_for(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"), timeout=10)
     assert turn.turn == 1
     await turn.end()
     events = await world.events(session_id)

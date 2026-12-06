@@ -91,7 +91,6 @@ class Holder:
         self.runtime = HolderRuntime(held, self)
         self._wake = asyncio.Event()
         self._releasing: asyncio.Future[None] | None = None
-        self._lease_writes = asyncio.Lock()
         self._failure: BaseException | None = None
         self._ended_own_lease = False
         self._task: asyncio.Task[None] | None = None
@@ -276,15 +275,11 @@ class Holder:
         self.poke()
 
     async def _renew(self) -> None:
-        """Renew the lease every third of it.
-
-        Never while a write that ends this holder's lease runs (the release's, the remove's), so this holder's own end
-        of its lease is no lost lease to it.
-        """
+        """Renew the lease every third of it, in a fenced write that writes nothing more."""
         third = sessions_settings().lease_seconds / 3
         while True:
             await asyncio.sleep(third)
-            async with self._lease_writes, self.held.fenced():
+            async with self.held.fenced():
                 pass
 
     async def run_lease_ending_write(self, ends_lease: Callable[[SessionWrite], Awaitable[bool]]) -> bool:
@@ -293,12 +288,9 @@ class Holder:
         The hold ends in the same lock as the write, once it committed, so a renewal waiting on it finds the hold ended
         and never a row this holder no longer holds.
         """
-        async with self._lease_writes:
-            async with self.held.fenced() as write:
-                ended = await ends_lease(write)
-            if ended:
-                self._ended_own_lease = True
-                self.held.hold.ended = True
+        ended = await self.held.write_ending_the_lease(ends_lease)
+        if ended:
+            self._ended_own_lease = True
         return ended
 
     async def _listen(self) -> None:
