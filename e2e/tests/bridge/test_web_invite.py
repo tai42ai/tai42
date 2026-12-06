@@ -1,6 +1,6 @@
 """The web invite: a pair code carried into the web chat by the ``?tai_pair=`` URL.
 
-One AGENT target reachable on a channel route (twilio) and a web route. The person mints a
+One template's target reachable on a channel route (twilio) and a web route. The person mints a
 code on the channel side (``/link``), then opens the web chat at ``?tai_pair=<code>``. The chat
 page carries the code as a browser-side coordinate the bundle submits ONCE as the visitor's
 first message — reusing the ordinary message door and the whole intercept path, with no new
@@ -50,7 +50,7 @@ pytestmark = [
         "kind:identity",
         "mutable",
         "helper:twilio",
-        "setting:agent",
+        "setting:agent-kind:e2e-fake-kind",
         "setting:conversations",
         "setting:seeded-access-control",
         "store:redis",
@@ -61,11 +61,9 @@ pytestmark = [
     ),
 ]
 
-_AGENT = "tools_agent"
-
 
 def _outbound(text: str) -> Callable[[str, dict], bool]:
-    """Predicate for the agent-side answer arriving on the visitor's live stream."""
+    """Predicate for the platform's answer arriving on the visitor's live stream."""
     return lambda event, data: event == "chat.message" and data["direction"] == "out" and text in data["text"]
 
 
@@ -86,14 +84,14 @@ async def test_a_pair_url_invite_redeems_on_the_first_and_only_submit(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     port = bridge.stack.port_b
-    await bridge.set_target_config(target_kind="agent", target_name=_AGENT, multichannel=True)
+    exec_ch = uniq("l17-exec-ch")
+    agent = await bridge.session_target(exec_ch)
+    await bridge.set_target_config(target_kind="agent", target_name=agent, multichannel=True)
 
     # The channel side of the same target: mint a code with /link over twilio.
-    exec_ch = uniq("l17-exec-ch")
-    await bridge.mint_key(user_id=exec_ch, scopes=["e2e-all"])
     route_ch = uniq("l17-route-ch").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_ch, agent=_AGENT, runs_as=exec_ch, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
+        route_name=route_ch, agent=agent, runs_as=exec_ch, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
     )
     link_inbound = bridge.twilio_inbound(
         our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text="/link", port=port
@@ -108,7 +106,7 @@ async def test_a_pair_url_invite_redeems_on_the_first_and_only_submit(
     exec_web = uniq("l17-exec-web")
     await bridge.mint_key(user_id=exec_web, scopes=["e2e-all"])
     await bridge.create_channel_route(
-        route_name=route_web, agent=_AGENT, runs_as=exec_web, channel="web", our_identity=identity
+        route_name=route_web, agent=agent, runs_as=exec_web, channel="web", our_identity=identity
     )
 
     # Open the chat page at ?tai_pair=<code>. The server ignores the query, so the shell it serves
@@ -144,14 +142,14 @@ async def test_the_routes_own_pairing_code_reply_and_refusal_are_read(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     port = bridge.stack.port_b
-    await bridge.set_target_config(target_kind="agent", target_name=_AGENT, multichannel=True)
+    exec_ch = uniq("l17w-exec-ch")
+    agent = await bridge.session_target(exec_ch)
+    await bridge.set_target_config(target_kind="agent", target_name=agent, multichannel=True)
 
     # The channel route words its /link reply: the template carries the fresh code and its expiry.
-    exec_ch = uniq("l17w-exec-ch")
-    await bridge.mint_key(user_id=exec_ch, scopes=["e2e-all"])
     await bridge.create_channel_route(
         route_name=uniq("l17w-route-ch").replace("_", "-"),
-        agent=_AGENT,
+        agent=agent,
         runs_as=exec_ch,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
@@ -174,7 +172,7 @@ async def test_the_routes_own_pairing_code_reply_and_refusal_are_read(
     invalid_reply = "That code did not work."
     await bridge.create_channel_route(
         route_name=uniq("l17w-route-web").replace("_", "-"),
-        agent=_AGENT,
+        agent=agent,
         runs_as=exec_web,
         channel="web",
         our_identity=identity,

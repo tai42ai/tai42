@@ -53,7 +53,6 @@ from ._bridge_support import (
     BridgeHarness,
     flow_components_of_type,
     post_inbound,
-    script_reply,
     wait_failed_records,
     wait_send_to,
     whatsapp_flow_action_request,
@@ -492,9 +491,6 @@ async def test_whatsapp_notify_form_reply_never_touches_a_pending_ask_on_the_sam
     wa_id = _fresh_wa_id()
     question = uniq("l27-wa-ask-q")
     ask_answer = uniq("l27-wa-ask-a")
-    # If the bridged notify-form turn routes to a target on the default identity, this
-    # scripted reply resolves it (the l7 defensive-script pattern).
-    script_reply(bridge.llm_stub, uniq("l27-wa-bridge"))
 
     ask_task = asyncio.create_task(
         ask_over(

@@ -28,8 +28,8 @@ from ._bridge_support import (
     TWILIO_INBOUND_PATH,
     BridgeHarness,
     post_inbound,
-    script_reply,
     wait_channel_send_count,
+    wait_probe_entries,
 )
 
 # FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL, not in CI.
@@ -106,39 +106,39 @@ async def test_over_cap_address_is_shed_with_one_slow_down_reply(
         await bridge.api().delete(f"/api/conversations/{route_name}", expect=200)
 
 
-@pytest.mark.needs("setting:CONVERSATIONS_MAX_CONCURRENT_TURNS=4", "helper:llm", "setting:agent")
-@pytest.mark.skipif(
-    HarnessSettings().is_real("llm"), reason="scripted-LLM is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL"
-)
+@pytest.mark.needs("setting:CONVERSATIONS_MAX_CONCURRENT_TURNS=4", "probe-tools")
 async def test_global_ceiling_bounds_concurrent_turns(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     identity = BRIDGE_TWILIO_FROM_B
     exec_key = uniq("l10b-exec")
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route_name = uniq("l10b-route").replace("_", "-")
-    await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", runs_as=exec_key, channel="twilio", our_identity=identity
+    key = uniq("l10b")
+    # Each turn's tool marks its start, holds the turn open so genuinely concurrent turns overlap, then marks its
+    # end, all on one list: its order is the order the turns entered and left.
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool="e2e_drain_probe",
+        runs_as=exec_key,
+        channel="twilio",
+        our_identity=identity,
+        start_expr=f'{{key: "{key}", seconds: 2}}',
     )
     port = bridge.stack.port_b
 
+    # Every fresh address gets its own full bucket, so all are admitted.
     burst = 3 * BRIDGE_MAX_CONCURRENT_TURNS
-    marker = uniq("l10b")
-    script_reply(bridge.llm_stub, *[f"burst {marker} {i}" for i in range(burst)])
+    for i in range(burst):
+        inbound = bridge.twilio_inbound(our_identity=identity, client=f"+1666{i:07d}", text="burst", port=port)
+        assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
+    markers = await wait_probe_entries(bridge, key, 2 * burst, deadline=90.0)
 
-    # Hold each turn's model call open so genuinely concurrent turns overlap and the stub can
-    # see the peak; every fresh address gets its own full bucket, so all are admitted.
-    bridge.llm_stub.set_response_delay(2.0)
-    try:
-        for i in range(burst):
-            client = f"+1666{i:07d}"
-            inbound = bridge.twilio_inbound(our_identity=identity, client=client, text="burst", port=port)
-            assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-        await wait_channel_send_count(bridge.fake_twilio, marker, burst, deadline=90.0)
-    finally:
-        bridge.llm_stub.set_response_delay(0.0)
-
+    in_flight = 0
+    peak = 0
+    for marker in markers:
+        in_flight += 1 if marker["value"] == "started" else -1
+        peak = max(peak, in_flight)
     # Turns genuinely overlapped (peak > 1), but never more than the ceiling at once — a
     # broken limiter would let the whole burst run concurrently.
-    peak = bridge.llm_stub.max_in_flight_completions
     assert 1 < peak <= BRIDGE_MAX_CONCURRENT_TURNS, (
         f"peak in-flight turns {peak}, ceiling {BRIDGE_MAX_CONCURRENT_TURNS}"
     )

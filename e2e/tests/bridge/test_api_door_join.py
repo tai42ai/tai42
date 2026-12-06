@@ -1,7 +1,7 @@
 """An api-door conversation joins a person, and the api caller reads the merged thread.
 
-An AGENT target reachable on a channel route (twilio) and an api route (person keys are
-agent-only). The person mints a code on the channel side and submits it through the API
+The echo tool's target reachable on a channel route (twilio) and an api route, each turn's answer
+its message's text. The person mints a code on the channel side and submits it through the API
 DOOR — a plain authed ``POST`` whose caller principal is the api conversation's identity
 (api-door conversations can join persons). The redeem answers ``linked``.
 
@@ -25,12 +25,13 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
+    ECHO_START,
+    ECHO_TOOL,
     LINKED_TEXT,
     TWILIO_INBOUND_PATH,
     BridgeHarness,
     extract_pair_code,
     post_inbound,
-    script_reply,
     transcript_path,
     wait_send_to,
 )
@@ -40,19 +41,17 @@ pytestmark = [
         "kind:channels:twilio",
         "kind:identity",
         "mutable",
-        "helper:llm",
+        "probe-tools",
         "helper:twilio",
-        "setting:agent",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
     pytest.mark.skipif(
-        HarnessSettings().is_real("llm") or HarnessSettings().is_real("twilio"),
-        reason="scripted-LLM + FakeTwilio are the 'llm'/'twilio' mock leg; real under TAI_E2E_REAL",
+        HarnessSettings().is_real("twilio"),
+        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
     ),
 ]
 
-_AGENT = "tools_agent"
 # The bridge thread namespaces: a route-keyed thread is ``bridge:{route}:{address}``; a
 # linked person's aggregated thread is ``bridge:@person:{person_id}``.
 _BRIDGE_PREFIX = "bridge:"
@@ -64,22 +63,31 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     port = bridge.stack.port_b
-    await bridge.set_target_config(target_kind="agent", target_name=_AGENT, multichannel=True)
+    await bridge.set_target_config(target_kind="tool", target_name=ECHO_TOOL, multichannel=True)
 
     # The channel leg: a twilio route that mints a code with /link.
     exec_ch = uniq("l19-exec-ch")
     await bridge.mint_key(user_id=exec_ch, scopes=["e2e-all"])
     route_ch = uniq("l19-route-ch").replace("_", "-")
-    await bridge.create_channel_route(
-        route_name=route_ch, agent=_AGENT, runs_as=exec_ch, channel="twilio", our_identity=BRIDGE_TWILIO_FROM
+    await bridge.create_tool_channel_route(
+        route_name=route_ch,
+        tool=ECHO_TOOL,
+        runs_as=exec_ch,
+        channel="twilio",
+        our_identity=BRIDGE_TWILIO_FROM,
+        start_expr=ECHO_START,
     )
     # The api leg: an api route, plus the caller key whose principal IS the api conversation's
     # identity (the turn runs as the route's runs_as key, not the caller).
     exec_api = uniq("l19-exec-api")
     await bridge.mint_key(user_id=exec_api, scopes=["e2e-all"])
     route_api = uniq("l19-route-api").replace("_", "-")
-    await bridge.create_api_route(
-        route_name=route_api, agent=_AGENT, runs_as=exec_api, callback_url=_UNREACHABLE_CALLBACK
+    await bridge.create_tool_api_route(
+        route_name=route_api,
+        tool=ECHO_TOOL,
+        runs_as=exec_api,
+        callback_url=_UNREACHABLE_CALLBACK,
+        start_expr=ECHO_START,
     )
     principal = uniq("l19-caller")
     caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))
@@ -108,18 +116,15 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
     # The two post-merge messages, one per leg, both key the aggregated person thread now.
     api_text = uniq("l19-api-in")
     ch_text = uniq("l19-ch-in")
-    api_answer = uniq("l19-api-ans")
-    ch_answer = uniq("l19-ch-ans")
-    script_reply(bridge.llm_stub, api_answer, ch_answer)
 
-    # Post-merge on the api leg: its thread_id is now the person key, and its answer is a real
-    # agent turn (not a pairing reply).
+    # Post-merge on the api leg: its thread_id is now the person key, and its answer is the
+    # target's turn (not a pairing reply).
     api_msg = await caller.post(
         f"/api/conversations/{route_api}/messages",
         json={"external_user_id": end_user, "text": api_text, "wait_seconds": 20},
         expect=200,
     )
-    assert api_msg["answer"]["answer"] == api_answer
+    assert api_msg["answer"]["answer"] == api_text
     assert api_msg["thread_id"].startswith(_PERSON_PREFIX), api_msg["thread_id"]
     person_thread = api_msg["thread_id"]
     assert person_thread != old_key
@@ -129,7 +134,7 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
         our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text=ch_text, port=port
     )
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, ch_inbound, port=port)).status_code == 204
-    await wait_one_send(bridge.fake_twilio, ch_answer)
+    await wait_one_send(bridge.fake_twilio, ch_text)
 
     # The SAME api caller reads the person thread through the api door and is served BOTH legs'
     # post-merge records — the merged history, aggregated across the person's routes.
@@ -141,5 +146,5 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
     # principal, the channel leg's names none — one merged history across the two routes.
     assert by_text[api_text]["caller_principal"] == principal
     assert by_text[ch_text]["caller_principal"] is None
-    assert by_text[api_text]["answer"] == api_answer
-    assert by_text[ch_text]["answer"] == ch_answer
+    assert by_text[api_text]["answer"] == api_text
+    assert by_text[ch_text]["answer"] == ch_text

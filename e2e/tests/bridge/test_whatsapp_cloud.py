@@ -53,6 +53,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
+from tai42_e2e.session_driving import SESSION_DEADLINE, events_named
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
@@ -61,25 +62,19 @@ from ._bridge_support import (
     BridgeHarness,
     flow_components_of_type,
     post_inbound,
-    request_mentions,
-    script_reply,
     tool_text,
     wait_channel_send_count,
     whatsapp_flow_action_request,
     whatsapp_get_verify,
 )
 
-# The scripted-LLM + FakeWhatsApp round-trips (verify handshake, correlated reply, ask/select)
-# are the mock leg for BOTH the 'whatsapp' channel seam and the 'llm' seam (build_bridge_stack
-# wires the LLM env too, so TAI_E2E_REAL=llm also sends the bridge LLM to the live provider).
-# Either selection real breaks the stub scripting, so the module steps aside; the real legs run
-# under TAI_E2E_REAL, not in CI. Inert in the default mock run — both
-# is_real checks are False, so collection is byte-for-byte today's.
+# FakeWhatsApp is the 'whatsapp' mock leg (verify handshake, correlated reply, ask/select); the real leg runs under
+# TAI_E2E_REAL, not in CI.
 pytestmark = [
     pytest.mark.needs("kind:identity"),
     pytest.mark.skipif(
-        HarnessSettings().is_real("whatsapp") or HarnessSettings().is_real("llm"),
-        reason="FakeWhatsApp + scripted-LLM is the 'whatsapp'/'llm' mock leg; real legs under TAI_E2E_REAL",
+        HarnessSettings().is_real("whatsapp"),
+        reason="FakeWhatsApp is the 'whatsapp' mock leg; the real leg runs under TAI_E2E_REAL",
     ),
 ]
 
@@ -224,9 +219,8 @@ async def test_verify_handshake(bridge: BridgeHarness, uniq: Callable[[str], str
 
 @pytest.mark.needs(
     "kind:channels:whatsapp",
-    "helper:llm",
     "helper:whatsapp",
-    "setting:agent",
+    "setting:agent-kind:e2e-fake-kind",
     "setting:conversations",
     "setting:seeded-access-control",
 )
@@ -234,59 +228,62 @@ async def test_signed_inbound_runs_turn_and_bad_signature_is_denied(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     exec_key = uniq("l7-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     route_name = uniq("l7-route").replace("_", "-")
     # Its own phone_number_id so it never collides with the two-ids leg on the shared stack.
     identity = BRIDGE_WHATSAPP_PHONE_ID_C
     await bridge.create_channel_route(
         route_name=route_name,
-        agent="tools_agent",
+        agent=agent,
         runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
     )
     port = bridge.stack.port_b
 
-    # A bad signature is 401 and starts no turn.
+    # A bad signature is 401 and starts no turn: the route opens no session.
     bad = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=BRIDGE_WHATSAPP_CLIENT, text="ignored", valid=False)
     bad_resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, bad, port=port)
     assert bad_resp.status_code == 401
-    assert bridge.llm_stub.requests == []
+    assert await bridge.route_sessions(route_name) == []
 
     # A genuinely-signed inbound runs the turn; the answer sends FROM the routed phone_number_id.
     answer = uniq("l7-ans")
-    script_reply(bridge.llm_stub, f"wa {answer}")
-    good = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=BRIDGE_WHATSAPP_CLIENT, text="hello whatsapp")
+    good = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=BRIDGE_WHATSAPP_CLIENT, text=f"wa {answer}")
     good_resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, good, port=port)
     assert good_resp.status_code == 200
-    send = await wait_one_send(bridge.fake_whatsapp, answer)
+    send = await wait_one_send(bridge.fake_whatsapp, answer, deadline=SESSION_DEADLINE)
     assert send["phone_number_id"] == identity
     assert send["to"] == BRIDGE_WHATSAPP_CLIENT
+    # The signed message was the session's one input: the refused one reached nothing.
+    (opened,) = await bridge.route_sessions(route_name)
+    assert [frame["data"]["text"] for frame in await events_named(bridge.api(), opened["id"], "input.received")] == [
+        f"wa {answer}"
+    ]
 
 
 @pytest.mark.needs(
     "kind:channels:whatsapp",
-    "helper:llm",
     "helper:whatsapp",
-    "setting:agent",
+    "setting:agent-kind:e2e-fake-kind",
     "setting:conversations",
     "setting:seeded-access-control",
 )
 async def test_two_phone_number_ids_two_agents(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     exec_a = uniq("l7-exec-a")
     exec_b = uniq("l7-exec-b")
-    await bridge.mint_key(user_id=exec_a, scopes=["e2e-all"])
-    await bridge.mint_key(user_id=exec_b, scopes=["e2e-all"])
+    agent_a = await bridge.session_target(exec_a)
+    agent_b = await bridge.session_target(exec_b)
     await bridge.create_channel_route(
         route_name=uniq("l7-route-a").replace("_", "-"),
-        agent="tools_agent",
+        agent=agent_a,
         runs_as=exec_a,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
     )
     await bridge.create_channel_route(
         route_name=uniq("l7-route-b").replace("_", "-"),
-        agent="tools_agent",
+        agent=agent_b,
         runs_as=exec_b,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID_B,
@@ -295,20 +292,19 @@ async def test_two_phone_number_ids_two_agents(bridge: BridgeHarness, uniq: Call
 
     answer_a = uniq("l7-two-a")
     answer_b = uniq("l7-two-b")
-    script_reply(bridge.llm_stub, f"pid-a {answer_a}", f"pid-b {answer_b}")
 
     inbound_a = bridge.whatsapp_inbound(
-        phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text="to pid A"
+        phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=f"pid-a {answer_a}"
     )
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_a, port=port)).status_code == 200
-    send_a = await wait_one_send(bridge.fake_whatsapp, answer_a)
+    send_a = await wait_one_send(bridge.fake_whatsapp, answer_a, deadline=SESSION_DEADLINE)
     assert send_a["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID
 
     inbound_b = bridge.whatsapp_inbound(
-        phone_number_id=BRIDGE_WHATSAPP_PHONE_ID_B, wa_id=BRIDGE_WHATSAPP_CLIENT, text="to pid B"
+        phone_number_id=BRIDGE_WHATSAPP_PHONE_ID_B, wa_id=BRIDGE_WHATSAPP_CLIENT, text=f"pid-b {answer_b}"
     )
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_b, port=port)).status_code == 200
-    send_b = await wait_one_send(bridge.fake_whatsapp, answer_b)
+    send_b = await wait_one_send(bridge.fake_whatsapp, answer_b, deadline=SESSION_DEADLINE)
     assert send_b["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID_B
 
 
@@ -481,9 +477,8 @@ async def test_over_cap_select_falls_back_to_numbered_text_answered_by_typed_rep
 
 @pytest.mark.needs(
     "kind:channels:whatsapp",
-    "helper:llm",
     "helper:whatsapp",
-    "setting:agent",
+    "setting:agent-kind:e2e-fake-kind",
     "setting:conversations",
     "setting:seeded-access-control",
 )
@@ -491,21 +486,19 @@ async def test_button_reply_without_pending_bridges_the_title(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     exec_key = uniq("l7-btn-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     identity = _fresh_phone_id()
     await bridge.create_channel_route(
         route_name=uniq("l7-btn-route").replace("_", "-"),
-        agent="tools_agent",
+        agent=agent,
         runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
     )
-    answer = uniq("l7-btn-ans")
-    script_reply(bridge.llm_stub, f"echoed {answer}")
 
     # A button tap with NO pending question on this pair is not an answer: the tap's
     # human-readable TITLE routes to the bridge like any unrelated message (the wire id
-    # never reaches the agent), and a well-signed tap is never a 5xx.
+    # never reaches the session), and a well-signed tap is never a 5xx.
     title = uniq("l7-btn-title")
     reply = bridge.whatsapp_interactive_reply(
         phone_number_id=identity,
@@ -517,10 +510,10 @@ async def test_button_reply_without_pending_bridges_the_title(
     resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
     assert resp.status_code == 200, resp.text
 
-    send = await wait_one_send(bridge.fake_whatsapp, answer)
+    # The session's turn answers the text it was given back: the reply TITLE, not the wire id.
+    send = await wait_one_send(bridge.fake_whatsapp, title, deadline=SESSION_DEADLINE)
     assert send["phone_number_id"] == identity
-    # The bridged turn saw the reply TITLE, not the wire id.
-    assert any(request_mentions(bridge.llm_stub, index, title) for index in range(len(bridge.llm_stub.requests)))
+    assert send["body"] == f"echo: {title}", send["body"]
 
 
 @pytest.mark.needs(
@@ -629,7 +622,6 @@ async def test_completed_form_without_a_pending_ask_bridges_its_values_and_flow_
 
 @pytest.mark.needs(
     "kind:channels:whatsapp",
-    "helper:llm",
     "helper:whatsapp",
     "setting:seeded-access-control",
     "setting:tool:ask",
@@ -639,8 +631,6 @@ async def test_stale_button_tap_restores_pending_ask(bridge: BridgeHarness, uniq
     question = uniq("l7-stale-q")
     options = ["Yes", "No"]  # 2 short options -> reply buttons
     wa_id = _fresh_wa_id()
-    # If the stale title routes to a turn on the default identity, this reply resolves it.
-    script_reply(bridge.llm_stub, uniq("l7-stale-bridge"))
 
     ask_task = await _ask_select(bridge, question=question, recipient=wa_id, options=options)
     try:
@@ -2549,7 +2539,6 @@ async def test_template_to_cold_unlisted_recipient_is_refused(
 
 @pytest.mark.needs(
     "kind:channels:whatsapp",
-    "helper:llm",
     "helper:whatsapp",
     "setting:router:notifications",
     "setting:seeded-access-control",
@@ -2559,8 +2548,6 @@ async def test_template_to_cold_unlisted_recipient_is_refused(
 async def test_template_to_known_contact_recipient_succeeds(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     marker = uniq("l7-known")
     wa_id = _fresh_wa_id()  # unlisted, but about to open Meta's window
-    # A reply in case the priming inbound routes to a turn on the default identity.
-    script_reply(bridge.llm_stub, uniq("l7-known-bridge"))
 
     # Prime: a signed inbound from wa_id to the default send-from identity records the
     # (phone_number_id, wa_id) known-contact marker BEFORE the door acks — the marker is

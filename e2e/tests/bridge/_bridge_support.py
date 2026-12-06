@@ -232,13 +232,19 @@ class BridgeHarness:
         assert raw.startswith("sk-")
         return raw
 
-    async def session_target(self, runs_as: str) -> str:
-        """Mint the key ``runs_as`` and a template of the fake kind it owns; the template's name.
+    async def session_target(self, runs_as: str, **fields: Any) -> str:
+        """Mint the key ``runs_as`` and a template of the fake kind it owns, with the template ``fields`` given; the
+        template's name.
 
         A route whose ``agent`` target names it, run as ``runs_as``, opens a session of the template per
-        address, whose turn answers its input's text back."""
+        address, whose turn answers its input's text back where its script says no otherwise."""
         token = await self.mint_key(user_id=runs_as, scopes=["e2e-all"])
-        return await template(self.api(token=token), lambda prefix: f"{prefix}-{runs_as}")
+        return await template(self.api(token=token), lambda prefix: f"{prefix}-{runs_as}", **fields)
+
+    async def route_sessions(self, route_name: str) -> list[dict[str, Any]]:
+        """The sessions ``route_name`` opened, as the seeded root's list reads them: a key the root mints is its."""
+        rows = (await self.api().get("/api/sessions"))["items"]
+        return [row for row in rows if (row.get("origin") or {}).get("route") == route_name]
 
     async def set_key_scopes(self, user_id: str, scopes: list[str]) -> None:
         """Rewrite a key's scopes in place (the de-scope arm of the auto-revocation leg)."""
@@ -940,21 +946,6 @@ def tool_text(result: Any) -> str:
     failure surfaces its stable message substring here on an error result (the exception
     class does not survive MCP serialization); a success result carries the return string."""
     return json.dumps([block.model_dump(mode="json") for block in (result.content or [])])
-
-
-def script_reply(llm_stub: LlmStub, *contents: str) -> None:
-    """Script the LLM stub with one final-message turn per ``contents`` entry (each a whole
-    agent turn's answer). Replaces the queue."""
-    llm_stub.script([{"content": text} for text in contents])
-
-
-def request_mentions(llm_stub: LlmStub, index: int, needle: str) -> bool:
-    """Whether the ``index``-th recorded LLM request carried ``needle`` anywhere — the
-    checkpoint-continuity proof (a later turn's request replays the earlier turn's history)."""
-    requests = llm_stub.requests
-    if index >= len(requests):
-        return False
-    return needle in json.dumps(requests[index])
 
 
 def default_twilio_identity() -> str:

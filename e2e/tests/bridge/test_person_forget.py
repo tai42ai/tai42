@@ -51,6 +51,8 @@ from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
+    ECHO_START,
+    ECHO_TOOL,
     LINK_REPLY_PREFIX,
     LINKED_TEXT,
     SEND_KEY_FAMILIES,
@@ -63,7 +65,6 @@ from ._bridge_support import (
     post_twilio_text,
     post_whatsapp_text,
     redis_keys_naming,
-    script_reply,
     transcript_path,
     wait_record_key_for_value,
     wait_send_to,
@@ -76,10 +77,8 @@ pytestmark = [
         "kind:identity",
         "probe-tools",
         "mutable",
-        "helper:llm",
         "helper:twilio",
         "helper:whatsapp",
-        "setting:agent",
         "setting:conversations",
         "setting:router:notifications",
         "setting:tool:notify_user",
@@ -87,8 +86,8 @@ pytestmark = [
         "store:redis",
     ),
     pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp", "llm")),
-        reason="FakeTwilio + FakeWhatsApp + scripted-LLM are the 'twilio'/'whatsapp'/'llm' mock leg",
+        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp")),
+        reason="FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg",
     ),
 ]
 
@@ -98,7 +97,6 @@ _TOOL = "e2e_record"
 _PAYLOAD_EXPR = "{key: .person_id, value: .message}"
 
 
-_AGENT = "tools_agent"
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
 
 
@@ -525,35 +523,42 @@ async def test_erasing_a_person_reaches_a_route_an_unlink_took_off_it(
 async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    await bridge.set_target_config(target_kind="agent", target_name=_AGENT, multichannel=True)
+    await bridge.set_target_config(target_kind="tool", target_name=ECHO_TOOL, multichannel=True)
     identity = _random_twilio_address()
     address = _random_twilio_address()
     routes = [uniq(f"l25-route-{name}").replace("_", "-") for name in ("tw", "r1", "r2")]
-    runs_as = uniq("l25-exec-agent")
+    runs_as = uniq("l25-exec-echo")
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=routes[0], agent=_AGENT, runs_as=runs_as, channel="twilio", our_identity=identity
+    await bridge.create_tool_channel_route(
+        route_name=routes[0],
+        tool=ECHO_TOOL,
+        runs_as=runs_as,
+        channel="twilio",
+        our_identity=identity,
+        start_expr=ECHO_START,
     )
     for route_name in routes[1:]:
-        await bridge.create_api_route(
-            route_name=route_name, agent=_AGENT, runs_as=runs_as, callback_url=_UNREACHABLE_CALLBACK
+        await bridge.create_tool_api_route(
+            route_name=route_name,
+            tool=ECHO_TOOL,
+            runs_as=runs_as,
+            callback_url=_UNREACHABLE_CALLBACK,
+            start_expr=ECHO_START,
         )
     try:
         port = bridge.stack.port_b
 
         first = uniq("l25-first")
-        script_reply(bridge.llm_stub, first)
-        await post_twilio_text(bridge, "hello", our_identity=identity, client=address, port=port)
+        await post_twilio_text(bridge, first, our_identity=identity, client=address, port=port)
         await wait_send_to(bridge.fake_twilio, to=address, needle=first)
 
         principal = uniq("l25-caller")
         caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))
         end_user = uniq("l25-user")
         api_address = f"{quote(principal, safe='')}/{end_user}"
-        script_reply(bridge.llm_stub, uniq("l25-api-answer"))
         await caller.post(
             f"/api/conversations/{routes[1]}/messages",
-            json={"external_user_id": end_user, "text": "hello", "wait_seconds": 20},
+            json={"external_user_id": end_user, "text": uniq("l25-api"), "wait_seconds": 20},
         )
         r2_thread = f"bridge:{routes[2]}:{api_address}"
         sent = await bridge.api().post(
@@ -581,8 +586,7 @@ async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
 
         # A message after the link keys the person thread, which names the survivor.
         after = uniq("l25-after")
-        script_reply(bridge.llm_stub, after)
-        await post_twilio_text(bridge, "again", our_identity=identity, client=address, port=port)
+        await post_twilio_text(bridge, after, our_identity=identity, client=address, port=port)
         await wait_send_to(bridge.fake_twilio, to=address, needle=after)
         listing = (await bridge.api().get(f"/api/conversations/{routes[0]}/threads"))["items"]
         (person_thread,) = [item["thread_id"] for item in listing if item["thread_id"].startswith("bridge:@person:")]
