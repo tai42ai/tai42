@@ -54,7 +54,12 @@ from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCanc
 from tai42_skeleton.connectors.oauth.redirect import compute_deployment_origin
 from tai42_skeleton.connectors.service import connection_service
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
+from tai42_skeleton.operations import (
+    BadRequestError,
+    PermissionDeniedError,
+    operation_metadata_of,
+    register_operation_route,
+)
 from tai42_skeleton.operations.adapter import read_json_object, validation_error_fields
 from tai42_skeleton.operations.connections import disconnect as _disconnect_op
 from tai42_skeleton.operations.connections import get_connection as _get_connection_op
@@ -407,11 +412,13 @@ async def oauth_complete(request: Request) -> Response:
         oauth_client.OAuthError,
         OwnerEndedError,
         RecordOutOfReachError,
+        PermissionDeniedError,
     ) as exc:
         # A completion failure (a held slot, CAS miss, the connection vanished, the login's
         # client removed or refused since the start, a connector no longer installed
-        # surfaced as OAuthError, or the owner ended, or the record passed, since the start)
-        # is a 4xx discriminated failure, never a raw 500.
+        # surfaced as OAuthError, the owner ended, or the record passed, since the start, or
+        # the flow's principal no longer bound for its ask) is a 4xx discriminated failure,
+        # never a raw 500.
         return JSONResponse({"data": {"kind": "failed", "reason": type(exc).__name__}}, status_code=400)
 
     return JSONResponse(

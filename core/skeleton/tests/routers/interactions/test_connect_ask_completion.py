@@ -11,14 +11,23 @@ import pytest
 from tai42_contract.connectors import ConnectAsk, ConnectAskHold, ConnectionRecord
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
+from tai42_skeleton.access_control.user import acting_principal
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.service.connection_service import connect_ask as completion
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
-from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from tai42_skeleton.operations import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    PermissionDeniedError,
+)
 from tai42_skeleton.operations import interactions as ops
 
+from ..._fakes.caller_identity import caller_identity
 from ...connectors.conftest import CID, make_form_record
 from ._harness import _async_park, _identity, _seed_addressed
 
@@ -58,7 +67,20 @@ def fired(wired: Any) -> list[tuple[str, Any]]:
 
 
 @pytest.fixture
-def as_the_person(wired: Any, fired: list[tuple[str, Any]]) -> Iterator[None]:
+def owners_rebuilt(wired: Any) -> list[str]:
+    """Each principal the completion rebuilds, rebuilt as an account acting as itself."""
+    rebuilt: list[str] = []
+
+    async def rebuild(principal: str) -> CallerIdentity:
+        rebuilt.append(principal)
+        return caller_identity(principal)
+
+    wired.monkeypatch.setattr(completion, "rebuild_execution_identity", rebuild)
+    return rebuilt
+
+
+@pytest.fixture
+def as_the_person(wired: Any, fired: list[tuple[str, Any]], owners_rebuilt: list[str]) -> Iterator[None]:
     """No step registered, and ``PERSON``, whom the connect ask is addressed to, bound as the caller."""
     with connect_ask_steps.registrations_fresh(), _identity(user_id=PERSON):
         yield
@@ -90,6 +112,44 @@ async def test_with_no_step_the_ask_is_answered_with_the_connection_and_the_outc
     assert state.response is not None
     assert (state.response.answer, state.response.answered_by) == ({"connection_id": CID}, PERSON)
     assert fired == [(ASK, {"connection_id": CID})]
+
+
+async def test_a_completion_called_under_another_identity_runs_the_steps_and_answers_as_the_connection_s_owner(
+    wired: Any, fired: list[tuple[str, Any]], as_the_person: None, owners_rebuilt: list[str]
+) -> None:
+    stepped_as: list[str | None] = []
+
+    async def step(record: ConnectionRecord, ask: ConnectAsk) -> None:
+        stepped_as.append(acting_principal())
+
+    connect_ask_steps.register_connect_ask_step(step)
+    await _seeded(wired, _connect_ask(wired.store))
+    with _identity(user_id="bob"):
+        outcome = await completion.complete_connect_ask(_record(), ASK)
+        assert acting_principal() == "bob"
+    assert outcome.model_dump(exclude_none=True) == {}
+    assert owners_rebuilt == [PERSON]
+    assert stepped_as == [PERSON]
+    state = await wired.store.get_state(wired.fake, ASK)
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answered_by == PERSON
+    assert fired == [(ASK, {"connection_id": CID})]
+
+
+async def test_an_owner_who_can_no_longer_be_bound_fails_the_completion_before_the_ask_is_read(
+    wired: Any, as_the_person: None
+) -> None:
+    async def unbound(principal: str) -> None:
+        return None
+
+    reads = _counting_reads(wired)
+    wired.monkeypatch.setattr(completion, "rebuild_execution_identity", unbound)
+    await _seeded(wired, _connect_ask(wired.store))
+    with pytest.raises(PermissionDeniedError, match="principal standing changed during the request"):
+        await completion.complete_connect_ask(_record(), ASK)
+    assert reads == []
+    assert await _status(wired) == "pending"
 
 
 async def test_a_flow_that_named_no_ask_completes_nothing(wired: Any, as_the_person: None) -> None:

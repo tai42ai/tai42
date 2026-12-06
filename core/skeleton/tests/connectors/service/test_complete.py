@@ -10,16 +10,18 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ConnectAsk
 from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord
 from tai42_contract.connectors.service import CompleteConnectResult, ConnectionConflictError, FlowOperation
 from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
 
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus.ops import BindListedMcps
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.service.connection_service import (
@@ -27,11 +29,12 @@ from tai42_skeleton.connectors.service.connection_service import (
     complete_connect,
 )
 from tai42_skeleton.connectors.service.connection_service import complete as complete_module
+from tai42_skeleton.connectors.service.connection_service import connect_ask as connect_ask_module
 from tai42_skeleton.operations import _broadcast
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from ..._fakes.bus import FakeBus
-from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.caller_identity import bound_caller_identity, caller_identity
 from ...access_control.conftest import (
     PRINCIPALS_READ_SQL,
     RECORD_LOCK_SQL,
@@ -147,6 +150,40 @@ async def test_a_sign_in_whose_start_named_no_ask_completes_none(harness, monkey
     asked = _completing(monkeypatch, ConnectAskOutcome())
     result = await complete_connect(flow_id=flow.flow_id, code="auth")
     assert [ask for _record, ask in asked] == [None]
+    assert result.ask_outcome == ConnectAskOutcome()
+
+
+async def test_a_sign_in_completed_under_another_identity_completes_its_ask_as_the_flow_s_principal(
+    harness, monkeypatch
+):
+    _, _records, _store, flows, _events, _ = harness
+    flow = _flow()
+    flow.ask = "a1"
+    flows[flow.flow_id] = flow
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
+    acting: list[tuple[str, str | None]] = []
+
+    async def rebuilt(principal: str) -> CallerIdentity:
+        return caller_identity(principal)
+
+    async def read(ask_id: str, connector_id: str) -> ConnectAsk:
+        acting.append(("read", acting_principal()))
+        return ConnectAsk(ask_id=ask_id, session_id="s-1", addressee=OWNER)
+
+    async def step(record: ConnectionRecord, ask: ConnectAsk) -> None:
+        acting.append(("step", acting_principal()))
+
+    async def answer(ask_id: str, answer: Any) -> dict:
+        acting.append(("answer", acting_principal()))
+        return {}
+
+    monkeypatch.setattr(connect_ask_module, "rebuild_execution_identity", rebuilt)
+    monkeypatch.setattr(connect_ask_module, "read_connect_ask", read)
+    monkeypatch.setattr(connect_ask_module, "answer_open_interaction", answer)
+    with connect_ask_steps.registrations_fresh(), bound_caller_identity("user:bob"):
+        connect_ask_steps.register_connect_ask_step(step)
+        result = await complete_connect(flow_id=flow.flow_id, code="auth")
+    assert acting == [("read", OWNER), ("step", OWNER), ("answer", OWNER)]
     assert result.ask_outcome == ConnectAskOutcome()
 
 

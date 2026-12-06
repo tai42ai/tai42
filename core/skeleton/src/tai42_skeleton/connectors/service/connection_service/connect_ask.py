@@ -3,7 +3,7 @@
 A connect ask is the session's ``external`` ask whose link is a connector's connect page under the
 deployment's public address. The flow reads the ask before anything starts; at its end, once the
 connection is written, the completion reads it again, runs the connect-ask steps, and answers it
-``{connection_id}`` through the answer door's operation under the person's identity.
+``{connection_id}`` through the answer door's operation, all under the flow's principal.
 """
 
 from __future__ import annotations
@@ -15,8 +15,10 @@ from tai42_contract.connectors.connect_ask import ConnectAsk, ConnectAskHold
 from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
+from tai42_skeleton.authz.execution import execution_identity_scope, rebuild_execution_identity
 from tai42_skeleton.connectors.connect_ask_steps import connect_ask_steps
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
+from tai42_skeleton.operations.errors import standing_changed_refusal
 from tai42_skeleton.operations.interactions import answer_open_interaction, read_open_interaction
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
@@ -69,6 +71,9 @@ async def complete_connect_ask(record: ConnectionRecord, ask_id: str | None) -> 
 
     A flow that named no ask (``ask_id`` ``None``) has nothing to complete: its outcome is empty.
 
+    The read, the steps and the answer run under the flow's principal, ``record``'s owner, whoever
+    calls; an owner whose identity can no longer be bound fails the request, nothing read.
+
     An ask ended since the flow's start — withdrawn, answered through another door, gone — is
     ``ask_closed`` with the door's text, found at the read (no step run) or at the answer. The first
     step that raises :class:`ConnectAskHold` holds the answer, ``ask_held`` its text, the ask left
@@ -77,6 +82,15 @@ async def complete_connect_ask(record: ConnectionRecord, ask_id: str | None) -> 
     """
     if ask_id is None:
         return ConnectAskOutcome()
+    identity = await rebuild_execution_identity(record.owner)
+    if identity is None:
+        raise standing_changed_refusal()
+    with execution_identity_scope(identity):
+        return await _complete_as_the_owner(record, ask_id)
+
+
+async def _complete_as_the_owner(record: ConnectionRecord, ask_id: str) -> ConnectAskOutcome:
+    """Read the ask, run the steps and answer it, under the identity already bound."""
     try:
         ask = await read_connect_ask(ask_id, record.connector_id)
     except (ConflictError, NotFoundError) as exc:

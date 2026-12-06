@@ -170,6 +170,13 @@ def build_sessions_retention_stack(res: StackResources, variants: Variants) -> S
     return replace(base, name="sessions-retention", env=env)
 
 
+def build_sessions_without_public_address_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack with no deployment public address: the machinery refuses an ``external`` ask."""
+    base = build_sessions_stack(res, variants)
+    env = {key: value for key, value in base.env.items() if key != "TAI_PUBLIC_BASE_URL"}
+    return replace(base, name="sessions-without-public-address", env=env)
+
+
 __all__ = [
     "MANAGED_MCP_SERVER_MODULE",
     "SANDBOX_FAKE_MODULE",
@@ -191,11 +198,5 @@ __all__ = [
     "build_sessions_retention_stack",
     "build_sessions_stack",
     "build_sessions_takeover_stack",
+    "build_sessions_without_public_address_stack",
 ]
-
-
-def build_sessions_without_public_address_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The sessions stack with no deployment public address: the machinery refuses an ``external`` ask."""
-    base = build_sessions_stack(res, variants)
-    env = {key: value for key, value in base.env.items() if key != "TAI_PUBLIC_BASE_URL"}
-    return replace(base, name="sessions-without-public-address", env=env)

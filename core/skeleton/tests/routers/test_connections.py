@@ -28,6 +28,7 @@ from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store.catalog_store import ConnectorCategory
 from tai42_skeleton.connectors.store.persistence import ServedRecord
 from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import standing_changed_refusal
 
 from .._fakes.ownership_check import set_ownership_gate
 from .._http_responses import response_data, response_error, response_json
@@ -475,12 +476,13 @@ async def test_oauth_complete_oauth_error(wiring, monkeypatch):
         lambda: ConnectorClientRequiredError("remote", "the client row is gone"),
         lambda: OwnerEndedError(CONNECTION_KIND, "user:alice"),
         lambda: RecordOutOfReachError(CONNECTION_KIND, "c1"),
+        standing_changed_refusal,
     ],
 )
 async def test_oauth_complete_completion_error_maps_to_failed(wiring, monkeypatch, make_exc):
     """A post-exchange completion failure (alias collision, vanished connection,
-    CAS miss, the owner ended or the record passed since the start) is a 4xx
-    discriminated {"kind": "failed"} body, not a raw 500."""
+    CAS miss, the owner ended or the record passed since the start, the flow's principal
+    no longer bound for its ask) is a 4xx discriminated {"kind": "failed"} body, not a raw 500."""
     monkeypatch.setattr(router.state, "decode", lambda s: state.DecodedState(flow_id="f1", origin="https://app"))
     exc = make_exc()
 
