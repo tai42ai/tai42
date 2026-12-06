@@ -745,6 +745,27 @@ async def test_a_storage_or_templates_grant_reaches_its_row_of_doors(env: _Env, 
     assert {entry.path for entry in result.routes} == _REACH[(tag, level)]
 
 
+async def test_a_role_granting_hooks_and_not_doors_projects_the_door_registry(env: _Env):
+    import tai42_skeleton.routers.doors
+    import tai42_skeleton.routers.hooks  # noqa: F401
+    from tai42_skeleton.access_control import role_grants as role_grants_module
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+
+    async def _grants(role_name: str, version: int) -> dict[str, str]:
+        return {"hooks": "read"}
+
+    env.mp.setattr(role_grants_module, "resolve_role_grants", _grants)
+    reset_route_index()
+    reads = {"/api/doors", "/api/hooks"}
+    metas = [meta for meta in route_registry.routes() if meta.path in reads and "GET" in meta.methods]
+    assert {meta.path for meta in metas} == reads
+    env.mp.setattr(projection, "_registry_routes", lambda: metas)
+    env.pg.add_policy("u1", scopes=["*"], condition={"content": "true"}, policy_data={ROLE_POINTER_KEY: "custom"})
+    result = await build_projection("u1", ["*"], {})
+    assert {entry.path for entry in result.routes} == reads
+
+
 @pytest.mark.usefixtures("route_registry_restored")
 def test_the_projection_walks_the_api_routes_the_committed_generation_serves() -> None:
     # A reload dropped a route: the map keeps it, the projection's walk leaves it out.

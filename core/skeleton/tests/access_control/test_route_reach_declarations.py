@@ -95,7 +95,7 @@ def test_platform_login_doors_declare_pre_auth() -> None:
         assert meta.public is True, pair  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("path", ["/api/auth/me", "/api/me/limits"])
+@pytest.mark.parametrize("path", ["/api/auth/me", "/api/me/limits", "/api/doors"])
 def test_identity_introspection_route_declares_any_authenticated(path: str) -> None:
     meta = _by_pair()[("GET", path)]
     assert meta.any_authenticated is True  # type: ignore[attr-defined]
@@ -105,8 +105,8 @@ def test_identity_introspection_route_declares_any_authenticated(path: str) -> N
 def test_platform_self_service_declarations() -> None:
     # The platform's own caller self-service surfaces under the control plane: every own-key
     # route of the api-keys subtree, the tokens payload, the mint capabilities, the identity
-    # projection, claim-link creation, the read-only scopes listing, logout, and the caller's own
-    # per-person limits.
+    # projection, claim-link creation, the read-only scopes listing, logout, the caller's own
+    # per-person limits, and the door registry the nav is built from.
     declared = {
         (method, meta.path)
         for meta in load_api_routes()
@@ -127,6 +127,7 @@ def test_platform_self_service_declarations() -> None:
         ("POST", "/api/auth/api-keys/{user_id}/scopes"),
         ("POST", "/api/auth/logout"),
         ("GET", "/api/me/limits"),
+        ("GET", "/api/doors"),
     }
 
 

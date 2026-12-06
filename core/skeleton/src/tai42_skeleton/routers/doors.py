@@ -1,4 +1,7 @@
-"""HTTP surface for the door registry: ``GET /api/doors`` (AUTHED), a thin adapter over ``list_doors``."""
+"""The door registry's door: ``GET /api/doors``, reached by any authenticated identity.
+
+A thin adapter over ``list_doors``.
+"""
 
 from __future__ import annotations
 
@@ -27,4 +30,6 @@ list_doors = register_operation_route(
     path="/api/doors",
     method="GET",
     action="read",
+    self_service=True,
+    any_authenticated=True,
 )
