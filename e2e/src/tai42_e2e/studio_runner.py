@@ -17,7 +17,6 @@ Env knobs (``TAI_E2E_`` space, all with test-only defaults):
   ``TAI_E2E_UI_PORT``          the pinned Studio app port / browser origin (8770)
   ``TAI_E2E_UI_SETUP_PORT``    the pinned unseeded setup-stack app port (8780)
   ``TAI_E2E_UI_LLM_PORT``      the pinned scripted-LLM control port (8771)
-  ``TAI_E2E_UI_OAUTH_MCP_PORT`` the pinned port of the OAuth-protected MCP server fixture (8773)
   ``TAI_E2E_UI_API_KEY``       the seeded root key Playwright pastes at /login
   ``TAI_E2E_STUDIO_DIST_PATH`` the built Studio dist (defaults to the sibling
                                ``tai-studio/apps/studio/dist`` checkout)
@@ -76,7 +75,6 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Infra, StackConfig, StackResources
 from tai42_e2e.variants import Variants
 from tai42_e2e.waiting import WaitTimeoutError, wait_for
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 
 class StudioRunnerSettings(BaseSettings):
@@ -90,10 +88,6 @@ class StudioRunnerSettings(BaseSettings):
     # The pinned stub-IdP port: the connectors spec flips its denial knob over
     # HTTP at this known origin (the OAuth connect flow reaches it server-side).
     ui_idp_port: int = 8772
-    # The pinned port of the OAuth-protected MCP server fixture: the connectors spec adds a
-    # server by this known address (the platform reaches it server-side, the browser's popup
-    # signs in at it).
-    ui_oauth_mcp_port: int = 8773
     # An obviously test-only key. NOT for production: the stack seeds it with a
     # wildcard scope, which a real deployment never does.
     ui_api_key: str = "sk-e2e-ui-DO-NOT-USE-IN-PRODUCTION-000"
@@ -464,21 +458,17 @@ class _Ancillary:
 
     stub: LlmStub
     idp: OAuthIdp
-    oauth_mcp: OAuthMcpServer
 
 
 def _start_ancillary(runner: StudioRunnerSettings) -> _Ancillary:
     """Start the ancillary services the studio stack points at: the scripted LLM
-    stub, the pinned stub OAuth IdP (pinned so a Playwright spec can flip its
-    denial knob over HTTP, and reachable server-side by the connect flow), and the
-    pinned OAuth-protected MCP server fixture a spec adds a server by."""
+    stub, and the pinned stub OAuth IdP (pinned so a Playwright spec can flip its
+    denial knob over HTTP, and reachable server-side by the connect flow)."""
     stub = LlmStub(port=runner.ui_llm_port)
     stub.start()
     idp = OAuthIdp(port=runner.ui_idp_port)
     idp.start()
-    oauth_mcp = OAuthMcpServer(port=runner.ui_oauth_mcp_port)
-    oauth_mcp.start()
-    return _Ancillary(stub=stub, idp=idp, oauth_mcp=oauth_mcp)
+    return _Ancillary(stub=stub, idp=idp)
 
 
 def _boot_studio_stack(
@@ -595,7 +585,6 @@ def _teardown_ancillary(mp_bundle: _MarketplaceBundle | None, ancillary: _Ancill
     if mp_bundle is not None:
         teardowns.append(("marketplace", mp_bundle.teardown))
     teardowns += [
-        ("oauth mcp server", ancillary.oauth_mcp.stop),
         ("idp", ancillary.idp.stop),
         ("llm stub", ancillary.stub.stop),
         ("redis", infra.redis.close),
@@ -624,7 +613,7 @@ def main() -> None:
     # can leave a session-leader bound on the exact ports this stack claims. Under the
     # marketplace gate the registry + public-site ports are pinned too, so reap them the same;
     # the login (setup) stack's own port is reaped when it rides along.
-    pinned_ports = [runner.ui_port, runner.ui_llm_port, runner.ui_idp_port, runner.ui_oauth_mcp_port]
+    pinned_ports = [runner.ui_port, runner.ui_llm_port, runner.ui_idp_port]
     if with_setup_stack:
         pinned_ports.append(runner.ui_setup_port)
     if settings.marketplace:
