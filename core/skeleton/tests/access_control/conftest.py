@@ -18,7 +18,7 @@ import asyncio
 import copy
 import fnmatch
 import re
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -77,14 +77,9 @@ class FakeRedis:
         # Optimistic-lock bookkeeping for the WATCH/MULTI pipeline below. Every
         # write bumps a global revision and stamps it on the touched key; a
         # ``watch`` snapshots those stamps and ``execute`` aborts (WatchError) when
-        # a watched key's stamp moved. ``force_conflict_key`` and
-        # ``execute_hooks`` let a test drive that abort deterministically, and
-        # ``watch_conflicts`` counts the aborts a retry recovered from.
+        # a watched key's stamp moved.
         self._rev = 0
         self._key_rev: dict[str, int] = {}
-        self.force_conflict_key: str | None = None
-        self.execute_hooks: list[Callable[[], Awaitable[None]]] = []
-        self.watch_conflicts = 0
 
     def policy_version(self) -> int:
         """The ``ac:policy_version`` counter as the bumps left it, ``0`` before the first."""
@@ -199,8 +194,7 @@ class _FakePipeline:
     Before ``multi()`` the pipeline is in immediate mode: read commands hit the
     store now and return a value. ``multi()`` opens the transactional block, after
     which write commands are QUEUED (returning the pipeline) and applied together
-    only on ``execute()``. ``execute`` first fires any test-injected hook and the
-    forced-conflict switch, then aborts with ``WatchError`` if a watched key's
+    only on ``execute()``. ``execute`` aborts with ``WatchError`` if a watched key's
     revision moved since it was watched; otherwise it applies the queue in order
     and returns each command's result. Every path resets the pipeline so the same
     object is reusable across optimistic-lock retries, exactly as redis-py does.
@@ -239,17 +233,10 @@ class _FakePipeline:
     async def get(self, key):
         return await self._fake.get(key)
 
-    async def hgetall(self, key):
-        return await self._fake.hgetall(key)
-
     # -- queued writes (after MULTI) -----------------------------------------
 
     def set(self, key, value) -> _FakePipeline:
         self._queue.append(("set", (key, value)))
-        return self
-
-    def delete(self, *keys) -> _FakePipeline:
-        self._queue.append(("delete", keys))
         return self
 
     def hset(self, key, mapping) -> _FakePipeline:
@@ -258,13 +245,8 @@ class _FakePipeline:
 
     async def execute(self, raise_on_error: bool = True) -> list:
         try:
-            if self._fake.execute_hooks:
-                await self._fake.execute_hooks.pop(0)()
-            if self._fake.force_conflict_key is not None:
-                self._fake._touch(self._fake.force_conflict_key)
             for key, snapshot in self._watched.items():
                 if self._fake._key_rev.get(key, 0) != snapshot:
-                    self._fake.watch_conflicts += 1
                     raise WatchError("watched key changed")
             results: list = []
             for op, args in self._queue:
@@ -276,8 +258,6 @@ class _FakePipeline:
     async def _apply(self, op: str, args: tuple):
         if op == "set":
             return await self._fake.set(*args)
-        if op == "delete":
-            return await self._fake.delete(*args)
         if op == "hset":
             return await self._fake.hset(*args)
         raise AssertionError(f"unhandled queued op {op!r}")
