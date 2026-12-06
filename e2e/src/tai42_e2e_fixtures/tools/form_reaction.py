@@ -10,8 +10,8 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import parked
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 
 # The prefix the handler writes in front of the picked choice when it re-fills ``label``, so a
@@ -150,7 +150,7 @@ async def e2e_form_reaction(interaction_id: str, event: dict[str, Any], values: 
     from tai42_kit.clients.impl.redis import RedisClient
 
     record = json.dumps({"event": event, "values": values, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:form_reaction:{interaction_id}", record))
     if event.get("kind") == "field_changed" and event.get("field") == "tier":
         if values.get("tier") == FORM_REACTION_FAILING_TIER:

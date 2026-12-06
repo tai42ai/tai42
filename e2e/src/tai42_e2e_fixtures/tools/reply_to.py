@@ -13,8 +13,8 @@ from pydantic import BaseModel
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import ELICIT_META_REPLY_TO
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import answered
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 
 
 async def _rpush(key: str, entry: dict[str, Any]) -> None:
@@ -26,7 +26,7 @@ async def _rpush(key: str, entry: dict[str, Any]) -> None:
     from tai42_kit.clients.impl.redis import RedisClient
 
     record = json.dumps({**entry, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", record))
 
 

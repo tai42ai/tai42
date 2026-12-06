@@ -79,6 +79,7 @@ from tai42_e2e.manifests import (
     build_sandbox_stack,
     build_schedule_stack,
     build_seams_stack,
+    build_session_routes_stack,
     build_sessions_clock_stack,
     build_sessions_retention_stack,
     build_sessions_stack,
@@ -363,7 +364,7 @@ def sessions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth
 
 @pytest.fixture(scope="module")
 def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
-    """The sessions take-over stack with the ownership door, the conversation routes and the fixture's owned kinds:
+    """The session-routes stack with the ownership door and the fixture's owned kinds:
     the home of the administrator's acts and of an ended principal's. Its connections are signed in through the stub
     sign-in service. Seeded with a root key (``seed_auth=True``)."""
     resource_kwargs = {
@@ -391,6 +392,27 @@ def ownership_idle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory)
 def sessions_takeover_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The sessions stack whose holders' leases lapse and are taken over by the walk within seconds."""
     yield from _boot(infra, tmp_path_factory.mktemp("sessions-takeover"), build_sessions_takeover_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def session_routes_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp
+) -> Iterator[TaiStack]:
+    """The take-over stack with the conversation routes and the recording channels: a route-opened session's home,
+    its holder lost within a case. Its connections are made over random connector keys. Seeded with a root key
+    (``seed_auth=True``)."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+    }
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("session-routes"),
+        build_session_routes_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
 
 
 @pytest.fixture(scope="module")

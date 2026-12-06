@@ -194,6 +194,7 @@ from tai42_e2e.manifests.scheduling import build_schedule_stack
 from tai42_e2e.manifests.seams import build_seams_seed_off_stack, build_seams_seed_stack, build_seams_stack
 from tai42_e2e.manifests.sessions import (
     SESSIONS_NETWORK_CEILING,
+    build_session_routes_stack,
     build_sessions_clock_stack,
     build_sessions_retention_stack,
     build_sessions_stack,
@@ -382,6 +383,7 @@ __all__ = [
     "build_seams_seed_off_stack",
     "build_seams_seed_stack",
     "build_seams_stack",
+    "build_session_routes_stack",
     "build_sessions_clock_stack",
     "build_sessions_retention_stack",
     "build_sessions_stack",

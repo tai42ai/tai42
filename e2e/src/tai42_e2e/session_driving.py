@@ -262,6 +262,17 @@ async def left_the_inbox(api: ApiClient, ask_id: str, *, deadline: float = SESSI
     await wait_for_async(gone, deadline=deadline, message=f"ask {ask_id} never left the pending list")
 
 
+async def route_opened_session(api: ApiClient, route: str) -> str:
+    """The id of the one session of the caller's that ``route`` opened, once it is listed."""
+
+    async def listed() -> list[str]:
+        rows = (await api.get("/api/sessions"))["items"]
+        return [row["id"] for row in rows if (row.get("origin") or {}).get("route") == route]
+
+    (session_id,) = await wait_for_async(listed, deadline=SESSION_DEADLINE, message=f"route {route} opened nothing")
+    return session_id
+
+
 async def send_abandoned(sending: asyncio.Future[Any]) -> None:
     """Let go of a send its worker's end leaves unanswered."""
     sending.cancel()
@@ -440,6 +451,7 @@ __all__ = [
     "person_key",
     "respawn_after_the_engine_ended_it",
     "respawn_the_worker",
+    "route_opened_session",
     "sandbox_probe",
     "send_abandoned",
     "session_compute",

@@ -2,8 +2,8 @@
 
 The clock stack runs every session on short limits and a fast walk, so a sleep, an expiry and a
 retried close are reached within a case; the take-over stack lets a holder's lease lapse within one, and bounds a
-worker's stop of its holders within seconds;
-the retention stack removes an ended session within seconds of its end.
+worker's stop of its holders within seconds; the session-routes stack adds the conversation routes and the recording
+channels to it; the retention stack removes an ended session within seconds of its end.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.agent_templates import agent_kind_row, build_agent_templates_stack
+from tai42_e2e.manifests.connectors import channel_installed_connector
 from tai42_e2e.manifests.tool_entries import _CONNECTIONS_TOOLS_ENTRY, _SESSIONS_TOOLS_ENTRY
 from tai42_e2e_kinds.names import DECLARING_KINDS_MODULE, TRANSIENT_KIND_MODULE
 
@@ -28,6 +29,9 @@ MANAGED_MCP_SERVER_MODULE = "tai42_e2e_fixtures.managed_mcp_server"
 
 #: The fixture route that writes a session's input under a door the registry does not hold.
 UNDECLARED_DOOR_INPUT_MODULE = "tai42_e2e_fixtures.undeclared_door_input"
+
+#: The channels that record what they are handed, each with a door a test posts a participant's message to.
+RECORDING_CHANNEL_MODULE = "tai42_e2e_fixtures.recording_channel"
 
 #: The fake connect-ask step, registered on the connections facade at the module's import.
 CONNECT_ASK_STEP_MODULE = "tai42_e2e_fixtures.connect_ask_step"
@@ -145,6 +149,28 @@ def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> St
     return replace(base, name="sessions-takeover", env=env)
 
 
+def build_session_routes_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The take-over stack with the conversation routes mounted over the stack's Redis, the recording channels loaded
+    and the fake channel item's ``many`` connector installed: a route-opened session's home, its holder lost within a
+    case."""
+    base = build_sessions_takeover_stack(res, variants)
+    manifest = {
+        **base.manifest,
+        "channel_modules": [*base.manifest.get("channel_modules", []), RECORDING_CHANNEL_MODULE],
+        "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.conversations"],
+        "connectors": [
+            *base.manifest.get("connectors", []),
+            channel_installed_connector().model_dump(mode="json", exclude_none=True),
+        ],
+    }
+    env = {
+        **base.env,
+        "CONVERSATIONS_REDIS_URL": res.redis_url,
+        "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
+    }
+    return replace(base, name="session-routes", manifest=manifest, env=env)
+
+
 def build_sessions_clock_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The take-over stack whose sessions sleep and expire within seconds."""
     base = build_sessions_takeover_stack(res, variants)
@@ -179,6 +205,7 @@ def build_sessions_without_public_address_stack(res: StackResources, variants: V
 
 __all__ = [
     "MANAGED_MCP_SERVER_MODULE",
+    "RECORDING_CHANNEL_MODULE",
     "SANDBOX_FAKE_MODULE",
     "SESSIONS_CLOCK_IDLE_SECONDS",
     "SESSIONS_CLOCK_LIFETIME_SECONDS",
@@ -194,6 +221,7 @@ __all__ = [
     "SESSIONS_SHORT_RETENTION_SECONDS",
     "SESSIONS_SHORT_STOP_SECONDS",
     "UNDECLARED_DOOR_INPUT_MODULE",
+    "build_session_routes_stack",
     "build_sessions_clock_stack",
     "build_sessions_retention_stack",
     "build_sessions_stack",

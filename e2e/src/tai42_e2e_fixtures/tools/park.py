@@ -13,8 +13,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import ResumeBuffered
 from tai42_contract.tools import TOOL_META_PAUSES
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 
 # The synthetic execution identity the chained-park and multi-park drivers bind before ``ask``
@@ -147,7 +147,7 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any, answered_by: st
             "identity": identity,
         }
     )
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:async_resume:{interaction_id}", record))
     return {"branch": branch}
 
@@ -202,7 +202,7 @@ async def e2e_async_multipark_driver(
     identity = CallerIdentity(user_id=_ASYNC_PARK_IDENTITY, key_fingerprint="e2e-async-fp")
     n = len(expiry_seconds)
     interaction_ids: list[str] = []
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         for slot, expiry in enumerate(expiry_seconds):
             with driving_as(continuation="e2e_async_multipark_resume", identity=identity):
                 expiry_at = datetime.now(UTC) + timedelta(seconds=expiry)
@@ -253,7 +253,7 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answe
     from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         raw_route = await cast("Awaitable[str | None]", client.hget(_MULTIPARK_ROUTE_KEY, interaction_id))
         if raw_route is None:
             raise RuntimeError(f"multipark resume for unrouted interaction {interaction_id!r}")
@@ -315,7 +315,7 @@ async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: s
     expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
     suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, on_expiry=_on_expiry_policy(on_expiry)))
     record = json.dumps({"pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:agent_async_ask:{suspended.interaction_id}", record))
     return suspended
 
@@ -345,7 +345,7 @@ async def e2e_undeclared_park(question: str, expiry_seconds: float) -> object:
     with binding:
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         suspended = parked(await ask(question, mode="async", expiry_at=expiry_at))
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(
             Awaitable[int], client.rpush(f"e2e:rec:undeclared_park:{question}", json.dumps({"pid": os.getpid()}))
         )
@@ -385,7 +385,7 @@ async def e2e_record_identity(thread_id: str) -> dict:
     bound_identity = get_execution_identity()
     identity = bound_identity.user_id if bound_identity is not None else None
     record = json.dumps({"identity": identity, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:agent_resume:{thread_id}", record))
     return {"recorded": True}
 

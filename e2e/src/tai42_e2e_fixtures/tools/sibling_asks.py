@@ -17,8 +17,8 @@ from typing import Any, Literal
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 
 # Far enough out that a driven answer always resolves both asks first.
@@ -90,7 +90,7 @@ async def e2e_sibling_asks_park(
             )
     interaction_ids = [sentinel.interaction_id for sentinel in sentinels]
 
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         for index, slot in enumerate(_SLOTS):
             route = {
                 "marker": marker,
@@ -122,7 +122,7 @@ async def e2e_sibling_asks_resume(interaction_id: str, ask_result: Any, answered
     from tai42_kit.clients.impl.redis import RedisClient
 
     answer = resumed_with(ask_result).answer
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         raw_route = await cast("Awaitable[str | None]", client.hget(_SIBLING_ASKS_ROUTE_KEY, interaction_id))
         if raw_route is None:
             raise RuntimeError(f"sibling-asks resume for unrouted interaction {interaction_id!r}")

@@ -11,8 +11,8 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 from tai42_e2e_fixtures.tools.park import _on_expiry_policy
 
@@ -109,7 +109,7 @@ async def e2e_tool_target_park(
         )
 
     park_record = json.dumps({"interaction_id": suspended.interaction_id, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:tool_target_park:{marker}", park_record))
     return suspended
 
@@ -163,7 +163,7 @@ async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any, answered
             "pid": os.getpid(),
         }
     )
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:tool_target_deliver:{interaction_id}", record))
 
     if non_success:

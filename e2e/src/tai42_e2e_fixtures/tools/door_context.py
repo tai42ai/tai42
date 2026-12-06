@@ -23,8 +23,8 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 
 # Far enough out that a driven answer always resolves the park first.
@@ -56,7 +56,7 @@ async def _record(key: str, entry: dict[str, Any]) -> None:
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
 
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", json.dumps(entry)))
 
 

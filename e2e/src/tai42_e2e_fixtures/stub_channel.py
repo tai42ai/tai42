@@ -25,16 +25,14 @@ mirroring how :mod:`stub_form_channel` records a delivered form.
 
 from __future__ import annotations
 
-import json
 import os
 from uuid import uuid4
 
-from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
-from tai42_kit.clients import RedisConnectionSettings
 from tai42_kit.settings import require
 
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.stub_addressing import StubAddressing
 
 STUB_CHANNEL_NAME = "stub"
@@ -69,20 +67,12 @@ class _StubChannel(StubAddressing):
         raise NotImplementedError
 
 
-class _ProbeRedisSettings(RedisConnectionSettings):
-    """Points the capture client at the harness probe channel via ``E2E_PROBE_REDIS_URL`` — inlined
-    so importing this channel module never pulls in the probe TOOLS package (whose tool
-    registrations are not in this stack's manifest)."""
-
-    model_config = SettingsConfigDict(env_prefix="E2E_PROBE_")
-
-
 def _working_signal_record_key(provider_message_id: str | None) -> str:
-    """The probe list a ``signal_working`` call is recorded onto, keyed by the inbound id.
+    """The probe key a ``signal_working`` call is recorded under, keyed by the inbound id.
 
     Every refresh of one turn's indicator carries the same ``provider_message_id`` (the
     inbound message the turn answers), so a test reads all of a turn's calls off one list."""
-    return f"e2e:rec:working_signal:{provider_message_id}"
+    return f"working_signal:{provider_message_id}"
 
 
 class _CountingWorkingSignalChannel(StubAddressing):
@@ -116,23 +106,16 @@ class _CountingWorkingSignalChannel(StubAddressing):
         provider_message_id: str | None = None,
         active: bool = True,
     ) -> None:
-        from collections.abc import Awaitable
-        from typing import cast
-
-        from tai42_kit.clients import client_ctx
-        from tai42_kit.clients.impl.redis import RedisClient
-
-        record = json.dumps(
+        await push_probe_record(
+            _working_signal_record_key(provider_message_id),
             {
                 "active": active,
                 "recipient": recipient,
                 "provider_message_id": provider_message_id,
                 "sender_identity": sender_identity,
                 "pid": os.getpid(),
-            }
+            },
         )
-        async with client_ctx(RedisClient, _ProbeRedisSettings()) as client:
-            await cast(Awaitable[int], client.rpush(_working_signal_record_key(provider_message_id), record))
 
 
 tai42_app.channels.register(STUB_CHANNEL_NAME, _StubChannel())

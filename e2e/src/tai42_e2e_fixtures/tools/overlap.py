@@ -31,7 +31,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.state_context import current_state_context
 
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 
 # Hard ceiling on a probe hold, mirroring the other sleeping probes: a mis-scripted spec can
 # never hang the turn engine on this tool.
@@ -40,7 +40,7 @@ _HOLD_SECONDS_MAX = 30.0
 
 async def _rpush(key: str, entry: dict[str, object]) -> None:
     """RPUSH one JSON ``entry`` onto the harness probe list ``e2e:rec:{key}``."""
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast("Awaitable[int]", client.rpush(f"e2e:rec:{key}", json.dumps(entry)))
 
 

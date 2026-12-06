@@ -1,32 +1,36 @@
 """The scripted engine every fake kind runs: no model, each act of the engine set by its template's ``kind_settings``.
 
 ``build`` writes the template's agent file at the workspace's root; a turn answers its input's text back as one
-message — streamed word by word as deltas before it where the script says —, then its usage. The script
-(:class:`ScriptSettings`) makes a turn hold until it is stopped, call a tool through the bridge — its own session's id
-among the arguments where the script names the argument —, read the reach, report its credentials — each under its
-name, with a connection's way —, start a work the session's next turn finishes first — its result past the runtime's
-bound written whole to a workspace file —, await a tool of its own to its end, record each start, placement, fork and
-shutdown of its engine, report the template version it runs, or emit an event the platform refuses; it makes a step
-raise or fail on the kind's own terms — at every call of that step, or at the calls it numbers, its ``rt.fail`` called
-from a task of the engine's own where the script says —, a shutdown report its failure or raise it, an interrupt take
-its time, and the first ``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host
-directory (``host_signals``) — a ``start`` failed before its hold where the script says —, and a held turn ended with
-its hold call ``fail`` and ``open_turn``, writing what each raised to that directory; and it makes the engine open a
-turn of its own once it is up — at its start, or while the holder waits on its rewind, its shutdown or a fork of the
-session, held there until the test releases it, the event itself held before its ``open_turn`` until the test lets it
-there and presented twice where the script says, the engine failing the session in that window where the script says
-—, and act through that turn after its end, writing what each act raised to the workspace. It names the image its
-environment is prepared from and the state its engine reports at a take-over, and it can end its own worker at a point
-it names: the engine keeps its state in the workspace and presents to the next holder what the log has not
-acknowledged. A turn can ask its person a question through ``rt.ask`` before it answers, its reply then the ask's end
-as the kind was handed it, and the engine can lose its worker as an ask's end is handed to it, before it reads it. A
-turn can call a tool through the bridge while its own ask waits, the ask kept in the workspace so the next holder's
-kind takes the turn up after a lost worker, presenting the call again and waiting on the same ask. A turn's tool can
-be called through the bridge several times side by side, its reply then each call's result in order; and the work a
-turn started — one work or several — can, once that turn ended, ask through the work and call a tool through the
-work's bridge, writing what each raised or returned to the workspace, and the next turn finishes every open work first
-or the oldest of them the script numbers. Every event the script does not malform carries the engine's own frame id,
-unique per session across workers."""
+message, or as the several numbered ones the script asks for — each streamed word by word as deltas before it where
+the script says —, then its usage; where the script says, an input naming a workspace file after
+:data:`READ_FILE_PREFIX` is answered with that file's text. The script (:class:`ScriptSettings`) makes a turn hold
+until it is stopped, call a tool through the bridge — its own session's id among the arguments where the script names
+the argument —, read the reach, report its credentials — each under its name, with a connection's way —, start a work
+the session's next turn finishes first — its result past the runtime's bound written whole to a workspace file —,
+await a tool of its own to its end, record each start, placement, fork and shutdown of its engine, report the
+template version it runs, or emit an event the platform refuses; it makes a step raise or fail on the kind's own
+terms — at every call of that step, or at the calls it numbers, its ``rt.fail`` called from a task of the engine's
+own where the script says —, a shutdown report its failure or raise it, an interrupt take its time, and the first
+``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host directory
+(``host_signals``) — a ``start`` failed before its hold where the script says —, and a held turn ended with its hold
+call ``fail`` and ``open_turn``, writing what each raised to that directory; and it makes the engine open a turn of
+its own once it is up — at its start, or while the holder waits on its rewind, its shutdown or a fork of the session,
+held there until the test releases it, the event itself held before its ``open_turn`` until the test lets it there
+and presented twice where the script says, the engine failing the session in that window where the script says —, and
+act through that turn after its end, writing what each act raised to the workspace. It names the image its
+environment is prepared from and the state its engine reports at a take-over, and it can end its own worker at a
+point it names — after the first frame of an event, or the one it numbers —: the engine keeps its state in the
+workspace and presents to the next holder what the log has not acknowledged. A turn can ask its person a question
+through ``rt.ask`` before it answers, its reply then the ask's end as the kind was handed it, and the engine can lose
+its worker as an ask's end is handed to it, before it reads it. A turn can call a tool through the bridge while its
+own ask waits, the ask kept in the workspace so the next holder's kind takes the turn up after a lost worker,
+presenting the call again and waiting on the same ask. A turn's tool can be called through the bridge several times
+side by side, its reply then each call's result in order; and the work a turn started — one work or several — can,
+once that turn ended, ask through the work and call a tool through the work's bridge, writing what each raised or
+returned to the workspace, and the next turn finishes every open work first or the oldest of them the script numbers,
+each work emitting a final message of its own before its end where the script says; the engine's own turn can ask its
+question before its message. Every event the script does not malform carries the engine's own frame id, unique per
+session across workers."""
 
 from __future__ import annotations
 
@@ -41,6 +45,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.agent_kinds import (
     Acknowledged,
+    Asker,
     AskOutcome,
     BackgroundFinishedEvent,
     BackgroundStartedEvent,
@@ -102,6 +107,9 @@ from tai42_e2e_kinds.host_signals import (
 #: The file the agent file is written to, at the workspace's root.
 AGENT_FILE = "AGENTS.md"
 
+#: What a turn's input starts with to ask for a workspace file's text, where the script reads named files.
+READ_FILE_PREFIX = "read "
+
 #: The image the scripted engine runs in; it runs nothing of its own.
 SCRIPTED_IMAGE = "python:3.13-slim"
 
@@ -153,6 +161,7 @@ class ScriptedAsk(BaseModel):
 
     question: str
     answer_format: AnswerFormat = AnswerFormat.TEXT
+    schema_: dict[str, Any] | None = Field(default=None, alias="schema")
     on_expiry: Literal["kill", "resume"] = "resume"
     expiry_seconds: float | None = None
 
@@ -172,6 +181,8 @@ class ScriptSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reply_prefix: str = "echo: "
+    replies: int = Field(default=1, ge=1)
+    answer_named_file: bool = False
     deltas: bool = False
     hold: bool = False
     call_tool: str | None = None
@@ -187,6 +198,7 @@ class ScriptSettings(BaseModel):
     background_works: int = 1
     finish_works: int | None = None
     background_result_bytes: int | None = None
+    work_final: bool = False
     engine_tool: bool = False
     record_engine_acts: bool = False
     fail_at: FailingStep | None = None
@@ -207,10 +219,12 @@ class ScriptSettings(BaseModel):
     act_after_end: bool = False
     act_after_hold: bool = False
     lose_worker_at: LossPoint | None = None
+    lose_worker_after: int = Field(default=1, ge=1)
     malformed: Malformed | None = None
     image: str = SCRIPTED_IMAGE
     attach_state: EngineState = "idle"
     ask: ScriptedAsk | None = None
+    engine_ask: ScriptedAsk | None = None
     ask_beside: ScriptedCall | None = None
     work_ask: ScriptedAsk | None = None
     work_call_tool: str | None = None
@@ -252,6 +266,7 @@ class ScriptedKind:
         self._acknowledged: dict[str, str | None] = {}
         self._interrupted: dict[str, asyncio.Event] = {}
         self._open_work: dict[str, list[str]] = {}
+        self._presented_at_loss_point: dict[str, int] = {}
         self._runtimes: dict[str, SessionRuntime] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._ask_ends: dict[str, asyncio.Future[AskOutcome]] = {}
@@ -374,6 +389,9 @@ class ScriptedKind:
             turn = await calls[0]
         if script.lose_worker_at == "turn.started" and not state.worker_lost:
             await lose_worker(rt.sandbox, state)
+        if script.engine_ask is not None:
+            ask_id = await self._raise_ask(rt, script.engine_ask, turn)
+            await self._ask_ends.setdefault(ask_id, asyncio.get_running_loop().create_future())
         await turn.emit(MessageFinalEvent(frame_id=self._frame(rt), data=FinalMessage(text=f"engine: {event.kind}")))
         await turn.emit(
             UsageEvent(frame_id=self._frame(rt), data=TurnUsage(input_tokens=0, output_tokens=0, cost_usd=0))
@@ -462,6 +480,8 @@ class ScriptedKind:
         return self._script(rt).attach_state
 
     async def _answer_text(self, rt: SessionRuntime, script: ScriptSettings, text: str) -> str:
+        if script.answer_named_file and text.startswith(READ_FILE_PREFIX):
+            return (await rt.sandbox.get_file(text.removeprefix(READ_FILE_PREFIX))).decode()
         if script.call_tool is not None and script.call_arguments_each is not None:
             calls = [rt.bridge.call(self._frame(rt), script.call_tool, each) for each in script.call_arguments_each]
             return json.dumps([_call_result(result) for result in await asyncio.gather(*calls)])
@@ -510,6 +530,12 @@ class ScriptedKind:
         )
         for work_id in ending:
             result, path = await self._work_result(rt, work_id)
+            if self._script(rt).work_final:
+                frames.append(
+                    EngineFrame(
+                        event="message.final", frame_id=self._frame(rt), work_id=work_id, text=f"work {work_id}"
+                    )
+                )
             frames.append(
                 EngineFrame(
                     event="background.finished",
@@ -536,26 +562,31 @@ class ScriptedKind:
             call_id = self._frame(rt)
             frames.append(EngineFrame(event="tool.call", frame_id=self._frame(rt), call_id=call_id))
             frames.append(EngineFrame(event="tool.result", frame_id=self._frame(rt), call_id=call_id, text="tooled"))
-        if script.deltas:
-            frames += [
-                EngineFrame(event="message.delta", frame_id=self._frame(rt), text=word)
-                for word in f"{text}{attached}".split(" ")
-            ]
-        frames.append(EngineFrame(event="message.final", frame_id=self._frame(rt), text=f"{text}{attached}"))
+        for reply in _replies(f"{text}{attached}", script.replies):
+            if script.deltas:
+                frames += [
+                    EngineFrame(event="message.delta", frame_id=self._frame(rt), text=word) for word in reply.split(" ")
+                ]
+            frames.append(EngineFrame(event="message.final", frame_id=self._frame(rt), text=reply))
         frames.append(EngineFrame(event="usage", frame_id=self._frame(rt), tokens=1))
         return frames
 
     async def _present(
         self, rt: SessionRuntime, state: SessionEngineState, frames: list[EngineFrame]
     ) -> AsyncIterator[KindEvent]:
-        """Present each frame — a work's through its runtime —, ending the worker once after the script's."""
-        lose_at = self._script(rt).lose_worker_at
+        """Present each frame — a work's through its runtime —, ending the worker once, after the frame of the script's
+        event it numbers, counted over the session's turns."""
+        script = self._script(rt)
         for frame in frames:
-            if frame.event == "background.finished":
+            if _of_work(frame):
                 await rt.work(str(frame.work_id)).emit(_kind_event(frame))
             else:
                 yield _kind_event(frame)
-            if frame.event == lose_at and not state.worker_lost:
+            if frame.event != script.lose_worker_at:
+                continue
+            presented = self._presented_at_loss_point.get(rt.session.id, 0) + 1
+            self._presented_at_loss_point[rt.session.id] = presented
+            if presented == script.lose_worker_after and not state.worker_lost:
                 await lose_worker(rt.sandbox, state)
 
     async def _keep(self, rt: SessionRuntime, state: SessionEngineState, frames: list[EngineFrame]) -> None:
@@ -630,10 +661,16 @@ class ScriptedKind:
             acts["bridge.call"] = _call_result(result)
         await rt.sandbox.put_file(work_acts_path(work_id), json.dumps(acts).encode())
 
-    async def _raise_ask(self, rt: SessionRuntime, ask: ScriptedAsk) -> str:
+    async def _raise_ask(self, rt: SessionRuntime, ask: ScriptedAsk, asker: Asker | None = None) -> str:
+        """Raise ``ask`` through ``asker`` — the turn the engine opened —, else through the session's runtime."""
         expiry_at = None if ask.expiry_seconds is None else datetime.now(UTC) + timedelta(seconds=ask.expiry_seconds)
-        return await rt.ask(
-            ask.question, ask.answer_format, on_expiry=ask.on_expiry, expiry_at=expiry_at, frame_id=self._frame(rt)
+        return await (rt if asker is None else asker).ask(
+            ask.question,
+            ask.answer_format,
+            schema=ask.schema_,
+            on_expiry=ask.on_expiry,
+            expiry_at=expiry_at,
+            frame_id=self._frame(rt),
         )
 
     async def _asked(self, rt: SessionRuntime, ask: ScriptedAsk, interrupted: asyncio.Event) -> AskOutcome | None:
@@ -773,6 +810,18 @@ async def _first_opened(
     return None, []
 
 
+def _replies(text: str, count: int) -> list[str]:
+    """The turn's replies to ``text``: the text itself where it answers once, else each numbered of ``count``."""
+    if count == 1:
+        return [text]
+    return [f"{text} ({number}/{count})" for number in range(1, count + 1)]
+
+
+def _of_work(frame: EngineFrame) -> bool:
+    """Whether a work emits ``frame`` through its runtime: the work's end, and a final of its own."""
+    return frame.event == "background.finished" or (frame.event == "message.final" and frame.work_id is not None)
+
+
 def _malformed_event(malformed: Malformed) -> KindEvent:
     if malformed == "frameless":
         return MessageFinalEvent(data=FinalMessage(text="no frame"))
@@ -811,6 +860,7 @@ __all__ = [
     "AGENT_FILE",
     "ENDED_TURN_ACTS_FILE",
     "ENGINE_TOOL",
+    "READ_FILE_PREFIX",
     "UNLISTED_EVENT",
     "WORK_ACTS_DIR",
     "WORK_RESULTS_DIR",

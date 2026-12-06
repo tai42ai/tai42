@@ -21,8 +21,8 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 from tai42_e2e_fixtures.tools.park import _on_expiry_policy
 
@@ -78,7 +78,7 @@ async def held_route_park(marker: str) -> object:
         expiry_at = datetime.now(UTC) + timedelta(seconds=3600)
         suspended = parked(await ask(marker, to="caller", mode="async", expiry_at=expiry_at, payload={"reask": False}))
     record = json.dumps({"interaction_id": suspended.interaction_id, "subject": subject, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as probe:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as probe:
         await cast(Awaitable[int], probe.rpush(f"e2e:rec:held_route_park:{marker}", record))
     return suspended
 
@@ -200,7 +200,7 @@ async def held_run_resume(interaction_id: str, ask_result: Any, answered_by: str
             "pid": os.getpid(),
         }
     )
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as probe:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as probe:
         await cast(Awaitable[int], probe.rpush(_held_record_key(interaction_id), record))
         if answer == _TRANSIENT_ANSWER:
             attempts = await cast(Awaitable[int], probe.incr(f"e2e:held:attempts:{interaction_id}"))

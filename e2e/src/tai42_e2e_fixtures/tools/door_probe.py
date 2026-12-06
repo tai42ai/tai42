@@ -13,8 +13,8 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 
 
@@ -42,7 +42,7 @@ async def e2e_caller_ask(question: str, expiry_seconds: float) -> object:
     expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
     suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, to="caller"))
     record = json.dumps({"pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:caller_ask:{suspended.interaction_id}", record))
     return suspended
 
@@ -75,7 +75,7 @@ async def e2e_schedule_park(question: str, expiry_seconds: float, record_key: st
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         suspended = parked(await ask(question, mode="async", expiry_at=expiry_at))
     record = json.dumps({"identity": identity, "interaction_id": suspended.interaction_id, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:{record_key}", record))
     return suspended
 
@@ -144,6 +144,6 @@ async def e2e_extras_probe(marker: str) -> dict:
     from tai42_kit.clients.impl.redis import RedisClient
 
     result = {"marker": marker, "extras": dict(current_extras())}
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:extras:{marker}", json.dumps(result)))
     return result
