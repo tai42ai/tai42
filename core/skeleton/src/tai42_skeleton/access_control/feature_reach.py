@@ -4,7 +4,7 @@ A tag is readable when the gate would answer the caller's read on a route under 
 governing-role grant map (:func:`~tai42_skeleton.access_control.role_grants.governing_grants`)
 and level rule (:func:`~tai42_skeleton.access_control.role_gate.level_satisfies`) the
 per-route decision applies, over the tags a role's level can open
-(:func:`~tai42_skeleton.access_control.roles.grantable_feature_tags`).
+(:func:`~tai42_skeleton.access_control.role_surface.grantable_feature_tags`).
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ async def readable_feature_tags(tags: Collection[str]) -> frozenset[str]:
         return frozenset()
     user_id, claims = identity.user_id, identity.claims
 
-    from tai42_skeleton.access_control.roles import grantable_feature_tags
+    from tai42_skeleton.access_control.role_surface import grantable_feature_tags
 
     enforcer = policy_enforcer(settings)
     version = await enforcer.current_policy_version()

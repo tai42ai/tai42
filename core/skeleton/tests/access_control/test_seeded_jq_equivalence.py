@@ -19,7 +19,7 @@ from tai42_kit.utils.data import run_jq_first
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
 from tai42_skeleton.access_control.role_gate import served_methods
-from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
 from tai42_skeleton.app.route_registry import load_all_routes
 
 _HAND_WRITTEN_EDITOR_CARVE = (

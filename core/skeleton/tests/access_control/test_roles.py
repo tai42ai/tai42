@@ -28,14 +28,8 @@ from tai42_skeleton.access_control.principal_lifecycle import (
     create_principal,
     revoke_owned_keys,
 )
-from tai42_skeleton.access_control.roles import (
-    apply_role,
-    editor_jq,
-    grantable_feature_tags,
-    role_store,
-    seed_default_roles,
-    viewer_jq,
-)
+from tai42_skeleton.access_control.role_surface import editor_jq, grantable_feature_tags, seed_default_roles, viewer_jq
+from tai42_skeleton.access_control.roles import apply_role, role_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.versioning.backup import import_versioned_documents
@@ -62,11 +56,11 @@ _NEUTRAL_SELF_SERVICE_PATH = "/api/auth/widgets/me/rotate"
 @pytest.fixture
 def neutral_self_service_route(monkeypatch):
     """Make the jq builders see one more neutral declared self-service route beside the registered ones."""
-    import tai42_skeleton.access_control.roles as roles_module
+    import tai42_skeleton.access_control.role_surface as role_surface_module
 
-    registered = roles_module.self_service_routes()
+    registered = role_surface_module.self_service_routes()
     monkeypatch.setattr(
-        roles_module,
+        role_surface_module,
         "self_service_routes",
         lambda: [*registered, (_NEUTRAL_SELF_SERVICE_PATH, frozenset({"PUT"}))],
     )
@@ -160,7 +154,7 @@ def test_self_service_routes_reads_the_registry_flag(route_registry_restored):
     # ``self_service_routes`` derives the set from the route registry's ``self_service`` flag
     # exactly as ``grantable_feature_tags`` derives the grant map — a route declaring the flag
     # is in, with the methods it serves (GET implies HEAD); one that does not is not.
-    import tai42_skeleton.access_control.roles as roles_module
+    import tai42_skeleton.access_control.role_surface as role_surface_module
     from tai42_skeleton.app.route_registry import route_registry
 
     commit_generation(
@@ -170,7 +164,7 @@ def test_self_service_routes_reads_the_registry_flag(route_registry_restored):
         ProbeRoute("/api/auth/admin/thing", methods=("POST",), action="write"),
         ProbeRoute("/api/tools/run", methods=("POST",), action="write"),
     )
-    assert roles_module.self_service_routes() == (
+    assert role_surface_module.self_service_routes() == (
         ("/api/auth/widgets/me/rotate", frozenset({"PUT"})),
         ("/api/auth/widgets/{id}", frozenset({"GET", "HEAD"})),
     )
@@ -180,19 +174,19 @@ def test_the_grantable_tags_and_self_service_routes_follow_the_committed_generat
     # A route a committed generation serves feeds the grant map and the ceilings; one a later
     # generation leaves out stops feeding them though the dedup map keeps it, and one recorded
     # in a generation still being built feeds them only once that generation commits.
-    import tai42_skeleton.access_control.roles as roles_module
+    import tai42_skeleton.access_control.role_surface as role_surface_module
     from tai42_skeleton.app.route_registry import route_registry
 
     graded = ProbeRoute("/probe-graded", tags=("probe-graded",))
     own = ProbeRoute("/api/auth/probe-own", methods=("PUT",), action="write", self_service=True)
     commit_generation(route_registry, graded, own)
     assert "probe-graded" in grantable_feature_tags()
-    assert ("/api/auth/probe-own", frozenset({"PUT"})) in roles_module.self_service_routes()
+    assert ("/api/auth/probe-own", frozenset({"PUT"})) in role_surface_module.self_service_routes()
 
     commit_generation(route_registry)
     assert {"/probe-graded", "/api/auth/probe-own"} <= {meta.path for meta in route_registry.routes()}
     assert "probe-graded" not in grantable_feature_tags()
-    assert ("/api/auth/probe-own", frozenset({"PUT"})) not in roles_module.self_service_routes()
+    assert ("/api/auth/probe-own", frozenset({"PUT"})) not in role_surface_module.self_service_routes()
 
     stage_generation(route_registry, graded, own)
     try:
@@ -460,7 +454,7 @@ async def test_head_is_gated_exactly_as_the_get_it_mirrors(mem: MemoryVersionedS
 
 
 async def test_supply_chain_tags_remain_grantable_feature_groups(mem: MemoryVersionedStore):
-    from tai42_skeleton.access_control.roles import grantable_feature_tags
+    from tai42_skeleton.access_control.role_surface import grantable_feature_tags
 
     # The tags of the un-fenced routes are grantable feature groups the seeded editor/viewer
     # maps cover.

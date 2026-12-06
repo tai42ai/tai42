@@ -26,15 +26,13 @@ from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFou
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.role_audit import role_audit
+from tai42_skeleton.access_control.role_surface import editor_jq, grantable_feature_tags, viewer_jq
 from tai42_skeleton.access_control.roles import (
     RESERVED_ADMIN_ROLE,
     ROLE_POINTER_KEY,
-    editor_jq,
-    grantable_feature_tags,
     hold_role_condition_files,
     role_store,
     role_write_transaction,
-    viewer_jq,
 )
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations._authority import require_admin, resolve_caller

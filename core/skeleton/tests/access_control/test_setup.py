@@ -31,7 +31,7 @@ from tai42_contract.accounts.models import (
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control import management, principal_lifecycle
+from tai42_skeleton.access_control import management, principal_lifecycle, role_surface
 from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
@@ -185,7 +185,7 @@ async def test_setup_creates_owner_principal_key_and_role(
 async def test_setup_initializes_a_deployment_holding_its_own_principal(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, setup_redis: FakeRedis, operator_token: None, role_spy
 ) -> None:
-    await roles_module.seed_default_roles()
+    await role_surface.seed_default_roles()
     await principal_lifecycle.seed_deployment_principal(roles_module.EDITOR_ROLE)
 
     result = await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner")

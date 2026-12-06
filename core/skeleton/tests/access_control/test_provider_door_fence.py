@@ -9,7 +9,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.backend import AuthorizationError
-from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
 from ._auth_backend import TokenTableVerifier, auth_backend, authenticate_and_decide, http_connection
@@ -30,7 +30,7 @@ async def roles(monkeypatch, bound_app, pg):
     import tai42_skeleton.versioning as versioning_module
     from tai42_skeleton.access_control import role_grants as role_grants_module
     from tai42_skeleton.access_control.role_gate import reset_route_index
-    from tai42_skeleton.access_control.roles import seed_default_roles
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
 
     from .._fakes.memory_versioned_store import MemoryVersionedStore
 

@@ -116,7 +116,7 @@ async def seed_roles() -> None:
 
     if not component_store_configured(SKELETON_COMPONENT):
         return
-    from tai42_skeleton.access_control.roles import seed_default_roles
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
 
     await seed_default_roles()
 

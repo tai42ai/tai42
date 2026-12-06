@@ -18,13 +18,8 @@ from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import DenialCause, reset_route_index, resolve_route_meta
 from tai42_skeleton.access_control.role_grants import resolve_role_grants, role_level_decision
-from tai42_skeleton.access_control.roles import (
-    ROLE_POINTER_KEY,
-    apply_role,
-    grantable_feature_tags,
-    role_store,
-    seed_default_roles,
-)
+from tai42_skeleton.access_control.role_surface import grantable_feature_tags, seed_default_roles
+from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, apply_role, role_store
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore

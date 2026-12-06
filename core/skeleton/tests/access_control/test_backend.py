@@ -15,7 +15,7 @@ from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.backend import (
     AuthorizationError,
 )
-from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser, effective_scopes
 
@@ -542,7 +542,7 @@ async def test_step5b_level_miss_and_hard_fence_deny_with_cause(monkeypatch, bou
     import tai42_skeleton.versioning as versioning_module
     from tai42_skeleton.access_control import role_grants as role_grants_module
     from tai42_skeleton.access_control.role_gate import DenialCause, reset_route_index
-    from tai42_skeleton.access_control.roles import seed_default_roles
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
 
     from .._fakes.memory_versioned_store import MemoryVersionedStore
 

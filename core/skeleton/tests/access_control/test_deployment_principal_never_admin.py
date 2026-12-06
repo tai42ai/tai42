@@ -17,7 +17,8 @@ from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle, roles
-from tai42_skeleton.access_control.roles import EDITOR_ROLE, RESERVED_ADMIN_ROLE, ROLE_POINTER_KEY, seed_default_roles
+from tai42_skeleton.access_control.role_surface import seed_default_roles
+from tai42_skeleton.access_control.roles import EDITOR_ROLE, RESERVED_ADMIN_ROLE, ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, DeploymentPrincipalAdminError
 from tai42_skeleton.operations import api_keys as api_keys_ops

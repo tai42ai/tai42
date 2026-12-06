@@ -27,7 +27,7 @@ from tai42_skeleton.access_control.path_canon import under_prefix
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
 from tai42_skeleton.access_control.projection import RouteEntry, build_projection, synthetic_full_projection
 from tai42_skeleton.access_control.projection_pattern_sampling import pattern_open_prefix
-from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import route_registry
@@ -372,7 +372,8 @@ async def seeded_roles(env: _Env, bound_app) -> _Env:
     import tai42_skeleton.versioning as versioning_module
     from tai42_skeleton.access_control import role_grants as role_grants_module
     from tai42_skeleton.access_control.role_gate import reset_route_index
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, seed_default_roles
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
     from .._fakes.memory_versioned_store import MemoryVersionedStore
 

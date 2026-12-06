@@ -18,7 +18,7 @@ from tai42_skeleton.access_control import middleware as middleware_module
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
-from tai42_skeleton.access_control.roles import editor_jq
+from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier

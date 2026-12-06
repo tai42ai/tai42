@@ -14,7 +14,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control import backup as ac_backup
-from tai42_skeleton.access_control import roles, startup
+from tai42_skeleton.access_control import role_surface, roles, startup
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations import principals as principals_ops
@@ -229,7 +229,7 @@ async def test_a_deployment_whose_principals_were_created_with_access_control_of
     # made the deployment's; then the deployment boots with access control on.
     world = receivers
     created_off = f"{world.maker}-gate-off"
-    await roles.seed_default_roles()
+    await role_surface.seed_default_roles()
     try:
         with monkeypatch.context() as gate:
             gate.setenv("ACCESS_CONTROL_ENABLE", "false")

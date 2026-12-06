@@ -25,7 +25,8 @@ from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, grantable_feature_tags
+from tai42_skeleton.access_control.role_surface import grantable_feature_tags
+from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
 from tai42_skeleton.app.route_registry import load_all_routes, route_registry

@@ -20,7 +20,7 @@ from tai42_contract.app import tai42_app
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.access_control.roles import editor_jq
+from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.app.instance import app
 
 from .._fakes.access_control_gate import set_access_control

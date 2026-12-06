@@ -12,7 +12,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
-from tai42_skeleton.access_control.roles import editor_jq
+from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.app.route_registry import RouteAction, route_registry
 
 from .._fakes.access_control_gate import set_access_control

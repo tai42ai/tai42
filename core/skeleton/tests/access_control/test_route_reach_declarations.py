@@ -35,7 +35,7 @@ from tai42_skeleton.access_control import role_gate
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
-from tai42_skeleton.access_control.roles import editor_jq, self_service_routes, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, self_service_routes, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier

@@ -22,7 +22,7 @@ from unittest import mock
 import pytest
 from tai42_kit.utils.data.jq_worker import JqSource, compile_jq, envelope
 
-from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
 from tai42_skeleton.authz.token_free import (
     TokenFreeConditionError,
     assert_token_free_evaluable,

@@ -268,7 +268,7 @@ async def test_capabilities_reports_mintable(wired):
 
 
 async def test_list_roles_returns_seeded_roles(wired, monkeypatch):
-    from tai42_skeleton.access_control.roles import seed_default_roles
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
 
     pg, _spy = wired
     # The listing exposes raw base-tier jq, so it is admin-only; seed an admin caller.

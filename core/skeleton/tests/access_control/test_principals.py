@@ -22,7 +22,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle
-from tai42_skeleton.access_control.roles import seed_default_roles
+from tai42_skeleton.access_control.role_surface import seed_default_roles
 from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
 from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.operations import (

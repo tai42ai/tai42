@@ -34,7 +34,7 @@ from tai42_kit.interactions import park_giveup, park_kill
 from tai42_kit.interactions.park_kill import register_park_kill_handler
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import policy_version, principal_lifecycle, roles
+from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, acting_principal
 from tai42_skeleton.authz import execution as execution_module
@@ -429,7 +429,7 @@ async def deployment_grant(monkeypatch) -> FakeAccessControlPg:
     install_access_control_stores(monkeypatch, pg, AccessControlRedis())
     roles_store = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: roles_store)
-    await roles.seed_default_roles()
+    await role_surface.seed_default_roles()
     await principal_lifecycle.seed_deployment_principal(roles.EDITOR_ROLE)
     return pg
 

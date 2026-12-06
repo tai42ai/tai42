@@ -11,7 +11,8 @@ from tai42_contract.versioning.errors import DocumentNotFoundError
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants_module
 from tai42_skeleton.access_control.feature_reach import readable_feature_tags
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, grantable_feature_tags
+from tai42_skeleton.access_control.role_surface import grantable_feature_tags
+from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity

@@ -222,7 +222,7 @@ def test_display_name_validation_passes_single_line_names_and_skips_plain_identi
 async def test_seed_roles_seeds_when_skeleton_database_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     # Access control is enabled and the skeleton database is configured, so the boot
     # seeds the default role templates into the versioned store.
-    import tai42_skeleton.access_control.roles as roles
+    import tai42_skeleton.access_control.role_surface as role_surface
 
     seeded = False
 
@@ -231,7 +231,7 @@ async def test_seed_roles_seeds_when_skeleton_database_configured(monkeypatch: p
         seeded = True
 
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    monkeypatch.setattr(roles, "seed_default_roles", _seed)
+    monkeypatch.setattr(role_surface, "seed_default_roles", _seed)
     await seed_roles()
     assert seeded is True
 
@@ -239,13 +239,13 @@ async def test_seed_roles_seeds_when_skeleton_database_configured(monkeypatch: p
 async def test_seed_roles_skips_when_no_versioned_store(monkeypatch: pytest.MonkeyPatch) -> None:
     # Roles live in the versioned document store, so a deployment with the skeleton
     # database unconfigured seeds nothing and never opens a Postgres connection at boot.
-    import tai42_skeleton.access_control.roles as roles
+    import tai42_skeleton.access_control.role_surface as role_surface
 
     async def _seed() -> None:
         raise AssertionError("seed_default_roles must not run without a versioned store")
 
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
-    monkeypatch.setattr(roles, "seed_default_roles", _seed)
+    monkeypatch.setattr(role_surface, "seed_default_roles", _seed)
     await seed_roles()  # no raise, no seed
 
 
@@ -267,9 +267,9 @@ def access_control_store(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg
 async def test_seed_deployment_principal_creates_its_row_under_the_editor_role(
     access_control_store: FakeAccessControlPg,
 ) -> None:
-    from tai42_skeleton.access_control import roles
+    from tai42_skeleton.access_control import role_surface, roles
 
-    await roles.seed_default_roles()
+    await role_surface.seed_default_roles()
     await seed_deployment_principal()
 
     row = access_control_store.principal(DEPLOYMENT_PRINCIPAL)
@@ -285,9 +285,9 @@ async def test_seed_deployment_principal_creates_its_row_under_the_editor_role(
 async def test_seed_deployment_principal_leaves_an_edited_policy_as_it_is(
     access_control_store: FakeAccessControlPg,
 ) -> None:
-    from tai42_skeleton.access_control import roles
+    from tai42_skeleton.access_control import role_surface, roles
 
-    await roles.seed_default_roles()
+    await role_surface.seed_default_roles()
     await seed_deployment_principal()
     await roles.apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
     edited = access_control_store.policy_body(DEPLOYMENT_PRINCIPAL)

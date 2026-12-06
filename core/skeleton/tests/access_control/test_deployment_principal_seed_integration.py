@@ -10,7 +10,7 @@ import asyncio
 
 import pytest
 
-from tai42_skeleton.access_control import principal_lifecycle, roles
+from tai42_skeleton.access_control import principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.user import DEPLOYMENT_CREATED_BY, DEPLOYMENT_PRINCIPAL
 
 from ..ownership._acts_world import ActsWorld, acts_world, column
@@ -21,7 +21,7 @@ __all__ = ["acts_world"]
 
 
 async def test_concurrent_boot_seeds_create_one_deployment_principal(acts_world: ActsWorld) -> None:
-    await roles.seed_default_roles()
+    await role_surface.seed_default_roles()
 
     created = await asyncio.gather(
         *(principal_lifecycle.seed_deployment_principal(roles.EDITOR_ROLE) for _ in range(4))

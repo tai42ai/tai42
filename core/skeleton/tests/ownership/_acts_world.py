@@ -30,7 +30,7 @@ from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-from tai42_skeleton.access_control import policy_version, principal_lifecycle, roles
+from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
@@ -94,7 +94,7 @@ async def add_principal(user_id: str, *, kind: str = "human", admin: bool = Fals
 
 async def add_deployment_principal() -> None:
     """The deployment's own principal, seeded as the boot seeds it: under the seeded editor role."""
-    await roles.seed_default_roles()
+    await role_surface.seed_default_roles()
     await principal_lifecycle.seed_deployment_principal(roles.EDITOR_ROLE)
 
 
