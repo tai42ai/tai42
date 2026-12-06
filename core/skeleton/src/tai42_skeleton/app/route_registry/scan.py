@@ -200,10 +200,9 @@ def route_action_violations() -> list[str]:
     they are not audited here.
 
     Enumerates through :func:`load_all_routes` so the enumeration universe is imported
-    before the audit runs — in a started process that is the deployment's served router
-    surface, so the audit judges exactly what the deployment serves; iterating the raw
-    registry could pass VACUOUSLY (an empty loop is a silent no-op) had the routers not
-    yet been imported.
+    before the audit runs: every route the process recorded, a superset of what it serves;
+    iterating the raw registry could pass VACUOUSLY (an empty loop is a silent no-op) had
+    the routers not yet been imported.
     """
     violations: list[str] = []
     for meta in load_all_routes():
