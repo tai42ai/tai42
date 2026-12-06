@@ -292,8 +292,7 @@ def _apply_unset_by_key(node: Any, last: str | int, current: Any, op: dict[str, 
 def _apply_remove_by_key(node: Any, last: str | int, current: Any, op: dict[str, Any], key_field: str) -> None:
     """``remove_by_key``: drop EVERY match; an absent list is a quiet no-op.
 
-    A scalar key keeps the byte-identical fast path; a list drops any item matching
-    ANY listed key in the SAME single pass (set-semantics, no per-key re-scan).
+    A list of keys drops every item matching ANY of them, in one pass over the items.
     """
     if current is _ABSENT:
         return
