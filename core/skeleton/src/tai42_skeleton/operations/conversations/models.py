@@ -24,7 +24,7 @@ MAX_THREAD_PAGE_SIZE = 200
 
 
 class ThreadWindowQuery(BaseModel):
-    """The ``?cursor=``/``?pageSize=`` window every thread read door takes.
+    """The ``?cursor=``/``?page_size=`` window every thread read door takes.
 
     Spec metadata only — the door parses its query at the HTTP edge.
     """
@@ -33,7 +33,6 @@ class ThreadWindowQuery(BaseModel):
     page_size: int = Field(
         default=50,
         ge=1,
-        alias="pageSize",
         description=f"Items per page. A larger value is capped to {MAX_THREAD_PAGE_SIZE}, never refused.",
     )
 

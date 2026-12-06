@@ -33768,12 +33768,12 @@
           {
             "description": "Items per page. A larger value is capped to 200, never refused.",
             "in": "query",
-            "name": "pageSize",
+            "name": "page_size",
             "required": false,
             "schema": {
               "default": 50,
               "minimum": 1,
-              "title": "Pagesize",
+              "title": "Page Size",
               "type": "integer"
             }
           },
@@ -34519,12 +34519,12 @@
           {
             "description": "Items per page. A larger value is capped to 200, never refused.",
             "in": "query",
-            "name": "pageSize",
+            "name": "page_size",
             "required": false,
             "schema": {
               "default": 50,
               "minimum": 1,
-              "title": "Pagesize",
+              "title": "Page Size",
               "type": "integer"
             }
           },
@@ -34656,12 +34656,12 @@
           {
             "description": "Items per page. A larger value is capped to 200, never refused.",
             "in": "query",
-            "name": "pageSize",
+            "name": "page_size",
             "required": false,
             "schema": {
               "default": 50,
               "minimum": 1,
-              "title": "Pagesize",
+              "title": "Page Size",
               "type": "integer"
             }
           },
@@ -35324,7 +35324,7 @@
     },
     "/api/hook-runs": {
       "get": {
-        "description": "Kept hook runs, with the outstanding and failed totals; never their payloads.\n\n``status`` ``outstanding`` lists the pending and running runs, the soonest due first;\n``failed`` the failed runs, the most recently failed first; none lists both, outstanding\nfirst. A page holds at most ``page_size`` runs; ``cursor`` continues from a page's ``next_cursor``.",
+        "description": "Kept hook runs, with the outstanding and failed totals; never their payloads.\n\n``status`` ``outstanding`` lists the pending and running runs, the soonest due first;\n``failed`` the failed runs, the most recently failed first; none lists both, outstanding\nfirst. A page holds at most ``page_size`` runs, capped at the door's largest page, never refused\nabove it; a ``page_size`` below 1 is a 400. ``cursor`` continues from a page's ``next_cursor``.",
         "operationId": "get_api_hook_runs",
         "responses": {
           "200": {
@@ -36643,12 +36643,12 @@
           {
             "description": "Items per page. A larger value is capped to 200, never refused.",
             "in": "query",
-            "name": "pageSize",
+            "name": "page_size",
             "required": false,
             "schema": {
               "default": 50,
               "minimum": 1,
-              "title": "Pagesize",
+              "title": "Page Size",
               "type": "integer"
             }
           }
@@ -44152,12 +44152,12 @@
           {
             "description": "Items per page; clamped to the deployment cap, never refused.",
             "in": "query",
-            "name": "pageSize",
+            "name": "page_size",
             "required": false,
             "schema": {
               "default": 50,
               "minimum": 1,
-              "title": "Pagesize",
+              "title": "Page Size",
               "type": "integer"
             }
           }
@@ -46353,7 +46353,7 @@
     },
     "/api/state-pending-saves": {
       "get": {
-        "description": "Outstanding pending state saves newest first, with the outstanding and failed totals.\n\n``status`` ``failed`` lists the failed saves only; ``outstanding`` (or none) lists every save\nstill outstanding. A page holds at most ``page_size`` saves; ``cursor`` continues from a page's\n``next_cursor``.",
+        "description": "Outstanding pending state saves newest first, with the outstanding and failed totals.\n\n``status`` ``failed`` lists the failed saves only; ``outstanding`` (or none) lists every save\nstill outstanding. A page holds at most ``page_size`` saves, capped at the door's largest page,\nnever refused above it; a ``page_size`` below 1 is a 400. ``cursor`` continues from a page's\n``next_cursor``.",
         "operationId": "get_api_state_pending_saves",
         "responses": {
           "200": {

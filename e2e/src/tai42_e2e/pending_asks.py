@@ -17,7 +17,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-_PENDING_PAGE = "/api/interactions?pageSize=200"
+_PENDING_PAGE = "/api/interactions?page_size=200"
 
 
 async def visible_pending(stack: TaiStack, port: int, token: str | None, *, timeout: float = 8.0) -> list[dict]:

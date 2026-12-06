@@ -221,7 +221,7 @@ def list_state_subjects(
 ) -> None:
     """Page the subjects holding a record for a state."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"kind": kind, "pageSize": page_size, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"kind": kind, "page_size": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/subjects", params=params or None))
 
@@ -239,7 +239,7 @@ def search_state_records(
     ctx_obj = app_context(ctx)
     body: dict[str, Any] = {"filters": parse_json_object(filters, param_hint="--filters")}
     if page_size is not None:
-        body["pageSize"] = page_size
+        body["page_size"] = page_size
     if cursor is not None:
         body["cursor"] = cursor
     with ctx_obj.client() as client:
@@ -272,7 +272,7 @@ def check_state_records(
 ) -> None:
     """Page a state's stored records that do not fit its current effective schema."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"kind": kind, "pageSize": page_size, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"kind": kind, "page_size": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/records/check", params=params or None))
 
@@ -476,7 +476,7 @@ def list_state_writes(
 ) -> None:
     """Page a subject's write audit trail."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"pageSize": page_size, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"page_size": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(
             ctx_obj,
@@ -524,7 +524,7 @@ def list_state_pending_saves(
 ) -> None:
     """List the outstanding pending state saves, newest first."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"status": status, "pageSize": page_size, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"status": status, "page_size": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get("/api/state-pending-saves", params=params or None))
 

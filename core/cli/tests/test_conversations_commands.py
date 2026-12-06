@@ -690,7 +690,7 @@ def test_conversations_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/conversations/chat/threads"
         assert request.url.params["cursor"] == "Y3Vyc29y"
-        assert request.url.params["pageSize"] == "10"
+        assert request.url.params["page_size"] == "10"
         return data_response({"items": [{"thread_id": "t1"}], "next_cursor": "bmV4dA"})
 
     result = run_cli(
@@ -721,7 +721,7 @@ def test_conversations_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_conversations_search_reads_on_from_a_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/conversations/chat/messages/search"
-        assert dict(request.url.params) == {"q": "widget", "pageSize": "50", "cursor": "Y3Vyc29y"}
+        assert dict(request.url.params) == {"q": "widget", "page_size": "50", "cursor": "Y3Vyc29y"}
         return data_response({"items": [{"message_id": "m1"}], "next_cursor": None})
 
     result = run_cli(monkeypatch, handler, ["conversations", "search", "chat", "--q", "widget", "--cursor", "Y3Vyc29y"])

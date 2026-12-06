@@ -14,7 +14,7 @@ import { needs, test } from './needs';
 
 needs();
 
-const BASE_URL = 'http://127.0.0.1:8770/api/interactions?pageSize=50';
+const BASE_URL = 'http://127.0.0.1:8770/api/interactions?page_size=50';
 const STREAM_URL = 'http://127.0.0.1:8770/api/interactions/stream';
 
 type Listener = (arg: unknown) => void;

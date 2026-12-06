@@ -67,7 +67,7 @@ from tai42_skeleton.operations import (
     ValidationRejectedError,
     operation,
 )
-from tai42_skeleton.operations._paging import cursor_refusal
+from tai42_skeleton.operations._paging import cursor_refusal, page_limit
 from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.states import (
@@ -94,6 +94,9 @@ from tai42_skeleton.states.service.records import FoldMode
 
 # The machine-readable code the states OFF refusal carries; the message is the store's own.
 _NOT_CONFIGURED_CODE = "states-not-configured"
+
+#: The largest page a paged states door serves. A larger ``page_size`` is capped to it, never refused.
+MAX_STATES_PAGE_SIZE = 500
 
 # The store's typed errors → the operation error (hence HTTP status) the door answers.
 # StatesNotConfiguredError is handled first (it carries the stable OFF code); every other
@@ -382,11 +385,12 @@ async def detach_state_template(name: str, template: str) -> dict[str, Any]:
     response_model=StateSubjectsPage,
 )
 async def list_state_subjects(
-    name: str, kind: str | None = None, page_size: int | None = None, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int = 200, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the subjects holding a record for the state, optionally one ``kind``."""
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with _states_door():
-        return await _states().list_subjects(name, kind=kind, limit=page_size, cursor=cursor)
+        return await _states().list_subjects(name, kind=kind, limit=limit, cursor=cursor)
 
 
 @operation(
@@ -396,11 +400,12 @@ async def list_state_subjects(
     response_model=StateSearchPage,
 )
 async def search_state_records(
-    name: str, filters: dict[str, Any], page_size: int | None = None, cursor: str | None = None
+    name: str, filters: dict[str, Any], page_size: int = 200, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of records whose document contains ``filters`` (a JSON containment match)."""
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with _states_door():
-        return await _states().search(name, filters, limit=page_size, cursor=cursor)
+        return await _states().search(name, filters, limit=limit, cursor=cursor)
 
 
 @operation(
@@ -428,7 +433,7 @@ async def validate_state_record(name: str, data: Any) -> dict[str, Any]:
     response_model=RecordCheckPage,
 )
 async def check_state_records(
-    name: str, kind: str | None = None, page_size: int | None = None, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int = 200, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the stored records that do NOT fit the state's current effective schema.
 
@@ -436,8 +441,9 @@ async def check_state_records(
     every reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the
     saves held by a failed pending save that the page skipped.
     """
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with _states_door():
-        page = await _states().check_records(name, kind=kind, limit=page_size, cursor=cursor)
+        page = await _states().check_records(name, kind=kind, limit=limit, cursor=cursor)
     return page.model_dump(mode="json")
 
 
@@ -647,7 +653,7 @@ async def list_state_writes(
     target_name: str,
     kind: str,
     key: str,
-    page_size: int | None = None,
+    page_size: int = 200,
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """One keyset page of a subject's write ledger.
@@ -657,8 +663,9 @@ async def list_state_writes(
     the last page).
     """
     subject = _subject(target_kind, target_name, kind, key)
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with _states_door():
-        page = await _states().writes(name, subject, limit=page_size, cursor=cursor)
+        page = await _states().writes(name, subject, limit=limit, cursor=cursor)
     return page.model_dump(mode="json")
 
 

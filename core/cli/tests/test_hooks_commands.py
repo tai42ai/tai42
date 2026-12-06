@@ -387,7 +387,7 @@ def test_hook_runs_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) -> N
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/hook-runs"
-        assert dict(request.url.params) == {"status": "failed", "pageSize": "10", "cursor": "ZmFpbGVk"}
+        assert dict(request.url.params) == {"status": "failed", "page_size": "10", "cursor": "ZmFpbGVk"}
         return data_response({"items": [_RUN], "next_cursor": None, "outstanding": 0, "failed": 1})
 
     result = run_cli(

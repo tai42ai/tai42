@@ -49,7 +49,7 @@ def test_interactions_list_gets_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.method == "GET"
         assert request.url.path == "/api/interactions"
         assert request.url.params.get("cursor") == "Y3Vyc29y"
-        assert request.url.params.get("pageSize") == "25"
+        assert request.url.params.get("page_size") == "25"
         return httpx.Response(200, json={"data": page})
 
     result = run_cli(monkeypatch, handler, ["interactions", "list", "--cursor", "Y3Vyc29y", "--page-size", "25"])

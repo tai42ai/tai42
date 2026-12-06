@@ -133,18 +133,23 @@ async def test_a_short_page_is_the_last(facet: _Facet) -> None:
     assert facet.listed == [{"status": "failed", "limit": 50, "before": None}]
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"status": "held"}, "status is 'outstanding' or 'failed'"),
-        ({"page_size": 0}, "page_size is between 1 and 200"),
-        ({"page_size": 201}, "page_size is between 1 and 200"),
-    ],
-)
-async def test_the_list_refuses_bad_input_loudly(facet: _Facet, kwargs: dict[str, Any], message: str) -> None:
-    with pytest.raises(ValidationRejectedError, match=message):
-        await ops.list_state_pending_saves(**kwargs)
+async def test_the_list_refuses_an_unknown_status_loudly(facet: _Facet) -> None:
+    with pytest.raises(ValidationRejectedError, match="status is 'outstanding' or 'failed'"):
+        await ops.list_state_pending_saves(status="held")  # pyright: ignore[reportArgumentType]
     assert facet.listed == []
+
+
+async def test_a_page_size_below_one_is_refused_as_every_paged_door_does(facet: _Facet) -> None:
+    with pytest.raises(BadRequestError, match=r"^page_size must be >= 1, got page_size=0$"):
+        await ops.list_state_pending_saves(page_size=0)
+    assert facet.listed == []
+
+
+async def test_a_page_size_above_the_cap_is_capped_and_its_full_page_names_the_next_cursor(facet: _Facet) -> None:
+    facet.rows = [_row(row_id) for row_id in range(300, 100, -1)]
+    page = await ops.list_state_pending_saves(page_size=1000)
+    assert facet.listed == [{"status": None, "limit": 200, "before": None}]
+    assert page["next_cursor"] == pack_cursor("101")
 
 
 @pytest.mark.parametrize("cursor", ["x", "12", pack_cursor("x"), pack_cursor("0")])

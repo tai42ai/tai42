@@ -60,7 +60,7 @@ from tai42_skeleton.operations import (
     operation_metadata_of,
     register_operation_route,
 )
-from tai42_skeleton.operations.adapter import read_json_object, validation_error_fields
+from tai42_skeleton.operations.adapter import read_json_object, read_query_int, validation_error_fields
 from tai42_skeleton.operations.connections import disconnect as _disconnect_op
 from tai42_skeleton.operations.connections import get_connection as _get_connection_op
 from tai42_skeleton.operations.connections import list_connections as _list_connections_op
@@ -175,15 +175,7 @@ async def _extract_list_connections(request: Request) -> dict:
     ``state`` stays a string the operation validates; ``limit`` is parsed to an int here (a
     non-integer is a loud 400), and the operation range-checks it.
     """
-    raw_limit = request.query_params.get("limit")
-    if raw_limit is None:
-        limit: int | None = None
-    else:
-        try:
-            limit = int(raw_limit)
-        except ValueError as exc:
-            raise BadRequestError(f"limit must be an integer: {raw_limit!r}") from exc
-    return {"state": request.query_params.get("state"), "limit": limit}
+    return {"state": request.query_params.get("state"), "limit": read_query_int(request, "limit")}
 
 
 async def _extract_start_connect(request: Request) -> dict:

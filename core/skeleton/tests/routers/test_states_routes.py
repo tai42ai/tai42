@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.states import RecordCheckPage
 from tai42_contract.states.errors import (
     StatesError,
     TemplateValidationError,
@@ -734,20 +735,72 @@ def test_a_malformed_states_cursor_is_refused_as_every_paged_door_does(monkeypat
     assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"
 
 
-@pytest.mark.parametrize(
-    "extract", [router._extract_subjects_query, router._extract_writes_query, router._extract_pending_saves_query]
-)
-def test_a_paged_states_door_reads_its_page_size_from_the_page_size_query(extract) -> None:
-    context = _run(extract(json_body_stand_in(query_params={"pageSize": "7", "cursor": "c-1"})))
-    assert context["page_size"] == 7
-    assert context["cursor"] == "c-1"
+class _PageLimitStates:
+    """A facet whose four paged reads record the ``limit`` each door hands them."""
+
+    def __init__(self) -> None:
+        self.limits: list[Any] = []
+
+    async def list_subjects(self, state, *, kind=None, limit, cursor=None):
+        self.limits.append(limit)
+        return {"items": [], "next_cursor": None}
+
+    async def search(self, state, filters, *, limit, cursor=None):
+        self.limits.append(limit)
+        return {"items": [], "next_cursor": None}
+
+    async def check_records(self, state, *, kind=None, limit, cursor=None):
+        self.limits.append(limit)
+        return RecordCheckPage(checked=0, items=[], next_cursor=None, held=[])
+
+    async def writes(self, state, subject, *, limit, cursor=None):
+        self.limits.append(limit)
+        return WritesPage(items=[], next_cursor=None)
+
+
+_PAGED_STATES_READS = {
+    "list_state_subjects": lambda **page: ops.list_state_subjects("alerts", **page),
+    "search_state_records": lambda **page: ops.search_state_records("alerts", {}, **page),
+    "check_state_records": lambda **page: ops.check_state_records("alerts", **page),
+    "list_state_writes": lambda **page: ops.list_state_writes("alerts", "agent", "a", "person", "p-1", **page),
+}
+
+
+@pytest.mark.parametrize("read", _PAGED_STATES_READS.values(), ids=_PAGED_STATES_READS.keys())
+@pytest.mark.parametrize(("page", "limit"), [({}, 200), ({"page_size": 7}, 7), ({"page_size": 1000}, 500)])
+def test_a_paged_states_door_hands_the_facet_its_page_size_capped_never_refused(
+    monkeypatch: pytest.MonkeyPatch, read, page: dict[str, int], limit: int
+) -> None:
+    facet = _PageLimitStates()
+    monkeypatch.setattr(ops, "_states", lambda: facet)
+    asyncio.run(read(**page))
+    assert facet.limits == [limit]
+
+
+@pytest.mark.parametrize("read", _PAGED_STATES_READS.values(), ids=_PAGED_STATES_READS.keys())
+def test_a_page_size_below_one_is_refused_at_a_paged_states_door_as_every_paged_door_does(
+    monkeypatch: pytest.MonkeyPatch, read
+) -> None:
+    facet = _PageLimitStates()
+    monkeypatch.setattr(ops, "_states", lambda: facet)
+    with pytest.raises(BadRequestError) as refused:
+        asyncio.run(read(page_size=0))
+    assert refused.value.status == 400
+    assert str(refused.value) == "page_size must be >= 1, got page_size=0"
+    assert facet.limits == []
 
 
 def test_the_states_search_door_reads_its_page_size_from_the_body() -> None:
-    context = _run(router._extract_search(json_body_stand_in({"filters": {"n": 1}, "pageSize": 7, "cursor": "c-1"})))
+    context = _run(router._extract_search(json_body_stand_in({"filters": {"n": 1}, "page_size": 7, "cursor": "c-1"})))
     assert context == {"filters": {"n": 1}, "page_size": 7, "cursor": "c-1"}
 
 
-def test_a_page_size_that_is_not_an_integer_is_refused_at_the_states_search_door() -> None:
-    with pytest.raises(BadRequestError, match=r"^'pageSize' must be an integer$"):
-        _run(router._extract_search(json_body_stand_in({"filters": {}, "pageSize": "7"})))
+def test_a_states_search_body_without_a_page_size_leaves_the_operation_its_default() -> None:
+    context = _run(router._extract_search(json_body_stand_in({"filters": {"n": 1}})))
+    assert context == {"filters": {"n": 1}, "cursor": None}
+
+
+@pytest.mark.parametrize("page_size", ["7", True, 7.5])
+def test_a_page_size_that_is_not_an_integer_is_refused_at_the_states_search_door(page_size: object) -> None:
+    with pytest.raises(BadRequestError, match=r"^'page_size' must be an integer$"):
+        _run(router._extract_search(json_body_stand_in({"filters": {}, "page_size": page_size})))

@@ -25,6 +25,8 @@ from tai42_skeleton.conversations.persons import _address_key_of
 from tai42_skeleton.conversations.record_scripts import _INDEXED_STATUSES
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
+from .._fakes.command_pipeline import CommandPipeline
+
 #: The count of status indexes in the shared record key layout.
 _N = len(_INDEXED_STATUSES)
 
@@ -118,25 +120,6 @@ class _Writers:
                 if row is not None and row.get("writer") == door:
                     row["writer"] = person_id
         self._fake._drop(held)
-
-
-class FakeRecordPipeline:
-    """A non-transactional pipeline: each queued command runs on ``execute``, in order."""
-
-    def __init__(self, fake: FakeRecordRedis) -> None:
-        self._fake = fake
-        self._queued: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
-
-    def __getattr__(self, command: str) -> Callable[..., FakeRecordPipeline]:
-        def queue(*args: Any, **kwargs: Any) -> FakeRecordPipeline:
-            self._queued.append((command, args, kwargs))
-            return self
-
-        return queue
-
-    async def execute(self) -> list[Any]:
-        queued, self._queued = self._queued, []
-        return [await getattr(self._fake, command)(*args, **kwargs) for command, args, kwargs in queued]
 
 
 class FakeRecordRedis:
@@ -303,8 +286,8 @@ class FakeRecordRedis:
             receiver.deliver({"type": "message", "pattern": None, "channel": channel, "data": message})
         return len(receivers)
 
-    def pipeline(self, transaction: bool = True) -> FakeRecordPipeline:
-        return FakeRecordPipeline(self)
+    def pipeline(self, transaction: bool = True) -> CommandPipeline:
+        return CommandPipeline(self)
 
     async def zadd(self, key: str, mapping: dict[str, float]) -> int:
         target = self._zsets.setdefault(key, {})

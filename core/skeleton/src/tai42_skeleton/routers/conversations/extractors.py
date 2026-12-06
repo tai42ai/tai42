@@ -9,7 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 from tai42_contract.conversations import ConversationRouteCreateBody, TargetConversationConfig
 
 from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations.adapter import read_json_object, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, read_page_window, validate_body
 
 # The operator-send optional rich fields, each ``(field, expected type, 400 message)``.
 # ``schema``/``template``/``location``/``header`` are objects, ``media``/``options``/
@@ -57,17 +57,12 @@ async def _extract_route_create(request: Request) -> dict:
 
 
 async def _extract_page_window(request: Request) -> dict:
-    """The ``?cursor=`` / ``?pageSize=`` window as the thread read doors' flat arguments.
+    """The ``?cursor=`` / ``?page_size=`` window as the thread read doors' flat arguments.
 
     A GET reads its parameters from the query string, never a body. A non-integer page size is a
     loud 400 here; the operation unpacks the cursor, range-checks the size and caps it.
     """
-    page_size = request.query_params.get("pageSize", "50")
-    try:
-        size = int(page_size)
-    except ValueError as exc:
-        raise BadRequestError(f"pageSize must be an integer: pageSize={page_size!r}") from exc
-    return {"cursor": request.query_params.get("cursor"), "page_size": size}
+    return read_page_window(request)
 
 
 async def _extract_message_search_query(request: Request) -> dict:
@@ -82,7 +77,7 @@ async def _extract_message_search_query(request: Request) -> dict:
 
 
 async def _extract_paging(request: Request) -> dict:
-    """The thread listing's shared ``?cursor=`` / ``?pageSize=`` window plus its optional filters.
+    """The thread listing's shared ``?cursor=`` / ``?page_size=`` window plus its optional filters.
 
     Adds the optional ``?status=`` / ``?address=`` filters (a GET reads its parameters
     from the query string). The two filters are passed through raw — the operation

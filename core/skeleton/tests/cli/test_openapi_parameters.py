@@ -25,9 +25,9 @@ def test_the_thread_read_doors_document_their_query_parameters(spec: dict) -> No
     params = {p["name"]: p for p in threads["parameters"]}
     assert params["route_name"]["in"] == "path"
     # The listing also publishes its optional ``status``/``address`` filters.
-    assert {name for name, p in params.items() if p["in"] == "query"} == {"cursor", "pageSize", "status", "address"}
+    assert {name for name, p in params.items() if p["in"] == "query"} == {"cursor", "page_size", "status", "address"}
     assert params["cursor"]["required"] is False
-    assert params["pageSize"]["required"] is False
+    assert params["page_size"]["required"] is False
     assert params["status"]["required"] is False
     assert params["address"]["required"] is False
 
@@ -35,7 +35,13 @@ def test_the_thread_read_doors_document_their_query_parameters(spec: dict) -> No
     assert "requestBody" not in transcript
     read = {p["name"]: p for p in transcript["parameters"]}
     # The transcript also publishes its optional ``q`` text filter.
-    assert {name for name, p in read.items() if p["in"] == "query"} == {"thread_id", "cursor", "pageSize", "order", "q"}
+    assert {name for name, p in read.items() if p["in"] == "query"} == {
+        "thread_id",
+        "cursor",
+        "page_size",
+        "order",
+        "q",
+    }
     # The one required query value: a client generated without it cannot call the door.
     assert read["thread_id"]["required"] is True
     assert read["thread_id"]["schema"]["type"] == "string"
@@ -85,7 +91,7 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
     "/api/observability/metrics": (set(), {"from", "to", "granularity"}, set()),
     "/api/runs": (
         set(),
-        {"preset", "version", "principal", "session", "interaction", "outcome", "from", "to", "cursor", "pageSize"},
+        {"preset", "version", "principal", "session", "interaction", "outcome", "from", "to", "cursor", "page_size"},
         set(),
     ),
     "/api/runs/export": (
@@ -108,7 +114,7 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
         {"q", "kind", "category", "tags", "namespace", "tier", "contract", "sort", "page", "page_size"},
         {"tags"},
     ),
-    "/api/conversations/{route_name}/messages/search": ({"q"}, {"cursor", "pageSize"}, set()),
+    "/api/conversations/{route_name}/messages/search": ({"q"}, {"cursor", "page_size"}, set()),
 }
 
 

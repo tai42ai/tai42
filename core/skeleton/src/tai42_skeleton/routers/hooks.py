@@ -61,7 +61,7 @@ The management doors are the ones the Studio's hooks UI consumes.
   ``rejected``; the topic follows the ingress door's rule above), and every attempt of each
   run is gated on the link's runs_as key; each fired hook's tool call is authorized against the HOOK's key.
 - ``GET /api/hook-runs`` (AUTHED, ``read``) — list the kept hook runs
-  (``?status=outstanding|failed``, ``?pageSize=``, ``?cursor=``) with their totals, never their
+  (``?status=outstanding|failed``, ``?page_size=``, ``?cursor=``) with their totals, never their
   payloads.
 - ``POST /api/hook-runs/{id}/retry`` (AUTHED, ``write``) — re-queue a failed hook run.
 - ``DELETE /api/hook-runs/{id}`` (AUTHED, ``write``) — discard a failed hook run.
@@ -102,12 +102,8 @@ from tai42_skeleton.hooks.payload_parser import parse_any_payload
 from tai42_skeleton.hooks.runs.models import DispatchKey, ReplayClaim
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, assert_link_dispatchable, resolve_trigger_token
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
-from tai42_skeleton.operations import (
-    BadRequestError,
-    operation_metadata_of,
-    register_operation_route,
-)
-from tai42_skeleton.operations.adapter import read_json_object, request_with_body, validate_body
+from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import read_json_object, read_page_window, request_with_body, validate_body
 from tai42_skeleton.operations.hooks import delete_topic_verifier as _delete_topic_verifier_op
 from tai42_skeleton.operations.hooks import discard_hook_run as _discard_hook_run_op
 from tai42_skeleton.operations.hooks import list_hook_runs as _list_hook_runs_op
@@ -454,18 +450,11 @@ async def _extract_list_query(request: Request) -> dict:
 
 
 async def _extract_hook_runs_query(request: Request) -> dict:
-    """The ``?status=``, ``?pageSize=`` and ``?cursor=`` of the hook-runs listing as the operation's arguments.
+    """The ``?status=``, ``?page_size=`` and ``?cursor=`` of the hook-runs listing as the operation's arguments.
 
-    A ``pageSize`` that is not an integer is a 400 here; the operation owns the range check.
+    A ``page_size`` that is not an integer is a 400 here; the operation owns the range check.
     """
-    ctx: dict = {"status": request.query_params.get("status"), "cursor": request.query_params.get("cursor")}
-    raw_page_size = request.query_params.get("pageSize")
-    if raw_page_size is not None:
-        try:
-            ctx["page_size"] = int(raw_page_size)
-        except ValueError as exc:
-            raise BadRequestError("'pageSize' must be an integer") from exc
-    return ctx
+    return {"status": request.query_params.get("status"), **read_page_window(request)}
 
 
 async def _extract_hook_params(request: Request) -> dict:

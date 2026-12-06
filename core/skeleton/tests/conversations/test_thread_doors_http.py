@@ -142,7 +142,7 @@ async def test_an_unknown_order_is_a_loud_400(client):
 async def test_the_thread_listing_answers_the_envelope(client):
     await _seed()
 
-    response = client.get("/api/conversations/chat/threads?pageSize=1")
+    response = client.get("/api/conversations/chat/threads?page_size=1")
 
     assert response.status_code == 200
     body = response.json()["data"]
@@ -206,14 +206,14 @@ async def test_the_transcript_q_filters_over_the_query(client):
 
 
 async def test_a_non_integer_page_size_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/threads?pageSize=many")
+    response = client.get("/api/conversations/chat/threads?page_size=many")
 
     assert response.status_code == 400
     assert "must be an integer" in response.json()["error"]
 
 
 async def test_a_page_size_below_one_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/threads?pageSize=0")
+    response = client.get("/api/conversations/chat/threads?page_size=0")
 
     assert response.status_code == 400
     assert "must be >= 1" in response.json()["error"]

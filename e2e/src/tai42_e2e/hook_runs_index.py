@@ -12,7 +12,7 @@ from tai42_e2e.waiting import wait_for_async
 async def listed(api: ApiClient, topic: str, *, status: str | None = None) -> list[dict[str, Any]]:
     """The hook runs on ``topic`` in one page of up to 200 of the deployment-wide index, narrowed to ``status`` when
     given."""
-    query = "pageSize=200" if status is None else f"status={status}&pageSize=200"
+    query = "page_size=200" if status is None else f"status={status}&page_size=200"
     page = await api.get(f"/api/hook-runs?{query}")
     return [run for run in page["items"] if run["topic"] == topic]
 

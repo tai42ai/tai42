@@ -36,7 +36,7 @@ def list_threads(
     Example: ``tai conversations threads chat-line --status failed``
     """
     ctx_obj = app_context(ctx)
-    params: dict = {"pageSize": page_size}
+    params: dict = {"page_size": page_size}
     if cursor is not None:
         params["cursor"] = cursor
     if status is not None:
@@ -79,7 +79,7 @@ def get_transcript(
     Example: ``tai conversations transcript chat-line bridge:chat-line:+15550001111``
     """
     ctx_obj = app_context(ctx)
-    params: dict = {"thread_id": thread_id, "pageSize": page_size, "order": order}
+    params: dict = {"thread_id": thread_id, "page_size": page_size, "order": order}
     if cursor is not None:
         params["cursor"] = cursor
     if q is not None:

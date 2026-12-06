@@ -99,7 +99,7 @@ def list_runs(
     if cursor is not None:
         params["cursor"] = cursor
     if page_size is not None:
-        params["pageSize"] = str(page_size)
+        params["page_size"] = str(page_size)
     with ctx_obj.client() as client:
         data = client.get("/api/runs", params=params or None)
     emit_records(ctx_obj, data, route=("GET", "/api/runs"))

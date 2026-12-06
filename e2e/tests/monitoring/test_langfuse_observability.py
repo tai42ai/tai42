@@ -45,7 +45,7 @@ async def _marked_run(api: ApiClient, marker: str, since: str) -> dict:
     them. A trace that never arrives within the deadline fails naming the marker."""
 
     async def marked_row() -> dict | None:
-        for row in await listed(api, **{"from": since, "pageSize": 100}):
+        for row in await listed(api, **{"from": since, "page_size": 100}):
             trace_id = row.get("traceId")
             if not trace_id:
                 continue

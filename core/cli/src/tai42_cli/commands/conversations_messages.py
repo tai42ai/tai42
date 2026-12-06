@@ -49,7 +49,7 @@ def search_messages(
     Example: ``tai conversations search chat-line --q widget``
     """
     ctx_obj = app_context(ctx)
-    params: dict = {"q": q, "pageSize": page_size}
+    params: dict = {"q": q, "page_size": page_size}
     if cursor is not None:
         params["cursor"] = cursor
     with ctx_obj.client() as client:

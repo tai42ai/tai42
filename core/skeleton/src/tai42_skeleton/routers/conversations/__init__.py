@@ -14,7 +14,7 @@ The authed CRUD doors the operator and Studio drive over the routing table.
 - ``DELETE /api/conversations/{route_name}`` (AUTHED) — delete a route by name; an
   unknown name is a loud 404.
 - ``GET /api/conversations/{route_name}/threads`` (AUTHED, admin) — the route's threads,
-  newest activity first, paged by ``?page=``/``?pageSize=`` and optionally filtered by
+  newest activity first, paged by ``?cursor=``/``?page_size=`` and optionally filtered by
   ``?status=`` (a delivery-status the summary must match) and ``?address=`` (a substring of
   the thread-id client-address suffix). A filter is a bounded post-scan, so the envelope
   carries ``truncated``.

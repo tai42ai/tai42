@@ -68,7 +68,7 @@ from tai42_skeleton.hooks.runs.models import HookRun, HookRunsCursor
 from tai42_skeleton.hooks.trigger_auth import webhook_trigger_auth
 from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
-from tai42_skeleton.operations._paging import read_cursor
+from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
 from tai42_skeleton.operations.ownership_acts import (
@@ -514,16 +514,16 @@ async def list_hook_runs(
 
     ``status`` ``outstanding`` lists the pending and running runs, the soonest due first;
     ``failed`` the failed runs, the most recently failed first; none lists both, outstanding
-    first. A page holds at most ``page_size`` runs; ``cursor`` continues from a page's ``next_cursor``.
+    first. A page holds at most ``page_size`` runs, capped at the door's largest page, never refused
+    above it; a ``page_size`` below 1 is a 400. ``cursor`` continues from a page's ``next_cursor``.
     """
     if status not in (None, "outstanding", "failed"):
         raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
-    if not 1 <= page_size <= _MAX_RUNS_PAGE_SIZE:
-        raise ValidationRejectedError(f"page_size is between 1 and {_MAX_RUNS_PAGE_SIZE}, got {page_size}")
+    limit = page_limit(page_size, max_page_size=_MAX_RUNS_PAGE_SIZE)
     sections = listed_sections(status)
     after = read_cursor(cursor, lambda token: HookRunsCursor.from_token(token, sections))
     manager = get_hooks_manager()
-    page = await manager.list_hook_runs(status, page_size, after)
+    page = await manager.list_hook_runs(status, limit, after)
     counts = await manager.count_hook_runs()
     return {
         "items": [hook_run_view(run) for run in page.items],

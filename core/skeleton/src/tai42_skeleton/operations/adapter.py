@@ -85,6 +85,32 @@ async def read_json_object(request: Request) -> dict[str, Any]:
     return _json_object(body)
 
 
+def read_query_int(request: Request, key: str) -> int | None:
+    """The integer the query's ``key`` names, ``None`` when the query does not carry it.
+
+    A value that is not an integer is a ``BadRequestError`` naming the key, never the value.
+    """
+    raw = request.query_params.get(key)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise BadRequestError(f"{key!r} must be an integer") from exc
+
+
+def read_page_window(request: Request) -> dict[str, Any]:
+    """A paged door's ``?cursor=`` and, only when the query carries it, its integer ``?page_size=``.
+
+    An absent page size leaves the operation its own default.
+    """
+    window: dict[str, Any] = {"cursor": request.query_params.get("cursor")}
+    page_size = read_query_int(request, "page_size")
+    if page_size is not None:
+        window["page_size"] = page_size
+    return window
+
+
 def parse_json_object(raw: bytes) -> dict[str, Any]:
     """``raw`` — body bytes a door already read under its own bound — as a JSON object, by the same rule."""
     try:

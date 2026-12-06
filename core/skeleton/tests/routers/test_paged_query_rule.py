@@ -1,0 +1,57 @@
+"""Every paged door reads its page size from the one ``?page_size=`` query key, by the one integer rule.
+
+A key the query carries reaches the operation as an integer; an absent one leaves the operation its own
+default; a value that is not an integer is a ``400`` naming the key, never the value.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import pytest
+from starlette.requests import Request
+
+from tai42_skeleton.operations import adapter
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.routers import hooks, runs, states
+from tai42_skeleton.routers.conversations import extractors
+from tai42_skeleton.routers.interactions import listing
+
+from ._json_body_stand_in import json_body_stand_in
+
+_PAGED_EXTRACTORS: dict[str, tuple[Callable[[Request], Awaitable[dict[str, Any]]], dict[str, str]]] = {
+    "runs": (runs._extract_runs_query, {}),
+    "conversation threads": (extractors._extract_paging, {}),
+    "conversation transcript": (extractors._extract_page_window, {}),
+    "conversation message search": (extractors._extract_message_search_query, {"q": "widget"}),
+    "interactions": (listing._extract_page_window, {}),
+    "hook runs": (hooks._extract_hook_runs_query, {}),
+    "state subjects": (states._extract_subjects_query, {}),
+    "state writes": (states._extract_writes_query, {}),
+    "state pending saves": (states._extract_pending_saves_query, {}),
+}
+_DOORS = pytest.mark.parametrize(("extract", "query"), _PAGED_EXTRACTORS.values(), ids=_PAGED_EXTRACTORS.keys())
+
+
+@_DOORS
+async def test_a_paged_door_hands_the_operation_the_page_size_its_query_names(extract, query) -> None:
+    context = await extract(json_body_stand_in(query_params={**query, "page_size": "7"}))
+    assert context["page_size"] == 7
+
+
+@_DOORS
+async def test_a_paged_door_with_no_page_size_leaves_the_operation_its_default(extract, query) -> None:
+    context = await extract(json_body_stand_in(query_params=query))
+    assert "page_size" not in context
+
+
+@_DOORS
+async def test_a_page_size_that_is_not_an_integer_is_refused_naming_the_key(extract, query) -> None:
+    with pytest.raises(BadRequestError, match=r"^'page_size' must be an integer$"):
+        await extract(json_body_stand_in(query_params={**query, "page_size": "many"}))
+
+
+@pytest.mark.parametrize(("query", "value"), [({}, None), ({"n": "-3"}, -3), ({"n": "12"}, 12)])
+def test_a_query_integer_is_the_integer_its_key_names_or_none_when_absent(query: dict[str, str], value) -> None:
+    assert adapter.read_query_int(json_body_stand_in(query_params=query), "n") == value

@@ -11,6 +11,8 @@ from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
 
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
 
+from .._fakes.command_pipeline import CommandPipeline
+
 _SCORES = {"a": 1.0, "b": 2.0, "c": 2.0, "d": 2.0, "e": 3.5}
 
 
@@ -77,24 +79,8 @@ class _WriteBetweenReads(aioredis.FakeRedis):
     async def zrevrangebyscore(self, *args: Any, **kwargs: Any) -> Any:
         return await self._range_read("zrevrangebyscore", *args, **kwargs)
 
-    def pipeline(self, transaction: bool = True, shard_hint: Any = None) -> _CommandByCommand:
-        return _CommandByCommand(self)
-
-
-class _CommandByCommand:
-    def __init__(self, client: _WriteBetweenReads) -> None:
-        self._client = client
-        self._queued: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
-
-    def __getattr__(self, command: str) -> Callable[..., _CommandByCommand]:
-        def queue(*args: Any, **kwargs: Any) -> _CommandByCommand:
-            self._queued.append((command, args, kwargs))
-            return self
-
-        return queue
-
-    async def execute(self) -> list[Any]:
-        return [await getattr(self._client, command)(*args, **kwargs) for command, args, kwargs in self._queued]
+    def pipeline(self, transaction: bool = True, shard_hint: Any = None) -> CommandPipeline:
+        return CommandPipeline(self)
 
 
 @pytest.fixture

@@ -25,7 +25,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_json_object
+from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_json_object, read_page_window
 from tai42_skeleton.operations.states import (
     apply_state_record as _apply_state_record_op,
 )
@@ -161,16 +161,6 @@ def _require_str(body: dict[str, Any], field: str) -> str:
     return value
 
 
-def _optional_int(request: Request, field: str) -> int | None:
-    raw = request.query_params.get(field)
-    if raw is None:
-        return None
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise BadRequestError(f"{field!r} must be an integer") from exc
-
-
 def _query_bool(request: Request, field: str) -> bool:
     return request.query_params.get(field, "").lower() in {"1", "true", "yes"}
 
@@ -195,11 +185,7 @@ async def _extract_attach_declarations(request: Request) -> dict[str, Any]:
 
 
 async def _extract_subjects_query(request: Request) -> dict[str, Any]:
-    return {
-        "kind": request.query_params.get("kind"),
-        "page_size": _optional_int(request, "pageSize"),
-        "cursor": request.query_params.get("cursor"),
-    }
+    return {"kind": request.query_params.get("kind"), **read_page_window(request)}
 
 
 async def _extract_search(request: Request) -> dict[str, Any]:
@@ -207,13 +193,16 @@ async def _extract_search(request: Request) -> dict[str, Any]:
     filters = body.get("filters", {})
     if not isinstance(filters, dict):
         raise BadRequestError("'filters' must be a JSON object")
-    page_size = body.get("pageSize")
-    if page_size is not None and not isinstance(page_size, int):
-        raise BadRequestError("'pageSize' must be an integer")
     cursor = body.get("cursor")
     if cursor is not None and not isinstance(cursor, str):
         raise BadRequestError("'cursor' must be a string")
-    return {"filters": filters, "page_size": page_size, "cursor": cursor}
+    ctx: dict[str, Any] = {"filters": filters, "cursor": cursor}
+    page_size = body.get("page_size")
+    if page_size is not None:
+        if isinstance(page_size, bool) or not isinstance(page_size, int):
+            raise BadRequestError("'page_size' must be an integer")
+        ctx["page_size"] = page_size
+    return ctx
 
 
 async def _extract_validate_body(request: Request) -> dict[str, Any]:
@@ -279,7 +268,7 @@ async def _extract_fold(request: Request) -> dict[str, Any]:
 
 
 async def _extract_writes_query(request: Request) -> dict[str, Any]:
-    return {"page_size": _optional_int(request, "pageSize"), "cursor": request.query_params.get("cursor")}
+    return read_page_window(request)
 
 
 async def _extract_template_document(request: Request) -> dict[str, Any]:
@@ -287,11 +276,7 @@ async def _extract_template_document(request: Request) -> dict[str, Any]:
 
 
 async def _extract_pending_saves_query(request: Request) -> dict[str, Any]:
-    ctx: dict[str, Any] = {"status": request.query_params.get("status"), "cursor": request.query_params.get("cursor")}
-    page_size = _optional_int(request, "pageSize")
-    if page_size is not None:
-        ctx["page_size"] = page_size
-    return ctx
+    return {"status": request.query_params.get("status"), **read_page_window(request)}
 
 
 # -- route registrations (literal siblings + retention FIRST) -----------------

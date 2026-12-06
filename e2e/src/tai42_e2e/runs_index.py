@@ -11,7 +11,7 @@ from tai42_e2e.waiting import wait_for_async
 
 async def listed(api: ApiClient, **query: str | int) -> list[dict[str, Any]]:
     """The runs-index rows ``api``'s caller lists under ``query``, one page of up to 200 unless ``query`` sizes it."""
-    return (await api.get(f"/api/runs?{urlencode({'pageSize': 200, **query})}"))["items"]
+    return (await api.get(f"/api/runs?{urlencode({'page_size': 200, **query})}"))["items"]
 
 
 async def row_of(api: ApiClient, run_id: str, *, ended: bool = False) -> dict[str, Any]:

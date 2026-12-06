@@ -24,7 +24,7 @@ class RunIndexSettings(TaiBaseSettings):
     retention_days: int | None = Field(default=None, ge=1)
 
     # The list door caps a requested page size to this: it deliberately CLAMPS an
-    # oversized page rather than refusing it, so a huge ``pageSize`` cannot pull an
+    # oversized page rather than refusing it, so a huge ``page_size`` cannot pull an
     # unbounded slice; only malformed ``< 1`` paging is rejected. Must be positive.
     max_page_size: int = Field(default=200, gt=0)
 

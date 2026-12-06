@@ -559,7 +559,7 @@ MAX_INTERACTIONS_PAGE_SIZE = 200
 
 
 class InteractionWindowQuery(BaseModel):
-    """The ``?cursor=``/``?pageSize=`` window the pending-list door takes.
+    """The ``?cursor=``/``?page_size=`` window the pending-list door takes.
 
     Spec metadata only — the door parses its query at the HTTP edge.
     """
@@ -568,7 +568,6 @@ class InteractionWindowQuery(BaseModel):
     page_size: int = Field(
         default=50,
         ge=1,
-        alias="pageSize",
         description=f"Items per page. A larger value is capped to {MAX_INTERACTIONS_PAGE_SIZE}, never refused.",
     )
 

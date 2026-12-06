@@ -232,7 +232,7 @@ def test_subjects_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.method == "GET"
         assert request.url.path == "/api/states/status/subjects"
         assert request.url.params["kind"] == "person"
-        assert request.url.params["pageSize"] == "2"
+        assert request.url.params["page_size"] == "2"
         assert request.url.params["cursor"] == "c1"
         return data_response({"items": [], "next_cursor": None})
 
@@ -266,7 +266,7 @@ def test_search_posts_filters_with_paging(monkeypatch: pytest.MonkeyPatch) -> No
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert request.url.path == "/api/states/status/records/search"
-        assert json.loads(request.content) == {"filters": {"tier": "gold"}, "pageSize": 5, "cursor": "c2"}
+        assert json.loads(request.content) == {"filters": {"tier": "gold"}, "page_size": 5, "cursor": "c2"}
         return data_response({"items": [], "next_cursor": None})
 
     result = run_cli(
@@ -302,7 +302,7 @@ def test_check_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.method == "GET"
         assert request.url.path == "/api/states/status/records/check"
         assert request.url.params["kind"] == "person"
-        assert request.url.params["pageSize"] == "2"
+        assert request.url.params["page_size"] == "2"
         assert request.url.params["cursor"] == "c1"
         return data_response({"checked": 0, "items": [], "next_cursor": None, "held": []})
 
@@ -663,7 +663,7 @@ def test_writes_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == f"{_RECORD_PATH}/writes"
-        assert request.url.params["pageSize"] == "2"
+        assert request.url.params["page_size"] == "2"
         assert request.url.params["cursor"] == "c3"
         return data_response({"items": [], "next_cursor": None})
 
@@ -829,7 +829,7 @@ def test_pending_saves_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/state-pending-saves"
-        assert dict(request.url.params) == {"status": "failed", "pageSize": "10", "cursor": "42"}
+        assert dict(request.url.params) == {"status": "failed", "page_size": "10", "cursor": "42"}
         return data_response({"items": [], "next_cursor": None, "outstanding": 1, "failed": 1})
 
     result = run_cli(

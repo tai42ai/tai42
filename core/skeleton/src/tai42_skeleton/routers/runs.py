@@ -37,6 +37,7 @@ from tai42_skeleton.operations import (
     register_operation_route,
 )
 from tai42_skeleton.operations._paging import read_cursor
+from tai42_skeleton.operations.adapter import read_page_window, read_query_int
 from tai42_skeleton.operations.response_models.runs import RunView
 from tai42_skeleton.operations.runs import RunsFilterQuery, export_run_views
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op
@@ -55,16 +56,6 @@ API_RUNS_DOOR = DoorDeclaration(
 register_door(API_RUNS_DOOR)
 
 
-def _int(request: Request, key: str, default: int) -> int:
-    raw = request.query_params.get(key)
-    if raw is None:
-        return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise BadRequestError(f"{key!r} must be an integer") from exc
-
-
 def _instant(request: Request, key: str) -> datetime | None:
     raw = request.query_params.get(key)
     if raw is None:
@@ -77,14 +68,7 @@ def _instant(request: Request, key: str) -> datetime | None:
 
 def _extract_runs_filter(request: Request) -> dict[str, Any]:
     """Decode the runs filters of the query string; a malformed filter or time bound is the door's explicit 400."""
-    version_raw = request.query_params.get("version")
-    version: int | None = None
-    if version_raw is not None:
-        try:
-            version = int(version_raw)
-        except ValueError as exc:
-            raise BadRequestError("'version' must be an integer") from exc
-
+    version = read_query_int(request, "version")
     outcome = request.query_params.get("outcome")
     if outcome is not None and outcome not in RUN_OUTCOMES:
         raise BadRequestError(f"'outcome' must be one of {sorted(RUN_OUTCOMES)}")
@@ -106,9 +90,9 @@ async def _extract_runs_query(request: Request) -> dict[str, Any]:
 
     Raises the door's explicit 400 on a malformed filter, cursor, page size or time bound.
     """
-    page_size = _int(request, "pageSize", 50)
-    cursor = read_cursor(request.query_params.get("cursor"), RunIndexCursor.from_token)
-    return {**_extract_runs_filter(request), "cursor": cursor, "page_size": page_size}
+    window = read_page_window(request)
+    window["cursor"] = read_cursor(window["cursor"], RunIndexCursor.from_token)
+    return {**_extract_runs_filter(request), **window}
 
 
 list_runs = register_operation_route(

@@ -113,11 +113,31 @@ async def test_a_cursor_of_the_other_section_is_refused(backend, world, hook_run
     assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"
 
 
-@pytest.mark.parametrize("kwargs", [{"status": "pending"}, {"page_size": 0}, {"page_size": 201}])
-async def test_list_rejects_a_bad_query(kwargs, backend, world, hook_runs, monkeypatch) -> None:
+async def test_list_rejects_an_unknown_status(backend, world, hook_runs, monkeypatch) -> None:
     ops = operator(monkeypatch, hook_runs.use(backend.manager()))
     with pytest.raises(ValidationRejectedError):
-        await ops.list_hook_runs(**kwargs)
+        await ops.list_hook_runs(status="pending")  # pyright: ignore[reportArgumentType]
+
+
+async def test_a_page_size_below_one_is_refused_as_every_paged_door_does(
+    backend, world, hook_runs, monkeypatch
+) -> None:
+    ops = operator(monkeypatch, hook_runs.use(backend.manager()))
+    with pytest.raises(BadRequestError, match=r"^page_size must be >= 1, got page_size=0$"):
+        await ops.list_hook_runs(page_size=0)
+
+
+async def test_a_page_size_above_the_cap_is_capped_never_refused(backend, world, hook_runs, clock, monkeypatch) -> None:
+    manager = hook_runs.use(backend.manager())
+    await manager.register(hook("a"))
+    hook_runs.off_serving_loop()
+    for i in range(201):
+        clock.advance(1)
+        await manager.on_event("t", {"n": i})
+    ops = operator(monkeypatch, manager)
+    page = await ops.list_hook_runs(page_size=1000)
+    assert len(page["items"]) == 200
+    assert page["next_cursor"] is not None
 
 
 async def test_list_refuses_a_malformed_cursor_as_every_paged_door_does(backend, world, hook_runs, monkeypatch) -> None:

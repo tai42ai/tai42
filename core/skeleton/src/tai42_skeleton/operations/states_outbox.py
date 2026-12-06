@@ -17,7 +17,7 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     ValidationRejectedError,
 )
-from tai42_skeleton.operations._paging import read_cursor
+from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.states_outbox import (
     StatePendingSave,
@@ -86,19 +86,19 @@ async def list_state_pending_saves(
     """Outstanding pending state saves newest first, with the outstanding and failed totals.
 
     ``status`` ``failed`` lists the failed saves only; ``outstanding`` (or none) lists every save
-    still outstanding. A page holds at most ``page_size`` saves; ``cursor`` continues from a page's
+    still outstanding. A page holds at most ``page_size`` saves, capped at the door's largest page,
+    never refused above it; a ``page_size`` below 1 is a 400. ``cursor`` continues from a page's
     ``next_cursor``.
     """
     if status not in (None, "outstanding", "failed"):
         raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
-    if not 1 <= page_size <= _MAX_PAGE_SIZE:
-        raise ValidationRejectedError(f"page_size is between 1 and {_MAX_PAGE_SIZE}, got {page_size}")
+    limit = page_limit(page_size, max_page_size=_MAX_PAGE_SIZE)
     before = read_cursor(cursor, split_row_cursor)
     with _states_door():
-        rows, counts = await _states().list_pending_saves(status=status, limit=page_size, before=before)
+        rows, counts = await _states().list_pending_saves(status=status, limit=limit, before=before)
     return {
         "items": [pending_save_view(row) for row in rows],
-        "next_cursor": make_row_cursor(rows[-1].id) if len(rows) == page_size else None,
+        "next_cursor": make_row_cursor(rows[-1].id) if len(rows) == limit else None,
         "outstanding": sum(counts.values()),
         "failed": counts.get("failed", 0),
     }

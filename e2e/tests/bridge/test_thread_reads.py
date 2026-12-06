@@ -139,20 +139,20 @@ async def test_threads_and_transcript_read_back_a_bridge_conversation(
     assert [(item["inbound_text"], item["answer"]) for item in newest["items"]] == exchanges[::-1]
     # The pages run in that direction from ITS own end: the first page of desc is the newest
     # page and never the oldest.
-    newest_page = await bridge.api().get(transcript_path(route_name, thread_id, order="desc", pageSize=1))
+    newest_page = await bridge.api().get(transcript_path(route_name, thread_id, order="desc", page_size=1))
     assert [item["inbound_text"] for item in newest_page["items"]] == [exchanges[-1][0]]
     assert newest_page["next_cursor"] is not None
 
     # A page that does not exhaust the thread names the cursor of the next one, which reads on
     # from it; a page size above the server cap is capped rather than refused.
-    first = await bridge.api().get(transcript_path(route_name, thread_id, pageSize=1))
+    first = await bridge.api().get(transcript_path(route_name, thread_id, page_size=1))
     assert first["total"] == len(exchanges)
     assert first["page_size"] == 1
     assert [item["inbound_text"] for item in first["items"]] == [exchanges[0][0]]
-    second = await bridge.api().get(transcript_path(route_name, thread_id, pageSize=1, cursor=first["next_cursor"]))
+    second = await bridge.api().get(transcript_path(route_name, thread_id, page_size=1, cursor=first["next_cursor"]))
     assert [item["inbound_text"] for item in second["items"]] == [exchanges[1][0]]
     assert second["next_cursor"] is None
-    capped = await bridge.api().get(f"/api/conversations/{route_name}/threads?pageSize=5000")
+    capped = await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=5000")
     assert capped["page_size"] == 200
 
 
@@ -169,7 +169,7 @@ async def test_unknown_route_and_thread_are_uniform_404s(bridge: BridgeHarness, 
     await bridge.api().get(transcript_path(route_name, "bridge:nope"), expect=404)
     # A malformed window is a loud 400 at the edge, never a silently clamped read.
     await bridge.api().get(f"/api/conversations/{route_name}/threads?page=0", expect=400)
-    await bridge.api().get(f"/api/conversations/{route_name}/threads?pageSize=nine", expect=400)
+    await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=nine", expect=400)
     # The transcript door's own required/typed parameters, each a loud 400: no thread id at
     # all, a blank one, and a direction that is neither asc nor desc.
     await bridge.api().get(f"/api/conversations/{route_name}/transcript", expect=400)

@@ -331,7 +331,7 @@ def list_hook_runs(
     Example: ``tai hooks runs list --status failed``
     """
     ctx_obj = app_context(ctx)
-    params = compact({"status": status, "pageSize": page_size, "cursor": cursor})
+    params = compact({"status": status, "page_size": page_size, "cursor": cursor})
     with ctx_obj.client() as client:
         data = client.get("/api/hook-runs", params=params or None)
     emit_records(ctx_obj, data, route=("GET", "/api/hook-runs"))

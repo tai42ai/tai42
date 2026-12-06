@@ -75,7 +75,7 @@ def test_runs_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
         assert params.get("from") == "2026-01-01T00:00:00"
         assert params.get("to") == "2026-02-01T00:00:00"
         assert params.get("cursor") == "Y3Vyc29y"
-        assert params.get("pageSize") == "25"
+        assert params.get("page_size") == "25"
         return data_response({"items": [{"runId": "run_9", "outcome": "aborted"}], "next_cursor": None})
 
     result = run_cli(

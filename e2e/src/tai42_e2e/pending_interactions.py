@@ -14,7 +14,7 @@ from tai42_e2e.waiting import wait_for_async
 async def listed_pending(stack: TaiStack, port: int, *, timeout: float = 3.0) -> list[dict]:
     """One read of the paged pending-list door on ``port``: every pending item."""
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.get(f"{stack.origin(port)}/api/interactions", params={"pageSize": 200})
+        resp = await client.get(f"{stack.origin(port)}/api/interactions", params={"page_size": 200})
         resp.raise_for_status()
         return list(resp.json()["data"]["items"])
 

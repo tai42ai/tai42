@@ -222,10 +222,10 @@ async def test_list_parses_time_range(store, caller):
 
 async def test_a_page_with_rows_past_it_answers_the_cursor_its_next_page_reads_after(store, caller):
     store.rows = [_row(f"r{i}") for i in range(3)]
-    first = response_data(await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="2"))))
+    first = response_data(await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="2"))))
     assert [item["runId"] for item in first["items"]] == ["r0", "r1"]
     assert first["next_cursor"] is not None
-    await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="2", cursor=first["next_cursor"])))
+    await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="2", cursor=first["next_cursor"])))
     assert store.list_calls[0]["after"] is None
     assert store.list_calls[1]["after"] == RunIndexCursor(
         started_at=datetime(2026, 1, 1, 12, tzinfo=UTC), order_key=_ORDER_KEY
@@ -234,7 +234,7 @@ async def test_a_page_with_rows_past_it_answers_the_cursor_its_next_page_reads_a
 
 async def test_the_last_page_answers_no_cursor(store, caller):
     store.rows = [_row("r0"), _row("r1")]
-    data = response_data(await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="2"))))
+    data = response_data(await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="2"))))
     assert data["next_cursor"] is None
 
 
@@ -248,12 +248,12 @@ async def test_a_malformed_cursor_is_400(store, caller, cursor):
 
 async def test_list_page_size_is_clamped_to_cap(store, caller, monkeypatch):
     monkeypatch.setattr(ops, "run_index_settings", lambda: SimpleNamespace(retention_days=None, max_page_size=50))
-    await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="9999")))
+    await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="9999")))
     assert store.list_calls[0]["limit"] == 50
 
 
 async def test_a_page_size_below_one_is_400(store, caller):
-    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(pageSize="0")))
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="0")))
     assert resp.status_code == 400
     assert response_error(resp) == "page_size must be >= 1, got page_size=0"
 

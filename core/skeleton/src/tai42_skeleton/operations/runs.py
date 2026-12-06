@@ -71,7 +71,7 @@ class RunsListQuery(RunsFilterQuery):
 
     cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
-        default=50, ge=1, alias="pageSize", description="Items per page; clamped to the deployment cap, never refused."
+        default=50, ge=1, description="Items per page; clamped to the deployment cap, never refused."
     )
 
 
@@ -182,7 +182,7 @@ async def list_runs(
     t0: datetime | None,
     t1: datetime | None,
     cursor: RunIndexCursor | None,
-    page_size: int,
+    page_size: int = 50,
 ) -> dict:
     """A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.
 
