@@ -448,8 +448,8 @@ $$;
 -- ------------------------------------------------------------
 -- access_control_principals — one row per PRINCIPAL: the unit of identity and
 -- authority every credential belongs to. `kind` is one of `principal_kind`.
--- `created_by` is the principal id that created this one, or NULL for the two the
--- setup door creates: the owner and the deployment's own. `disabled` is the
+-- `created_by` is the principal id that created this one: NULL for the owner the
+-- setup door creates, `system:boot` for the deployment's own. `disabled` is the
 -- AUTHORITATIVE off-switch; its enforcement projection is
 -- `access_control_policies.policy_data->'disabled'` on the principal's own policy
 -- row, written in the same transaction by the single disabled writer. A principals
