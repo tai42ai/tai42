@@ -21,7 +21,7 @@ from tai42_kit.sandbox.claims import HOLD_WAIT_SECONDS, Hold, HoldKind, new_toke
 from tai42_kit.sandbox.key_acts import act_under_take
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import ReleaseMode, SessionRow, TakeOutcome, TakeResult
-from tai42_kit.sandbox.uncancellable_wait import finish_after_failure
+from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox

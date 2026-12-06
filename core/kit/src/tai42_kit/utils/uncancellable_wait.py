@@ -1,7 +1,7 @@
 """Cleanup work that a cancellation of the caller does not cut short.
 
-Cleanup that must finish once a call has failed or was cancelled (the kill of its command, the
-teardown of a half-built session, the exit of a hold) runs as its own task, awaited through
+Cleanup that must finish once a call has failed or was cancelled (a kill, a teardown, the close of
+what the call opened) runs as its own task, awaited through
 :func:`wait_through_cancellation`, cut at the cleanup's deadline where it has one.
 :func:`finish_after_failure` runs such work, cut at its timeout, once the caller failed or was
 cancelled, and then raises the first cancellation met, else the caller's failure, with what the

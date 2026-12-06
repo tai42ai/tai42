@@ -38,9 +38,9 @@ those modules, which this package does not load, so a host-process provider neve
 Every provider feeds a one-shot exec's stdin while it reads the exec's output, with
 :func:`~tai42_kit.sandbox.stdin_feed.read_while_feeding`. Cleanup that must finish though its
 caller is cancelled (a cleanup kill, the teardown of a half-built session) is awaited through
-:func:`~tai42_kit.sandbox.uncancellable_wait.wait_through_cancellation`, or, once the caller
+:func:`~tai42_kit.utils.uncancellable_wait.wait_through_cancellation`, or, once the caller
 failed or was cancelled, run within a bound with the failure raised after it through
-:func:`~tai42_kit.sandbox.uncancellable_wait.finish_after_failure`, imported from its module,
+:func:`~tai42_kit.utils.uncancellable_wait.finish_after_failure`, imported from its module,
 which this package does not load either.
 
 It lives in kit and not the skeleton because a provider plugin may not import the

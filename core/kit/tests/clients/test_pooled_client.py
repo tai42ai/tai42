@@ -4,10 +4,10 @@ import asyncio
 
 import pytest
 
-from tai42_kit.clients import ClientSettings, client_ctx
+from tai42_kit.clients import ClientSettings, PooledClient, client_ctx
 from tai42_kit.clients.base import _shutdown_all_clients
 
-from ._counting_pooled_client import CountingPooledClient, counting_client_class
+from ._counting_pooled_client import CountingPooledClient, FakeConnection, counting_client_class
 
 
 async def test_current_pools_by_key():
@@ -95,6 +95,36 @@ async def test_fresh_path_builds_and_closes_off_pool():
         assert conn.closed is False
     assert cls.created == 1
     assert cls.closed == 1
+
+
+class _SlowClosingClient(PooledClient[FakeConnection]):
+    """A client whose close takes several wake-ups, as a driver's disconnect does."""
+
+    async def _create(self, **kwargs):
+        return FakeConnection(**kwargs)
+
+    async def _close(self, client: FakeConnection) -> None:
+        for _ in range(3):
+            await asyncio.sleep(0)
+        client.closed = True
+
+
+async def test_a_fresh_client_whose_user_is_cancelled_again_while_it_closes_is_closed_then_the_cancel_raised():
+    entered: asyncio.Future[FakeConnection] = asyncio.get_running_loop().create_future()
+
+    async def use() -> None:
+        async with client_ctx(_SlowClosingClient, fresh=True, url="a") as conn:
+            entered.set_result(conn)
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(use())
+    conn = await entered
+    task.cancel()
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
+    assert conn.closed is True
 
 
 async def test_client_ctx_uses_settings_kwargs():

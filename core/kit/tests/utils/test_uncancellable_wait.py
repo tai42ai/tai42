@@ -7,7 +7,7 @@ import asyncio
 import anyio
 import pytest
 
-from tai42_kit.sandbox.uncancellable_wait import finish_after_failure, wait_through_cancellation
+from tai42_kit.utils.uncancellable_wait import finish_after_failure, wait_through_cancellation
 
 
 class _Work:

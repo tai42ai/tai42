@@ -23,7 +23,7 @@ from tai42_contract.sandbox import SandboxError
 
 from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import KillResult, kill_for_failure, report_cleanup_kill
-from tai42_kit.sandbox.uncancellable_wait import wait_through_cancellation
+from tai42_kit.utils.uncancellable_wait import wait_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +192,7 @@ async def _cut(reading: asyncio.Future[Any]) -> tuple[BaseException | None, asyn
     """End the run ``reading`` here, unless it has ended, and wait for its end through a cancellation of the call.
 
     Returns the error the run ended with, if it ended with one, and the first cancellation of
-    the call during the wait (:func:`~tai42_kit.sandbox.uncancellable_wait.wait_through_cancellation`).
+    the call during the wait (:func:`~tai42_kit.utils.uncancellable_wait.wait_through_cancellation`).
     """
     reading.cancel()
     cancelled = await wait_through_cancellation(reading)

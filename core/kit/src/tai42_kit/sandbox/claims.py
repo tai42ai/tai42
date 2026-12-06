@@ -23,7 +23,7 @@ from typing import Any, Final
 
 from tai42_contract.sandbox import SandboxError
 
-from tai42_kit.sandbox.uncancellable_wait import wait_through_cancellation
+from tai42_kit.utils.uncancellable_wait import wait_through_cancellation
 
 logger = logging.getLogger(__name__)
 
