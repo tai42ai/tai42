@@ -537,14 +537,14 @@ def test_cli_forwards_parsed_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_cli_answers_a_refused_identity_bind_with_its_text_and_a_failed_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     def refused(**_kwargs: object) -> int:
-        raise IdentityBindError(door="mcp", cause="its key is disabled")
+        raise IdentityBindError(door="mcp", cause="its principal is disabled")
 
     monkeypatch.setattr(mcp_app, "run_mcp_app", refused)
 
     result = CliRunner().invoke(mcp_app.cli, ["--manifest-path", "m.yaml", "--transport", "stdio"])
 
     assert result.exit_code == 1
-    assert "Error: the mcp door's identity cannot be bound: its key is disabled" in result.output
+    assert "Error: the mcp door's identity cannot be bound: its principal is disabled" in result.output
 
 
 def test_cli_holds_no_launch_settings_while_the_server_runs(monkeypatch: pytest.MonkeyPatch) -> None:

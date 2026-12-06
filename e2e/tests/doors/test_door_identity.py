@@ -48,7 +48,7 @@ _PROBE = "e2e_door_context"
 _PARK_PROBE = "e2e_door_context_park"
 
 # The bind's cause once the key the park captured was minted again.
-_REMINTED = "its key no longer matches the bound key identity"
+_REMINTED = "its key no longer matches the bound identity"
 
 
 def _seed_acting_key(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:

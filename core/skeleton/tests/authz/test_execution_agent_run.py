@@ -80,7 +80,7 @@ def test_a_fingerprint_mismatched_key_is_denied(ac_env, bound_app) -> None:
     ac_env.add_route(_RUN_PATH, _SCOPE)
     ac_env.add_policy("k-run", scopes=[_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-run"})
     stale = _identity("k-run", fingerprint="fp-STALE")
-    with pytest.raises(PermissionDeniedError, match="no longer matches the bound key identity"):
+    with pytest.raises(PermissionDeniedError, match="no longer matches the bound identity"):
         asyncio.run(authorize_execution_agent_run(stale, _AGENT, settings=_settings()))
 
 

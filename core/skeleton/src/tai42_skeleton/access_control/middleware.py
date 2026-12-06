@@ -21,9 +21,8 @@ from tai42_skeleton.access_control.request_scopes import (
 )
 from tai42_skeleton.access_control.role_gate import declares_any_authenticated, refusal_route
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.authz.execution import deployment_identity_scope
+from tai42_skeleton.authz.execution import gate_off_deployment_identity_scope
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
-from tai42_skeleton.middleware.door_deposit import request_door
 from tai42_skeleton.settings.audit_log import audit_log_settings
 
 logger = logging.getLogger(__name__)
@@ -320,7 +319,7 @@ class DeploymentPrincipalMiddleware:
     every request acts as. Installed only when access control is disabled, at the seam every
     HTTP door (REST + MCP transport) flows through and outside the audit entry, it binds for
     the request span the deployment's own identity
-    (:func:`~tai42_skeleton.authz.execution.deployment_identity_scope`).
+    (:func:`~tai42_skeleton.authz.execution.gate_off_deployment_identity_scope`).
     """
 
     def __init__(self, app: ASGIApp):
@@ -332,5 +331,5 @@ class DeploymentPrincipalMiddleware:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        async with deployment_identity_scope(request_door(scope)):
+        with gate_off_deployment_identity_scope():
             await self.app(scope, receive, send)

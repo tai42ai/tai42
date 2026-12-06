@@ -113,7 +113,7 @@ async def test_a_row_whose_fingerprint_no_longer_matches_is_refused(
     assert gated_import_tool.forwarded == [[fresh]]
     (error,) = report.errors
     assert error.startswith("schedule 'stale' (row 0): ")
-    assert "no longer matches the bound key identity" in error
+    assert "no longer matches the bound identity" in error
 
 
 async def test_a_row_naming_an_unusable_key_is_refused(policy_store, gated_import_tool: _ImportTool) -> None:

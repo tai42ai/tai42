@@ -733,7 +733,7 @@ def test_reminting_the_key_denies_the_next_OPERATION_dispatch_of_a_running_fire(
             ac.policy("k-scoped")["policy_data"] = {KEY_FINGERPRINT_CLAIM: "fp-k-scoped-2"}
             await policy_version.bump_policy_version()
 
-            with pytest.raises(PermissionDeniedError, match="no longer matches the bound key identity"):
+            with pytest.raises(PermissionDeniedError, match="no longer matches the bound identity"):
                 await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS)
 
     asyncio.run(run())

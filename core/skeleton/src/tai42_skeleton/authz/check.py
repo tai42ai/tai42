@@ -410,7 +410,8 @@ async def _resolve_principal_policies(
             # Imported at call time: the execution module imports this one.
             from tai42_skeleton.authz.execution import key_authority_refusal
 
-            raise key_authority_refusal(user_id, denied) from denied
+            assert bound_fingerprint is not None  # noqa: S101 (a fingerprint is asserted only when one is bound)
+            raise key_authority_refusal(user_id, denied, bound_fingerprint=bound_fingerprint) from denied
         raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied
     except Exception as exc:
         logger.warning("authz: policy/context fetch failed for %s — denying", user_id, exc_info=True)

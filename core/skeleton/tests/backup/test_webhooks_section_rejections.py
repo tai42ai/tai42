@@ -407,7 +407,7 @@ async def test_import_refuses_a_record_whose_bound_fingerprint_no_longer_matches
     report = await webhooks_section._import_webhooks(doc)
 
     assert len(report.errors) == 2
-    assert all("no longer matches the bound key identity" in error for error in report.errors)
+    assert all("no longer matches the bound identity" in error for error in report.errors)
     assert report.skipped == 2
     assert report.created == 2  # the hook and the link carrying the current fingerprint
     assert set(await store.manager.list_hooks()) == {"fresh"}

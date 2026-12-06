@@ -478,6 +478,6 @@ async def test_with_access_control_on_a_deployment_park_is_refused_once_its_prin
     with pytest.raises(IdentityBindError) as refused:
         await _drive_inline_as_the_deployment(wired)
 
-    assert str(refused.value) == "the continuation door's identity cannot be bound: its key is disabled"
+    assert str(refused.value) == "the continuation door's identity cannot be bound: its principal is disabled"
 
     assert tools.calls == []

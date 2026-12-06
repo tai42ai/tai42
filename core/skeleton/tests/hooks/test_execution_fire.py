@@ -263,8 +263,7 @@ async def test_a_revoke_remint_of_the_runs_as_key_is_denied_not_run_as_admin(
     # The tool did NOT run again: the fire was denied, not executed as the reminted admin.
     assert [name for name, _ in app.tools.runs] == ["tool_svc"]
     assert any(
-        "the hook door's identity cannot be bound: its key no longer matches the bound key identity"
-        in record.getMessage()
+        "the hook door's identity cannot be bound: its key no longer matches the bound identity" in record.getMessage()
         for record in caplog.records
         if record.levelno == logging.ERROR
     )

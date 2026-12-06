@@ -32,6 +32,14 @@ class DeploymentPrincipalRemovalError(Exception):
         super().__init__(f"principal {DEPLOYMENT_PRINCIPAL!r} is the deployment's own and cannot be removed")
 
 
+class DeploymentPrincipalAdminError(Exception):
+    """A policy write that would make the deployment's own principal an admin: it never counts as one."""
+
+    def __init__(self) -> None:
+        """Carry the one refusal text."""
+        super().__init__(f"principal {DEPLOYMENT_PRINCIPAL!r} is the deployment's own and is never made an admin")
+
+
 def refuse_provenance_user_id(user_id: str) -> None:
     """Raise :class:`ReservedPrincipalIdError` when ``user_id`` lies in the platform's provenance namespace.
 

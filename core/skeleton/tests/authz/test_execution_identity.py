@@ -163,7 +163,7 @@ def test_a_revoke_remint_of_the_same_user_id_denies_the_old_binding(ac_env, boun
     ac_env.policies = [p for p in ac_env.policies if p["user_id"] != "svc"]
     ac_env.add_policy("svc", scopes=["*"], policy_data={KEY_FINGERPRINT_CLAIM: "F2"})
 
-    with pytest.raises(PermissionDeniedError, match="key 'svc' no longer matches the bound key identity"):
+    with pytest.raises(PermissionDeniedError, match="key 'svc' no longer matches the bound identity"):
         asyncio.run(build_execution_identity("svc", bound_fingerprint="F1"))
 
 
@@ -176,7 +176,7 @@ def test_a_live_key_carrying_the_bound_fingerprint_still_fires(ac_env, bound_app
 def test_a_live_key_with_no_fingerprint_is_refused(ac_env, bound_app) -> None:
     # Absent is not a wildcard: no stored fingerprint fails the same equality.
     ac_env.add_policy("svc", scopes=["hooks"])
-    with pytest.raises(PermissionDeniedError, match="key 'svc' no longer matches the bound key identity"):
+    with pytest.raises(PermissionDeniedError, match="key 'svc' no longer matches the bound identity"):
         asyncio.run(build_execution_identity("svc", bound_fingerprint="F1"))
 
 
@@ -442,7 +442,7 @@ def test_a_bind_whose_fingerprint_no_longer_matches_is_refused(ac_env, bound_app
         with pytest.raises(IdentityBindError) as refused:
             async with bind_execution_identity("svc", bound_fingerprint="F1", door="trigger-link", owner=None):
                 pytest.fail("the body must not run")  # pragma: no cover
-        assert refused.value.cause == "its key no longer matches the bound key identity"
+        assert refused.value.cause == "its key no longer matches the bound identity"
         assert refused.value.door == "trigger-link"
 
     asyncio.run(run())
@@ -461,6 +461,36 @@ def test_a_bind_whose_owner_is_disabled_names_the_owner_by_its_role(ac_env, boun
         assert refused.value.cause == "its key's owner is disabled"
 
     asyncio.run(run())
+
+
+def test_a_bind_of_a_disabled_account_names_it_a_principal(ac_env, bound_app) -> None:
+    ac_env.add_policy("usr-alice", scopes=["hooks"], policy_data={"disabled": True})
+
+    async def run() -> None:
+        with pytest.raises(IdentityBindError) as refused:
+            async with bind_execution_identity("usr-alice", bound_fingerprint="", door="continuation", owner=None):
+                pytest.fail("the body must not run")  # pragma: no cover
+        assert refused.value.cause == "its principal is disabled"
+
+    asyncio.run(run())
+
+
+def test_a_bind_of_an_account_with_no_policy_names_it_a_principal(ac_env, bound_app) -> None:
+    async def run() -> None:
+        with pytest.raises(IdentityBindError) as refused:
+            async with bind_execution_identity("usr-ghost", bound_fingerprint="", door="continuation", owner=None):
+                pytest.fail("the body must not run")  # pragma: no cover
+        assert refused.value.cause == "its principal has no policy"
+
+    asyncio.run(run())
+
+
+def test_an_account_that_cannot_carry_authority_is_refused_as_a_principal(ac_env, bound_app) -> None:
+    ac_env.add_policy("usr-alice", scopes=["hooks"], policy_data={"disabled": True})
+
+    with pytest.raises(PermissionDeniedError) as refused:
+        asyncio.run(build_execution_identity("usr-alice", bound_fingerprint=""))
+    assert str(refused.value) == "access denied: principal 'usr-alice' is disabled"
 
 
 def test_a_gate_off_bind_binds_the_deployment_identity_whatever_it_names(monkeypatch: pytest.MonkeyPatch) -> None:

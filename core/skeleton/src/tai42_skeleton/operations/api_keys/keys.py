@@ -11,6 +11,7 @@ import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control.claim_links import ClaimLinkError
 from tai42_skeleton.access_control.claim_links import create_claim_link as _create_claim_link
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -164,14 +165,14 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
 async def _edit_key_policy(user_id: str, **updates: Any) -> dict[str, Any]:
     """Write a partial key edit to the enforced store; return the committed body.
 
-    An unknown scope is a 400, an edit that would leave no enabled admin principal a 409, and
-    an unprovisioned ``user_id`` a 404.
+    An unknown scope is a 400, an edit that would leave no enabled admin principal or make the
+    deployment's own principal an admin a 409, and an unprovisioned ``user_id`` a 404.
     """
     try:
         updated = await api_key_lifecycle.edit_user_payload(user_id=user_id, **updates)
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    except LastAdminError as exc:
+    except (LastAdminError, DeploymentPrincipalAdminError) as exc:
         raise ConflictError(str(exc)) from exc
     if not updated:
         raise NotFoundError(f"user not found: {user_id!r}")

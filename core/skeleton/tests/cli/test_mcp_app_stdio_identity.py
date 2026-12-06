@@ -149,7 +149,7 @@ async def test_with_access_control_on_a_deployment_not_set_up_refuses_the_serve(
     with pytest.raises(IdentityBindError) as refused:
         await mcp_app.serve_stdio(app, _manifest())
 
-    assert str(refused.value) == "the mcp door's identity cannot be bound: its key has no policy"
+    assert str(refused.value) == "the mcp door's identity cannot be bound: its principal has no policy"
     assert recorded_runs == []
 
 
@@ -162,7 +162,7 @@ async def test_with_access_control_on_a_disabled_deployment_s_own_principal_refu
     with pytest.raises(IdentityBindError) as refused:
         await mcp_app.serve_stdio(app, _manifest())
 
-    assert str(refused.value) == "the mcp door's identity cannot be bound: its key is disabled"
+    assert str(refused.value) == "the mcp door's identity cannot be bound: its principal is disabled"
     assert recorded_runs == []
 
 
@@ -180,4 +180,4 @@ async def test_with_access_control_on_a_disable_mid_serve_refuses_the_next_stdio
     assert refused.isError
     [text] = refused.content
     assert isinstance(text, TextContent)
-    assert text.text == "access denied: key 'deployment' is disabled"
+    assert text.text == "access denied: principal 'deployment' is disabled"

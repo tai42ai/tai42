@@ -43,6 +43,7 @@ from tai42_skeleton.access_control.policy_rows import (
 from tai42_skeleton.access_control.user import (
     DEPLOYMENT_KIND,
     DEPLOYMENT_PRINCIPAL,
+    DeploymentPrincipalAdminError,
     is_admin_policy,
     refuse_reserved_principal_id,
 )
@@ -225,7 +226,8 @@ class PrincipalGuard:
     enforcement denies on). The rule is
     :meth:`refuse_if_last_admin`; every door that can strand the admins — a disable, a
     delete, a role assignment, and a key/policy-door write to a principal's own row — runs it
-    here, before its write.
+    here, before its write. Every policy body written here passes :meth:`_write_own_policy`,
+    which never makes the deployment's own principal an admin.
 
     Runs as a single serialized transaction under :data:`FIRST_PRINCIPAL_LOCK_KEY`.
     Every method runs on the guard's own cursor, so the last-admin count and the mutation it
@@ -316,7 +318,7 @@ class PrincipalGuard:
         """
         if body["scopes"]:
             await self._store._lock_and_validate_scopes(self._cur, body["scopes"])
-        await write_policy_body(self._cur, user_id, body)
+        await self._write_own_policy(user_id, body)
         if self._cur.rowcount == 0:
             await self._cur.execute(
                 "INSERT INTO access_control_policies (user_id, scopes, policy_data, condition) VALUES (%s, %s, %s, %s)",
@@ -335,7 +337,7 @@ class PrincipalGuard:
             return None
         await self.refuse_if_last_admin(user_id, body)
         refuse_empty_policy_edit(updates, body, principal=True)
-        await write_policy_body(self._cur, user_id, body)
+        await self._write_own_policy(user_id, body)
         return body
 
     async def restore_policy_body(self, user_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -347,8 +349,19 @@ class PrincipalGuard:
         if resolved is None:
             return None
         await self.refuse_if_last_admin(user_id, resolved)
-        await write_policy_body(self._cur, user_id, resolved)
+        await self._write_own_policy(user_id, resolved)
         return resolved
+
+    async def _write_own_policy(self, user_id: str, body: dict[str, Any]) -> None:
+        """Write ``body`` over the target's policy row on the guard's cursor.
+
+        Raises :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalAdminError`, nothing
+        written, where the target is the deployment's own principal and ``body`` is admin-shaped:
+        it never counts in the last-admin rule.
+        """
+        if user_id == DEPLOYMENT_PRINCIPAL and is_admin_policy(AccessPolicy(**body), None):
+            raise DeploymentPrincipalAdminError
+        await write_policy_body(self._cur, user_id, body)
 
     async def set_disabled(self, user_id: str, disabled: bool) -> dict[str, Any]:
         """Flip the target's ``disabled`` marker on both homes under the lock; return the committed body."""

@@ -50,7 +50,7 @@ _FIRE_LATER = pytest.mark.parametrize("kind", list(FIRE_LATER_KINDS.values()), i
 _RUNS_AS_NOT_HELD = "runs_as names a key the owner does not hold"
 
 # The bind's cause once the key the record names was minted again.
-_REMINTED = "its key no longer matches the bound key identity"
+_REMINTED = "its key no longer matches the bound identity"
 
 
 def _bind_refusal(door: str) -> str:
