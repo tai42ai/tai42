@@ -29,7 +29,6 @@ from tai42_skeleton.access_control.startup import (
     seed_deployment_principal,
     seed_roles,
 )
-from tai42_skeleton.access_control.verifier import reset_registered_reserved_paths
 from tai42_skeleton.app import bus_settings
 from tai42_skeleton.app.fastmcp_settings import apply_fastmcp_logging, apply_fastmcp_settings
 from tai42_skeleton.app.server import TaiMCP
@@ -480,22 +479,19 @@ def build_app() -> TaiMCP:
         # The route surface outside the control plane is audited on every method: the
         # derived reserved set is printed, an unacknowledged public-by-declaration route
         # there (any method) fails the boot closed, and the control-plane terminal-deny
-        # invariant is confirmed. Also on reload: a reload can add an authed GET route
-        # outside the control plane while the HTTP-edge verifier outlives it, so a stale reserved set would
-        # serve that route the anonymous shell. The reset must run AFTER the reimport.
+        # invariant is confirmed. Also on reload, over the generation the reload builds.
         spa_shell_audit = _when_access_control_enabled(check_spa_shell_public)
         app.lifecycle.on_startup(spa_shell_audit)
         app.lifecycle.on_reload(spa_shell_audit)
-        app.lifecycle.on_reload(_when_access_control_enabled(reset_registered_reserved_paths))
         # Every gated route must resolve to an authorization action-class
         # (read/write/fenced/secret) — an unclassifiable route fails the boot closed,
         # so allow-by-omission can never reach the enforcement path.
         app.lifecycle.on_startup(_when_access_control_enabled(check_route_actions))
         # Every registered fenced/secret route must resolve back to itself through the
         # gate's resolver, so the admin-only fence can never silently fail open. Also on
-        # reload, which can mount a new fenced route: the audit rebuilds the route index
-        # against the re-imported surface, so a reload-added fence that resolves
-        # elsewhere fails the reload loudly instead of failing open until a restart.
+        # reload, which can mount a new fenced route: the audit judges the generation the
+        # reload builds, so a reload-added fence that resolves elsewhere fails the reload
+        # loudly instead of failing open until a restart.
         fenced_route_audit = _when_access_control_enabled(check_fenced_routes_resolvable)
         app.lifecycle.on_startup(fenced_route_audit)
         app.lifecycle.on_reload(fenced_route_audit)

@@ -327,17 +327,19 @@ def _rename_and_preview(
     monkeypatch: pytest.MonkeyPatch, grants: dict[str, str]
 ) -> tuple[ConflictError, dict[str, Any]]:
     async def run() -> tuple[ConflictError, dict[str, Any]]:
+        # The boot builds the served generation, so the tag's route is recorded into it after the boot.
         async with instance.app.app_context(_manifest()):
-            instance.app._rename_referee_registry.reset()
-            instance.app.tools.register_rename_referee(_widget_holder)
-            await _create("alerts")
-            preview = await preset_ops.preset_referees(name="alerts", action="rename")
-            with pytest.raises(ConflictError) as refused:
-                await preset_ops.rename_preset(name="alerts", new_name="alerts2")
-            assert instance.app.preset_manager.is_registered("alerts")
-            return refused.value, preview
+            with level_route("widgets"):
+                instance.app._rename_referee_registry.reset()
+                instance.app.tools.register_rename_referee(_widget_holder)
+                await _create("alerts")
+                preview = await preset_ops.preset_referees(name="alerts", action="rename")
+                with pytest.raises(ConflictError) as refused:
+                    await preset_ops.rename_preset(name="alerts", new_name="alerts2")
+                assert instance.app.preset_manager.is_registered("alerts")
+                return refused.value, preview
 
-    with level_route("widgets"), bound_caller(monkeypatch, grants):
+    with bound_caller(monkeypatch, grants):
         return asyncio.run(run())
 
 

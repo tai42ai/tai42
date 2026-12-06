@@ -11,7 +11,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import CORE_OWNER, RouteOwner, RouteRegistry
+from tai42_skeleton.app.route_registry import CORE_OWNER, GenerationView, RouteOwner, RouteRegistry
 
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
@@ -186,7 +186,7 @@ async def test_authed_non_api_route_resolves_universal_scope(monkeypatch) -> Non
     # A registered authed=True non-/api route with no row resolves to the universal scope via
     # the declared-protection tier (a role-holder reaches it); the same path unregistered
     # resolves to nothing. The declared-protection tier reads the role gate's served surface,
-    # so point that at the same registry and rebuild its index.
+    # so point that at the same registry.
     from tai42_skeleton.access_control import role_gate
 
     settings = AccessControlSettings(spa_shell_public=False)
@@ -194,14 +194,9 @@ async def test_authed_non_api_route_resolves_universal_scope(monkeypatch) -> Non
     registry = RouteRegistry()
     _record(registry, "/inbound", ["POST"], public=False, owner=CORE_OWNER)
     _wire(monkeypatch, registry, FakeAccessControlPg())
-    monkeypatch.setattr(role_gate, "load_all_routes", registry.routes)
-    role_gate.reset_route_index()
-    try:
-        assert await v.resolve_resource_ids("/inbound", "POST") == ["*"]
-        empty = RouteRegistry()
-        monkeypatch.setattr(verifier_module, "route_registry", empty)
-        monkeypatch.setattr(role_gate, "load_all_routes", empty.routes)
-        role_gate.reset_route_index()
-        assert await v.resolve_resource_ids("/inbound", "POST") == []
-    finally:
-        role_gate.reset_route_index()
+    monkeypatch.setattr(role_gate, "_served_index", GenerationView(registry, role_gate.RouteIndex))
+    assert await v.resolve_resource_ids("/inbound", "POST") == ["*"]
+    empty = RouteRegistry()
+    monkeypatch.setattr(verifier_module, "route_registry", empty)
+    monkeypatch.setattr(role_gate, "_served_index", GenerationView(empty, role_gate.RouteIndex))
+    assert await v.resolve_resource_ids("/inbound", "POST") == []

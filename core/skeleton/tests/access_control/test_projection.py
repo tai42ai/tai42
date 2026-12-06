@@ -19,6 +19,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import PATH_COVERAGE_VECTORS, PATTERN_OPEN_PREFIX_VECTORS, JqAuthContext
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
+from tests._route_generations import ProbeRoute, commit_generation
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import policy_version, projection
@@ -741,3 +742,16 @@ async def test_a_storage_or_templates_grant_reaches_its_row_of_doors(env: _Env, 
     env.pg.add_policy("u1", scopes=["*"], condition={"content": "true"}, policy_data={ROLE_POINTER_KEY: "custom"})
     result = await build_projection("u1", ["*"], {})
     assert {entry.path for entry in result.routes} == _REACH[(tag, level)]
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_the_projection_walks_the_api_routes_the_committed_generation_serves() -> None:
+    # A reload dropped a route: the map keeps it, the projection's walk leaves it out.
+    from tai42_skeleton.access_control import projection
+    from tai42_skeleton.app.route_registry import route_registry
+
+    commit_generation(route_registry, ProbeRoute("/api/probe-kept"), ProbeRoute("/api/probe-dropped"))
+    commit_generation(route_registry, ProbeRoute("/api/probe-kept"), ProbeRoute("/probe-outside-api"))
+
+    assert any(meta.path == "/api/probe-dropped" for meta in route_registry.routes())
+    assert [meta.path for meta in projection._registry_routes()] == ["/api/probe-kept"]

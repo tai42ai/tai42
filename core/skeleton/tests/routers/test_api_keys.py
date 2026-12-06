@@ -31,6 +31,7 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_C
 from tai42_contract.template import TemplateBodyError, TemplatedText
 from tai42_identity_redis.redis_api_key_provider import RedisApiKeyProvider
 from tai42_kit.clients.testing import client_ctx_yielding
+from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
 from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control import claim_links as claim_links_module
@@ -1248,6 +1249,30 @@ async def test_list_routes_raises_on_unclassified_entry(monkeypatch: pytest.Monk
     req = cast(Request, SimpleNamespace(app=SimpleNamespace(routes=[_Weird()])))
     with pytest.raises(TypeError, match="unclassified"):
         await api_keys.list_routes(req)
+
+
+async def test_list_routes_joins_the_committed_generation_s_metadata(
+    monkeypatch: pytest.MonkeyPatch, route_registry_restored: None
+) -> None:
+    # A generation still being built re-records a served route with other tags: the catalogue
+    # keeps describing the route as the committed generation serves it until that build commits.
+    from tai42_skeleton.app.route_registry import route_registry
+
+    async def _h(request: Request) -> Response:
+        return Response()
+
+    async def _mappings() -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(management, "get_all_route_mappings", _mappings)
+    served = Starlette(routes=[Route("/api/probe-catalogued", _h, methods=["GET"])])
+    commit_generation(route_registry, ProbeRoute("/api/probe-catalogued", tags=("probe-served",)))
+    stage_generation(route_registry, ProbeRoute("/api/probe-catalogued", tags=("probe-building",)))
+    try:
+        data = response_data(await api_keys.list_routes(cast(Request, SimpleNamespace(app=served))))
+    finally:
+        route_registry.abort_staging()
+    assert [entry["tags"] for entry in data] == [["probe-served"]]
 
 
 async def test_probe_request_app_is_route_bearing(monkeypatch: pytest.MonkeyPatch) -> None:

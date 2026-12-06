@@ -182,9 +182,7 @@ def load_all_routes() -> list[RouteMetadata]:
     returns its metadata from the registry's dedup map: in a STARTED process every route the
     process recorded since it started — it never pulls an un-mounted router into the live route
     table, and the routes the epoch serves are :meth:`RouteRegistry.live_routes` —; offline the
-    whole router package. The access-control resolver derives its
-    SPA-shell reserved set from the non-``/api`` GET routes surfaced here, so a route added
-    to a router joins the reserved set with no static list to maintain.
+    whole router package.
     """
     _ensure_routers_imported()
     return _pkg.route_registry.routes()

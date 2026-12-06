@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
@@ -63,9 +63,12 @@ from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFou
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
 from tai42_skeleton.access_control import management, policy_version
+from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy_store import ac_policy_store
+from tai42_skeleton.access_control.role_gate import role_reach, route_template_regex, served_methods
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
+from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, route_registry
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
@@ -104,23 +107,52 @@ _EDITOR_FIXED_CARVE = f"((.request.path | startswith({json.dumps(AUTH_API_PREFIX
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
-def self_service_routes() -> list[tuple[str, frozenset[str]]]:
-    """Every registered route that DECLARES itself a caller self-service surface, with its served methods.
+# A self-service route: its canonical path (a templated route keeps its template) and its served methods.
+SelfServiceRoute = tuple[str, frozenset[str]]
+
+
+def _self_service_routes_of(routes: Iterable[RouteMetadata]) -> tuple[SelfServiceRoute, ...]:
+    """Every route of ``routes`` that DECLARES itself a caller self-service surface, with its served methods.
 
     Sorted ``(canonical path, served methods)`` pairs for every route registered with
-    ``self_service=True``, core or plugin, derived from the live route registry exactly as
-    :func:`grantable_feature_tags` derives the grant map. A templated route keeps its
-    template; the carve-in matches it as one.
+    ``self_service=True``, core or plugin. A templated route keeps its template; the carve-in
+    matches it as one.
     """
-    from tai42_skeleton.access_control.path_canon import canonicalize_path
-    from tai42_skeleton.access_control.role_gate import served_methods
-    from tai42_skeleton.app.route_registry import load_all_routes
-
-    routes = {(canonicalize_path(meta.path), served_methods(meta)) for meta in load_all_routes() if meta.self_service}
-    return sorted(routes, key=lambda route: (route[0], sorted(route[1])))
+    declared = {(canonicalize_path(meta.path), served_methods(meta)) for meta in routes if meta.self_service}
+    return tuple(sorted(declared, key=lambda route: (route[0], sorted(route[1]))))
 
 
-def _self_service_clauses() -> list[str]:
+def _grantable_feature_tags_of(routes: Iterable[RouteMetadata]) -> frozenset[str]:
+    """Every feature-group tag of ``routes`` carrying at least one route a role's per-tag level opens.
+
+    A tag whose routes are all admin-only (fenced/secret, or control-plane routes the base
+    tier reserves) or self-service (every role keeps them without a level) or public
+    (answered without a login) never appears here.
+    """
+    return frozenset(tag for meta in routes if role_reach(meta) == "level" for tag in meta.tags)
+
+
+# The self-service routes and the grantable tags of the committed generation — the routes the
+# epoch serves — which every request-time reader takes.
+_served_self_service_routes: GenerationView[tuple[SelfServiceRoute, ...]] = GenerationView(
+    route_registry, _self_service_routes_of
+)
+_served_grantable_feature_tags: GenerationView[frozenset[str]] = GenerationView(
+    route_registry, _grantable_feature_tags_of
+)
+
+
+def self_service_routes() -> tuple[SelfServiceRoute, ...]:
+    """The self-service routes of the committed generation, derived exactly as :func:`grantable_feature_tags`."""
+    return _served_self_service_routes.current()
+
+
+def grantable_feature_tags() -> frozenset[str]:
+    """The tags a role's per-tag level can open on the committed generation."""
+    return _served_grantable_feature_tags.current()
+
+
+def _self_service_clauses(self_service: Sequence[SelfServiceRoute]) -> list[str]:
     """One jq clause per distinct served-method set, admitting every self-service route serving it.
 
     Routes serving the same methods share one clause: those methods, and the request path
@@ -129,10 +161,8 @@ def _self_service_clauses() -> list[str]:
     ceiling's size grows with the number of distinct method sets, not of routes, and stays
     inside the token-free scan's allowance a runs_as bind runs over the role condition.
     """
-    from tai42_skeleton.access_control.role_gate import route_template_regex
-
     groups: dict[frozenset[str], list[str]] = {}
-    for path, methods in self_service_routes():
+    for path, methods in self_service:
         body = route_template_regex(path).pattern[1:-1] if "{" in path else re.escape(path)
         groups.setdefault(methods, []).append(body)
     clauses = []
@@ -143,37 +173,49 @@ def _self_service_clauses() -> list[str]:
     return clauses
 
 
-def _self_service_route_clauses() -> str:
+def _self_service_route_clauses(self_service: Sequence[SelfServiceRoute]) -> str:
     """The jq ``or``-clauses carving every declared self-service route into the ceiling.
 
     Each admits a route's served methods on its path (a templated route matched by its
     template). Returns ``""`` when no route declares itself self-service, leaving the ceiling
     to the platform-owned clause alone.
     """
-    return "".join(f" or {clause}" for clause in _self_service_clauses())
+    return "".join(f" or {clause}" for clause in _self_service_clauses(self_service))
 
 
-def _viewer_write_clauses() -> str:
+def _viewer_write_clauses(self_service: Sequence[SelfServiceRoute]) -> str:
     """The self-service clauses whose methods include a state-changing one — a viewer's only writes.
 
     ``"false"`` when no self-service route serves one.
     """
     clauses = [
         clause
-        for clause, methods in zip(_self_service_clauses(), _method_sets(), strict=True)
+        for clause, methods in zip(_self_service_clauses(self_service), _method_sets(self_service), strict=True)
         if any(method not in _READ_METHODS for method in methods)
     ]
     return " or ".join(clauses) if clauses else "false"
 
 
-def _method_sets() -> list[frozenset[str]]:
+def _method_sets(self_service: Sequence[SelfServiceRoute]) -> list[frozenset[str]]:
     """The distinct served-method sets of the self-service routes, in :func:`_self_service_clauses` order."""
-    return sorted({methods for _path, methods in self_service_routes()}, key=sorted)
+    return sorted({methods for _path, methods in self_service}, key=sorted)
+
+
+def _editor_jq_of(self_service: Sequence[SelfServiceRoute]) -> str:
+    return f"({_EDITOR_FIXED_CARVE}{_self_service_route_clauses(self_service)})"
+
+
+def _viewer_jq_of(self_service: Sequence[SelfServiceRoute]) -> str:
+    read_methods = f"(.request.method | IN({','.join(json.dumps(m) for m in _READ_METHODS)}))"
+    return (
+        f"((({_viewer_write_clauses(self_service)}) or {read_methods}) "
+        f"and ({_EDITOR_FIXED_CARVE}{_self_service_route_clauses(self_service)}))"
+    )
 
 
 def editor_jq() -> str:
     """The editor base-tier jq ceiling: everything outside ``/api/auth`` plus every declared self-service route."""
-    return f"({_EDITOR_FIXED_CARVE}{_self_service_route_clauses()})"
+    return _editor_jq_of(self_service_routes())
 
 
 def viewer_jq() -> str:
@@ -184,37 +226,20 @@ def viewer_jq() -> str:
     a viewer's state-changing calls are confined to the self-service surfaces. The admin-only
     mutation fence is the route action-class (enforced in code), not composed here.
     """
-    read_methods = f"(.request.method | IN({','.join(json.dumps(m) for m in _READ_METHODS)}))"
-    return (
-        f"((({_viewer_write_clauses()}) or {read_methods}) and ({_EDITOR_FIXED_CARVE}{_self_service_route_clauses()}))"
-    )
-
-
-def grantable_feature_tags() -> set[str]:
-    """Every feature-group tag carrying at least one route a role's per-tag level opens — the tags a level can open.
-
-    A tag whose routes are all admin-only (fenced/secret, or control-plane routes the base
-    tier reserves) or self-service (every role keeps them without a level) or public
-    (answered without a login) never appears here.
-    """
-    from tai42_skeleton.access_control.role_gate import role_reach
-    from tai42_skeleton.app.route_registry import load_all_routes
-
-    tags: set[str] = set()
-    for meta in load_all_routes():
-        if role_reach(meta) == "level":
-            tags.update(meta.tags)
-    return tags
+    return _viewer_jq_of(self_service_routes())
 
 
 def _seeded_roles() -> list[dict[str, Any]]:
     """The default role bodies (``RoleDefinition`` dumps).
 
-    ``editor``/``viewer`` derive their grant maps from the live registry so a new
-    grantable feature area joins the default reach automatically; the bulk-secret
-    reads are ``action=secret`` (fenced) so they never appear in any grant map.
+    ``editor``/``viewer`` derive their grant maps and ceilings from the generation being built —
+    the routes the boot commits — so a new grantable feature area joins the default reach
+    automatically; the bulk-secret reads are ``action=secret`` (fenced) so they never appear in
+    any grant map.
     """
-    grantable = sorted(grantable_feature_tags())
+    routes = route_registry.pending_routes()
+    grantable = sorted(_grantable_feature_tags_of(routes))
+    self_service = _self_service_routes_of(routes)
     return [
         RoleDefinition(
             name="admin",
@@ -228,14 +253,14 @@ def _seeded_roles() -> list[dict[str, Any]]:
             description="Everything except access-control administration; may manage own API keys.",
             base_tier="editor",
             grants=dict.fromkeys(grantable, "write"),
-            condition=TemplatedText(content=editor_jq()),
+            condition=TemplatedText(content=_editor_jq_of(self_service)),
         ).model_dump(),
         RoleDefinition(
             name="viewer",
             description="Read-only, plus login/logout and own-key management.",
             base_tier="viewer",
             grants=dict.fromkeys(grantable, "read"),
-            condition=TemplatedText(content=viewer_jq()),
+            condition=TemplatedText(content=_viewer_jq_of(self_service)),
         ).model_dump(),
     ]
 

@@ -21,6 +21,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ConversationEvent
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
+from tests._route_generations import ProbeRoute, commit_generation
 
 import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.access_control import policy_version
@@ -406,3 +407,26 @@ async def test_a_door_tool_run_while_reloading_fails_unavailable(
             await doors.send_conversation_message("chat", "u-7", "hello")
     assert error_kind(excinfo.value) is ErrorKind.UNAVAILABLE
     assert await _all_record_ids(_store()) == []
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_a_door_is_pinned_to_the_route_the_committed_generation_serves() -> None:
+    # A reload moved the door's route: the map keeps both records, the served generation the new one.
+    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.tools.builtin import doors
+
+    async def probe_door() -> None:
+        """A door handler stand-in."""
+
+    commit_generation(
+        route_registry, ProbeRoute("/probe-door/old", methods=("POST",), action="write", name="probe_door")
+    )
+    commit_generation(
+        route_registry, ProbeRoute("/probe-door/new", methods=("POST",), action="write", name="probe_door")
+    )
+
+    assert {meta.path for meta in route_registry.routes() if meta.name == "probe_door"} == {
+        "/probe-door/old",
+        "/probe-door/new",
+    }
+    assert doors._door_operation_metadata(probe_door).route_template == "/probe-door/new"

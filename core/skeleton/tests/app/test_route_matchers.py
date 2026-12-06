@@ -1,5 +1,5 @@
 """The shared route matcher table the app-level middlewares build on: the projection-driven
-compile + specificity ordering (:func:`build_route_matchers`) and the registry-version memo
+compile + specificity ordering (:func:`build_route_matchers`), the per-request lookup
 (:class:`RouteMatcherTable`) over the committed generation, and its control-plane exclusion."""
 
 from __future__ import annotations
@@ -65,13 +65,11 @@ def test_build_orders_most_specific_first_and_folds_head_into_get():
 class _Registry:
     """A stand-in registry: its served routes, its version, and the control plane its router holds."""
 
-    def __init__(self, routes: list[RouteMetadata], *, version: int = 1) -> None:
+    def __init__(self, routes: list[RouteMetadata]) -> None:
         self.routes = routes
-        self.version = version
-        self.listed: list[int] = []
+        self.version = 1
 
     def live_routes(self) -> list[RouteMetadata]:
-        self.listed.append(self.version)
         return self.routes
 
     def under_control_plane(self, path: str) -> bool:
@@ -103,34 +101,3 @@ def test_a_route_held_out_of_the_control_plane_covers_no_control_plane_path():
     matched = table.matcher_for("GET", "/a/studio/page")
     assert matched is not None
     assert matched.payload == "/{spa_path:path}"
-
-
-def test_the_table_is_stamped_with_the_pre_build_registry_version():
-    # The version is read BEFORE the table compiles, so the memo can only ever UNDER-claim: a
-    # route recorded while the table compiles (an epoch build records on its own thread) leaves
-    # the stored version behind the registry's, and the next lookup rebuilds.
-    class _Racing(_Registry):
-        def live_routes(self) -> list[RouteMetadata]:
-            listed = super().live_routes()
-            self.version += 1  # a route recorded while this build is compiling
-            return listed
-
-    registry = _Racing([_meta("/health", ["GET"])])
-    table = _table(registry)
-
-    table.matcher_for("GET", "/health")
-    assert table._memo is not None
-    assert table._memo[0] == 1  # the PRE-build version, never the post-build 2
-    table.matcher_for("GET", "/health")
-    assert registry.listed == [1, 2]
-
-
-def test_reset_forces_a_recompile():
-    registry = _Registry([_meta("/health", ["GET"])])
-    table = _table(registry)
-    table.matcher_for("GET", "/health")
-    table.matcher_for("GET", "/health")  # same version -> memo hit, no rebuild
-    assert len(registry.listed) == 1
-    table.reset()
-    table.matcher_for("GET", "/health")  # reset dropped the memo -> rebuild
-    assert len(registry.listed) == 2

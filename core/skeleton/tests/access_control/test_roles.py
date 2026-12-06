@@ -17,6 +17,7 @@ from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import run_jq_first
+from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
 import tai42_skeleton.versioning as versioning_module
 import tai42_skeleton.versioning.backup as versioning_backup
@@ -155,24 +156,50 @@ async def test_self_service_carve_in_is_route_declared(neutral_self_service_rout
     assert await _allows(editor_jq(), _NEUTRAL_SELF_SERVICE_PATH, "PUT") is True
 
 
-def test_self_service_routes_reads_the_registry_flag(monkeypatch):
+def test_self_service_routes_reads_the_registry_flag(route_registry_restored):
     # ``self_service_routes`` derives the set from the route registry's ``self_service`` flag
     # exactly as ``grantable_feature_tags`` derives the grant map — a route declaring the flag
     # is in, with the methods it serves (GET implies HEAD); one that does not is not.
     import tai42_skeleton.access_control.roles as roles_module
-    import tai42_skeleton.app.route_registry as route_registry_module
+    from tai42_skeleton.app.route_registry import route_registry
 
-    routes = [
-        SimpleNamespace(path=_NEUTRAL_SELF_SERVICE_PATH, methods=("PUT",), self_service=True),
-        SimpleNamespace(path="/api/auth/widgets/{id}", methods=("GET",), self_service=True),
-        SimpleNamespace(path="/api/auth/admin/thing", methods=("POST",), self_service=False),
-        SimpleNamespace(path="/api/tools/run", methods=("POST",), self_service=False),
-    ]
-    monkeypatch.setattr(route_registry_module, "load_all_routes", lambda: routes)
-    assert roles_module.self_service_routes() == [
+    commit_generation(
+        route_registry,
+        ProbeRoute(_NEUTRAL_SELF_SERVICE_PATH, methods=("PUT",), action="write", self_service=True),
+        ProbeRoute("/api/auth/widgets/{id}", self_service=True),
+        ProbeRoute("/api/auth/admin/thing", methods=("POST",), action="write"),
+        ProbeRoute("/api/tools/run", methods=("POST",), action="write"),
+    )
+    assert roles_module.self_service_routes() == (
         ("/api/auth/widgets/me/rotate", frozenset({"PUT"})),
         ("/api/auth/widgets/{id}", frozenset({"GET", "HEAD"})),
-    ]
+    )
+
+
+def test_the_grantable_tags_and_self_service_routes_follow_the_committed_generation(route_registry_restored):
+    # A route a committed generation serves feeds the grant map and the ceilings; one a later
+    # generation leaves out stops feeding them though the dedup map keeps it, and one recorded
+    # in a generation still being built feeds them only once that generation commits.
+    import tai42_skeleton.access_control.roles as roles_module
+    from tai42_skeleton.app.route_registry import route_registry
+
+    graded = ProbeRoute("/probe-graded", tags=("probe-graded",))
+    own = ProbeRoute("/api/auth/probe-own", methods=("PUT",), action="write", self_service=True)
+    commit_generation(route_registry, graded, own)
+    assert "probe-graded" in grantable_feature_tags()
+    assert ("/api/auth/probe-own", frozenset({"PUT"})) in roles_module.self_service_routes()
+
+    commit_generation(route_registry)
+    assert {"/probe-graded", "/api/auth/probe-own"} <= {meta.path for meta in route_registry.routes()}
+    assert "probe-graded" not in grantable_feature_tags()
+    assert ("/api/auth/probe-own", frozenset({"PUT"})) not in roles_module.self_service_routes()
+
+    stage_generation(route_registry, graded, own)
+    try:
+        assert "probe-graded" not in grantable_feature_tags()
+        assert "/api/auth/probe-own" not in editor_jq()
+    finally:
+        route_registry.abort_staging()
 
 
 async def test_no_self_service_route_without_a_declaring_route():

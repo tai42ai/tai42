@@ -112,8 +112,8 @@ def _verifier(monkeypatch: pytest.MonkeyPatch) -> AccessControlVerifier:
     monkeypatch.setattr(verifier_module, "route_registry", _registry())
     monkeypatch.setattr(verifier_module, "access_control_store", _EmptyStore)
     monkeypatch.setattr(policy_module, "client_ctx", _null_redis)
-    # The isolated registry surfaces no non-/api GET routes, so the reserved-set memo is empty.
-    monkeypatch.setattr(verifier_module, "registered_reserved_get_paths_cached", frozenset)
+    # The isolated registry surfaces no non-/api GET routes, so the served reserved set is empty.
+    monkeypatch.setattr(verifier_module, "served_reserved_get_paths", frozenset)
     return AccessControlVerifier(settings, providers=[])
 
 

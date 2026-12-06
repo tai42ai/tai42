@@ -1,4 +1,4 @@
-"""The access-control route index follows every record the route registry takes.
+"""The access-control route index is of the committed generation and follows every record and commit.
 
 A served boot builds the index during its startup audits, then mounts the MCP transports and
 the sub-MCP router, recording them in the registry. The index must reflect those records the
@@ -13,9 +13,10 @@ from collections.abc import Iterator
 
 import pytest
 from tests._route_door import TEST_ROUTES_DOOR
+from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
 from tai42_skeleton.access_control import role_gate
-from tai42_skeleton.app.route_registry import MOUNT_METHODS, route_registry
+from tai42_skeleton.app.route_registry import MOUNT_METHODS, RouteMetadata, route_registry
 
 
 @pytest.fixture(autouse=True)
@@ -23,6 +24,10 @@ def _registry_copy(route_registry_restored: None) -> Iterator[None]:
     role_gate.reset_route_index()
     yield
     role_gate.reset_route_index()
+
+
+def _resolved_path(meta: RouteMetadata | None) -> str | None:
+    return meta.path if meta is not None else None
 
 
 def test_a_mount_recorded_after_the_index_was_built_resolves_as_a_served_surface() -> None:
@@ -56,29 +61,26 @@ def test_a_transport_recorded_after_the_index_was_built_resolves_as_a_served_sur
     assert served.name == "probe_transport"
 
 
-def test_a_record_taken_while_the_index_enumerates_is_not_missed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Another thread (an epoch build) records a mount after the index has listed the
-    # registry but before the build finishes: the next lookup must still resolve it.
-    listed = role_gate.load_all_routes
-    raced: list[bool] = []
+def test_a_route_resolves_while_its_generation_is_committed_and_not_after_a_commit_without_it() -> None:
+    probe = ProbeRoute("/probe-status")
+    commit_generation(route_registry, probe)
+    assert _resolved_path(role_gate.resolve_route_meta("/probe-status", "GET")) == "/probe-status"
+    assert _resolved_path(role_gate.resolve_served_surface("/probe-status", "GET")) == "/probe-status"
 
-    def listing_then_a_racing_record():
-        routes = listed()
-        if not raced:
-            raced.append(True)
-            route_registry.record_mounted(
-                path="/probe-raced/{path:path}",
-                methods=MOUNT_METHODS,
-                name="probe_raced",
-                summary="probe raced",
-                door=TEST_ROUTES_DOOR.name,
-            )
-        return routes
+    commit_generation(route_registry)
 
-    monkeypatch.setattr(role_gate, "load_all_routes", listing_then_a_racing_record)
-    role_gate.resolve_served_surface("/probe-raced/x", "GET")
-    assert raced
-    served = role_gate.resolve_served_surface("/probe-raced/x", "GET")
-    assert served is not None
-    assert served.mounted
-    assert served.name == "probe_raced"
+    assert any(meta.path == "/probe-status" for meta in route_registry.routes())
+    assert role_gate.resolve_route_meta("/probe-status", "GET") is None
+    assert role_gate.resolve_served_surface("/probe-status", "GET") is None
+
+
+def test_a_route_of_a_staged_uncommitted_generation_does_not_resolve_on_the_request_path() -> None:
+    commit_generation(route_registry)
+    stage_generation(route_registry, ProbeRoute("/probe-staged"))
+    try:
+        assert role_gate.resolve_route_meta("/probe-staged", "GET") is None
+        assert role_gate.resolve_served_surface("/probe-staged", "GET") is None
+        building = role_gate.RouteIndex(route_registry.pending_routes())
+        assert _resolved_path(building.resolve_handler("/probe-staged", "GET")) == "/probe-staged"
+    finally:
+        route_registry.abort_staging()

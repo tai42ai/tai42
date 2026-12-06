@@ -22,6 +22,7 @@ from tai42_contract.accounts.provider import AccountsProvider
 from tai42_kit.access_control import registry
 from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.settings import reset_all_settings
+from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
 import tai42_skeleton.access_control.startup as startup
 from tai42_skeleton.access_control.startup import (
@@ -426,13 +427,13 @@ def _bind_spa_check(
     acknowledged: tuple[str, ...] = (),
     spa_shell_public: bool = True,
 ) -> None:
-    """Point ``check_spa_shell_public`` at fixed route metadata + a fixed derived reserved
-    set + fixed settings. The audit reads only ``.path``/``.methods``/``.authed`` per route."""
+    """Point ``check_spa_shell_public`` at fixed route metadata as the generation being built + a fixed
+    derived reserved set + fixed settings. The audit reads only ``.path``/``.methods``/``.authed`` per route."""
     import tai42_skeleton.access_control.verifier as verifier_module
     from tai42_skeleton.app import route_registry as rr
 
-    monkeypatch.setattr(rr.route_registry, "routes", lambda: routes)
-    monkeypatch.setattr(verifier_module, "registered_reserved_get_paths", lambda: frozenset(derived))
+    monkeypatch.setattr(rr.route_registry, "pending_routes", lambda: routes)
+    monkeypatch.setattr(verifier_module, "registered_reserved_get_paths", lambda _routes: frozenset(derived))
     monkeypatch.setattr(
         startup,
         "access_control_settings",
@@ -625,74 +626,99 @@ async def test_spa_check_passes_a_post_only_authed_route(monkeypatch: pytest.Mon
     await check_spa_shell_public()  # no raise
 
 
-async def test_spa_check_passes_on_offline_whole_package_surface() -> None:
-    # EARLY-WARNING over the WHOLE package, not just a started deployment's effective router
-    # set. The boot audit iterates ``route_registry.routes()`` as populated by a STARTED
-    # process — its manifest's effective router set — so a misconfigured TURNED-OFF route
-    # (an authed=False non-/api GET that is not acknowledged) escapes it and only trips the
-    # boot once turned on. Here the whole ``tai42_skeleton.routers`` package is enumerated
-    # OFFLINE: ``load_all_routes`` imports every router module under the no-op spec harness,
-    # where routes are INSPECTED, never served, and records them into the process-wide
-    # registry. Running the REAL classifier — ``check_spa_shell_public`` reused verbatim so
-    # this can never drift from the boot rules — with the DEFAULT acknowledged-public
-    # settings must place every whole-package non-/api/non-/mcp GET route in a valid
-    # spa-shell bucket (acknowledged-public, or authed-and-derived-reserved). A misconfigured
-    # OFF route would FAIL here even though the effective-only boot audit would not see it.
-    from tai42_skeleton.app.route_registry import load_all_routes
+@pytest.fixture
+def whole_package_building(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import the whole router package offline; the audits judge every route it recorded as the generation built."""
+    from tai42_skeleton.app import route_registry as rr
 
+    rr.load_all_routes()
+    monkeypatch.setattr(rr.route_registry, "pending_routes", rr.route_registry.routes)
+
+
+async def test_spa_check_passes_on_offline_whole_package_surface(whole_package_building: None) -> None:
+    # EARLY-WARNING over the WHOLE package, not just a started deployment's effective router
+    # set. The boot audit judges the generation a STARTED process builds — its manifest's
+    # effective router set — so a misconfigured TURNED-OFF route (an authed=False non-/api GET
+    # that is not acknowledged) escapes it and only trips the boot once turned on. Here the
+    # whole ``tai42_skeleton.routers`` package is imported OFFLINE under the no-op spec harness,
+    # where routes are INSPECTED, never served, and handed to the audit as the generation being
+    # built. Running the REAL classifier — ``check_spa_shell_public`` reused verbatim so this can
+    # never drift from the boot rules — with the DEFAULT acknowledged-public settings must place
+    # every whole-package non-/api/non-/mcp GET route in a valid spa-shell bucket
+    # (acknowledged-public, or authed-and-derived-reserved). A misconfigured OFF route would FAIL
+    # here even though the effective-only boot audit would not see it.
     reset_all_settings()  # DEFAULT acknowledged-public settings — no env override
-    load_all_routes()  # import the whole router package offline into the registry
     await check_spa_shell_public()  # no raise: every whole-package GET route buckets cleanly
 
 
 # -- fenced-route resolvability boot guarantee -------------------------------
 
 
-async def test_check_fenced_routes_resolvable_passes_on_real_surface() -> None:
+async def test_check_fenced_routes_resolvable_passes_on_real_surface(whole_package_building: None) -> None:
     # Every registered fenced/secret route resolves back to itself through the gate's
     # resolver, so the real surface passes the boot guarantee.
-    from tai42_skeleton.access_control.role_gate import reset_route_index
-
-    reset_route_index()
     await check_fenced_routes_resolvable()
 
 
 async def test_check_fenced_routes_resolvable_raises_when_a_fence_does_not_resolve(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, whole_package_building: None
 ) -> None:
     # If a REGISTERED fenced/secret route fails to resolve, the fence would silently fail
     # open — the boot must refuse. Force the resolver to miss on one real fenced route.
     from tai42_skeleton.access_control import role_gate
     from tai42_skeleton.app import route_registry as rr
 
-    rr.load_all_routes()
-    target = next(m for m in rr.route_registry.routes() if m.action in ("fenced", "secret"))
-    original = role_gate.resolve_route_meta
+    target = next(m for m in rr.route_registry.pending_routes() if m.action in ("fenced", "secret"))
+    original = role_gate.RouteIndex.resolve_handler
 
-    def _fake_resolve(path, method):
+    def _fake_resolve(index, path, method):
         if path == target.path:
             return None
-        return original(path, method)
+        return original(index, path, method)
 
-    monkeypatch.setattr(role_gate, "resolve_route_meta", _fake_resolve)
+    monkeypatch.setattr(role_gate.RouteIndex, "resolve_handler", _fake_resolve)
     with pytest.raises(RuntimeError, match="fail open"):
         await check_fenced_routes_resolvable()
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+async def test_the_audits_judge_the_routes_a_reload_adds_before_their_generation_commits() -> None:
+    from tai42_skeleton.app.route_registry import route_registry
+
+    commit_generation(route_registry)
+    stage_generation(route_registry, ProbeRoute("/probe-fence", action="fenced"), ProbeRoute("/probe-raw/{key}"))
+    route_registry.mark_raw_path_matched("/probe-raw/")
+    try:
+        await check_fenced_routes_resolvable()
+        await check_raw_path_routes_resolvable()
+    finally:
+        route_registry.abort_staging()
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+async def test_the_audits_do_not_judge_a_route_the_reload_drops() -> None:
+    # Audited against the generation being built, a dropped fenced route would resolve to nothing.
+    from tai42_skeleton.app.route_registry import route_registry
+
+    commit_generation(route_registry, ProbeRoute("/probe-fence", action="fenced"))
+    stage_generation(route_registry)
+    try:
+        await check_fenced_routes_resolvable()
+    finally:
+        route_registry.abort_staging()
 
 
 # -- raw-path-route resolvability boot guarantee -----------------------------
 
 
-async def test_check_raw_path_routes_resolvable_passes_on_real_surface() -> None:
+async def test_check_raw_path_routes_resolvable_passes_on_real_surface(whole_package_building: None) -> None:
     # Every raw-path-matched record door resolves back to itself under an encoded-slash
     # key, so the real surface passes the boot guarantee.
-    from tai42_skeleton.access_control.role_gate import reset_route_index
-
-    reset_route_index()
     await check_raw_path_routes_resolvable()
 
 
 async def test_check_raw_path_routes_resolvable_raises_when_a_mark_is_missing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, whole_package_building: None
 ) -> None:
     # A marked raw-path route the resolver refuses under an encoded slash would deny the
     # exact keys its door exists to serve. Simulate the miss by forcing the resolver to
@@ -701,15 +727,14 @@ async def test_check_raw_path_routes_resolvable_raises_when_a_mark_is_missing(
     from tai42_skeleton.access_control.path_canon import MalformedPathError
     from tai42_skeleton.app import route_registry as rr
 
-    rr.load_all_routes()
-    target = next(m for m in rr.route_registry.routes() if m.raw_path_matched)
-    original = role_gate.resolve_route_meta
+    target = next(m for m in rr.route_registry.pending_routes() if m.raw_path_matched)
+    original = role_gate.RouteIndex.resolve_handler
 
-    def _fake_resolve(path, method):
+    def _fake_resolve(index, path, method):
         if path.startswith(target.path.split("{", 1)[0]):
             raise MalformedPathError("simulated missing raw-path mark")
-        return original(path, method)
+        return original(index, path, method)
 
-    monkeypatch.setattr(role_gate, "resolve_route_meta", _fake_resolve)
+    monkeypatch.setattr(role_gate.RouteIndex, "resolve_handler", _fake_resolve)
     with pytest.raises(RuntimeError, match="do not resolve back to themselves"):
         await check_raw_path_routes_resolvable()

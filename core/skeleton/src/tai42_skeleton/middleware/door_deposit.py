@@ -9,7 +9,8 @@ through the same matcher table the rate limiter and the body cap read, and depos
 request's acting principal as ``actor``. It sits inside the entry that binds the request's
 identity (the access-control gate, or with access control off the deployment principal's entry),
 so the principal is the one that entry bound. A request no served route covers deposits nothing;
-non-http scopes pass straight through. :func:`route_door` is the one read of a request scope's door.
+non-http scopes pass straight through. :func:`route_door` is the one read of a request scope's door: the
+request is matched once and its door carried on the scope, so every reader in the stack reads one match.
 """
 
 from __future__ import annotations
@@ -37,12 +38,26 @@ def door_for_request(path: str, method: str) -> str | None:
     return matcher.payload if matcher is not None else None
 
 
+# The scope key the request's matched door is carried under, ``None`` included.
+ROUTE_DOOR_SCOPE_KEY = "tai42.route_door"
+
+
 def route_door(scope: Scope) -> str | None:
-    """The door of the served route a request scope addresses, or ``None`` when it has no method or none covers it."""
+    """The door of the served route a request scope addresses, or ``None`` when it has no method or none covers it.
+
+    Matched once per request and carried on the scope, so the identity entry, the deposit and the
+    gate's refusal read one match.
+    """
+    if ROUTE_DOOR_SCOPE_KEY in scope:
+        return scope[ROUTE_DOOR_SCOPE_KEY]
     method = scope.get("method")
-    if method is None:
-        return None
-    return door_for_request(strip_root_path(scope["path"], scope.get("root_path", "")), method.upper())
+    door = (
+        None
+        if method is None
+        else door_for_request(strip_root_path(scope["path"], scope.get("root_path", "")), method.upper())
+    )
+    scope[ROUTE_DOOR_SCOPE_KEY] = door
+    return door
 
 
 class DoorDepositMiddleware:

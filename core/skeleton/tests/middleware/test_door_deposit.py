@@ -11,17 +11,21 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 from tai42_contract.states import StateContext, StateSubject
 from tests._route_door import TEST_ROUTES_DOOR
+from tests._route_generations import ProbeRoute, commit_generation, record_route
 
 from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.serving_core import MCP_DOOR, record_streamable_http_surface
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware, door_for_request, route_door
+from tai42_skeleton.middleware.door_deposit import (
+    ROUTE_DOOR_SCOPE_KEY,
+    DoorDepositMiddleware,
+    door_for_request,
+    route_door,
+)
 from tai42_skeleton.states.api_context import api_state_context, entered_door
 from tai42_skeleton.states.context import current_state_context
 
@@ -96,40 +100,12 @@ async def test_a_tool_operation_deposits_again_under_the_same_door_with_the_body
     assert dict(context.candidates.by_kind) == {"thread": "t1"}
 
 
-async def _handler(request: Request) -> Response:
-    """A plain handler."""
-    return JSONResponse({"data": {}})
-
-
-def _record_probe_route(path: str) -> None:
-    route_registry.record(
-        path=path,
-        methods=["GET"],
-        name=None,
-        handler=_handler,
-        summary="s",
-        tags=["t"],
-        authed=True,
-        action="read",
-        request_model=None,
-        response_model=None,
-        no_body_reason="test fixture: response body not under test",
-        door=TEST_ROUTES_DOOR.name,
-    )
-
-
-def _commit_a_generation_serving_nothing() -> None:
-    route_registry.begin_staging()
-    route_registry.reset_generation()
-    route_registry.commit_staging()
-
-
 @pytest.mark.usefixtures("route_registry_restored")
 def test_a_route_the_committed_generation_no_longer_serves_names_no_door() -> None:
-    _record_probe_route("/door-probe")
+    record_route(route_registry, ProbeRoute("/door-probe"))
     assert door_for_request("/door-probe", "GET") == TEST_ROUTES_DOOR.name
 
-    _commit_a_generation_serving_nothing()
+    commit_generation(route_registry)
 
     assert any(meta.path == "/door-probe" for meta in route_registry.routes())
     assert door_for_request("/door-probe", "GET") is None
@@ -140,7 +116,7 @@ def test_a_mounted_surface_of_the_committed_generation_names_its_door() -> None:
     record_streamable_http_surface("/mcp-probe", stateless=False)
     assert door_for_request("/mcp-probe", "POST") == MCP_DOOR.name
 
-    _commit_a_generation_serving_nothing()
+    commit_generation(route_registry)
 
     assert door_for_request("/mcp-probe", "POST") is None
 
@@ -151,7 +127,7 @@ def test_the_studio_catch_all_names_its_door_where_it_is_served_and_none_where_i
 
     assert door_for_request("/some/studio/page", "GET") == "studio"
 
-    _commit_a_generation_serving_nothing()
+    commit_generation(route_registry)
 
     assert door_for_request("/some/studio/page", "GET") is None
 
@@ -168,3 +144,22 @@ def test_the_scope_read_strips_the_root_path_and_names_no_door_without_a_method(
     mounted = {**_scope("/api/presets"), "path": "/root/api/presets", "root_path": "/root"}
     assert route_door(mounted) == "api:presets"
     assert route_door({"type": "websocket", "path": "/api/presets", "root_path": ""}) is None
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_a_request_scope_is_matched_once_and_keeps_its_door_across_a_commit() -> None:
+    record_route(route_registry, ProbeRoute("/door-once"))
+    asked = _scope("/door-once")
+    assert route_door(asked) == TEST_ROUTES_DOOR.name
+
+    commit_generation(route_registry)
+
+    assert route_door(asked) == TEST_ROUTES_DOOR.name
+    assert route_door(_scope("/door-once")) is None
+
+
+def test_a_scope_with_no_method_carries_no_door() -> None:
+    scope: Scope = {"type": "websocket", "path": "/api/presets", "root_path": ""}
+    assert route_door(scope) is None
+    assert ROUTE_DOOR_SCOPE_KEY in scope
+    assert scope[ROUTE_DOOR_SCOPE_KEY] is None

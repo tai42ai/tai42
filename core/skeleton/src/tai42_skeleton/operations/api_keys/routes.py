@@ -44,8 +44,8 @@ async def list_routes(routes: list[Any]) -> list[dict[str, Any]]:
     everyone whatever scope it is mapped to (the access check's declared-public tier), so the
     scope writer refuses to map it.
 
-    Each entry is JOINED with its :class:`RouteMetadata` (from
-    ``route_registry.load_all_routes()``, a separate collection) to also carry the
+    Each entry is JOINED with its :class:`RouteMetadata` (from the route registry's committed
+    generation — the routes the epoch serves —, a separate collection) to also carry the
     route's feature ``tags`` + ``summary`` + authorization ``action`` — the data the
     Studio Roles page groups the per-tag tri-state by and marks the ``fenced``/``secret``
     (admin-only) routes it must never offer a grant for. The join is keyed on the route
@@ -60,13 +60,13 @@ async def list_routes(routes: list[Any]) -> list[dict[str, Any]]:
     if not settings.enable:
         return []
     from tai42_skeleton.access_control.verifier import declares_public_reach
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry import route_registry
 
     mappings = await management.get_all_route_mappings()
     # MOUNTED surfaces (the MCP transports, the sub-MCP mount) are dropped before the
     # join: they carry no tags and no grant can ever open them, so they join nothing and
     # must not turn the ``registered_paths`` drift check against their own live route.
-    all_meta = [meta for meta in load_all_routes() if not meta.mounted]
+    all_meta = [meta for meta in route_registry.live_routes() if not meta.mounted]
     meta_by_key = {(meta.path, frozenset(m for m in meta.methods if m != "HEAD")): meta for meta in all_meta}
     registered_paths = {meta.path for meta in all_meta}
     entries: list[dict[str, Any]] = []

@@ -77,7 +77,7 @@ from tai42_skeleton.access_control.standing import JqPass, Standing, StandingDen
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes
+from tai42_skeleton.app.route_registry import RouteMetadata, route_registry
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 from tai42_skeleton.operations.errors import standing_changed_refusal
 from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH
@@ -164,8 +164,8 @@ class ProjectionResult(BaseModel):
 
 
 def _registry_routes() -> list[RouteMetadata]:
-    """Every registered ``/api/*`` route's (path, methods) metadata."""
-    return load_api_routes()
+    """Every ``/api/*`` route the committed generation serves."""
+    return [meta for meta in route_registry.live_routes() if meta.path.startswith("/api/")]
 
 
 async def _sub_mcp_routes() -> dict[str, Any]:

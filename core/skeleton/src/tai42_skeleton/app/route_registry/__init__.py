@@ -44,6 +44,7 @@ type, which the emitter publishes as declared.
 
 from __future__ import annotations
 
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
 from tai42_skeleton.app.route_registry.metadata import (
     CORE_OWNER,
     CrossOwnerRouteCollisionError,
@@ -78,6 +79,7 @@ __all__ = [
     "CrossOwnerRouteCollisionError",
     "DeclaredRouteMetadata",
     "EpochRouteAuditError",
+    "GenerationView",
     "Handler",
     "RouteAction",
     "RouteDoorError",

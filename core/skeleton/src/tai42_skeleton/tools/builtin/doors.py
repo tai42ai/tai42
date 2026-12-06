@@ -47,13 +47,13 @@ def _door_operation_metadata(handler: Callable[..., Awaitable[object]]) -> Opera
     """The door route's operation metadata for the authz check, built from its live registration.
 
     The doors are custom routes, not operations, so no operation record exists to import: the
-    registered template and method are read off the route registry by the handler's own
-    registered name. ``authz.check`` then synthesizes the concrete path from that template
-    plus ``{"route_name": ...}``, so the gate pins the SAME route the HTTP edge serves —
+    registered template and method are read off the routes the committed generation serves by
+    the handler's own registered name. ``authz.check`` then synthesizes the concrete path from
+    that template plus ``{"route_name": ...}``, so the gate pins the SAME route the HTTP edge serves —
     never a path literal that could drift from the registered route.
     """
     name = handler.__name__
-    matches = [meta for meta in route_registry.routes() if meta.name == name and not meta.mounted]
+    matches = [meta for meta in route_registry.live_routes() if meta.name == name and not meta.mounted]
     if len(matches) != 1:
         raise RuntimeError(
             f"conversation door {name!r} does not resolve to exactly one registered route "

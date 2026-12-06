@@ -16,6 +16,7 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.access_control import AccessPolicy
+from tai42_kit.doors import register_door
 from tests._fakes.access_control_gate import set_access_control
 from tests._fakes.caller_identity import bound_caller_identity
 from tests._route_door import TEST_ROUTES_DOOR
@@ -66,8 +67,12 @@ async def _never_served(_request: Request) -> Response:
 
 @contextmanager
 def level_route(tag: str) -> Iterator[None]:
-    """Record one authed ``write`` route under ``tag`` for the block, so a role's level opens ``tag``."""
+    """Record one authed ``write`` route under ``tag`` for the block, so a role's level opens ``tag``.
+
+    Its door is declared first: a boot entered before the block rebuilds the door registry.
+    """
     path = f"/api/{tag}/probe"
+    register_door(TEST_ROUTES_DOOR)
     route_registry.record(
         path=path,
         methods=["POST"],
