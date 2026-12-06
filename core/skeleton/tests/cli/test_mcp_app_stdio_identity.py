@@ -50,15 +50,6 @@ def _manifest() -> Manifest:
 
 
 @pytest.fixture
-def access_control_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    with monkeypatch.context() as patched:
-        patched.setenv("ACCESS_CONTROL_ENABLE", "false")
-        reset_all_settings()
-        yield
-    reset_all_settings()
-
-
-@pytest.fixture
 def access_control_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
     """Access control on over a faked access-control store, its roles seeded as a fresh deployment's are."""
     roles_store = MemoryVersionedStore()

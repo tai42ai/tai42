@@ -17,8 +17,6 @@ from tai42_contract.app import tai42_app
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import in_platform_schedule_write
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup
@@ -30,12 +28,7 @@ from .._http_responses import response_data, response_json
 from ._backup_request import backup_post
 
 # These tests call the route handlers below the HTTP edge a request runs under.
-pytestmark = pytest.mark.usefixtures("http_edge")
-
-
-@pytest.fixture(autouse=True)
-def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+pytestmark = pytest.mark.usefixtures("http_edge", "access_control_off")
 
 
 class _FakeTools:
