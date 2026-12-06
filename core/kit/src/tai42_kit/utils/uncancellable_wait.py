@@ -3,6 +3,7 @@
 Cleanup that must finish once a call has failed or was cancelled (a kill, a teardown, the close of
 what the call opened) runs as its own task, awaited through
 :func:`wait_through_cancellation`, cut at the cleanup's deadline where it has one.
+:func:`finish_through_cancellation` runs such work to its end, then raises the first cancellation met.
 :func:`finish_after_failure` runs such work, cut at its timeout, once the caller failed or was
 cancelled, and then raises the first cancellation met, else the caller's failure, with what the
 work did noted.
@@ -48,6 +49,21 @@ async def wait_through_cancellation(
         if timer is not None:
             timer.cancel()
     return None
+
+
+async def finish_through_cancellation[T](work: Awaitable[T], *, what: str) -> T:
+    """Run ``work`` to its end through every cancellation of the caller; return its result.
+
+    The first cancellation met is raised once ``work`` has ended, a failure of ``work`` noted on it; with none met,
+    the failure of ``work`` is raised as it is.
+    """
+    task = asyncio.ensure_future(work)
+    cancelled = await wait_through_cancellation(task)
+    if cancelled is not None:
+        if not task.cancelled() and (failure := task.exception()) is not None:
+            cancelled.add_note(f"{what} failed: {failure!r}")
+        raise cancelled
+    return task.result()
 
 
 async def finish_after_failure(

@@ -14,6 +14,7 @@ from weakref import WeakKeyDictionary
 from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.loop_closing import loop_is_closing, refuse_lease_on_closing_loop
+from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -329,7 +330,7 @@ class PooledClient[T]:
         """
         registered = self._register(loop, epoch, key, created, build_options)
         if registered is None:
-            await self._close(created)
+            await self._close_to_its_end(created)
         return registered
 
     @asynccontextmanager
@@ -359,7 +360,7 @@ class PooledClient[T]:
             # and the re-fetch discipline rebuilds a fresh client.
             if self._detach(loop, epoch, key, entry):
                 try:
-                    await self._close(cast("T", entry.client))
+                    await self._close_to_its_end(cast("T", entry.client))
                 except Exception:
                     logger.debug("Failed to close disconnected client %s", type(entry.client).__name__, exc_info=True)
             raise ClientDisconnectedError(
@@ -413,7 +414,7 @@ class PooledClient[T]:
         # in-flight exception (nor inject an error into a clean return); isolate it
         # as the disconnection path and drain/shutdown already do.
         try:
-            await self._close(cast("T", entry.client))
+            await self._close_to_its_end(cast("T", entry.client))
         except Exception:
             logger.exception("Error closing retired client %s", type(entry.client).__name__)
 
@@ -431,7 +432,7 @@ class PooledClient[T]:
                 return
             entry.closing = True
             del clients[key]
-        await self._close(cast("T", entry.client))
+        await self._close_to_its_end(cast("T", entry.client))
 
     async def close_where(self, match: Callable[[dict], bool]) -> int:
         """Close and drop every pooled client of the current epoch whose identity ``match`` accepts; return how many.
@@ -467,6 +468,13 @@ class PooledClient[T]:
     async def _close(self, client: T) -> None:
         raise NotImplementedError
 
+    async def _close_to_its_end(self, client: T) -> None:
+        """Close ``client`` through every cancellation of the caller; the door every close of a client goes through.
+
+        A cancellation met during the close is raised once the close has ended, a close failure noted on it.
+        """
+        await finish_through_cancellation(self._close(client), what=f"closing a {type(self).__name__} client")
+
     def _disconnection_exceptions(self) -> tuple[type[BaseException], ...]:
         # Cancellation is deliberately excluded: a cancelled ``current()`` body
         # must re-raise ``CancelledError`` so the await point unwinds, never be
@@ -499,11 +507,21 @@ async def _close_epoch_clients(per_epoch: dict[type, dict[str, _ClientEntry]], e
 
 
 async def _close_detached_entries(closer: PooledClient, entries: list[_ClientEntry], errors: list[Exception]) -> None:
-    """Mark each detached entry closing and close it through ``closer``, collecting each failure into ``errors``."""
+    """Mark each detached entry closing and close it through ``closer``, collecting each failure into ``errors``.
+
+    Every entry is closed through every cancellation of the caller; the first cancellation met is raised after the
+    last close.
+    """
+    await finish_through_cancellation(
+        _close_each(closer, entries, errors), what=f"closing detached {type(closer).__name__} clients"
+    )
+
+
+async def _close_each(closer: PooledClient, entries: list[_ClientEntry], errors: list[Exception]) -> None:
     for entry in entries:
         entry.closing = True
         try:
-            await closer._close(entry.client)
+            await closer._close_to_its_end(entry.client)
         except Exception as e:
             logger.exception("Error closing client %s", type(entry.client).__name__)
             errors.append(e)

@@ -7,7 +7,11 @@ import asyncio
 import anyio
 import pytest
 
-from tai42_kit.utils.uncancellable_wait import finish_after_failure, wait_through_cancellation
+from tai42_kit.utils.uncancellable_wait import (
+    finish_after_failure,
+    finish_through_cancellation,
+    wait_through_cancellation,
+)
 
 
 class _Work:
@@ -207,3 +211,23 @@ async def test_a_finish_after_an_error_whose_work_ends_raises_that_error() -> No
     assert raised.value is failed
     assert work.done_steps == 2
     assert getattr(raised.value, "__notes__", []) == []
+
+
+async def test_a_finish_with_no_cancellation_returns_the_work_s_result_or_raises_its_error() -> None:
+    assert await finish_through_cancellation(_Work(steps=3).run(), what="the close") == "finished"
+    with pytest.raises(RuntimeError, match=r"^delete failed$"):
+        await finish_through_cancellation(_fails_after(_Work(steps=1)), what="the close")
+
+
+async def test_a_finish_cancelled_twice_runs_the_work_to_its_end_then_raises_the_cancel_its_failure_noted() -> None:
+    work = _Work(steps=5)
+    finishing = asyncio.ensure_future(finish_through_cancellation(_fails_after(work), what="the close"))
+    await asyncio.sleep(0)
+    finishing.cancel()
+    await asyncio.sleep(0)
+    finishing.cancel()
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await finishing
+    assert work.done_steps == 5
+    assert raised.value.__notes__ == ["the close failed: RuntimeError('delete failed')"]
