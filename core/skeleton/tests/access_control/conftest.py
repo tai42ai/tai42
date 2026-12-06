@@ -4,8 +4,8 @@ Two stand-ins, no real backends:
 
 * :class:`FakeRedis` — the kit ``RedisClient`` surface the auth gate touches: the
   plain-Redis ``get``/``incr`` policy-version counter and the ``hgetall``/``hset``
-  live-context hashes. Yielded through the ``client_ctx`` seam via
-  :func:`make_client_ctx`.
+  live-context hashes. Yielded through the ``client_ctx`` seam by
+  :func:`install_access_control_redis`.
 * :class:`FakeAccessControlPg` — a stateful in-memory Postgres modelling the two
   policy tables (``access_control_policies`` + ``access_control_routes``), mirroring
   ``tests/versioning/conftest.py``'s ``FakeVersioningPg``: it interprets the store's
