@@ -85,8 +85,9 @@ async def redrive_accepted() -> None:
     still live belongs to a turn running on a sibling worker and is left untouched, so the
     sweep never reaps an in-flight turn. Only a record whose lease has LAPSED is adopted,
     then arbitrated against the inbound claim (a get-or-set): one the claim names someone
-    else for is discarded. An adopted record takes the ``error`` outcome and its turn is
-    never re-run — a turn dispatches authorized tools, so it is not idempotent.
+    else for is discarded. An adopted record takes the ``error`` outcome — or, where a session
+    holds the input its message was delivered as, the session's outcome — and its turn is
+    never re-run: a turn dispatches authorized tools, so it is not idempotent.
     """
     store = cache.get_conversations_manager().records
     token = uuid4().hex
@@ -139,7 +140,7 @@ async def _route_of(record: ConversationRecord) -> ConversationRoute | None:
         return await cache.get_conversations_manager().get_route(record.route_name)
     except Exception:
         logger.error(
-            "conversations: could not resolve route %r for re-driven record %s; its line takes the built-in text",
+            "conversations: could not resolve route %r for re-driven record %s",
             record.route_name,
             record.message_id,
             exc_info=True,
@@ -159,13 +160,15 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
     a failed turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
     and an event turn delivers nothing, its failure kept on the record and in the ERROR log. Either
     way the stored failure is announced (:func:`announce_failed_turn`), and a re-drive that lost the
-    guard announces nothing. The route only gives the line its text: a route gone, or a lookup that
-    fails (logged with its traceback), leaves the built-in line.
+    guard announces nothing. The route is read only for the error outcome and only gives its line the
+    text: a route gone, or a lookup that fails (logged with its traceback), leaves the built-in line.
     """
     taken = await session_took(record)
-    route = await _route_of(record)
-    outcome = taken or _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
-    completed = _outcome_record(record, outcome, route)
+    if taken is not None:
+        completed = _outcome_record(record, taken, None)
+    else:
+        failed = _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
+        completed = _outcome_record(record, failed, await _route_of(record))
     landed = await store.complete_record(completed)
     if landed != 1:
         logger.warning(

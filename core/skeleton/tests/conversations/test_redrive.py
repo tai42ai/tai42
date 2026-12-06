@@ -327,7 +327,9 @@ async def test_a_stranded_turn_uses_the_route_reply_texts_error_when_set(convers
     assert agent.calls == []
 
 
-async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_fails(conversations_env, monkeypatch):
+async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_fails(
+    conversations_env, monkeypatch, caplog
+):
     # A route lookup that fails (manager unavailable, route gone, exception) must never make
     # this repair path less robust: it falls back to the built-in default reply.
     agent = EchoTool()
@@ -353,6 +355,10 @@ async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_f
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
     assert agent.calls == []
+    lookup_failures = [entry for entry in caplog.records if "could not resolve route" in entry.getMessage()]
+    assert [(entry.levelno, type(entry.exc_info[1]) if entry.exc_info else None) for entry in lookup_failures] == [
+        (logging.ERROR, RuntimeError)
+    ]
 
 
 async def test_two_re_drives_adopting_one_stranded_record_still_produce_one_outcome(conversations_env, monkeypatch):

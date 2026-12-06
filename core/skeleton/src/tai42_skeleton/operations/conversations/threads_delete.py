@@ -320,7 +320,8 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     slug, or a blank ``thread_id``, is a 400.
 
     Caller authority is the door's grantable write action — the SAME write grant that creates
-    a route deletes routes and forgets threads — never a per-thread owner check.
+    a route deletes routes and forgets threads; closing a session the thread's address goes to is
+    that session's owner's act, a ``404`` to every other caller.
 
     The teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its
     memory is reachable only through the indexes once this call returns, so it must go while
@@ -625,7 +626,8 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     discards it) are not erased by it.
 
     Caller authority is the door's grantable ``write`` action — the same grant that forgets a
-    thread. IDEMPOTENT and retryable: the erase first sets the person's erase mark under the
+    thread; closing a session the person's address or thread goes to is that session's owner's act,
+    a ``404`` to every other caller. IDEMPOTENT and retryable: the erase first sets the person's erase mark under the
     per-thread FIFO, and from then on every person write refuses the person, its addresses are
     attributed as unlinked and its thread takes no new record; the person row is the durable marker
     of an owed erase and is deleted LAST (atomically with its mark, its index mappings, its

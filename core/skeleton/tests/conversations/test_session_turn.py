@@ -347,6 +347,4 @@ async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_ses
     assert record.error == f"delivered to session s-9 as input {session_turn_module._input_id(record)}"
     assert channel.sends == []
     failures = [entry.exc_info[1] for entry in caplog.records if entry.exc_info]
-    assert [type(failure) for failure in failures if isinstance(failure, _RouteStoreDownError)] == (
-        [_RouteStoreDownError] if lookup == "failing" else []
-    )
+    assert not any(isinstance(failure, _RouteStoreDownError) for failure in failures)

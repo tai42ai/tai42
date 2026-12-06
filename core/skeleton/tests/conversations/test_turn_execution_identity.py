@@ -43,7 +43,7 @@ from ..access_control.conftest import (
     FakeRedis,
     install_access_control_stores,
 )
-from .conftest import FakeChannel, FakeManager, _FakeApp
+from .conftest import FakeChannel, FakeManager, _FakeApp, poll_until
 from .fake_record_redis import FakeRecordRedis
 
 pytestmark = pytest.mark.usefixtures("unbound_with_registries_restored")
@@ -131,8 +131,6 @@ async def _run_turn_answer(store: ConversationRecordStore) -> tuple[str, str, st
     """Accept one channel message, wait for its turn to write an outcome, and return the
     record's ``(answer_status, answer, error)``. The record exists from the moment the
     message is accepted, so the wait is for the outcome, not for the record."""
-    import asyncio
-
     # The channel's door, as the channel plugin declares it at registration.
     app.channels.declare_door("twilio", "tests.conversations.channel")
     message_id = await turn_module.accept(
@@ -145,13 +143,17 @@ async def _run_turn_answer(store: ConversationRecordStore) -> tuple[str, str, st
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    for _ in range(200):
+
+    async def _outcome_written() -> bool:
         record = await store.get_record(message_id)
-        if record is not None and record.answer_status is not None:
-            assert record.answer is not None
-            return (record.answer_status, record.answer, record.error)
-        await asyncio.sleep(0.01)
-    raise AssertionError("the turn never wrote its outcome")
+        return record is not None and record.answer_status is not None
+
+    await poll_until(_outcome_written)
+    record = await store.get_record(message_id)
+    assert record is not None
+    assert record.answer_status is not None
+    assert record.answer is not None
+    return (record.answer_status, record.answer, record.error)
 
 
 # -- the seam fires under the turn's bound identity ----------------------------
