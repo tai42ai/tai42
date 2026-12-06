@@ -325,9 +325,9 @@ def setup_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Itera
 def fresh_setup_stack(fresh_stack) -> TaiStack:
     """A function-scoped, un-initialized setup stack for the setup-door lifecycle specs.
 
-    The setup door is ONE-SHOT (409 once a principal exists) and its per-IP throttle keys
-    on the shared loopback peer, so a scenario that initializes or floods the gate needs a
-    pristine deployment of its OWN — a module-scoped stack would leak that state to the next
+    The setup door is ONE-SHOT (409 once a principal other than the deployment's own exists) and
+    its per-IP throttle keys on the shared loopback peer, so a scenario that initializes or floods
+    the gate needs a pristine deployment of its OWN — a module-scoped stack would leak that state to the next
     spec (and the split matrix gives no ordering guarantee). Each call builds a fresh
     ``build_setup_stack`` torn down at test end."""
     return fresh_stack(build_setup_stack)

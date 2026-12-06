@@ -4,7 +4,7 @@ The mixed disaster-recovery state: the policy rows live in Postgres, but a key's
 lives ONLY as a hash on the identity record in the Redis identity provider. Lose the Redis
 identity records while the Postgres policy rows stand and every key is an ORPHAN — it can no
 longer authenticate, yet its policy (scopes, fingerprint, owner claim) survives, and the
-owner principal keeps ``POST /api/setup`` shut (409, a principal exists).
+owner principal keeps ``POST /api/setup`` shut (409, a principal other than the deployment's own exists).
 
 This drives BOTH composed recovery paths end to end on the redis identity variant:
 

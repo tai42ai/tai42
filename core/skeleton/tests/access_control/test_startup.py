@@ -251,8 +251,8 @@ async def test_seed_roles_skips_when_no_versioned_store(monkeypatch: pytest.Monk
 
 
 @pytest.fixture
-def seeded_store(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
-    """A configured skeleton store over fakes, its role templates seeded as a gate-on boot seeds them."""
+def access_control_store(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
+    """The access-control stores over a fake Postgres and Redis, and an empty in-memory versioned store; no seed."""
     import tai42_skeleton.versioning as versioning_module
 
     pg = FakeAccessControlPg()
@@ -263,14 +263,14 @@ def seeded_store(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
 
 
 async def test_seed_deployment_principal_creates_its_row_under_the_editor_role(
-    seeded_store: FakeAccessControlPg,
+    access_control_store: FakeAccessControlPg,
 ) -> None:
     from tai42_skeleton.access_control import roles
 
     await roles.seed_default_roles()
     await seed_deployment_principal()
 
-    row = seeded_store.principal(DEPLOYMENT_PRINCIPAL)
+    row = access_control_store.principal(DEPLOYMENT_PRINCIPAL)
     assert (row["kind"], row["display_name"], row["created_by"], row["disabled"]) == (
         DEPLOYMENT_KIND,
         DEPLOYMENT_PRINCIPAL,
@@ -280,18 +280,20 @@ async def test_seed_deployment_principal_creates_its_row_under_the_editor_role(
     assert await roles.principal_roles([DEPLOYMENT_PRINCIPAL]) == {DEPLOYMENT_PRINCIPAL: roles.EDITOR_ROLE}
 
 
-async def test_seed_deployment_principal_leaves_an_edited_policy_as_it_is(seeded_store: FakeAccessControlPg) -> None:
+async def test_seed_deployment_principal_leaves_an_edited_policy_as_it_is(
+    access_control_store: FakeAccessControlPg,
+) -> None:
     from tai42_skeleton.access_control import roles
 
     await roles.seed_default_roles()
     await seed_deployment_principal()
     await roles.apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
-    edited = seeded_store.policy_body(DEPLOYMENT_PRINCIPAL)
+    edited = access_control_store.policy_body(DEPLOYMENT_PRINCIPAL)
 
     await seed_deployment_principal()
 
-    assert seeded_store.policy_body(DEPLOYMENT_PRINCIPAL) == edited
-    assert [row["user_id"] for row in seeded_store.principals] == [DEPLOYMENT_PRINCIPAL]
+    assert access_control_store.policy_body(DEPLOYMENT_PRINCIPAL) == edited
+    assert [row["user_id"] for row in access_control_store.principals] == [DEPLOYMENT_PRINCIPAL]
 
 
 async def test_seed_deployment_principal_skips_when_no_skeleton_store(monkeypatch: pytest.MonkeyPatch) -> None:

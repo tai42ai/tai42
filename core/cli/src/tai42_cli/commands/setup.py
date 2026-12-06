@@ -170,15 +170,15 @@ def _resolve_login(
 
 
 def _require_needs_setup(methods: Any) -> None:
-    """Stop with a non-zero exit when the deployment already has a principal.
+    """Stop with a non-zero exit when the deployment already has a principal other than its own.
 
-    The setup token is never sent once a principal exists — the door is one-shot and
+    The setup token is never sent once such a principal exists — the door is one-shot and
     the operator signs in with an existing credential instead.
     """
     if not methods.get("needs_setup"):
         echo_stderr(
-            "Error: this deployment is already initialized (a principal exists); sign in with an existing "
-            "credential instead"
+            "Error: this deployment is already initialized (a principal other than the deployment's own "
+            "exists); sign in with an existing credential instead"
         )
         raise typer.Exit(1)
 

@@ -33,7 +33,7 @@ from tai42_skeleton.states.context import state_context
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._http_requests import http_request, json_request
 from .._http_responses import response_data, response_error
-from ..versioning.conftest import FakeVersioningPg
+from ._boot_seed_documents import non_boot_documents
 from ._sse_stream import sse_data_payloads, stream_chunks
 
 pytestmark = [
@@ -66,13 +66,6 @@ def _run_request(name: str, body: Any) -> Request:
     """A POST request for the authored-run door whose client never disconnects (the
     monitor's read blocks, so the run drains to completion)."""
     return _raw_run_request(name, json.dumps(body).encode())
-
-
-def _non_boot_documents(pg: FakeVersioningPg) -> list[dict[str, Any]]:
-    """The versioned documents excluding what the access-control startup seeds into the store
-    at every boot — the admin/editor/viewer role templates and the deployment's own principal's
-    policy history — so an assertion over an authoring operation's own store writes ignores that boot seed."""
-    return [d for d in pg.documents if d["kind"] != "role" and (d["kind"], d["name"]) != ("ac_policy", "deployment")]
 
 
 async def _run_authored(name: str, body: Any) -> list[dict]:
@@ -492,7 +485,7 @@ def test_authored_run_streamable_from_live_registry(versioning_pg, emit):
             # registry), so the authored-run door streams it.
             resp = await _author("authored", fixed_kwargs={"system_prompt": "eph-sys"})
             assert resp.status_code == 200, response_error(resp)
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["authored"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["authored"]
             frames = await _run_authored("authored", {"user_message": "q"})
             assert frames[0]["text"] == "system=eph-sys"
             assert frames[-1] == {"type": "stream.end"}
@@ -613,7 +606,7 @@ def test_author_bad_extension_rejected_before_write_emits_nothing(versioning_pg,
             resp = await _author("authored", fixed_kwargs={"system_prompt": "s"}, extensions=[["ghost_ext"]])
             assert resp.status_code == 400
             assert "ghost_ext" in response_error(resp)
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert "authored" not in await instance.app.tools.get_tools()
             assert emit == []
 

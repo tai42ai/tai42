@@ -52,6 +52,7 @@ from .._http_responses import response_data, response_error, response_json
 from .._writer_exit_edge import stand_in_edge
 from ..versioning._backup_pg import FakeVersioningBackupPg
 from ..versioning.conftest import FakeVersioningPg
+from ._boot_seed_documents import non_boot_documents
 
 pytestmark = [
     pytest.mark.usefixtures("door_context"),
@@ -69,16 +70,6 @@ _MANIFEST = {
 
 def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
-
-
-# -- request / response helpers ----------------------------------------------
-
-
-def _non_boot_documents(pg: FakeVersioningPg) -> list[dict[str, Any]]:
-    """The versioned documents excluding what the access-control startup seeds into the store
-    at every boot — the admin/editor/viewer role templates and the deployment's own principal's
-    policy history — so an assertion over a preset operation's own store writes ignores that boot seed."""
-    return [d for d in pg.documents if d["kind"] != "role" and (d["kind"], d["name"]) != ("ac_policy", "deployment")]
 
 
 # -- create body helpers -----------------------------------------------------
@@ -156,7 +147,7 @@ def test_create_persists_registers_emits(versioning_pg, emit):
             # Live + runnable, the baked value served as a fixed constant.
             assert await instance.app.tools.run_tool("wv", {"city": "x"}) == {"city": "x", "units": "imperial"}
             # Persisted, and exactly one notification.
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["wv"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["wv"]
             assert emit == ["tool"]
 
     asyncio.run(run())
@@ -184,7 +175,7 @@ def test_create_collision_guard_before_write_409_no_row_no_emit(versioning_pg, e
                 json_request("POST", "/api/presets", body=_create_body("weather", base_tool="echo"))
             )
             assert resp.status_code == 409
-            assert _non_boot_documents(versioning_pg) == []  # guard ran BEFORE the store write
+            assert non_boot_documents(versioning_pg) == []  # guard ran BEFORE the store write
             assert emit == []
 
     asyncio.run(run())
@@ -204,7 +195,7 @@ def test_create_bad_extension_rejected_before_write_no_emit(versioning_pg, emit)
             )
             assert resp.status_code == 400
             assert "ghost_ext" in response_error(resp)
-            assert _non_boot_documents(versioning_pg) == []  # nothing committed
+            assert non_boot_documents(versioning_pg) == []  # nothing committed
             assert "bad" not in await instance.app.tools.get_tools()
             assert emit == []
 
@@ -224,7 +215,7 @@ def test_create_bad_fixed_kwargs_rejected_before_write(versioning_pg, emit):
                 )
             )
             assert resp.status_code == 400
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -237,7 +228,7 @@ def test_create_residual_register_fail_preserves_soft_deleted_ghost(versioning_p
             await _create_versioned("g", base_tool="echo", fixed_kwargs={})
             await instance.app.presets.store.soft_delete("g")
             await instance.app.preset_manager.remove("g")
-            ghost_docs = [dict(d) for d in _non_boot_documents(versioning_pg)]  # the is_active=False row
+            ghost_docs = [dict(d) for d in non_boot_documents(versioning_pg)]  # the is_active=False row
             ghost_versions = [dict(v) for v in versioning_pg.versions]  # its audit history
             assert ghost_docs
             assert all(not d["is_active"] for d in ghost_docs)
@@ -257,7 +248,7 @@ def test_create_residual_register_fail_preserves_soft_deleted_ghost(versioning_p
 
             # The scoped hard delete wiped ONLY the failed create's active row + its
             # versions; the audit ghost AND its version history remain intact.
-            assert [dict(d) for d in _non_boot_documents(versioning_pg)] == ghost_docs
+            assert [dict(d) for d in non_boot_documents(versioning_pg)] == ghost_docs
             assert [dict(v) for v in versioning_pg.versions] == ghost_versions
 
     asyncio.run(run())
@@ -272,7 +263,7 @@ def test_create_over_existing_preset_409(versioning_pg, emit):
             assert resp.status_code == 409
             # The live tool is untouched and no second store row was written.
             assert await instance.app.tools.run_tool("dup", {"city": "x"}) == {"city": "x", "units": "e"}
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["dup"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["dup"]
 
     asyncio.run(run())
 
@@ -318,7 +309,7 @@ def test_create_over_a_preset_branch_400(versioning_pg, emit):
             assert resp.status_code == 400
             assert response_error(resp) == "base tool 'src_exta' is derived from preset 'src'"
             assert not instance.app.preset_manager.is_registered("onbranch")
-            assert all(d["name"] != "onbranch" for d in _non_boot_documents(versioning_pg))
+            assert all(d["name"] != "onbranch" for d in non_boot_documents(versioning_pg))
             assert emit == []
 
     asyncio.run(run())
@@ -641,7 +632,7 @@ def test_delete_conflicted_store_side_only_no_emit(versioning_pg, emit):
             assert resp.status_code == 200
             # The stored doc is gone, the quarantine entry dropped, and the FOREIGN
             # base tool that owns the name stays runnable — no teardown, no emit.
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert not instance.app.preset_manager.is_quarantined("weather")
             assert await instance.app.tools.run_tool("weather", {"city": "x"}) == {"city": "x", "units": "metric"}
             assert emit == []
@@ -982,7 +973,7 @@ def test_create_invalid_json_body_400(versioning_pg, emit):
             resp = await router.create_preset(raw_json_request("POST", "/api/presets", raw=b"not json"))
             assert resp.status_code == 400
             assert response_error(resp) == "invalid JSON body"
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -1021,7 +1012,7 @@ def test_create_bad_field_types_400(versioning_pg, emit):
             assert resp.status_code == 400
             assert "extensions" in response_error(resp)
             # every rejected body was refused BEFORE any store write
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -1036,7 +1027,7 @@ def test_create_missing_description_400_nothing_written(versioning_pg, emit):
             )
             assert resp.status_code == 400
             assert "description" in response_error(resp)
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -1053,7 +1044,7 @@ def test_create_blank_or_whitespace_description_400(versioning_pg, emit):
                     json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", description=bad))
                 )
                 assert resp.status_code == 400, repr(bad)
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -1069,13 +1060,13 @@ def test_create_over_unrehydrated_store_row_409(versioning_pg, emit):
             await instance.app.versioning.store.create(
                 "preset", "seeded", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
             )
-            before = [dict(d) for d in _non_boot_documents(versioning_pg)]
+            before = [dict(d) for d in non_boot_documents(versioning_pg)]
             resp = await router.create_preset(
                 json_request("POST", "/api/presets", body=_create_body("seeded", base_tool="echo"))
             )
             assert resp.status_code == 409
             assert "already exists" in response_error(resp)
-            assert [dict(d) for d in _non_boot_documents(versioning_pg)] == before  # no second active row
+            assert [dict(d) for d in non_boot_documents(versioning_pg)] == before  # no second active row
             assert emit == []
 
     asyncio.run(run())
@@ -1240,7 +1231,7 @@ def test_create_invalid_name_400_nothing_written(versioning_pg, emit):
                     json_request("POST", "/api/presets", body=_create_body(bad, base_tool="echo"))
                 )
                 assert resp.status_code == 400, bad
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -1393,7 +1384,7 @@ def test_rename_moves_row_rebinds_and_emits_once(versioning_pg, emit):
             }
 
             # Store row moved; the full version history is intact under the new name.
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["new"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["new"]
             versions = response_data(
                 await router.list_versions(json_request("GET", "/api/presets/new/versions", name="new"))
             )
@@ -1437,7 +1428,7 @@ def test_rename_invalid_and_noop_names_400(versioning_pg, emit):
             assert noop.status_code == 400
             assert "differ" in response_error(noop)
             # Nothing moved, nothing emitted.
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["old"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["old"]
             assert emit == []
 
     asyncio.run(run())
@@ -1480,7 +1471,7 @@ def test_rename_onto_foreign_live_tool_409(versioning_pg, emit):
             assert "collides with an existing tool" in response_error(resp)
             # Untouched: old still bound, store row still "old", no emit.
             assert await instance.app.tools.run_tool("old", {"text": "hi"}) == "hi"
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["old"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["old"]
             assert emit == []
 
     asyncio.run(run())
@@ -1628,7 +1619,7 @@ def test_rename_register_failure_compensates_repoints_store_no_emit(versioning_p
                     json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
                 )
             # Store row re-pointed back to "old"; the OLD binding was never touched.
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["old"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["old"]
             assert (await instance.app.presets.store.get_preset("old")).active_version == 1
             assert await instance.app.tools.run_tool("old", {"text": "hi"}) == "hi"
             assert not instance.app.preset_manager.is_registered("new")
@@ -1856,7 +1847,7 @@ def test_create_fanout_failure_surfaces_after_store_write(versioning_pg, emit, b
                 )
             # The store write + local apply already landed before the fan-out raised —
             # re-running the mutation is the recovery, never a swallowed failure.
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["wv"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["wv"]
             assert instance.app.preset_manager.is_registered("wv")
 
     asyncio.run(run())
@@ -1906,7 +1897,7 @@ def test_rename_reload_fanout_failure_does_not_publish_remove(versioning_pg, emi
             # The reload broadcast raised, so the remove fan-out is never published.
             assert backend.removed == []
             # The store move + local rebind already landed before the fan-out raised.
-            assert [d["name"] for d in _non_boot_documents(versioning_pg)] == ["new"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["new"]
             assert instance.app.preset_manager.is_registered("new")
 
     asyncio.run(run())
@@ -2330,7 +2321,7 @@ def test_validate_create_valid(versioning_pg, emit):
             )
             assert data == {"valid": True, "error": None}
             # A dry-run writes nothing.
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -2429,7 +2420,7 @@ def test_validate_create_good_state_binding_is_clean(versioning_pg, emit):
                 )
             )
             assert data == {"valid": True, "error": None}
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -2453,7 +2444,7 @@ def test_validate_create_bad_state_binding_is_an_invalid_verdict(versioning_pg, 
             )
             assert data["valid"] is False
             assert "state_binding" in data["error"]
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -2933,7 +2924,7 @@ def test_create_refuses_a_state_binding_naming_an_id_the_store_lacks(versioning_
             assert response_error(resp) == (
                 "invalid state_binding: stored id 'jq/subject' at states[0].subject_expr is not a stored template"
             )
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -3080,7 +3071,7 @@ def test_create_with_a_binding_naming_an_undeclared_state_is_not_found(versionin
             )
             assert resp.status_code == 404, response_error(resp)
             assert response_error(resp) == "invalid state_binding: state 'ghost' is not declared"
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -3330,7 +3321,7 @@ def test_a_preset_restore_refuses_a_row_with_no_or_an_invalid_ownership_record_p
             assert report.errors[0] == "preset 'probe-none': stored preset 'probe-none' carries no ownership record"
             assert report.errors[1].startswith("preset 'probe-shared': ")
             assert "shared_with" in report.errors[1]
-            assert {d["name"] for d in _non_boot_documents(versioning_pg)} == {"probe-good"}
+            assert {d["name"] for d in non_boot_documents(versioning_pg)} == {"probe-good"}
             rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             assert [row["name"] for row in rows] == ["probe-good"]
 
@@ -3367,7 +3358,7 @@ def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_documen
             assert report.errors == ["preset 'probe-bad': state 'ghost' is not declared"]
             assert (report.created, report.skipped) == (1, 1)
             assert [b.states[0].state for b in calls["attach"]] == ["ghost", "status"]
-            assert {d["name"] for d in _non_boot_documents(versioning_pg)} == {"probe-good"}
+            assert {d["name"] for d in non_boot_documents(versioning_pg)} == {"probe-good"}
 
     asyncio.run(run())
 
@@ -3404,7 +3395,7 @@ def test_a_store_fault_during_a_preset_restore_fails_the_section_and_skips_nothi
             assert section["errors"] == ["store down"]
             assert (section["created"], section["updated"], section["skipped"]) == (0, 0, 0)
             assert len(calls["attach"]) == 1
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -3606,7 +3597,7 @@ def test_a_map_that_is_neither_text_nor_a_templated_text_is_a_400_naming_the_fie
             )
             assert resp.status_code == 400
             assert response_error(resp) == f"'{field}' must be a jq program string or a stored-body reference"
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -3619,7 +3610,7 @@ def test_create_refuses_an_input_map_without_an_input_schema(versioning_pg, emit
             )
             assert resp.status_code == 400
             assert response_error(resp) == _PAIRING
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -3634,7 +3625,7 @@ def test_create_refuses_a_map_that_does_not_compile(versioning_pg, emit, field):
             )
             assert resp.status_code == 400
             assert response_error(resp).startswith(f"{field} does not compile: ")
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -3752,8 +3743,8 @@ def test_validate_judges_the_maps_in_both_modes(versioning_pg, emit):
             verdict = response_data(await _validate({"name": "m", "output_map": "{"}))
             assert verdict["valid"] is False
             assert verdict["error"].startswith("output_map does not compile: ")
-            assert _non_boot_documents(versioning_pg)[0]["name"] == "m"
-            assert len(_non_boot_documents(versioning_pg)) == 1
+            assert non_boot_documents(versioning_pg)[0]["name"] == "m"
+            assert len(non_boot_documents(versioning_pg)) == 1
 
     asyncio.run(run())
 
@@ -3827,7 +3818,7 @@ def test_create_refuses_an_input_schema_its_extensions_cannot_present(versioning
             resp = await router.create_preset(json_request("POST", "/api/presets", body=_branched_body("b", schema)))
             assert resp.status_code == 400
             assert response_error(resp) == _UNPRESENTABLE_PREFIX + reason
-            assert _non_boot_documents(versioning_pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
             verdict = response_data(await _validate(_branched_body("b", schema)))
