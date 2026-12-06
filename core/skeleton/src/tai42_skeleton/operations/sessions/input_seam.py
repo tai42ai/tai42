@@ -5,12 +5,14 @@ class, a door the registry does not hold is refused in the door's own form — a
 the door; refuses an empty input, an ended session and an image a kind cannot read; writes the
 input record and its command; and tries the hold. Its answer is ``{input_id, turn}``, ``turn`` the
 number of the turn the route's worker started at once, else ``None``: the input is queued. Once the
-write commits the session holds the input: a failure after it is raised as ``InputAcceptedError``.
+write commits the session holds the input and its next holder runs it: a failure after the write is
+logged with its traceback and the input is answered as queued.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Final
@@ -18,9 +20,11 @@ from typing import Any, ClassVar, Final
 from tai42_contract.doors import MissingDoorContextError, UndeclaredDoorError
 from tai42_contract.errors import OperationError
 from tai42_contract.sessions import SessionInput
+from tai42_kit.db import component_store_configured
 from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.access_control.user import acting_key
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.sessions.media_binding import bind_input_media
 from tai42_skeleton.operations.sessions.session_views import reached_session
@@ -30,6 +34,8 @@ from tai42_skeleton.sessions.ended import ended_detail
 from tai42_skeleton.sessions.inputs import find_input, insert_input, unbind_input_media
 from tai42_skeleton.sessions.writes import session_write
 from tai42_skeleton.states.context import current_state_context
+
+logger = logging.getLogger(__name__)
 
 _WAITING_SQL: Final = "SELECT 1 FROM session_commands WHERE id = %s AND taken_at IS NULL AND done_at IS NULL"
 
@@ -43,16 +49,6 @@ class InputDoorNotHeldError(OperationError):
         """Name the door the registry does not hold."""
         super().__init__(f"input through door {door}, which the registry does not hold")
         self.door = door
-
-
-class InputAcceptedError(RuntimeError):
-    """A failure after the input's write committed: the session holds the input, and its next holder runs it."""
-
-    def __init__(self, session_id: str, input_id: str) -> None:
-        """Name the session and the input it holds."""
-        super().__init__(f"session {session_id} holds input {input_id}; a step after its write failed")
-        self.session_id = session_id
-        self.input_id = input_id
 
 
 def ended_refusal(detail: str) -> ConflictError:
@@ -149,15 +145,18 @@ async def deliver_input(
         turn = await _turn_started_here(session_id, command_id, started)
         if turn is None:
             await _log_queued(session_id, command_id, echo)
-    except Exception as exc:
-        raise InputAcceptedError(session_id, input_id) from exc
+    except Exception:
+        logger.exception("sessions: session %s holds input %s; a step after its write failed", session_id, input_id)
+        turn = None
     return {"input_id": input_id, "turn": turn}
 
 
 async def input_session(input_id: str) -> str | None:
-    """The session holding input ``input_id``, ``None`` where no write of it committed."""
+    """The session holding input ``input_id``, ``None`` where no write of it committed, as with no sessions store."""
+    if not component_store_configured(SKELETON_COMPONENT):
+        return None
     row = await find_input(input_id)
     return None if row is None else row.session_id
 
 
-__all__ = ["InputAcceptedError", "InputDoorNotHeldError", "deliver_input", "ended_refusal", "input_session"]
+__all__ = ["InputDoorNotHeldError", "deliver_input", "ended_refusal", "input_session"]

@@ -40,8 +40,6 @@ TELEGRAM_INBOUND_PATH = "/api/channels/telegram/inbound"
 SLACK_INBOUND_PATH = "/api/channels/slack/inbound"
 SLACK_INTERACTIVE_PATH = "/api/channels/slack/interactive"
 
-SLOW_DOWN_TEXT = "You are sending messages faster than I can answer. Please wait a moment and try again."
-
 # The echo tool a tool route answers its message back through, and the start that hands it the
 # message as its payload.
 ECHO_TOOL = "e2e_echo"

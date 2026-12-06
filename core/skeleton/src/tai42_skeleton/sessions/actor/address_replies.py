@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAddress
+from tai42_skeleton.sessions.address_reply import SessionReply, send_address_reply
 from tai42_skeleton.sessions.inputs import InputRecord, read_input
 from tai42_skeleton.sessions.log import LoggedEvent, input_dropped, newest_event, turn_finals
 from tai42_skeleton.sessions.queue import Command, pending_command
@@ -47,10 +48,7 @@ def _final_text(event: LoggedEvent) -> str | None:
 async def _send(
     reply_id: str, address: TurnAddress, *, text: str | None, line: Literal["unavailable", "error"] | None = None
 ) -> None:
-    # The conversations turn engine imports the session operations this module's holder serves.
-    from tai42_skeleton.conversations.session_replies import SessionReply, send_session_reply
-
-    await send_session_reply(
+    await send_address_reply(
         SessionReply(
             reply_id=reply_id,
             route_name=address.route,

@@ -18,9 +18,9 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient, refusal_of
+from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
-    UNAVAILABLE_TEXT,
     api_route,
     api_route_body,
     events_named,

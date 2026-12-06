@@ -26,7 +26,7 @@ from tai42_skeleton.sessions.inputs import insert_input
 from tai42_skeleton.sessions.queue import take_hold
 from tai42_skeleton.sessions.writes import fenced_write, session_write
 
-from .conftest import SessionWorld, a_statement_waits_on_a_row_lock
+from .conftest import SessionWorld, a_statement_waits_on_a_row_lock, failing_after_its_write
 
 pytestmark = pytest.mark.integration
 
@@ -45,6 +45,22 @@ async def test_an_input_whose_wake_fails_after_its_commit_is_answered_and_runs(
     assert accepted["turn"] == 1
     await world.until_event(session_id, "turn.ended")
     assert (await world.event_names(session_id)).count("input.received") == 1
+
+
+async def test_an_input_whose_step_after_its_write_fails_is_answered_accepted_at_the_input_route_and_runs_once(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await world.opened()
+    failure = failing_after_its_write(monkeypatch)
+
+    accepted = await world.send(session_id, "hi")
+
+    assert accepted["turn"] is None
+    await world.until_event(session_id, "turn.ended")
+    assert [event.data["input_id"] for event in await world.events_named(session_id, "input.received")] == [
+        accepted["input_id"]
+    ]
+    assert any(entry.exc_info and entry.exc_info[1] is failure for entry in caplog.records)
 
 
 async def test_an_input_dropped_at_once_is_never_logged_queued(world: SessionWorld) -> None:

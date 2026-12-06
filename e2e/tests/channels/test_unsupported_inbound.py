@@ -27,6 +27,7 @@ import pytest
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
+from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -46,8 +47,6 @@ pytestmark = [
     ),
 ]
 
-# The one fixed participant notice the skeleton sends for an UNSUPPORTED_TYPE rejection.
-_NOTICE = "This content type is not supported here."
 _REJECTED_TOPIC = "conversations_inbound_rejected"
 
 
@@ -99,7 +98,7 @@ async def _register_reject_hook(
 def _notices_to(fake: Any, recipient: str, recipient_field: str) -> list[dict]:
     """Recorded sends carrying the notice copy addressed to ``recipient`` (scoped so a stale send
     from another suite on the session-shared stub is never counted)."""
-    return [record for record in fake.sends_matching(_NOTICE) if record.get(recipient_field) == recipient]
+    return [record for record in fake.sends_matching(UNSUPPORTED_TEXT) if record.get(recipient_field) == recipient]
 
 
 async def _assert_rejects_once(

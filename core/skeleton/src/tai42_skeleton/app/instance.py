@@ -55,6 +55,7 @@ from tai42_skeleton.middleware.rate_limit import check_rate_limit_families
 from tai42_skeleton.plugins.registry import rebuild_studio_plugin_registry
 from tai42_skeleton.plugins.settings import check_hosted_ui_settings
 from tai42_skeleton.routers import tool_runs_settings
+from tai42_skeleton.sessions.address_reply import set_address_reply_sender
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.settings import rate_limit
 from tai42_skeleton.states import db as states_readiness
@@ -546,6 +547,11 @@ def build_app() -> TaiMCP:
         # Registered LAST in the startup order: a re-driven conversation turn may call a
         # preset or a sub-MCP tool rehydrated above.
         _register_feature_lifecycles(app)
+        # Every session's reply to a route goes out through the bridge. Local import: the bridge's turn engine
+        # imports the session operations, whose tools' reach imports this module, so a top-level import would cycle.
+        from tai42_skeleton.conversations.session_replies import send_session_reply
+
+        set_address_reply_sender(send_session_reply)
         # A mount is a reachable surface, so a mount change must invalidate cached
         # capability projections exactly as a route-table edit does: the sub-MCP write
         # chokepoint notifies this listener after every durable mount change.

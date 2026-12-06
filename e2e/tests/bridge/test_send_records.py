@@ -28,7 +28,7 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.session_driving import ERROR_ANSWER_TEXT
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import WaitTimeoutError, wait_for_async
 

@@ -8,6 +8,7 @@ import time
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -578,23 +579,31 @@ async def _agent_route(route_name: str = "chat") -> None:
 def _closes(
     monkeypatch: pytest.MonkeyPatch,
     entry: str | dict[tuple[str, str], str] | None,
-    refusal: BaseException | None = None,
+    *,
+    running: frozenset[str] = frozenset(),
+    not_owned: frozenset[str] = frozenset(),
 ) -> list[tuple]:
-    """Every address's session is ``entry``, or a route's address's its own in ``entry`` by ``(route, address)``; its
-    closes are recorded, each refused with ``refusal`` where given."""
+    """Every address's session is ``entry``, or a route's address's its own in ``entry`` by ``(route, address)``; a
+    session in ``running`` has a turn running, one in ``not_owned`` the caller does not reach; its closes are
+    recorded."""
     closed: list[tuple] = []
 
     async def address_entry(route: str, address: str) -> str | None:
         return entry.get((route, address)) if isinstance(entry, dict) else entry
 
-    async def close_session(session_id: str, force: bool = False) -> dict:
-        closed.append((session_id, force))
-        if refusal is not None:
-            raise refusal
+    async def reached_session(session_id: str) -> SessionRecord:
+        if session_id in not_owned:
+            raise NotFoundError(f"session {session_id} is not yours or does not exist")
+        state = "running" if session_id in running else "idle"
+        return SessionRecord.model_construct(id=session_id, state=state, open_work={})
+
+    async def close_reached(record: SessionRecord, force: bool) -> dict:
+        closed.append((record.id, force))
         return {}
 
     monkeypatch.setattr(threads_delete_module, "address_entry", address_entry)
-    monkeypatch.setattr(threads_delete_module, "close_session", close_session)
+    monkeypatch.setattr(threads_delete_module, "reached_session", reached_session)
+    monkeypatch.setattr(threads_delete_module, "close_reached", close_reached)
     return closed
 
 
@@ -618,11 +627,12 @@ async def test_an_agent_route_s_thread_delete_whose_close_is_refused_forgets_not
 ):
     await _agent_route()
     await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
-    _closes(monkeypatch, "s-1", ConflictError("session s-1 cannot be closed: a turn is running; close with force"))
+    closed = _closes(monkeypatch, "s-1", running=frozenset({"s-1"}))
 
-    with pytest.raises(ConflictError, match="close with force"):
+    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it"):
         await ops.delete_conversation_thread("chat", THREAD)
 
+    assert closed == []
     assert ConversationsSettings().keyspace.record_key("m0") in record_redis._hashes
     assert checkpoint_saver.deleted == []
 
@@ -712,10 +722,91 @@ async def test_a_person_erase_whose_close_is_refused_forgets_nothing(
     await _agent_route("chat-b")
     record_redis.seed_person(_person_on_two_agent_routes())
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
-    _closes(monkeypatch, _PERSON_SESSIONS, ConflictError("session s-a cannot be closed: a turn is running"))
+    closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-a"}))
 
-    with pytest.raises(ConflictError, match="a turn is running"):
+    with pytest.raises(ConflictError) as refused:
         await ops.delete_conversation_person("p1")
 
+    assert str(refused.value) == (
+        "conversation person 'p1' is not erased while its session s-a cannot be closed: a turn is running; stop the "
+        "session's turn or close it with force, then retry the erase"
+    )
+    assert closed == []
     assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
     assert checkpoint_saver.deleted == []
+
+
+async def test_a_person_thread_delete_whose_second_route_s_close_is_refused_closes_and_forgets_nothing(
+    wired, record_redis, checkpoint_saver, monkeypatch
+):
+    await _agent_route("chat-a")
+    await _agent_route("chat-b")
+    record_redis.seed_person(_person_on_two_agent_routes())
+    await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
+    closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
+
+    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it"):
+        await ops.delete_conversation_thread("chat-a", PERSON_THREAD)
+
+    assert closed == []
+    assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
+
+
+async def test_a_person_erase_whose_second_route_s_close_is_refused_closes_and_forgets_nothing(
+    wired, record_redis, checkpoint_saver, monkeypatch
+):
+    await _agent_route("chat-a")
+    await _agent_route("chat-b")
+    record_redis.seed_person(_person_on_two_agent_routes())
+    await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
+    closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
+
+    with pytest.raises(ConflictError, match="its session s-b cannot be closed"):
+        await ops.delete_conversation_person("p1")
+
+    assert closed == []
+    assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
+
+
+async def test_a_person_erase_of_a_session_the_caller_does_not_own_is_its_404_and_closes_nothing(
+    wired, record_redis, checkpoint_saver, monkeypatch
+):
+    await _agent_route("chat-a")
+    await _agent_route("chat-b")
+    record_redis.seed_person(_person_on_two_agent_routes())
+    await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
+    closed = _closes(monkeypatch, _PERSON_SESSIONS, not_owned=frozenset({"s-b"}))
+
+    with pytest.raises(NotFoundError, match="session s-b is not yours or does not exist"):
+        await ops.delete_conversation_person("p1")
+
+    assert closed == []
+    assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
+
+
+async def test_an_agent_route_s_thread_delete_refused_by_the_recheck_under_the_lock_closes_nothing(
+    wired, record_redis, checkpoint_saver, monkeypatch
+):
+    import asyncio
+
+    from tai42_skeleton.conversations import caps as caps_module
+
+    await _agent_route()
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
+    closed = _closes(monkeypatch, "s-1")
+    caps_module._CAPS_CACHE.clear()
+    caps = caps_module.get_turn_caps()
+    holding = asyncio.Event()
+    release = asyncio.Event()
+    holder = asyncio.create_task(hold_thread_turn(caps, THREAD, holding, release))
+    await asyncio.wait_for(holding.wait(), 1.0)
+
+    delete = asyncio.create_task(ops.delete_conversation_thread("chat", THREAD))
+    await asyncio.sleep(0.05)
+    await _seed_accepted(message_id="slipped-in", route_name="chat", thread_id=THREAD)
+    release.set()
+    await holder
+
+    with pytest.raises(ConflictError, match="turn in flight"):
+        await delete
+    assert closed == []

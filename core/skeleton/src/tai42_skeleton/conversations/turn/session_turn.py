@@ -28,7 +28,7 @@ from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _SilentOut
 from tai42_skeleton.conversations.turn.route_identity import bind_route_turn
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.operations.sessions.address_sessions import AddressClaim
-from tai42_skeleton.operations.sessions.input_seam import InputAcceptedError, deliver_input, input_session
+from tai42_skeleton.operations.sessions.input_seam import deliver_input, input_session
 from tai42_skeleton.operations.sessions.session_open import address_session_opened
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
@@ -141,13 +141,6 @@ async def _run_session_turn(
             return bound
         try:
             return await _delivered(route, record, body)
-        except InputAcceptedError as exc:
-            logger.exception(
-                "conversations: route %r's message %s is its session's; a step after its delivery failed",
-                route.route_name,
-                record.message_id,
-            )
-            return _taken_by_session(exc.session_id, exc.input_id)
         except Exception as exc:
             logger.exception("conversations: delivering the message of route %r failed", route.route_name)
             return _FailedOutcome(error=f"turn error: {exc}", reply=None)

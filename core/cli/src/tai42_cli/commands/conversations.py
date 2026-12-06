@@ -389,8 +389,9 @@ def delete_thread(
 
     On a route whose agent target opens a session per address, the thread is that session: deleting
     it closes the session first, as ``tai session close`` does — only the session's owner may, the
-    close refused while a turn runs or waits or work is open unless ``--force`` — and nothing is
-    forgotten where the close is refused. Forgetting clears the thread's answer records and its
+    close refused while a turn runs or waits or work is open unless ``--force``. A person thread's
+    session on every route it spans is checked before any is closed, and nothing is closed or
+    forgotten where a close is refused. Forgetting clears the thread's answer records and its
     thread indexes. It is absolute: a valid id on its own route always succeeds, reporting
     ``removed: 0`` when nothing was left to clear, never a 404. An id of another route is refused
     (400); a person thread not on the named route is a 404. A turn in flight on the thread is
@@ -425,7 +426,10 @@ def delete_person(
     with it: that person's aggregated thread, and every thread on any route that only this person
     and the persons it absorbed wrote in. A thread another person also wrote in is left to them.
     The answer's ``absorbed_person_ids`` lists the absorbed ids it cleared, so their run traces
-    can be deleted.
+    can be deleted. On a route whose agent target opens a session per address, each such thread's
+    session is closed first, as ``tai session close`` does: only the session's owner may (404
+    otherwise), and a session whose turn runs or waits or whose work is open is refused (409, naming
+    the session: stop its turn or close it with ``tai session close --force``, then retry).
     Idempotent: erasing an already-gone person is not an error (``erased: false``), and its
     aggregated checkpoint is forgotten regardless. An id a link absorbed into another person is
     refused (409, naming that person in ``absorbed_into_person_id``: erase that one). A turn in

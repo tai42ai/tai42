@@ -16,10 +16,9 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT, UNSUPPORTED_TEXT
 from tai42_e2e.session_driving import (
-    ERROR_ANSWER_TEXT,
     SESSION_DEADLINE,
-    UNAVAILABLE_TEXT,
     api_route,
     close,
     event,
@@ -37,9 +36,6 @@ from tai42_e2e.waiting import wait_for_async
 pytestmark = pytest.mark.needs(
     "kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:redis", "setting:conversations:redis"
 )
-
-#: The catalogue's built-in text a message refused for its content reads.
-_UNSUPPORTED = "This content type is not supported here."
 
 
 async def _route(api: ApiClient, uniq: Callable[[str], str], runs_as: str, target_kind: str, target: str) -> str:
@@ -148,7 +144,7 @@ async def test_a_closed_session_s_route_and_an_unserved_attachment_are_refused_f
     await state(api, session_id, "closed")
     closed = await route_message(api, route, user, "after the close", wait_seconds=20)
 
-    for sent, text in ((unserved, _UNSUPPORTED), (closed, UNAVAILABLE_TEXT)):
+    for sent, text in ((unserved, UNSUPPORTED_TEXT), (closed, UNAVAILABLE_TEXT)):
         record = await api.get(f"/api/conversations/{route}/messages/{sent['message_id']}")
         assert (record["answer_status"], record["answer"]) == ("error", text), record
     assert await events_named(api, session_id, "input.received") == []

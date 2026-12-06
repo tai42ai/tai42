@@ -46,7 +46,7 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.probe_records import first_record, record_values, single_record
-from tai42_e2e.session_driving import ERROR_ANSWER_TEXT
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import await_result, await_status, submit
 from tai42_e2e.webchat import WebChatClient

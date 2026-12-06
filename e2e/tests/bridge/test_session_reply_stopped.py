@@ -16,7 +16,8 @@ import pytest
 
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_PHONE_ID_C
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.session_driving import ERROR_ANSWER_TEXT, SESSION_DEADLINE, events_named
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
+from tai42_e2e.session_driving import SESSION_DEADLINE, events_named
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 

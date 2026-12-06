@@ -34,7 +34,7 @@ from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
 from .._deployment_settings import set_public_base_url
 from ..connectors.conftest import install, make_form_stdio_descriptor
-from .conftest import SESSIONS_DOOR, SessionWorld, notifications_on_the_real_redis
+from .conftest import SESSIONS_DOOR, SessionWorld, failing_after_its_write, notifications_on_the_real_redis
 
 # The builtin modules register at import, as a deployment's start imports them: under the process app before it starts.
 with tai42_app.bound(build_app()):
@@ -76,6 +76,23 @@ async def test_session_input_records_the_calling_run_s_door(world: SessionWorld,
     assert accepted["turn"] == 1
     assert (await read_input(accepted["input_id"])).door == door
     await world.until_event(session_id, "turn.ended")
+
+
+async def test_an_input_whose_step_after_its_write_fails_is_answered_accepted_by_the_tool_and_runs_once(
+    world: SessionWorld, tools: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await world.opened()
+    failure = failing_after_its_write(monkeypatch)
+
+    with state_context(SESSIONS_DOOR):
+        accepted = await tools.session_input(session_id, SessionInput(text="hi"))
+
+    assert accepted["turn"] is None
+    await world.until_event(session_id, "turn.ended")
+    assert [event.data["input_id"] for event in await world.events_named(session_id, "input.received")] == [
+        accepted["input_id"]
+    ]
+    assert any(entry.exc_info and entry.exc_info[1] is failure for entry in caplog.records)
 
 
 async def test_the_read_answers_the_ended_turn_with_its_final_and_its_usage(world: SessionWorld, tools: Any) -> None:

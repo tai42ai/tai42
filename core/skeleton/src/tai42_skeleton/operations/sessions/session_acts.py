@@ -89,16 +89,35 @@ def _refuse_ended(record: SessionRecord) -> None:
         raise ended_refusal(detail)
 
 
-def refuse_busy(record: SessionRecord, *, text: str = "a turn is running") -> None:
-    """Refuse an act while a turn runs or waits, with ``text``."""
-    if record.state in {"running", "waiting"}:
-        raise ConflictError(text)
+def _turn_open(record: SessionRecord) -> bool:
+    return record.state in {"running", "waiting"}
 
 
-def _refuse_open_work(record: SessionRecord, *, closing: bool = False) -> None:
-    refusal = open_work_refusal(record, closing=closing)
+def refuse_busy(record: SessionRecord) -> None:
+    """Refuse an act while a turn runs or waits."""
+    if _turn_open(record):
+        raise ConflictError("a turn is running")
+
+
+def _refuse_open_work(record: SessionRecord) -> None:
+    refusal = open_work_refusal(record)
     if refusal is not None:
         raise ConflictError(refusal)
+
+
+def close_refusal(record: SessionRecord, *, force_offered: bool) -> str | None:
+    """Why a close without ``force`` is refused — a turn runs or waits, or work is open — else ``None``.
+
+    ``force_offered`` names ``force`` as the way past, for a door that takes it.
+    """
+    if _turn_open(record):
+        return "a turn is running; close with force to stop it" if force_offered else "a turn is running"
+    return open_work_refusal(record, closing=force_offered)
+
+
+async def close_reached(record: SessionRecord, force: bool) -> dict[str, Any]:
+    """Close the session ``record`` the caller reached, its door's refusals made; its holder checks the close again."""
+    return await session_view(await _command(record.id, "close", {"force": force}))
 
 
 async def refuse_turn_point(session_id: str, turn: int) -> None:
@@ -178,10 +197,10 @@ async def stop_session(session_id: str) -> dict[str, Any]:
 async def close_session(session_id: str, force: bool = False) -> dict[str, Any]:
     """Close the session; refused while a turn runs or waits or work is open, unless ``force``."""
     record = await reached_session(session_id)
-    if not force:
-        refuse_busy(record, text="a turn is running; close with force to stop it")
-        _refuse_open_work(record, closing=True)
-    return await session_view(await _command(session_id, "close", {"force": force}))
+    refusal = None if force else close_refusal(record, force_offered=True)
+    if refusal is not None:
+        raise ConflictError(refusal)
+    return await close_reached(record, force)
 
 
 @operation(
@@ -226,6 +245,8 @@ async def rewind_session(session_id: str, turn: int) -> dict[str, Any]:
 
 
 __all__ = [
+    "close_reached",
+    "close_refusal",
     "close_session",
     "get_session",
     "list_sessions",

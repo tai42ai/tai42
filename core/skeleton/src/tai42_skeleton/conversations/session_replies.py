@@ -11,8 +11,6 @@ carries no reply: the reply is logged at ERROR and nothing is sent.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import Literal
 
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
@@ -20,32 +18,12 @@ from tai42_skeleton.conversations.delivery import deliver
 from tai42_skeleton.conversations.turn.outcome import _ResolvedOutcome, _text_part, owed_line_text
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
 from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
+from tai42_skeleton.sessions.address_reply import SessionReply
 
 logger = logging.getLogger(__name__)
 
 #: The sending principal of a session's reply: no person sent it.
 SESSION_REPLY_PRINCIPAL = f"{PLATFORM_PROVENANCE_PREFIX}session-reply"
-
-
-@dataclass(frozen=True, slots=True)
-class SessionReply:
-    """One reply of a session to ``address`` on the route ``route_name``.
-
-    ``reply_id`` keys its record: one id per thing it answers. ``text`` is the session's text, ``None`` for the
-    catalogue's ``line``. ``engine_originated`` marks the reply of a turn its engine opened.
-    """
-
-    reply_id: str
-    route_name: str
-    address: str
-    text: str | None
-    line: Literal["unavailable", "error"] | None = None
-    engine_originated: bool = False
-
-    def __post_init__(self) -> None:
-        """A reply carries the session's text or a catalogue line, never both."""
-        if (self.text is None) == (self.line is None):
-            raise ValueError("a session reply carries its text or a catalogue line, exactly one")
 
 
 async def send_session_reply(reply: SessionReply) -> None:
@@ -78,4 +56,4 @@ async def send_session_reply(reply: SessionReply) -> None:
     await deliver(reply.reply_id)
 
 
-__all__ = ["SESSION_REPLY_PRINCIPAL", "SessionReply", "send_session_reply"]
+__all__ = ["SESSION_REPLY_PRINCIPAL", "send_session_reply"]

@@ -1,8 +1,7 @@
 """What the e2e sets drive a session with: a person's client, a template of the fake kind, the log's reads, its row in
 the sessions index and a turn's row in the runs index, the log, the commands written for it and its state as the stack's
 store holds them, the fake engine's refused turn, the loss and the graceful stop of the worker holding a session, the
-sandbox probe's acts on its compute, and an api conversation route that delivers to a session, its messages and the
-built-in lines a refused or failed message reads."""
+sandbox probe's acts on its compute, and an api conversation route that delivers to a session and its messages."""
 
 from __future__ import annotations
 
@@ -50,12 +49,6 @@ ACCOUNT_PASSWORD = "session-owner-password-1"
 
 #: The fake kind's script that makes a turn answer the names of the credentials it was handed, each with its way.
 REPORT_CREDENTIALS = {"report_credentials": True}
-
-#: The built-in ``reply_texts.unavailable``: a message refused for the state of its session, its route or its key.
-UNAVAILABLE_TEXT = "This line is not available right now."
-
-#: The built-in ``reply_texts.error``: a turn the participant sent that failed with no reply.
-ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
 
 
 def person_key(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
@@ -455,13 +448,11 @@ def respawn_after_the_engine_ended_it(stack: TaiStack) -> None:
 __all__ = [
     "ACCOUNT_PASSWORD",
     "APP_STOP_LINE",
-    "ERROR_ANSWER_TEXT",
     "FIRST_REPLICA",
     "REPORT_CREDENTIALS",
     "SESSION_DEADLINE",
     "STOP_GRACE",
     "TAKE_OVER_DEADLINE",
-    "UNAVAILABLE_TEXT",
     "WORKER",
     "account",
     "api_route",

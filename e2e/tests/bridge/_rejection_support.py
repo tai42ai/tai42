@@ -12,6 +12,7 @@ from typing import Any
 
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
+from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, post_inbound
@@ -19,7 +20,7 @@ from ._bridge_support import BridgeHarness, post_inbound
 # The one fixed notice the user reads per rejection reason (mirrors the skeleton chokepoint's copy).
 REJECTION_NOTICES = {
     "too_large": "That file is too large to accept here.",
-    "unsupported_type": "This content type is not supported here.",
+    "unsupported_type": UNSUPPORTED_TEXT,
     "could_not_receive": "That attachment could not be received.",
     "unreadable": "That message could not be read. Please send it again.",
     "choice_unavailable": "That choice is no longer available. Please type your reply as a message.",

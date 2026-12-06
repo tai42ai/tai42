@@ -32,7 +32,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.session_driving import ERROR_ANSWER_TEXT
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 
 from ._bridge_support import (
     BridgeHarness,

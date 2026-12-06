@@ -294,16 +294,16 @@ async def test_a_failure_after_the_input_s_write_leaves_the_turn_the_session_s(m
     assert session_id == "s-9"
     assert channel.sends == []
     (logged,) = [entry for entry in caplog.records if entry.levelno == logging.ERROR and entry.exc_info]
-    assert logged.getMessage() == (
-        f"conversations: route 'line''s message {message_id} is its session's; a step after its delivery failed"
-    )
-    assert logged.exc_info[1].__cause__ is failure
+    assert logged.getMessage() == f"sessions: session s-9 holds input {input_id}; a step after its write failed"
+    assert logged.exc_info[1] is failure
 
 
-async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_session_s_turn(monkeypatch):
+async def _stranded_after_its_input_s_write(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, FakeChannel, str]:
+    """A session route's message whose input committed, its turn lost before its outcome: the record at intake."""
     channel = FakeChannel()
     route = _channel_route(target_kind="session").model_copy(update={"target_name": "s-9"})
-    _wire(monkeypatch, FakeManager(route), channel)
+    manager = FakeManager(route)
+    _wire(monkeypatch, manager, channel)
     sessions = _serve(monkeypatch, _Sessions(delivered=[asyncio.CancelledError()]))
     delivered = sessions.deliver_input
 
@@ -317,13 +317,36 @@ async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_ses
     stranded = await _store().get_record(message_id)
     assert stranded is not None
     assert stranded.delivery_status is DeliveryStatus.ACCEPTED
+    return manager, channel, message_id
+
+
+class _RouteStoreDownError(ConnectionError):
+    """The route store's failure on the re-drive's lookup."""
+
+
+@pytest.mark.parametrize("lookup", ["present", "gone", "failing"])
+async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_session_s_turn_whatever_its_route(
+    monkeypatch, caplog, lookup
+):
+    manager, channel, message_id = await _stranded_after_its_input_s_write(monkeypatch)
+    if lookup == "gone":
+        await manager.delete_route("line")
+    if lookup == "failing":
+
+        async def get_route(route_name: str) -> None:
+            raise _RouteStoreDownError("the route store went away")
+
+        monkeypatch.setattr(manager, "get_route", get_route)
 
     await redrive_module._resolve_stranded_intake(message_id)
     await _settle()
 
-    (input_id,) = sessions.held
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
-    assert record.error == f"delivered to session s-9 as input {input_id}"
+    assert record.error == f"delivered to session s-9 as input {session_turn_module._input_id(record)}"
     assert channel.sends == []
+    failures = [entry.exc_info[1] for entry in caplog.records if entry.exc_info]
+    assert [type(failure) for failure in failures if isinstance(failure, _RouteStoreDownError)] == (
+        [_RouteStoreDownError] if lookup == "failing" else []
+    )

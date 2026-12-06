@@ -12,7 +12,7 @@ import logging
 import time
 from uuid import uuid4
 
-from tai42_contract.conversations import door_channel
+from tai42_contract.conversations import ConversationRoute, door_channel
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
@@ -133,28 +133,37 @@ async def _owns_inbound_claim(store: ConversationRecordStore, record: Conversati
     return owner == record.message_id
 
 
+async def _route_of(record: ConversationRecord) -> ConversationRoute | None:
+    """The record's route as it stands, ``None`` where it is gone or its lookup fails — the failure logged."""
+    try:
+        return await cache.get_conversations_manager().get_route(record.route_name)
+    except Exception:
+        logger.error(
+            "conversations: could not resolve route %r for re-driven record %s; its line takes the built-in text",
+            record.route_name,
+            record.message_id,
+            exc_info=True,
+        )
+        return None
+
+
 async def _complete_stranded_turn(store: ConversationRecordStore, record: ConversationRecord) -> None:
     """Give an intake record the outcome its interrupted turn never produced, and deliver it.
 
     The one resolution both the in-process watcher and the periodic re-drive apply; the turn is
-    never re-run. Losing the guarded transition leaves the existing outcome standing. A record of a
-    route whose target is an agent or a session, whose message a session holds as an input, takes the
-    session's outcome (:func:`session_took`); any other takes the error outcome.
+    never re-run. Losing the guarded transition leaves the existing outcome standing. A record whose
+    message a session holds as an input takes the session's outcome (:func:`session_took`), whatever its
+    route is now; any other takes the error outcome.
 
     The outcome goes through the same seam a live turn takes (:func:`_outcome_record`), so
     a failed turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
     and an event turn delivers nothing, its failure kept on the record and in the ERROR log. Either
     way the stored failure is announced (:func:`announce_failed_turn`), and a re-drive that lost the
-    guard announces nothing. The
-    route is looked up best-effort: ANY failure (manager unavailable, route gone, exception)
-    resolves the line without it, so this repair path is never less robust than the built-in
-    default — the lookup only ever upgrades the text, never blocks the outcome.
+    guard announces nothing. The route only gives the line its text: a route gone, or a lookup that
+    fails (logged with its traceback), leaves the built-in line.
     """
-    try:
-        route = await cache.get_conversations_manager().get_route(record.route_name)
-    except Exception:
-        route = None
-    taken = None if route is None or route.target_kind == "tool" else await session_took(record)
+    taken = await session_took(record)
+    route = await _route_of(record)
     outcome = taken or _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
     completed = _outcome_record(record, outcome, route)
     landed = await store.complete_record(completed)

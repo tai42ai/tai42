@@ -9,7 +9,8 @@ import pytest
 from tai42_contract.conversations import ReplyTexts
 
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, SessionReply, send_session_reply
+from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, send_session_reply
+from tai42_skeleton.sessions.address_reply import SessionReply
 
 from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire
 

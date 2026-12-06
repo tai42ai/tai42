@@ -128,7 +128,7 @@ async def test_tool_route_cancel_expr_withdraws_a_parked_run_quietly(
     # parks it silently; the cancel inbound's cancel_expr names $parked[0].id, killing the whole run of
     # the run — the door is delivered the run's ``withdrawn`` terminal, so nothing is said.
     from tai42_e2e import wait_absent_async, wait_for_async
-    from tai42_e2e.session_driving import ERROR_ANSWER_TEXT
+    from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 
     identity = uniq("dccancel-site").replace("_", "-")
     route_name = uniq("dccancel-route").replace("_", "-")

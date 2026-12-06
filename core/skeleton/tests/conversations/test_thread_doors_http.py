@@ -17,6 +17,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -487,13 +488,17 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
     async def address_entry(route: str, address: str) -> str:
         return "s-1"
 
-    async def close_session(session_id: str, force: bool = False) -> dict:
-        closed.append((session_id, force))
+    async def reached_session(session_id: str) -> SessionRecord:
+        return SessionRecord.model_construct(id=session_id, state="idle", open_work={})
+
+    async def close_reached(record: SessionRecord, force: bool) -> dict:
+        closed.append((record.id, force))
         return {}
 
     threads_delete = importlib.import_module("tai42_skeleton.operations.conversations.threads_delete")
     monkeypatch.setattr(threads_delete, "address_entry", address_entry)
-    monkeypatch.setattr(threads_delete, "close_session", close_session)
+    monkeypatch.setattr(threads_delete, "reached_session", reached_session)
+    monkeypatch.setattr(threads_delete, "close_reached", close_reached)
 
     resp = client.delete(f"/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111{query}")
 

@@ -39,18 +39,18 @@ from tests._process_app import bind_app_with_empty_manifest
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
-from tai42_skeleton.conversations import session_replies
-from tai42_skeleton.conversations.session_replies import SessionReply
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
+from tai42_skeleton.sessions import address_reply
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
 from tai42_skeleton.sessions.actor import turns
@@ -59,6 +59,7 @@ from tai42_skeleton.sessions.actor.held import HeldSession, Hold, RunningTurn
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
+from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.attach import attach_frames
 from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kind_registry
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
@@ -389,6 +390,19 @@ async def hold_ended(task: asyncio.Task[None]) -> BaseException | None:
     await asyncio.wait({task}, timeout=10)
     assert task.done()
     return task.exception()
+
+
+def failing_after_its_write(monkeypatch: pytest.MonkeyPatch) -> ConnectionError:
+    """The seam's step after the input's write runs, then raises: the failure it raises."""
+    failure = ConnectionError("the database went away")
+    started_here = input_seam._turn_started_here
+
+    async def started_then_failed(session_id: str, command_id: int, started: asyncio.Future[int | None]) -> None:
+        await started_here(session_id, command_id, started)
+        raise failure
+
+    monkeypatch.setattr(input_seam, "_turn_started_here", started_then_failed)
+    return failure
 
 
 def holder_failures(caplog: pytest.LogCaptureFixture, session_id: str) -> list[BaseException]:
@@ -933,7 +947,7 @@ def replies(monkeypatch: pytest.MonkeyPatch) -> SentReplies:
         ]
         recorded.command_states.append(commands)
 
-    monkeypatch.setattr(session_replies, "send_session_reply", send)
+    monkeypatch.setattr(address_reply, "_sender", send)
     return recorded
 
 

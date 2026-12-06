@@ -21,10 +21,10 @@ from tai42_e2e.manifests import (
     BRIDGE_TWILIO_FROM_B,
 )
 from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import SLOW_DOWN_TEXT
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
-    SLOW_DOWN_TEXT,
     TWILIO_INBOUND_PATH,
     BridgeHarness,
     post_inbound,
