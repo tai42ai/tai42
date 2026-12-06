@@ -14,6 +14,7 @@ from tai42_kit.registry import NamedFactoryRegistry, StagedGeneration, StagedSlo
 
 from tai42_skeleton.app import registry_staging
 from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.monitoring import NoOpReader, NoOpWriter
 from tai42_skeleton.monitoring import registry as monitoring_registry
@@ -34,6 +35,7 @@ class _MarkedMonitoring:
 def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     fresh: dict[str, Any] = {
         "connector": StagedGeneration(dict),
+        "connect_ask": StagedGeneration(list),
         "identity": NamedFactoryRegistry("Identity provider"),
         "accounts": NamedFactoryRegistry("Accounts provider"),
         "operation": StagedGeneration(dict),
@@ -42,6 +44,7 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "studio": StagedSlot(),
     }
     monkeypatch.setattr(connector_registry, "_GENERATION", fresh["connector"])
+    monkeypatch.setattr(connect_ask_steps, "_GENERATION", fresh["connect_ask"])
     monkeypatch.setattr(identity_registry, "_PROVIDERS", fresh["identity"])
     monkeypatch.setattr(accounts_registry, "_PROVIDERS", fresh["accounts"])
     monkeypatch.setattr(operation_registry, "_generation", fresh["operation"])
@@ -53,6 +56,7 @@ def globals_(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _write(fresh: dict[str, Any], marker: str) -> None:
     fresh["connector"].write_target()["c"] = marker
+    fresh["connect_ask"].write_target().append(marker)
     fresh["identity"].register("i", lambda: marker)
     fresh["accounts"].register("a", lambda: marker)
     fresh["operation"].write_target()["o"] = marker
@@ -64,6 +68,7 @@ def _write(fresh: dict[str, Any], marker: str) -> None:
 def _committed(fresh: dict[str, Any]) -> dict[str, Any]:
     return {
         "connector": dict(fresh["connector"].committed()),
+        "connect_ask": list(fresh["connect_ask"].committed()),
         "identity": [name for name, _ in fresh["identity"].items()],
         "accounts": [name for name, _ in fresh["accounts"].items()],
         "operation": dict(fresh["operation"].committed()),
@@ -74,7 +79,7 @@ def _committed(fresh: dict[str, Any]) -> dict[str, Any]:
 
 
 def _staging(fresh: dict[str, Any]) -> set[str]:
-    open_ = {name for name in ("connector", "operation", "shapes") if fresh[name].staging}
+    open_ = {name for name in ("connector", "connect_ask", "operation", "shapes") if fresh[name].staging}
     open_ |= {name for name in ("identity", "accounts") if fresh[name]._generation.staging}
     open_ |= {name for name in ("monitoring", "studio") if fresh[name]._staging}
     return open_
@@ -100,6 +105,7 @@ def test_commit_promotes_every_staged_generation(globals_: dict[str, Any]) -> No
     assert _staging(globals_) == set()
     after = _committed(globals_)
     assert after["connector"] == {"c": "next"}
+    assert after["connect_ask"] == ["next"]
     assert after["operation"] == {"o": "next"}
     assert after["shapes"] == ["next"]
     assert after["monitoring"] == "next"

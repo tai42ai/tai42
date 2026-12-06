@@ -28,18 +28,21 @@ app = typer.Typer(
 _WAY_HELP = "The way to connect, by its id (omitted: the connector's one way)."
 _FIELD_HELP = "A field of the way as KEY=VALUE (repeatable)."
 _RETURN_URL_HELP = "Where to return after the sign-in completes (omitted: the deployment's connections page)."
+_FOR_ASK_HELP = "A session's connect ask the flow answers, by its id (the id its link carries)."
 
 
 def _fields(tokens: list[str] | None) -> dict[str, str]:
     return dict(parse_assignment_arg(token, param_hint="--field") for token in tokens or [])
 
 
-def _way_body(way: str | None, field: list[str] | None, return_url: str | None) -> dict[str, Any]:
+def _way_body(way: str | None, field: list[str] | None, return_url: str | None, for_ask: str | None) -> dict[str, Any]:
     body: dict[str, Any] = {"fields": _fields(field)}
     if way is not None:
         body["way"] = way
     if return_url is not None:
         body["return_url"] = return_url
+    if for_ask is not None:
+        body["ask"] = for_ask
     return body
 
 
@@ -101,13 +104,18 @@ def connect(
     way: Annotated[str | None, typer.Option("--way", help=_WAY_HELP)] = None,
     field: Annotated[list[str] | None, typer.Option("--field", help=_FIELD_HELP)] = None,
     return_url: Annotated[str | None, typer.Option("--return-url", help=_RETURN_URL_HELP)] = None,
+    for_ask: Annotated[str | None, typer.Option("--for-ask", help=_FOR_ASK_HELP)] = None,
 ) -> None:
     """Connect an account; prints the authorize URL of a sign-in, or the connection a form made.
 
-    Example: ``tai connections connect acme --way token --field api_key=...``
+    With ``--for-ask`` the connection answers a session's connect ask: a form's connection prints
+    ``ask_held`` or ``ask_closed`` where the ask was not answered; a sign-in answers it when it
+    completes in the browser.
+
+    Example: ``tai connections connect acme --way token --field api_key=... --for-ask <ask id>``
     """
     ctx_obj = app_context(ctx)
-    body = {"connector_id": connector, **_way_body(way, field, return_url)}
+    body = {"connector_id": connector, **_way_body(way, field, return_url, for_ask)}
     with ctx_obj.client() as client:
         data = client.post("/api/connections/start", json=body)
     emit_result(ctx_obj, data)
@@ -136,14 +144,18 @@ def reconnect(
     ] = None,
     field: Annotated[list[str] | None, typer.Option("--field", help=_FIELD_HELP)] = None,
     return_url: Annotated[str | None, typer.Option("--return-url", help=_RETURN_URL_HELP)] = None,
+    for_ask: Annotated[str | None, typer.Option("--for-ask", help=_FOR_ASK_HELP)] = None,
 ) -> None:
     """Reconnect a connection: re-run its way, or re-make it under another.
 
-    Example: ``tai connections reconnect <id>``
+    With ``--for-ask`` the connection answers a session's connect ask, as ``connect`` says.
+
+    Example: ``tai connections reconnect <id> --for-ask <ask id>``
     """
     ctx_obj = app_context(ctx)
+    body = _way_body(way, field, return_url, for_ask)
     with ctx_obj.client() as client:
-        data = client.post(f"/api/connections/{seg(connection_id)}/reconnect", json=_way_body(way, field, return_url))
+        data = client.post(f"/api/connections/{seg(connection_id)}/reconnect", json=body)
     emit_result(ctx_obj, data)
 
 

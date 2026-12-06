@@ -35,11 +35,16 @@ def _connect(connector_id: str = "acme", *, way: str | None = None, fields: dict
         fields=fields or {},
         return_url=kw.pop("return_url", "/connections"),
         origin=kw.pop("origin", ORIGIN),
+        ask=kw.pop("ask", None),
     )
 
 
-def _reconnect(*, way: str | None = None, fields: dict[str, str] | None = None, origin: str = ORIGIN):
-    return start_reconnect(connection_id=CID, way=way, fields=fields or {}, return_url="/connections", origin=origin)
+def _reconnect(
+    *, way: str | None = None, fields: dict[str, str] | None = None, origin: str = ORIGIN, ask: str | None = None
+):
+    return start_reconnect(
+        connection_id=CID, way=way, fields=fields or {}, return_url="/connections", origin=origin, ask=ask
+    )
 
 
 async def test_start_connect_refuses_a_connector_no_installed_item_ships(harness):
@@ -56,8 +61,20 @@ async def test_start_connect_oauth_returns_authorize_url_and_records_the_way(har
     flow = flows[result.flow_id]
     assert (flow.way, flow.owner, flow.operation) == ("signin", OWNER, FlowOperation.CONNECT)
     assert flow.enabled_sub_services == ["cal", "mail"]
+    assert flow.ask is None
     # An oauth way's start lists nothing: its return does.
     assert events["listings"] == []
+
+
+async def test_an_oauth_way_s_connect_and_reconnect_carry_the_ask_to_their_completion(harness):
+    _, records, _, flows, _, _ = harness
+    connected = await _connect(ask="a1")
+    assert isinstance(connected, StartConnectResult)
+    assert flows[connected.flow_id].ask == "a1"
+    records[CID] = make_oauth_record(enabled_sub_services=["mail", "cal"])
+    reconnected = await _reconnect(ask="a2")
+    assert isinstance(reconnected, StartConnectResult)
+    assert flows[reconnected.flow_id].ask == "a2"
 
 
 async def test_start_connect_signs_origin_into_recoverable_state(harness):

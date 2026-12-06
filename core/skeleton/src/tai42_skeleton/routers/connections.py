@@ -34,7 +34,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.errors import ConnectorClientRequiredError
-from tai42_contract.connectors.models import PatchSubServicesRequest, ReconnectRequest, StartConnectRequest
+from tai42_contract.connectors.models import (
+    ConnectAskOutcome,
+    PatchSubServicesRequest,
+    ReconnectRequest,
+    StartConnectRequest,
+)
 from tai42_contract.connectors.service import ConnectionConflictError
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
@@ -112,8 +117,11 @@ class OAuthFailed(BaseModel):
     reason: str
 
 
-class OAuthSuccess(BaseModel):
-    """A completed connection (served 200): its id and the same-origin ``return_url`` to send the person back to."""
+class OAuthSuccess(ConnectAskOutcome):
+    """A completed connection (served 200): its id and the same-origin ``return_url`` to send the person back to.
+
+    Where the sign-in's start named a connect ask, ``ask_held`` or ``ask_closed`` says what became of it.
+    """
 
     kind: Literal["success"]
     connection_id: str
@@ -180,6 +188,7 @@ async def _extract_start_connect(request: Request) -> dict:
         "way": req.way,
         "fields": req.fields,
         "return_url": req.return_url,
+        "ask": req.ask,
         "origin": compute_deployment_origin(request),
     }
 
@@ -190,6 +199,7 @@ async def _extract_reconnect(request: Request) -> dict:
         "way": req.way,
         "fields": req.fields,
         "return_url": req.return_url,
+        "ask": req.ask,
         "origin": compute_deployment_origin(request),
     }
 
@@ -410,6 +420,7 @@ async def oauth_complete(request: Request) -> Response:
                 "kind": "success",
                 "connection_id": result.connection_id,
                 "return_url": result.return_url,
+                **result.ask_outcome.model_dump(exclude_none=True),
             }
         }
     )

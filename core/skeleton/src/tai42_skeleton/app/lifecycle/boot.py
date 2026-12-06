@@ -26,6 +26,7 @@ from tai42_skeleton.app.boot_rules import (
 from tai42_skeleton.app.kind_status import warn_if_noop_monitoring
 from tai42_skeleton.app.lifecycle.manifest_imports import prepare_manifest_imports
 from tai42_skeleton.app.lifecycle.state import LifecycleState
+from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.providers.registry import reset_registry
 from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.manifest import Manifest
@@ -78,6 +79,10 @@ class BootMixin(LifecycleState):
         # generation (the live catalog stays untouched); at boot the committed map.
         # Mirrors the _agents reset.
         reset_registry()
+
+        # Clear the connect-ask steps' write-target generation: each module that registers a step
+        # registers it again on this pass's import.
+        connect_ask_steps.reset_registry()
 
         # Clear the agent-kind registry's write-target generation: each agents-module import of
         # this pass registers its item's kind again.

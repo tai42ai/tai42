@@ -24,6 +24,7 @@ async def _start_flow(
     operation: state.FlowOperation,
     reconnect_connection_id: str | None,
     record: ConnectionRecord | None = None,
+    ask: str | None = None,
 ) -> StartConnectResult:
     """Persist an OAuthFlowState and build the authorize URL of ``way``'s sign-in.
 
@@ -34,7 +35,7 @@ async def _start_flow(
     The authorization and the client are resolved before the flow record is written, which records
     the issuer of the validated metadata; a discovered sign-in is bound to the issuer of the
     connector's vendor app when it has one. ``record`` is the connection a reconnect or toggle
-    re-consents.
+    re-consents; ``ask`` the connect ask the completion answers.
     """
     redirect.validate_origin_allowed(origin)
     flow_redirect_uri = oauth_client.validate_redirect_uri(redirect.callback_uri(origin))
@@ -63,6 +64,7 @@ async def _start_flow(
         resource=resolved.resource,
         client_id=client.client_id,
         iss_required=resolved.iss_parameter_supported,
+        ask=ask,
     )
     await state.put(flow_state)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from tai42_contract.access_control.identity import IdentityProvider
+from tai42_contract.connectors.connect_ask import ConnectAskStep
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.connectors.store import ConnectorTokenStore
@@ -60,6 +61,18 @@ class AppConnectors(Protocol):
 
         Called for every manifest ``connectors`` entry at boot/reload (a connector is pure data, so
         this is a plain call, not a decorator).
+        """
+        ...
+
+    def register_connect_ask_step(self, step: ConnectAskStep) -> None:
+        """Register a step a session's connect ask waits on before it is answered.
+
+        Every connect flow that names a connect ask calls the steps in registration order, each under
+        the flow's principal with the connection as written and the ask, once the connection is made;
+        the first :class:`~tai42_contract.connectors.connect_ask.ConnectAskHold` a step raises holds
+        the answer, its text what the person reads. Any other raise fails the flow's request, the
+        connection made and the ask open. Called at import by the module that needs the word, so
+        every load registers it again.
         """
         ...
 

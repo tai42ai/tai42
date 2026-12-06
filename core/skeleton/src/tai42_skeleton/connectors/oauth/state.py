@@ -158,6 +158,8 @@ class OAuthFlowState(BaseModel):
     resource: str | None = None
     client_id: str
     iss_required: bool = False
+    # The session's connect ask the flow's completion answers; None where the start named none.
+    ask: str | None = None
 
 
 def _key(flow_id: str) -> str:

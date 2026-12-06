@@ -11,12 +11,15 @@ import pytest
 from pydantic import ValidationError
 
 from tai42_contract.connectors import (
+    ConnectAskHold,
     ConnectionRefusedByResolverError,
     ConnectorClientRequiredError,
 )
 from tai42_contract.connectors.models import (
     CONNECTION_KIND,
+    ConnectAskOutcome,
     ConnectionCredential,
+    ConnectionFlowView,
     ConnectionGrant,
     ConnectionRecord,
     ConnectorRef,
@@ -229,6 +232,37 @@ def test_the_start_body_names_a_connector_and_optionally_a_way():
 def test_the_reconnect_body_takes_a_way_its_fields_and_a_return_url():
     body = ReconnectRequest(way="token", fields={"api_key": "v"}, return_url="/done")
     assert body.way == "token"
+
+
+def test_both_bodies_name_the_ask_the_flow_completes_or_none():
+    assert StartConnectRequest(connector_id="acme").ask is None
+    assert ReconnectRequest().ask is None
+    assert StartConnectRequest(connector_id="acme", ask="a1").ask == "a1"
+    assert ReconnectRequest(ask="a1").ask == "a1"
+
+
+def test_a_form_flow_s_answer_is_the_record_with_the_ask_s_outcome_absent_where_none():
+    record = ConnectionFlowView(
+        connection_id="c1",
+        connector_id="acme",
+        way="token",
+        kind="form",
+        owner="alice",
+        visibility="private",
+        state="connected",
+        holds_slot=True,
+        enabled_sub_services=[],
+        granted_scopes=[],
+        created_at=datetime.now(UTC),
+        ask_held="bind the account first",
+    )
+    assert (record.ask_held, record.ask_closed) == ("bind the account first", None)
+    assert ConnectAskOutcome().model_dump(exclude_none=True) == {}
+
+
+def test_a_hold_carries_the_text_the_person_reads():
+    hold = ConnectAskHold("bind the account first")
+    assert hold.text == str(hold) == "bind the account first"
 
 
 def test_the_sub_services_patch_is_bounded():

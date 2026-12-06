@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, RootModel
-from tai42_contract.connectors.models import ConnectionView, StartConnectResponse
+from tai42_contract.connectors.models import ConnectionFlowView, StartConnectResponse
 
 
-class StartConnectOutcome(RootModel[StartConnectResponse | ConnectionView]):
+class StartConnectOutcome(RootModel[StartConnectResponse | ConnectionFlowView]):
     """A connect or a reconnect.
 
-    An ``oauth`` way's authorize URL (``StartConnectResponse``), or a ``form`` way's record
-    (``ConnectionView``).
+    An ``oauth`` way's authorize URL (``StartConnectResponse``), or a ``form`` way's record with
+    what the flow says of the connect ask it named (``ConnectionFlowView``).
     """
 
 

@@ -83,6 +83,7 @@ from tai42_e2e.manifests import (
     build_sessions_retention_stack,
     build_sessions_stack,
     build_sessions_takeover_stack,
+    build_sessions_without_public_address_stack,
     build_setup_stack,
     build_shipped_connectors_stack,
     build_sse_auth_stack,
@@ -403,6 +404,17 @@ def sessions_retention_stack(infra: Infra, tmp_path_factory: pytest.TempPathFact
     """The clock stack whose ended sessions are removed within seconds of their end."""
     yield from _boot(
         infra, tmp_path_factory.mktemp("sessions-retention"), build_sessions_retention_stack, seed_auth=True
+    )
+
+
+@pytest.fixture(scope="module")
+def sessions_without_public_address_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with no deployment public address, where the machinery refuses an ``external`` ask."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("sessions-without-public-address"),
+        build_sessions_without_public_address_stack,
+        seed_auth=True,
     )
 
 

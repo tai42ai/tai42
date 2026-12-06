@@ -75,10 +75,12 @@ async def start_connect(
     fields: dict[str, str],
     return_url: str | None,
     origin: str,
+    ask: str | None = None,
 ) -> StartConnectResult | ConnectionRecord:
     """Begin a connect of ``owner``'s connection under exactly one of the connector's ways.
 
-    An ``oauth`` way persists its flow state and returns the authorize URL; a ``form`` way
+    An ``oauth`` way persists its flow state, ``ask`` among it for its completion to answer, and
+    returns the authorize URL; a ``form`` way
     validates its fields whole, stores the connection, lists its entries with it
     (:func:`list_the_acts_entries`) and returns the record. Every sub-service
     of the connector is enabled. The Origin is validated only on the ``oauth`` branch, inside
@@ -117,6 +119,7 @@ async def start_connect(
         origin=origin,
         operation=state.FlowOperation.CONNECT,
         reconnect_connection_id=None,
+        ask=ask,
     )
 
 
@@ -127,6 +130,7 @@ async def start_reconnect(
     fields: dict[str, str],
     return_url: str | None,
     origin: str,
+    ask: str | None = None,
 ) -> StartConnectResult | ConnectionRecord:
     """Re-run the connection's recorded way, or re-make it under the way ``way`` names.
 
@@ -137,7 +141,8 @@ async def start_reconnect(
     finishes on the same record. A grant the record holds under the ``oauth`` way it leaves is
     revoked at the vendor before the record is rewritten, its answer the record's
     ``vendor_revocation``; the re-make goes on whatever the answer. The record's id, owner and
-    visibility are kept, and its write claims its connector's slot.
+    visibility are kept, and its write claims its connector's slot. An ``oauth`` way carries ``ask``
+    to its completion.
     """
     record = await _svc.load_record(connection_id)
     entry = installed_connector(record.connector_id)
@@ -163,6 +168,7 @@ async def start_reconnect(
         operation=state.FlowOperation.RECONNECT,
         reconnect_connection_id=connection_id,
         record=record if record.kind == "oauth" else None,
+        ask=ask,
     )
 
 

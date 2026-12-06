@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord
 from tai42_contract.connectors.service import CompleteConnectResult, ConnectionConflictError, FlowOperation
 from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
 
@@ -25,6 +26,7 @@ from tai42_skeleton.connectors.service.connection_service import (
     ConcurrentConnectionUpdateError,
     complete_connect,
 )
+from tai42_skeleton.connectors.service.connection_service import complete as complete_module
 from tai42_skeleton.operations import _broadcast
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -108,6 +110,44 @@ async def test_require_refresh_token_true_for_connect_false_for_reconnect(harnes
     flows[reconnect_flow.flow_id] = reconnect_flow
     await complete_connect(flow_id=reconnect_flow.flow_id, code="auth")
     assert seen == [True, False]
+
+
+def _completing(monkeypatch, outcome: ConnectAskOutcome) -> list[tuple[ConnectionRecord, str | None]]:
+    """Each connect-ask completion the flow's end asked for: the record as written and the flow's ask."""
+    asked: list[tuple[ConnectionRecord, str | None]] = []
+
+    async def complete_connect_ask(record: ConnectionRecord, ask_id: str | None) -> ConnectAskOutcome:
+        asked.append((record, ask_id))
+        return outcome
+
+    monkeypatch.setattr(complete_module, "complete_connect_ask", complete_connect_ask)
+    return asked
+
+
+@pytest.mark.parametrize("operation", [FlowOperation.CONNECT, FlowOperation.RECONNECT])
+async def test_the_sign_in_s_end_completes_the_flow_s_ask_with_the_record_as_written(harness, monkeypatch, operation):
+    _, records, _store, flows, _events, _ = harness
+    records[CID] = make_oauth_record(enabled_sub_services=["mail"])
+    flow = _flow(operation=operation, reconnect_cid=CID if operation is FlowOperation.RECONNECT else None)
+    flow.ask = "a1"
+    flows[flow.flow_id] = flow
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
+    asked = _completing(monkeypatch, ConnectAskOutcome(ask_held="bind it first"))
+    result = await complete_connect(flow_id=flow.flow_id, code="auth")
+    assert [(record.connection_id, ask) for record, ask in asked] == [(result.connection_id, "a1")]
+    assert asked[0][0] == records[result.connection_id]
+    assert result.ask_outcome == ConnectAskOutcome(ask_held="bind it first")
+
+
+async def test_a_sign_in_whose_start_named_no_ask_completes_none(harness, monkeypatch):
+    _, _records, _store, flows, _events, _ = harness
+    flow = _flow()
+    flows[flow.flow_id] = flow
+    monkeypatch.setattr(oauth_client, "exchange_code", _exchange_ok)
+    asked = _completing(monkeypatch, ConnectAskOutcome())
+    result = await complete_connect(flow_id=flow.flow_id, code="auth")
+    assert [ask for _record, ask in asked] == [None]
+    assert result.ask_outcome == ConnectAskOutcome()
 
 
 async def test_complete_connect_reconnect_replaces_tokens_and_sub_services(harness, monkeypatch):

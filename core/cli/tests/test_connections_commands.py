@@ -75,6 +75,33 @@ def test_a_given_return_url_is_sent(monkeypatch: pytest.MonkeyPatch, argv: list[
     assert seen["body"]["return_url"] == "/back"
 
 
+@pytest.mark.parametrize("argv", [["connections", "connect", "acme"], ["connections", "reconnect", "c1"]])
+def test_for_ask_names_the_ask_in_the_flow_s_body_beside_the_return_url(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    seen: dict = {}
+    result = run_cli(
+        monkeypatch, _capture(seen, {"flow_id": "f1"}), [*argv, "--for-ask", "a1", "--return-url", "/back"]
+    )
+    assert result.exit_code == 0, result.output
+    assert (seen["body"]["ask"], seen["body"]["return_url"]) == ("a1", "/back")
+
+
+def test_a_held_ask_is_printed_with_the_connection_and_nothing_else_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[str] = []
+    answer = {"connection_id": "c1", "way": "token", "ask_held": "bind the account to the session first"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(f"{request.method} {request.url.path}")
+        return data_response(answer)
+
+    argv = ["connections", "connect", "acme", "--field", "api_key=k1", "--for-ask", "a1"]
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code == 0, result.output
+    assert "bind the account to the session first" in result.output
+    assert requests == ["POST /api/connections/start"]
+
+
 def test_sub_services_puts_the_enabled_set(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
     handler = _capture(seen, {"connection_id": "c1", "enabled_sub_services": ["files", "mail"]})

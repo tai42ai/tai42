@@ -4355,6 +4355,177 @@
         "title": "ConfigModeView",
         "type": "object"
       },
+      "ConnectionFlowView": {
+        "description": "A ``form`` way's connect or reconnect: the record, with what the flow says of the ask it named.",
+        "properties": {
+          "account_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account Identity"
+          },
+          "ask_closed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask Closed"
+          },
+          "ask_held": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask Held"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "connector_id": {
+            "title": "Connector Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "enabled_sub_services": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Enabled Sub Services",
+            "type": "array"
+          },
+          "granted_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Granted Scopes",
+            "type": "array"
+          },
+          "holds_slot": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holds Slot"
+          },
+          "kind": {
+            "enum": [
+              "oauth",
+              "form"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "scopes_wanted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes Wanted",
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "connected",
+              "expired",
+              "revoked",
+              "error"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "state_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State Text"
+          },
+          "unreachable_sub_services": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unreachable Sub Services",
+            "type": "array"
+          },
+          "vendor_revocation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "revoked",
+                  "skipped",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Vendor Revocation"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          },
+          "way": {
+            "title": "Way",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection_id",
+          "connector_id",
+          "way",
+          "kind",
+          "owner",
+          "visibility",
+          "state",
+          "holds_slot",
+          "enabled_sub_services",
+          "granted_scopes",
+          "created_at"
+        ],
+        "title": "ConnectionFlowView",
+        "type": "object"
+      },
       "ConnectionView": {
         "description": "Wire view of one connection served by ``/api/connections/*``.",
         "properties": {
@@ -11923,8 +12094,32 @@
         "type": "object"
       },
       "OAuthSuccess": {
-        "description": "A completed connection (served 200): its id and the same-origin ``return_url`` to send the person back to.",
+        "description": "A completed connection (served 200): its id and the same-origin ``return_url`` to send the person back to.\n\nWhere the sign-in's start named a connect ask, ``ask_held`` or ``ask_closed`` says what became of it.",
         "properties": {
+          "ask_closed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask Closed"
+          },
+          "ask_held": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask Held"
+          },
           "connection_id": {
             "title": "Connection Id",
             "type": "string"
@@ -15279,6 +15474,18 @@
         "additionalProperties": false,
         "description": "``POST /api/connections/{id}/reconnect``: the recorded way, or another of the connector's ways.",
         "properties": {
+          "ask": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask"
+          },
           "fields": {
             "additionalProperties": {
               "type": "string"
@@ -19847,16 +20054,28 @@
             "$ref": "#/components/schemas/StartConnectResponse"
           },
           {
-            "$ref": "#/components/schemas/ConnectionView"
+            "$ref": "#/components/schemas/ConnectionFlowView"
           }
         ],
-        "description": "A connect or a reconnect.\n\nAn ``oauth`` way's authorize URL (``StartConnectResponse``), or a ``form`` way's record\n(``ConnectionView``).",
+        "description": "A connect or a reconnect.\n\nAn ``oauth`` way's authorize URL (``StartConnectResponse``), or a ``form`` way's record with\nwhat the flow says of the connect ask it named (``ConnectionFlowView``).",
         "title": "StartConnectOutcome"
       },
       "StartConnectRequest": {
         "additionalProperties": false,
         "description": "``POST /api/connections/start``: the connector, the way, a form way's fields, where the flow ends.",
         "properties": {
+          "ask": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask"
+          },
           "connector_id": {
             "title": "Connector Id",
             "type": "string"
@@ -31697,7 +31916,7 @@
     },
     "/api/connections/start": {
       "post": {
-        "description": "Connect the acting principal's account under exactly one of the connector's ways.\n\nAn ``oauth`` way answers the authorize URL; a ``form`` way stores the connection and answers it.",
+        "description": "Connect the acting principal's account under exactly one of the connector's ways.\n\nAn ``oauth`` way answers the authorize URL; a ``form`` way stores the connection and answers it.\n``ask`` names a session's connect ask of the connector, read before anything starts — its\nrefusal the request's answer — and completed at the flow's end.",
         "operationId": "post_api_connections_start",
         "requestBody": {
           "content": {
@@ -31747,6 +31966,26 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
           },
           "409": {
             "content": {
@@ -32007,7 +32246,7 @@
     },
     "/api/connections/{connection_id}/reconnect": {
       "post": {
-        "description": "Re-run the connection's recorded way, or re-make it under another; the owner's act.",
+        "description": "Re-run the connection's recorded way, or re-make it under another; the owner's act.\n\n``ask`` names a session's connect ask of the connection's connector, read before anything starts\nand completed at the flow's end, as a connect's is.",
         "operationId": "post_api_connections_connection_id_reconnect",
         "parameters": [
           {

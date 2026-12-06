@@ -9,7 +9,9 @@ discriminator AND a load-bearing status code, which the adapter envelope cannot 
 a native handler in the router.
 
 The connect, reconnect and sub-service operations take the request-derived ``origin`` as a flat
-argument the route's extractor computes at the HTTP edge, so the operation stays request-free.
+argument the route's extractor computes at the HTTP edge, so the operation stays request-free. A
+connect or reconnect that names a session's connect ask reads it before anything starts; a ``form``
+way's flow ends in its answer, which completes the ask (an ``oauth`` way's completion does).
 Connection views NEVER carry tokens or form values — only the stored, non-secret record fields.
 """
 
@@ -52,6 +54,7 @@ from tai42_skeleton.connectors.runtime.probe import probe
 from tai42_skeleton.connectors.runtime.refresh import serve_record
 from tai42_skeleton.connectors.runtime.resolver import resolved_of
 from tai42_skeleton.connectors.service import connection_service
+from tai42_skeleton.connectors.service.connection_service.connect_ask import complete_connect_ask, read_connect_ask
 from tai42_skeleton.connectors.service.connection_service.ownership import CONNECTION_FEATURE
 from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
@@ -65,7 +68,14 @@ from tai42_skeleton.connectors.store.persistence import (
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
 from tai42_skeleton.connectors.token_injection import managed_auth_of
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    NotSupportedError,
+    operation,
+)
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     SharedRecordView,
@@ -243,11 +253,14 @@ async def _probe_sub_service(record: ConnectionRecord, entry: InstalledConnector
         return False
 
 
-def _outcome(result: StartConnectResult | ConnectionRecord) -> dict[str, Any]:
+async def _outcome(result: StartConnectResult | ConnectionRecord, ask: str | None) -> dict[str, Any]:
+    """The flow's answer: an ``oauth`` way's authorize URL, or a ``form`` way's record with its ask completed."""
     if isinstance(result, StartConnectResult):
         return StartConnectResponse(flow_id=result.flow_id, authorize_url=result.authorize_url).model_dump(mode="json")
+    ask_outcome = await complete_connect_ask(result, ask)
     # A record an act answers was written claiming its slot: the act's write committed it.
-    return connection_view(result, single=connection_service.slot_of(result).single).model_dump(mode="json")
+    view = connection_view(result, single=connection_service.slot_of(result).single).model_dump(mode="json")
+    return {**view, **ask_outcome.model_dump(exclude_none=True)}
 
 
 # -- The directory and the connections (reads) -------------------------------
@@ -375,7 +388,7 @@ async def _service_call[T](call: Awaitable[T]) -> T:
     summary="Connect an account",
     tags=["connections"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotSupportedError],
+    errors=[BadRequestError, ConflictError, ForbiddenError, NotFoundError, NotSupportedError],
     request_model=StartConnectRequest,
     response_model=StartConnectOutcome,
 )
@@ -385,12 +398,17 @@ async def start_connect(
     way: str | None = None,
     fields: dict[str, str] | None = None,
     return_url: str | None = None,
+    ask: str | None = None,
 ) -> dict[str, Any]:
     """Connect the acting principal's account under exactly one of the connector's ways.
 
     An ``oauth`` way answers the authorize URL; a ``form`` way stores the connection and answers it.
+    ``ask`` names a session's connect ask of the connector, read before anything starts — its
+    refusal the request's answer — and completed at the flow's end.
     """
     _require_store()
+    if ask is not None:
+        await read_connect_ask(ask, connector_id)
     async with owned_create(CONNECTION_KIND) as owner:
         result = await _service_call(
             connection_service.start_connect(
@@ -400,16 +418,17 @@ async def start_connect(
                 fields=fields or {},
                 return_url=return_url,
                 origin=origin,
+                ask=ask,
             )
         )
-    return _outcome(result)
+    return await _outcome(result, ask)
 
 
 @operation(
     summary="Reconnect a connection",
     tags=["connections"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
+    errors=[BadRequestError, ConflictError, ForbiddenError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
     request_model=ReconnectRequest,
     response_model=StartConnectOutcome,
 )
@@ -419,21 +438,33 @@ async def reconnect(
     way: str | None = None,
     fields: dict[str, str] | None = None,
     return_url: str | None = None,
+    ask: str | None = None,
 ) -> dict[str, Any]:
-    """Re-run the connection's recorded way, or re-make it under another; the owner's act."""
+    """Re-run the connection's recorded way, or re-make it under another; the owner's act.
+
+    ``ask`` names a session's connect ask of the connection's connector, read before anything starts
+    and completed at the flow's end, as a connect's is.
+    """
     async with owners_write(
         CONNECTION_KIND,
         connection_id,
         OwnershipAct.EDIT,
         feature=CONNECTION_FEATURE,
         read=lambda: _record_or_404(connection_id),
-    ):
+    ) as record:
+        if ask is not None:
+            await read_connect_ask(ask, record.connector_id)
         result = await _service_call(
             connection_service.start_reconnect(
-                connection_id=connection_id, way=way, fields=fields or {}, return_url=return_url, origin=origin
+                connection_id=connection_id,
+                way=way,
+                fields=fields or {},
+                return_url=return_url,
+                origin=origin,
+                ask=ask,
             )
         )
-    return _outcome(result)
+    return await _outcome(result, ask)
 
 
 @operation(

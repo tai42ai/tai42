@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tai42_skeleton.access_control.user import TaiUser
+from tai42_skeleton.connectors.connect_ask_steps import register_connect_ask_step
 from tai42_skeleton.extensions.registry import extension_name
 from tai42_skeleton.sessions.kind_registry import installed_kind, kind_item, register_agent_kind
 from tai42_skeleton.template.reads import template_reads
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from tai42_contract.agent import Agent
     from tai42_contract.agent_kinds import AgentKind
     from tai42_contract.backend import Backend
+    from tai42_contract.connectors.connect_ask import ConnectAskStep
     from tai42_contract.connectors.installed import InstalledConnector
     from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.connectors.store import ConnectorTokenStore
@@ -285,6 +287,10 @@ class ConnectorsFacet(_Facet):
     def register_connector(self, entry: InstalledConnector) -> None:
         """Register an installed item's connector."""
         return self._app._register_connector(entry)
+
+    def register_connect_ask_step(self, step: ConnectAskStep) -> None:
+        """Register a step a session's connect ask waits on before it is answered."""
+        register_connect_ask_step(step)
 
     @property
     def token_store(self) -> ConnectorTokenStore:

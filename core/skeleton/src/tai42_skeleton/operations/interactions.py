@@ -4,7 +4,9 @@
 (``POST /api/interactions/{interaction_id}/answer``): the value is validated
 server-side against the stored question's ``answer_format`` before the blocked
 caller is woken; an invalid answer is rejected loudly and the caller stays
-blocked. An EXTERNAL question is answered through its callback URL, never here.
+blocked. An EXTERNAL question is answered through its callback URL, never here;
+``read_open_interaction`` and ``answer_open_interaction`` hold the door's gates but
+that refusal, for the act that completes an external ask's own surface.
 
 The answer is validated through the shared ``check_answer``
 (``tai42_app.interactions.check_answer`` /
@@ -17,6 +19,7 @@ hands this operation the already-parsed ``answer`` value.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 
@@ -162,6 +165,26 @@ async def _held_state(store: InteractionStore, r: Any, interaction_id: str) -> I
     raise NotFoundError("Interaction not found")
 
 
+async def _held_person_ask(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
+    """The held state of ``interaction_id``; a caller ask, addressed to the calling run, is a 409."""
+    state = await _held_state(store, r, interaction_id)
+    if is_caller_ask(state):
+        # A caller ask is addressed to the calling run and resolved only by that run
+        # resuming; the human answer door never answers it.
+        raise ConflictError(CALLER_ASK_RESOLUTION_REFUSED)
+    return state
+
+
+def _refuse_ended(state: InteractionState) -> InteractionState:
+    """``state``, or a 409 where it is already answered or withdrawn."""
+    if state.status == "answered":
+        raise ConflictError("Interaction already answered")
+    withdrawn = withdrawn_refusal(state)
+    if withdrawn is not None:
+        raise ConflictError(withdrawn)
+    return state
+
+
 async def _load_answerable_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
     """Read the interaction state and run the pre-audience guards.
 
@@ -169,19 +192,15 @@ async def _load_answerable_state(store: InteractionStore, r: Any, interaction_id
     question a 400 (answered via its callback URL), an already-answered or withdrawn question a 409. Returns the
     answerable state.
     """
-    state = await _held_state(store, r, interaction_id)
-    if is_caller_ask(state):
-        # A caller ask is addressed to the calling run and resolved only by that run
-        # resuming; the human answer door never answers it.
-        raise ConflictError(CALLER_ASK_RESOLUTION_REFUSED)
+    state = await _held_person_ask(store, r, interaction_id)
     if state.request.answer_format is AnswerFormat.EXTERNAL:
         raise BadRequestError("external interactions are answered via their callback URL")
-    if state.status == "answered":
-        raise ConflictError("Interaction already answered")
-    withdrawn = withdrawn_refusal(state)
-    if withdrawn is not None:
-        raise ConflictError(withdrawn)
-    return state
+    return _refuse_ended(state)
+
+
+async def _load_open_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
+    """The pre-audience guards of :func:`_load_answerable_state` but its refusal of an EXTERNAL question."""
+    return _refuse_ended(await _held_person_ask(store, r, interaction_id))
 
 
 def _mismatch_text(exc: AnswerMismatchError, request: InteractionRequest) -> str:
@@ -235,6 +254,15 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
     read/stream frame), so the unauthenticated callback route stays the sole ticket-bearing
     surface and no filtered stream leaks it.
     """
+    return await _answer(interaction_id, answer, _load_answerable_state)
+
+
+#: How a door reads the state it answers: the gates it holds before the audience check.
+_StateLoader = Callable[[InteractionStore, Any, str], Awaitable[InteractionState]]
+
+
+async def _answer(interaction_id: str, answer: Any, load_state: _StateLoader) -> dict:
+    """Answer ``interaction_id`` with ``answer`` on the state ``load_state`` reads, through the door's one claim."""
     # OFF gate: with no store configured no interaction can exist — a 404
     # byte-identical to the genuine miss below, so the door is no oracle.
     if not interactions_store_configured():
@@ -242,64 +270,92 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
     store = InteractionStore(interactions_settings().key_prefix)
 
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        state = await _load_answerable_state(store, r, interaction_id)
-        answered_by = _authorize_actor(state)
-        try:
-            # ``check_answer`` returns the answer the consumer receives — identical to the
-            # input but for a FORM, whose conditionally-hidden fields are dropped here once
-            # (the single facet), so every answer door records the same effective answer.
-            answer = check_answer(
-                QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload),
-                answer,
-            )
-        except AnswerMismatchError as exc:
-            raise BadRequestError(_mismatch_text(exc, state.request)) from exc
-        # The consumer's submit check is enforced HERE, by the server, before anything records:
-        # a reacting form that declares ``submitted`` runs its handler through the one reaction
-        # chokepoint with the effective answer. A clean run proceeds; per-field errors refuse the
-        # answer (the form stays open); a handler raise/timeout refuses loudly. A client that ran
-        # the check first is only an early-error optimisation — the server never skips it.
-        try:
-            await enforce_submitted_check(
-                interaction_id, state.request.answer_format, state.request.format_payload, answer
-            )
-        except SubmittedCheckRejectedError as exc:
-            raise BadRequestError(exc.reason) from exc
-        except FormReactionClosedError as exc:
-            raise ConflictError(exc.reason) from exc
-        except FormReactionHandlerError as exc:
-            raise UpstreamError(exc.reason) from exc
-        response = InteractionResponse(
-            interaction_id=interaction_id,
-            answer=answer,
-            answered_by=answered_by,
-            answered_at=datetime.now(UTC),
-        )
-        # An async park enqueues its durable continuation-due record atomically with
-        # the claim; a sync question passes no timing and enqueues nothing.
-        due_ttl, due_first_attempt_at_ms = (
-            continuation_due_timing(interactions_settings()) if state.request.mode == "async" else (None, None)
-        )
-        claimed = await _claim_or_serialization_error(
-            store,
-            r,
-            response,
-            state.group_id,
-            _reply_ttl(state.request),
-            continuation_due_ttl=due_ttl,
-            continuation_first_attempt_at_ms=due_first_attempt_at_ms,
-        )
-        if claimed is None:
-            raise BadRequestError("answer payload could not be serialized")
-        if not claimed:
-            await _refuse_lost_claim(store, r, interaction_id)
-        # This door claimed the answer: if the question is an async park, fire its
-        # stored continuation ONCE (the shared post-claim seam both answer doors run,
-        # so the fire happens exactly once regardless of which door claimed).
-        await fire_continuation_after_claim(r, store, state.request, response)
-        await complete_owed_settle(r, store, interaction_id)
+        state = await load_state(store, r, interaction_id)
+        await _record_answer(store, r, state, answer)
 
     return {"interaction_id": interaction_id, "status": "answered"}
+
+
+async def _record_answer(store: InteractionStore, r: Any, state: InteractionState, answer: Any) -> None:
+    """Check ``answer`` against the ask ``state`` holds, claim it for the caller, and wake what waits on it."""
+    interaction_id = state.request.interaction_id
+    answered_by = _authorize_actor(state)
+    try:
+        # ``check_answer`` returns the answer the consumer receives — identical to the
+        # input but for a FORM, whose conditionally-hidden fields are dropped here once
+        # (the single facet), so every answer door records the same effective answer.
+        answer = check_answer(
+            QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload),
+            answer,
+        )
+    except AnswerMismatchError as exc:
+        raise BadRequestError(_mismatch_text(exc, state.request)) from exc
+    # The consumer's submit check is enforced HERE, by the server, before anything records:
+    # a reacting form that declares ``submitted`` runs its handler through the one reaction
+    # chokepoint with the effective answer. A clean run proceeds; per-field errors refuse the
+    # answer (the form stays open); a handler raise/timeout refuses loudly. A client that ran
+    # the check first is only an early-error optimisation — the server never skips it.
+    try:
+        await enforce_submitted_check(interaction_id, state.request.answer_format, state.request.format_payload, answer)
+    except SubmittedCheckRejectedError as exc:
+        raise BadRequestError(exc.reason) from exc
+    except FormReactionClosedError as exc:
+        raise ConflictError(exc.reason) from exc
+    except FormReactionHandlerError as exc:
+        raise UpstreamError(exc.reason) from exc
+    response = InteractionResponse(
+        interaction_id=interaction_id,
+        answer=answer,
+        answered_by=answered_by,
+        answered_at=datetime.now(UTC),
+    )
+    # An async park enqueues its durable continuation-due record atomically with
+    # the claim; a sync question passes no timing and enqueues nothing.
+    due_ttl, due_first_attempt_at_ms = (
+        continuation_due_timing(interactions_settings()) if state.request.mode == "async" else (None, None)
+    )
+    claimed = await _claim_or_serialization_error(
+        store,
+        r,
+        response,
+        state.group_id,
+        _reply_ttl(state.request),
+        continuation_due_ttl=due_ttl,
+        continuation_first_attempt_at_ms=due_first_attempt_at_ms,
+    )
+    if claimed is None:
+        raise BadRequestError("answer payload could not be serialized")
+    if not claimed:
+        await _refuse_lost_claim(store, r, interaction_id)
+    # This door claimed the answer: if the question is an async park, fire its
+    # stored continuation ONCE (the shared post-claim seam both answer doors run,
+    # so the fire happens exactly once regardless of which door claimed).
+    await fire_continuation_after_claim(r, store, state.request, response)
+    await complete_owed_settle(r, store, interaction_id)
+
+
+async def read_open_interaction(interaction_id: str) -> InteractionRequest:
+    """The ask ``interaction_id`` as the answer door's gates read it, all but its ``external`` refusal; answers nothing.
+
+    The door's refusals hold: ``404`` for an id the machinery holds nothing of, ``403`` for a caller
+    the ask is not addressed to, ``409`` for an ask answered or withdrawn. Its caller completes an
+    ``external`` ask's own surface, which the door's route and tool face refuse.
+    """
+    if not interactions_store_configured():
+        raise NotFoundError("Interaction not found")
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        state = await _load_open_state(store, r, interaction_id)
+    _authorize_actor(state)
+    return state.request
+
+
+async def answer_open_interaction(interaction_id: str, answer: Any) -> dict:
+    """Answer ``interaction_id`` as :func:`answer_interaction` does, all but its ``external`` refusal.
+
+    Its caller completes an ``external`` ask's own surface, under the identity the ask is addressed to.
+    """
+    return await _answer(interaction_id, answer, _load_open_state)
 
 
 @operation(

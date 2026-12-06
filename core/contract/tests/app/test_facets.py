@@ -87,8 +87,9 @@ EXPECTED_FACADE = {
     "on_template_evicted",
     "template_reads",
     "register_template_delete_referee",
-    # connectors (5)
+    # connectors (6)
     "register_connector",
+    "register_connect_ask_step",
     "token_store",
     "resolve_connection",
     "resolve_shared_connection",
@@ -396,12 +397,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 192 (sub-protocol, member) pairs over 185 distinct names — ``store`` is exposed
+    # 193 (sub-protocol, member) pairs over 186 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
     # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 185, f"union={len(union)}"
-    assert total == 192 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 186, f"union={len(union)}"
+    assert total == 193 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_eight_namespaces():

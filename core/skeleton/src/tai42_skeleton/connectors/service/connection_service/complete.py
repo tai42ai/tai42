@@ -30,6 +30,7 @@ from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.ownership import owned_writes, owners_write
 
+from .connect_ask import complete_connect_ask
 from .listing import list_the_acts_entries
 from .ownership import CONNECTION_FEATURE
 from .persist import _persist, slot_of
@@ -54,7 +55,8 @@ async def complete_connect(
     login's recorded issuer, resource and client are the truth for this exchange: when the
     connector's authorization now resolves to another issuer or resource the completion fails
     before any token request. Once the record is persisted, the entries of the sub-services it
-    enables are listed with it (:func:`list_the_acts_entries`).
+    enables are listed with it (:func:`list_the_acts_entries`), and the connect ask the flow names
+    is completed with it (:func:`complete_connect_ask`), its outcome on the result.
     """
     flow_state = await state.get_and_delete(flow_id)
     if flow_state is None:
@@ -112,20 +114,39 @@ async def complete_connect(
     )
     grant = authorization.grant_for(resolved, client)
 
-    if flow_state.operation in (
-        state.FlowOperation.RECONNECT,
-        state.FlowOperation.TOGGLE_SUBSERVICE_ON,
-    ):
-        return await _complete_reconnect_or_toggle(
-            flow_state=flow_state,
-            item=entry.item,
-            descriptor=descriptor,
-            resolved=resolved,
-            client=client,
-            token_resp=token_resp,
-            grant=grant,
-        )
+    regrant = flow_state.operation in (state.FlowOperation.RECONNECT, state.FlowOperation.TOGGLE_SUBSERVICE_ON)
+    complete_write = _complete_reconnect_or_toggle if regrant else _complete_fresh_connect
+    record = await complete_write(
+        flow_state=flow_state,
+        item=entry.item,
+        descriptor=descriptor,
+        resolved=resolved,
+        client=client,
+        token_resp=token_resp,
+        grant=grant,
+    )
+    return CompleteConnectResult(
+        connection_id=record.connection_id,
+        return_url=flow_state.return_url,
+        operation=flow_state.operation,
+        ask_outcome=await complete_connect_ask(record, flow_state.ask),
+    )
 
+
+async def _complete_fresh_connect(
+    *,
+    flow_state: state.OAuthFlowState,
+    item: str,
+    descriptor: ConnectorDescriptor,
+    resolved: authorization.ResolvedAuthorization,
+    client: authorization.ResolvedClient,
+    token_resp: oauth_client.TokenResponse,
+    grant: ConnectionGrant,
+) -> ConnectionRecord:
+    """Write the new record the sign-in made, its owner's create, and list its entries with it.
+
+    A write that fails revokes the answer's fresh grant (:func:`_revoke_fresh_grant`), no record holding it.
+    """
     account_identity = _extract_account_identity(token_resp.raw) or "unknown"
 
     connection_id = str(uuid.uuid4())
@@ -157,11 +178,8 @@ async def complete_connect(
         # masks the original error.
         await _revoke_fresh_grant(descriptor, resolved, client, token_resp)
         raise
-    await list_the_acts_entries(record, entry.item)
-
-    return CompleteConnectResult(
-        connection_id=connection_id, return_url=flow_state.return_url, operation=flow_state.operation
-    )
+    await list_the_acts_entries(record, item)
+    return record
 
 
 async def _exchange(
@@ -238,7 +256,7 @@ async def _complete_reconnect_or_toggle(
     client: authorization.ResolvedClient,
     token_resp: oauth_client.TokenResponse,
     grant: ConnectionGrant,
-) -> CompleteConnectResult:
+) -> ConnectionRecord:
     """Replace the grant, tokens, scopes and enabled sub-services on an existing record, its owner's edit.
 
     The record is read, the edit asked of the one ownership check and its owner's standing read
@@ -314,8 +332,7 @@ async def _complete_reconnect_or_toggle(
         raise
 
     await list_the_acts_entries(updated, item)
-
-    return CompleteConnectResult(connection_id=cid, return_url=flow_state.return_url, operation=flow_state.operation)
+    return updated
 
 
 def _same_grant(old: ConnectionGrant | None, new: ConnectionGrant | None) -> bool:

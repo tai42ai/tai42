@@ -8,6 +8,7 @@ error types.
 from __future__ import annotations
 
 from tai42_contract.connectors.call import NoCallConnectionError, bound_call_connection, call_connection
+from tai42_contract.connectors.connect_ask import ConnectAsk, ConnectAskHold, ConnectAskStep
 from tai42_contract.connectors.errors import (
     ConnectionRefusedByResolverError,
     ConnectorClientRequiredError,
@@ -17,7 +18,9 @@ from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import (
     CONNECTION_KIND,
     UUID_RE,
+    ConnectAskOutcome,
     ConnectionCredential,
+    ConnectionFlowView,
     ConnectionGrant,
     ConnectionRecord,
     ConnectionsListResponse,
@@ -82,8 +85,13 @@ __all__ = [
     "UUID_RE",
     "CompleteConnectResult",
     "ConfigFieldSpec",
+    "ConnectAsk",
+    "ConnectAskHold",
+    "ConnectAskOutcome",
+    "ConnectAskStep",
     "ConnectionConflictError",
     "ConnectionCredential",
+    "ConnectionFlowView",
     "ConnectionGrant",
     "ConnectionRecord",
     "ConnectionRefusedByResolverError",

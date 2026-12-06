@@ -198,6 +198,7 @@ from tai42_e2e.manifests.sessions import (
     build_sessions_retention_stack,
     build_sessions_stack,
     build_sessions_takeover_stack,
+    build_sessions_without_public_address_stack,
 )
 from tai42_e2e.manifests.stripe import (
     _STRIPE_TEST_SECRET_KEY,
@@ -385,6 +386,7 @@ __all__ = [
     "build_sessions_retention_stack",
     "build_sessions_stack",
     "build_sessions_takeover_stack",
+    "build_sessions_without_public_address_stack",
     "build_setup_stack",
     "build_shipped_connectors_stack",
     "build_sse_auth_stack",

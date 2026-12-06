@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.connectors.errors import ConnectorClientRequiredError
-from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionState
+from tai42_contract.connectors.models import CONNECTION_KIND, ConnectAskOutcome, ConnectionState
 from tai42_contract.connectors.service import (
     CompleteConnectResult,
     ConnectionConflictError,
@@ -27,6 +27,7 @@ from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCanc
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store.catalog_store import ConnectorCategory
 from tai42_skeleton.connectors.store.persistence import ServedRecord
+from tai42_skeleton.operations import BadRequestError
 
 from .._fakes.ownership_check import set_ownership_gate
 from .._http_responses import response_data, response_error, response_json
@@ -173,6 +174,84 @@ async def test_start_connect_form_way_answers_the_connection(wiring, monkeypatch
     # The connect's write claimed the record's slot.
     assert (body["connection_id"], body["way"], body["kind"], body["holds_slot"]) == (CID2, "key", "form", True)
     assert "k" not in json.dumps(body.get("config_values", {}))
+
+
+def _ask_seams(monkeypatch, outcome: ConnectAskOutcome | None = None, refusal: Exception | None = None) -> list:
+    """The connect ask's read and completion as the operations reach them; each call recorded in order."""
+    calls: list[tuple[str, ...]] = []
+
+    async def _read(ask_id, connector_id):
+        calls.append(("read", ask_id, connector_id))
+        if refusal is not None:
+            raise refusal
+
+    async def _complete(record, ask_id):
+        calls.append(("complete", record.connection_id, ask_id))
+        return outcome or ConnectAskOutcome()
+
+    monkeypatch.setattr(conn_ops, "read_connect_ask", _read)
+    monkeypatch.setattr(conn_ops, "complete_connect_ask", _complete)
+    return calls
+
+
+async def test_a_form_connect_naming_an_ask_reads_it_first_and_answers_the_record_with_its_outcome(wiring, monkeypatch):
+    calls = _ask_seams(monkeypatch, ConnectAskOutcome(ask_held="bind it first"))
+
+    async def _start(**kw):
+        calls.append(("start", kw["ask"]))
+        return make_form_record(connection_id=CID2)
+
+    registry.register_connector(installed(make_form_stdio_descriptor()))
+    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    body = {"connector_id": "widgets", "fields": {"api_key": "k"}, "ask": "a1"}
+    resp = await router.start_connect(json_body_stand_in(body))
+    assert resp.status_code == 200, response_json(resp)
+    answered = response_data(resp)
+    assert (answered["connection_id"], answered["ask_held"]) == (CID2, "bind it first")
+    assert "ask_closed" not in answered
+    assert calls == [("read", "a1", "widgets"), ("start", "a1"), ("complete", CID2, "a1")]
+
+
+async def test_a_form_connect_whose_ask_was_answered_carries_no_outcome_member(wiring, monkeypatch):
+    _ask_seams(monkeypatch)
+
+    async def _start(**kw):
+        return make_form_record(connection_id=CID2)
+
+    registry.register_connector(installed(make_form_stdio_descriptor()))
+    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    resp = await router.start_connect(json_body_stand_in({"connector_id": "widgets", "ask": "a1"}))
+    answered = response_data(resp)
+    assert "ask_held" not in answered
+    assert "ask_closed" not in answered
+
+
+async def test_a_connect_whose_ask_the_read_refuses_answers_the_refusal_and_starts_nothing(wiring, monkeypatch):
+    calls = _ask_seams(monkeypatch, refusal=BadRequestError("ask a1 is not a connect ask of acme"))
+
+    async def _start(**kw):
+        raise AssertionError("nothing starts on a refused ask")
+
+    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    resp = await router.start_connect(json_body_stand_in({"connector_id": "acme", "ask": "a1"}))
+    assert resp.status_code == 400
+    assert response_error(resp) == "ask a1 is not a connect ask of acme"
+    assert calls == [("read", "a1", "acme")]
+
+
+async def test_an_oauth_reconnect_reads_the_ask_against_the_connection_s_connector_and_carries_it(wiring, monkeypatch):
+    calls = _ask_seams(monkeypatch)
+    monkeypatch.setattr(conn_ops, "load_served_record_or_none", _served({"c1": _record()}))
+
+    async def _reconnect(**kw):
+        calls.append(("start", kw["ask"]))
+        return StartConnectResult(flow_id="f1", authorize_url="https://gh/auth")
+
+    monkeypatch.setattr(router.connection_service, "start_reconnect", _reconnect)
+    resp = await router.reconnect(json_body_stand_in({"ask": "a1"}, connection_id="c1"))
+    assert response_data(resp) == {"flow_id": "f1", "authorize_url": "https://gh/auth"}
+    # An oauth way's flow ends at its sign-in's completion, which completes the ask.
+    assert calls == [("read", "a1", "acme"), ("start", "a1")]
 
 
 async def test_start_connect_validation_400(wiring):
@@ -512,6 +591,27 @@ async def test_oauth_complete_success(wiring, monkeypatch):
     resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     body = response_data(resp)
     assert body == {"kind": "success", "connection_id": "c1", "return_url": "/connections"}
+
+
+async def test_oauth_complete_success_carries_what_the_flow_says_of_its_ask(wiring, monkeypatch):
+    monkeypatch.setattr(router.state, "decode", lambda s: state.DecodedState(flow_id="f1", origin="https://app"))
+
+    async def _complete(**kw):
+        return CompleteConnectResult(
+            connection_id="c1",
+            return_url="/connections",
+            operation=FlowOperation.CONNECT,
+            ask_outcome=ConnectAskOutcome(ask_closed="ask a1 was withdrawn (cancelled)"),
+        )
+
+    monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
+    resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
+    assert response_data(resp) == {
+        "kind": "success",
+        "connection_id": "c1",
+        "return_url": "/connections",
+        "ask_closed": "ask a1 was withdrawn (cancelled)",
+    }
 
 
 # -- async helpers -----------------------------------------------------------

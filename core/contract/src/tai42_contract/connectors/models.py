@@ -371,6 +371,8 @@ class StartConnectRequest(BaseModel):
     fields: dict[str, str] = Field(default_factory=dict)
     # A same-origin path to land on after consent; omitted, the deployment's declared connections page.
     return_url: str | None = None
+    # The session's connect ask the flow answers at its end.
+    ask: str | None = None
 
 
 class ReconnectRequest(BaseModel):
@@ -381,6 +383,21 @@ class ReconnectRequest(BaseModel):
     way: str | None = None
     fields: dict[str, str] = Field(default_factory=dict)
     return_url: str | None = None
+    # The session's connect ask the flow answers at its end.
+    ask: str | None = None
+
+
+class ConnectAskOutcome(BaseModel):
+    """What a connect flow that named an ask says of it: held by a step, or found ended; neither where answered."""
+
+    # A step's hold: the text the person reads; the connection made, the ask open.
+    ask_held: str | None = None
+    # The answer door's text for an ask that ended since the flow's start; the connection made.
+    ask_closed: str | None = None
+
+
+class ConnectionFlowView(ConnectionView, ConnectAskOutcome):
+    """A ``form`` way's connect or reconnect: the record, with what the flow says of the ask it named."""
 
 
 class StartConnectResponse(BaseModel):

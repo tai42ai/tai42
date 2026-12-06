@@ -29,6 +29,9 @@ MANAGED_MCP_SERVER_MODULE = "tai42_e2e_fixtures.managed_mcp_server"
 #: The fixture route that writes a session's input under a door the registry does not hold.
 UNDECLARED_DOOR_INPUT_MODULE = "tai42_e2e_fixtures.undeclared_door_input"
 
+#: The fake connect-ask step, registered on the connections facade at the module's import.
+CONNECT_ASK_STEP_MODULE = "tai42_e2e_fixtures.connect_ask_step"
+
 #: The title of the outside MCP server the sessions stack mounts: its tools are named ``<title>_<tool>``.
 SESSIONS_MOUNTED_MCP_TITLE = "mounted"
 
@@ -78,10 +81,11 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the builtin session tools, ``session_input`` schedulable, and
     ``connection_request`` load. The connections
     and marketplace routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
-    through the stack's stub sign-in service where it has one."""
+    through the stack's stub sign-in service where it has one; the fake connect-ask step is registered."""
     base = build_agent_templates_stack(res, variants)
     manifest = {
         **base.manifest,
+        "lifecycle_modules": [*base.manifest.get("lifecycle_modules", []), CONNECT_ASK_STEP_MODULE],
         "routers_modules": [
             *base.manifest["routers_modules"],
             "tai42_skeleton.routers.sessions",
@@ -188,3 +192,10 @@ __all__ = [
     "build_sessions_stack",
     "build_sessions_takeover_stack",
 ]
+
+
+def build_sessions_without_public_address_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack with no deployment public address: the machinery refuses an ``external`` ask."""
+    base = build_sessions_stack(res, variants)
+    env = {key: value for key, value in base.env.items() if key != "TAI_PUBLIC_BASE_URL"}
+    return replace(base, name="sessions-without-public-address", env=env)

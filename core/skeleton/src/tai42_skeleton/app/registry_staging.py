@@ -1,6 +1,6 @@
 """Coordinated staged-registration lifecycle for every per-generation global.
 
-An epoch build stages each code-populated global — the connector, agent-kind, identity, accounts,
+An epoch build stages each code-populated global — the connector, connect-ask step, agent-kind, identity, accounts,
 door and operation registries, plus the monitoring backend, the Studio plugin registry and the
 route registry's ``/api`` shape index — into a fresh generation off to the side, and promotes
 them ALL TOGETHER only if the build succeeds.
@@ -23,6 +23,7 @@ from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.doors import registry as door_registry
 
 from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.monitoring import registry as monitoring_registry
 from tai42_skeleton.operations.registry import operation_registry
@@ -36,6 +37,7 @@ def begin_staging_all() -> None:
     Each committed generation serving the live epoch is left untouched.
     """
     connector_registry.begin_staging()
+    connect_ask_steps.begin_staging()
     kind_registry.begin_staging()
     identity_registry.begin_staging()
     accounts_registry.begin_staging()
@@ -53,6 +55,7 @@ def commit_staging_all() -> None:
     can observe a mix of generations.
     """
     connector_registry.commit_staging()
+    connect_ask_steps.commit_staging()
     kind_registry.commit_staging()
     identity_registry.commit_staging()
     accounts_registry.commit_staging()
@@ -70,6 +73,7 @@ def abort_staging_all() -> None:
     before.
     """
     connector_registry.abort_staging()
+    connect_ask_steps.abort_staging()
     kind_registry.abort_staging()
     identity_registry.abort_staging()
     accounts_registry.abort_staging()

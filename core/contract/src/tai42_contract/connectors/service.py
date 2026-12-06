@@ -6,11 +6,11 @@ Protocol and the data-holder result types it returns.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
-from tai42_contract.connectors.models import ConnectionRecord, UpstreamRevokeOutcome
+from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord, UpstreamRevokeOutcome
 from tai42_contract.errors import ErrorKind
 
 # -- Errors ---------------------------------------------------------------
@@ -47,11 +47,15 @@ class StartConnectResult:
 
 @dataclass(frozen=True)
 class CompleteConnectResult:
-    """Result of completing an ``oauth`` way's sign-in: the connection, where the flow ends, the operation."""
+    """Result of completing an ``oauth`` way's sign-in: the connection, where the flow ends, the operation.
+
+    ``ask_outcome`` is what the flow says of the connect ask it named; empty where it named none or answered it.
+    """
 
     connection_id: str
     return_url: str
     operation: FlowOperation
+    ask_outcome: ConnectAskOutcome = field(default_factory=ConnectAskOutcome)
 
 
 @dataclass(frozen=True)
@@ -90,11 +94,13 @@ class ConnectionService(Protocol):
         fields: dict[str, str],
         return_url: str | None,
         origin: str,
+        ask: str | None = None,
     ) -> StartConnectResult | ConnectionRecord:
         """Begin a connect of exactly one of the connector's ways.
 
-        An ``oauth`` way persists its flow state and returns the authorize URL; a ``form`` way
-        validates its fields, stores the connection and returns the record.
+        An ``oauth`` way persists its flow state, ``ask`` among it for its completion to answer, and
+        returns the authorize URL; a ``form`` way validates its fields, stores the connection and
+        returns the record.
         """
         ...
 
@@ -106,8 +112,12 @@ class ConnectionService(Protocol):
         fields: dict[str, str],
         return_url: str | None,
         origin: str,
+        ask: str | None = None,
     ) -> StartConnectResult | ConnectionRecord:
-        """Re-run the connection's own way, or re-make it under another of the connector's ways."""
+        """Re-run the connection's own way, or re-make it under another of the connector's ways.
+
+        An ``oauth`` way carries ``ask`` to its completion, as :meth:`start_connect` does.
+        """
         ...
 
     async def complete_connect(
@@ -118,7 +128,7 @@ class ConnectionService(Protocol):
         iss: str | None = None,
         error: str | None = None,
     ) -> CompleteConnectResult:
-        """Finish a sign-in from its redirect: exchange the code and persist the record.
+        """Finish a sign-in from its redirect: exchange the code, persist the record, complete the flow's ask.
 
         ``iss`` and ``error`` are the redirect's parameters: the issuer is checked against the one
         the sign-in was started with before ``error`` or ``code`` is acted on.
