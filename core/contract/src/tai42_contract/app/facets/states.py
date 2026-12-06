@@ -402,7 +402,7 @@ class AppStates(Protocol):
 
         The ``items`` (each a write with its completed origin and touched paths) plus the
         ``next_cursor`` that pages the trail like ``list_subjects``/``search`` page
-        theirs (the last row's id when the page is full, else ``None``).
+        theirs (``None`` when the page is not full).
         """
         ...
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from tai42_contract.states import StateBinding, StateContext
-from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor, unpack_cursor
+from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
@@ -277,12 +277,18 @@ class HookRunsCursor:
         return pack_cursor(self.section, *self.position.to_parts())
 
     @classmethod
-    def from_token(cls, token: str) -> HookRunsCursor:
-        """The position ``token`` names; :class:`MalformedCursorError` for a token no page answered."""
-        section, score, run_id = unpack_cursor(token, 3)
-        if section not in HOOK_RUNS_SECTIONS:
-            raise MalformedCursorError("the cursor is malformed")
-        return cls(section=cast("HookRunsSection", section), position=SortedSetPosition.from_parts(score, run_id))
+    def from_token(cls, token: str, sections: tuple[HookRunsSection, ...] = HOOK_RUNS_SECTIONS) -> HookRunsCursor:
+        """The position ``token`` names in a listing of ``sections``.
+
+        :class:`~tai42_kit.utils.keyset_paging.MalformedCursorError` for a token no page of that listing answered.
+        """
+
+        def from_parts(section: str, score: str, run_id: str) -> HookRunsCursor:
+            if section not in sections:
+                raise ValueError(f"the listing walks {sections}, not {section!r}")
+            return cls(section=cast("HookRunsSection", section), position=SortedSetPosition.from_parts(score, run_id))
+
+        return decode_cursor(token, 3, from_parts)
 
 
 RetryOutcome = Literal["ok", "missing", "not_failed", "refused"]

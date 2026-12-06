@@ -212,11 +212,11 @@ class FakeStatesStore:
             counts[template] = counts.get(template, 0) + 1
         return counts
 
-    async def writes(self, state, subject, *, limit, cursor):
+    async def writes(self, state, subject, *, limit, before):
         rows = list(
             self.write_rows.get((state, subject.target_kind, subject.target_name, subject.kind, subject.key), [])
         )
-        start = 0 if cursor is None else next((i for i, r in enumerate(rows) if r["id"] < int(cursor)), len(rows))
+        start = 0 if before is None else next((i for i, r in enumerate(rows) if r["id"] < before), len(rows))
         return copy.deepcopy(rows[start : start + limit])
 
     async def upsert_template(self, name, body, shipped_hash, *, conn=None):

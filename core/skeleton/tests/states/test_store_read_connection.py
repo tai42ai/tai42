@@ -63,7 +63,7 @@ _READS: dict[str, Callable[[PostgresStatesStore], Awaitable[Any]]] = {
     "list_aliases": lambda s: s.list_aliases("alerts"),
     "list_subjects": lambda s: s.list_subjects("alerts", kind=None, limit=10, cursor=None),
     "search_records": lambda s: s.search_records("alerts", {"n": 1}, limit=10, cursor=None),
-    "writes": lambda s: s.writes("alerts", _SUBJECT, limit=10, cursor=None),
+    "writes": lambda s: s.writes("alerts", _SUBJECT, limit=10, before=None),
     "op_applied": lambda s: s.op_applied("op-1"),
 }
 

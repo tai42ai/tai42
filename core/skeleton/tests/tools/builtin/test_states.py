@@ -135,7 +135,7 @@ class _FakeStore:
             }
         )
 
-    async def writes(self, state, subject, *, limit, cursor):
+    async def writes(self, state, subject, *, limit, before):
         rows = list(reversed(self.write_rows.get(self._key(state, subject), [])))
         return rows[:limit]
 

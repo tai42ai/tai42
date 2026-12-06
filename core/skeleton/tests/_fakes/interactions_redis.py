@@ -308,7 +308,7 @@ class FakeRedis:
         self._bump(key)
         return True
 
-    def _zadd(self, key, mapping, gt=False) -> int:
+    def _zadd(self, key, mapping, gt=False, nx=False) -> int:
         self._expired(key)
         z = self._zsets.setdefault(key, {})
         added = 0
@@ -318,9 +318,9 @@ class FakeRedis:
             if member not in z:
                 z[member] = score
                 added += 1
-            elif not gt or score > z[member]:
-                # ``GT`` updates an existing member only when the new score is
-                # greater; without ``GT`` every write updates unconditionally.
+            elif not nx and (not gt or score > z[member]):
+                # ``NX`` never updates an existing member; ``GT`` updates one only when the
+                # new score is greater; with neither, every write updates unconditionally.
                 z[member] = score
         self._bump(key)
         return added

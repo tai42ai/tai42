@@ -350,7 +350,8 @@ class _StoreWrites(_StoreWritesBase):
         )
         pipe.hset(state_key, mapping=state_mapping)
         pipe.incr(count_key)
-        pipe.zadd(self.pending_key, {request.group_id: ttl._created_ms(request)})
+        # Set-once so a group keeps its place in the pending order, which the list door's cursor pages after.
+        pipe.zadd(self.pending_key, {request.group_id: ttl._created_ms(request)}, nx=True)
         # Extend-only so a later question with a SHORTER deadline never shortens it.
         pipe.zadd(self.pending_deadline_key, {request.group_id: ttl._timeout_ms(request)}, gt=True)
         if request.mode == "async" and request.expiry_at is not None:

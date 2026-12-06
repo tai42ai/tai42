@@ -19,6 +19,7 @@ from typing import Annotated, Any
 import typer
 
 from tai42_cli.commands._common import (
+    PageCursor,
     app_context,
     covers,
     emit_records,
@@ -215,12 +216,12 @@ def list_state_subjects(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     kind: Annotated[str | None, typer.Option("--kind", help="Restrict to one subject kind.")] = None,
-    limit: Annotated[int | None, typer.Option("--limit", help="Page size.")] = None,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="A keyset cursor from a prior page.")] = None,
+    page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
+    cursor: PageCursor = None,
 ) -> None:
     """Page the subjects holding a record for a state."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"kind": kind, "limit": limit, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"kind": kind, "limit": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/subjects", params=params or None))
 
@@ -231,14 +232,14 @@ def search_state_records(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     filters: Annotated[str, typer.Option("--filters", help="A JSON object the record document must contain.")],
-    limit: Annotated[int | None, typer.Option("--limit", help="Page size.")] = None,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="A keyset cursor from a prior page.")] = None,
+    page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
+    cursor: PageCursor = None,
 ) -> None:
     """Search a state's records by document containment."""
     ctx_obj = app_context(ctx)
     body: dict[str, Any] = {"filters": parse_json_object(filters, param_hint="--filters")}
-    if limit is not None:
-        body["limit"] = limit
+    if page_size is not None:
+        body["limit"] = page_size
     if cursor is not None:
         body["cursor"] = cursor
     with ctx_obj.client() as client:
@@ -266,12 +267,12 @@ def check_state_records(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     kind: Annotated[str | None, typer.Option("--kind", help="Restrict to one subject kind.")] = None,
-    limit: Annotated[int | None, typer.Option("--limit", help="Page size.")] = None,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="A keyset cursor from a prior page.")] = None,
+    page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
+    cursor: PageCursor = None,
 ) -> None:
     """Page a state's stored records that do not fit its current effective schema."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"kind": kind, "limit": limit, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"kind": kind, "limit": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/records/check", params=params or None))
 
@@ -470,12 +471,12 @@ def list_state_writes(
     target_name: _TARGET_NAME,
     kind: _KIND,
     key: _KEY,
-    limit: Annotated[int | None, typer.Option("--limit", help="Page size.")] = None,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="A keyset cursor from a prior page.")] = None,
+    page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
+    cursor: PageCursor = None,
 ) -> None:
     """Page a subject's write audit trail."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"limit": limit, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"limit": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(
             ctx_obj,
@@ -518,12 +519,12 @@ def list_state_pending_saves(
     status: Annotated[
         str | None, typer.Option("--status", help="'outstanding' (every save) or 'failed' (the failed ones).")
     ] = None,
-    limit: Annotated[int | None, typer.Option("--limit", help="Page size.")] = None,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="A keyset cursor from a prior page.")] = None,
+    page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
+    cursor: PageCursor = None,
 ) -> None:
     """List the outstanding pending state saves, newest first."""
     ctx_obj = app_context(ctx)
-    params = {k: v for k, v in {"status": status, "limit": limit, "cursor": cursor}.items() if v is not None}
+    params = {k: v for k, v in {"status": status, "limit": page_size, "cursor": cursor}.items() if v is not None}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get("/api/state-pending-saves", params=params or None))
 

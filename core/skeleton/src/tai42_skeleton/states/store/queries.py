@@ -102,11 +102,11 @@ class _RecordQueryStore(_StoreBase):
             return list(await cur.fetchall())
 
     async def writes(
-        self, state: str, subject: StateSubject, *, limit: int, cursor: str | None
+        self, state: str, subject: StateSubject, *, limit: int, before: int | None
     ) -> list[dict[str, Any]]:
         """One keyset page of a subject's write ledger, newest first (by ``id`` DESC).
 
-        Starts strictly before ``cursor`` (the last ``id`` seen). The subject resolves
+        Starts strictly before ``before`` (the last ``id`` seen). The subject resolves
         through the alias table so the audit trail follows a fold.
         """
         async with (
@@ -119,7 +119,7 @@ class _RecordQueryStore(_StoreBase):
                 "SELECT id, seq, at, door, actor, consumer, meta, run_id, turn_id, paths, op_id FROM state_writes "
                 "WHERE state = %s AND target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s"
             )
-            if cursor is None:
+            if before is None:
                 await cur.execute(
                     base + " ORDER BY id DESC LIMIT %s",
                     (state, subject.target_kind, subject.target_name, kind, key, limit),
@@ -127,6 +127,6 @@ class _RecordQueryStore(_StoreBase):
             else:
                 await cur.execute(
                     base + " AND id < %s ORDER BY id DESC LIMIT %s",
-                    (state, subject.target_kind, subject.target_name, kind, key, int(cursor), limit),
+                    (state, subject.target_kind, subject.target_name, kind, key, before, limit),
                 )
             return list(await cur.fetchall())

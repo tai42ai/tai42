@@ -393,7 +393,7 @@ def test_hook_runs_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) -> N
     result = run_cli(
         monkeypatch,
         handler,
-        ["hooks", "runs", "list", "--status", "failed", "--limit", "10", "--cursor", "ZmFpbGVk"],
+        ["hooks", "runs", "list", "--status", "failed", "--page-size", "10", "--cursor", "ZmFpbGVk"],
         json_output=True,
     )
     assert result.exit_code == 0, result.output

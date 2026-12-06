@@ -44,3 +44,30 @@ def test_interactions_cancel_conflict_surfaces_error(monkeypatch: pytest.MonkeyP
     result = run_cli(monkeypatch, handler, ["interactions", "cancel", "i_123"])
     assert result.exit_code != 0
     assert "Interaction already answered" in visible(result.output)
+
+
+def test_interactions_list_prints_a_table_ending_with_the_next_page_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = {
+        "items": [{"interaction_id": "i1", "question": "one?"}],
+        "total": 2,
+        "page_size": 1,
+        "next_cursor": "TOKEN123",
+        "truncated": False,
+    }
+
+    result = run_cli(monkeypatch, lambda request: data_response(page), ["interactions", "list", "--page-size", "1"])
+
+    assert result.exit_code == 0, result.output
+    shown = visible(result.output)
+    assert "interaction_id" in shown
+    assert "i1" in shown
+    assert shown.rstrip().endswith("Next page: --cursor TOKEN123")
+
+
+def test_interactions_list_last_page_prints_no_next_page_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = {"items": [], "total": 0, "page_size": 50, "next_cursor": None, "truncated": False}
+
+    result = run_cli(monkeypatch, lambda request: data_response(page), ["interactions", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert "Next page" not in result.output

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
-from tai42_skeleton.operations.errors import ConflictError, NotFoundError, ValidationRejectedError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, ValidationRejectedError
 
 from .conftest import all_runs, fail_times, held_run, hook, operator
 
@@ -107,15 +107,23 @@ async def test_a_cursor_of_the_other_section_is_refused(backend, world, hook_run
         await manager.on_event("t", {"n": i})
     ops = operator(monkeypatch, manager)
     outstanding = await ops.list_hook_runs(status="outstanding", limit=1)
-    with pytest.raises(ValidationRejectedError, match="'cursor' is malformed"):
+    with pytest.raises(BadRequestError) as refused:
         await ops.list_hook_runs(status="failed", cursor=outstanding["next_cursor"])
+    assert refused.value.status == 400
+    assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"
 
 
-@pytest.mark.parametrize("kwargs", [{"status": "pending"}, {"limit": 0}, {"limit": 201}, {"cursor": "not-a-cursor"}])
+@pytest.mark.parametrize("kwargs", [{"status": "pending"}, {"limit": 0}, {"limit": 201}])
 async def test_list_rejects_a_bad_query(kwargs, backend, world, hook_runs, monkeypatch) -> None:
     ops = operator(monkeypatch, hook_runs.use(backend.manager()))
     with pytest.raises(ValidationRejectedError):
         await ops.list_hook_runs(**kwargs)
+
+
+async def test_list_refuses_a_malformed_cursor_as_every_paged_door_does(backend, world, hook_runs, monkeypatch) -> None:
+    ops = operator(monkeypatch, hook_runs.use(backend.manager()))
+    with pytest.raises(BadRequestError, match=r"^'cursor' is malformed; use only a next_cursor a prior page returned$"):
+        await ops.list_hook_runs(cursor="not-a-cursor")
 
 
 async def test_retry_of_a_started_run_replays_the_start_with_its_id(backend, world, hook_runs, monkeypatch) -> None:

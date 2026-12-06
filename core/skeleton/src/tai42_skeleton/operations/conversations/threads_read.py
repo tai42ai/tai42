@@ -9,15 +9,13 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from tai42_kit.utils.keyset_paging import MalformedCursorError
-
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.record_pages import TRANSCRIPT_ORDERS, RouteSearchPosition, TranscriptPage
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX, PersonThreadId, ThreadIdError, parse_thread_id
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import Caller, require_admin
-from tai42_skeleton.operations._paging import MALFORMED_CURSOR, page_limit
+from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.errors import ForbiddenError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import (
     FailedConversationsEnvelope,
@@ -47,12 +45,7 @@ _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 def _parse_thread_cursor(cursor: str | None) -> SortedSetPosition | None:
     """The place in a route's or a thread's index a page continues after; a token no page returned is a 400."""
-    if cursor is None:
-        return None
-    try:
-        return SortedSetPosition.from_token(cursor)
-    except MalformedCursorError:
-        raise BadRequestError(MALFORMED_CURSOR) from None
+    return read_cursor(cursor, SortedSetPosition.from_token)
 
 
 def _parse_status_filter(status: str | None):
@@ -335,10 +328,7 @@ async def search_conversation_messages(
     require_admin(await _pkg.resolve_caller())
     await _require_route(manager, route_name)
     limit = page_limit(page_size, max_page_size=MAX_THREAD_PAGE_SIZE)
-    try:
-        after = RouteSearchPosition.from_token(cursor) if cursor is not None else None
-    except MalformedCursorError:
-        raise BadRequestError(MALFORMED_CURSOR) from None
+    after = read_cursor(cursor, RouteSearchPosition.from_token)
     found, unreadable = await manager.records.search_route_messages(route_name, limit=limit, after=after, q=q)
     return {
         "items": [record.view() for record in found.records],

@@ -102,10 +102,10 @@ async def test_writes_paging_newest_first_and_alias_aware(
         await store.replace(
             "alerts", _subj(), {"n": i}, origin=_ORIGIN, catalog=catalog, validate_subject_in_txn=_admit
         )
-    first = await store.writes("alerts", _subj(), limit=2, cursor=None)
+    first = await store.writes("alerts", _subj(), limit=2, before=None)
     assert len(first) == 2
     assert first[0]["id"] > first[1]["id"]  # newest first
-    nxt = await store.writes("alerts", _subj(), limit=2, cursor=str(first[-1]["id"]))
+    nxt = await store.writes("alerts", _subj(), limit=2, before=first[-1]["id"])
     assert len(nxt) == 1
     assert nxt[0]["id"] < first[-1]["id"]
 
@@ -120,5 +120,5 @@ async def test_writes_follows_a_fold(
         "alerts", s1, s2, "switch", origin=_ORIGIN, catalog=catalog, validate_subjects_in_txn=_admit
     )
     # the old key's audit trail resolves onto the survivor's writes
-    rows = await store.writes("alerts", s1, limit=10, cursor=None)
+    rows = await store.writes("alerts", s1, limit=10, before=None)
     assert rows  # the survivor's replace + the fold write row are visible through the old key

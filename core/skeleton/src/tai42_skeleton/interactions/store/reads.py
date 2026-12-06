@@ -396,8 +396,8 @@ class _StoreReads(_StoreKeys):
     async def pending(self, r: Redis) -> list[PendingQuestion]:
         """The full pending-question set the paged list door serves, each with its place in the order.
 
-        Ordered by ``pending_key`` score (each group's most-recent question
-        ``created_at``) then stream order within a group. Performs the same
+        Ordered by ``pending_key`` score (the ``created_at`` of the question that
+        made each group pending) then stream order within a group. Performs the same
         reconciliation an inline read would, so the door
         holds zero store-key knowledge:
 

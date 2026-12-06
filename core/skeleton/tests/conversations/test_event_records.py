@@ -106,6 +106,47 @@ async def test_latest_thread_record_returns_the_newest_record(monkeypatch):
     assert await store.latest_thread_record("line", "bridge:line:absent", skip_sends=False) is None
 
 
+async def test_latest_thread_record_reads_past_a_member_removed_during_its_walk(monkeypatch):
+    fake = FakeRecordRedis()
+    fake.seed_route("line")
+    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    monkeypatch.setattr(store, "settings", store.settings.model_copy(update={"thread_queue_depth": 2}))
+    base = time.time()
+    await create_record(store, _event_record("older", thread_id="bridge:line:t1", created_at=base))
+    await create_record(store, _event_record("newer", thread_id="bridge:line:t1", created_at=base + 1))
+    for offset, message_id in ((2, "send-a"), (3, "send-b")):
+        await create_record(
+            store,
+            _event_record(
+                message_id,
+                thread_id="bridge:line:t1",
+                created_at=base + offset,
+                origin="send",
+                sent_by="notify",
+                inbound_kind="message",
+                inbound_event=None,
+                submitted_by=None,
+            ),
+        )
+    thread_key = store.settings.keyspace.thread_index_key("line", "bridge:line:t1")
+    load = type(store)._load_searched_record
+    calls = 0
+
+    async def _load_then_remove_newest(self, r, message_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await r.zrem(thread_key, "send-b")
+        return await load(self, r, message_id)
+
+    monkeypatch.setattr(type(store), "_load_searched_record", _load_then_remove_newest)
+
+    latest = await store.latest_thread_record("line", "bridge:line:t1", skip_sends=True)
+
+    assert latest is not None
+    assert latest.message_id == "newer"
+
+
 # -- record round-trip of the event fields ------------------------------------
 
 

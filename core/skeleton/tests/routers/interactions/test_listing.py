@@ -149,16 +149,43 @@ async def test_a_question_answered_ahead_of_the_listing_between_pages_skips_none
     assert [item["interaction_id"] for item in page2["items"]] == ["p2", "p3"]
 
 
+async def _add_dated(wired, iid: str, gid: str, created: datetime) -> None:
+    request = _plain_request_dated(wired.store, iid, gid, created, created + timedelta(hours=1))
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+
+
+async def _walk_pending(cursor: str | None, page_size: int) -> list[str]:
+    listed: list[str] = []
+    while cursor is not None:
+        page = await ops.list_interactions(cursor=cursor, page_size=page_size)
+        listed += [item["interaction_id"] for item in page["items"]]
+        cursor = page["next_cursor"]
+    return listed
+
+
 async def test_a_question_listed_ahead_of_the_cursor_between_pages_repeats_none(wired):
+    start = datetime.now(UTC)
     for i in range(4):
-        await _seed_addressed(wired, f"p{i}", f"g{i}", None)
+        await _add_dated(wired, f"p{i}", f"g{i}", start + timedelta(seconds=i))
     with _identity(user_id="op1", is_admin=True):
         page1 = await ops.list_interactions(page_size=2)
-        await _seed_addressed(wired, "early", "g-early", None)
-        wired.fake._zadd(wired.store.pending_key, {"g-early": 0.0})
+        # Created before the listing began, added after its first page: its group sorts ahead of the cursor.
+        await _add_dated(wired, "early", "g-early", start - timedelta(seconds=10))
         page2 = await ops.list_interactions(cursor=page1["next_cursor"], page_size=2)
     assert [item["interaction_id"] for item in page1["items"]] == ["p0", "p1"]
     assert [item["interaction_id"] for item in page2["items"]] == ["p2", "p3"]
+
+
+async def test_a_question_added_to_a_listed_group_between_pages_repeats_none(wired):
+    start = datetime.now(UTC)
+    for i in range(4):
+        await _add_dated(wired, f"p{i}", f"g{i}", start + timedelta(seconds=i))
+    with _identity(user_id="op1", is_admin=True):
+        page1 = await ops.list_interactions(page_size=2)
+        await _add_dated(wired, "p4", "g0", start + timedelta(seconds=10))
+        rest = await _walk_pending(page1["next_cursor"], 2)
+    assert [item["interaction_id"] for item in page1["items"]] == ["p0", "p1"]
+    assert rest == ["p2", "p3"]
 
 
 async def test_list_off_store_answers_empty_page(wired, monkeypatch):

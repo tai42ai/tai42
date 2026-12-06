@@ -25542,7 +25542,7 @@
       },
       "WritesPage": {
         "additionalProperties": false,
-        "description": "One keyset page of a subject's write ledger.\n\nThe ``items`` (newest first) and the ``next_cursor`` a caller feeds the next call.\n``next_cursor`` is the last row's id (a string) when the page is full, else ``None`` — the\npage-model idiom the subject and search pages share, so a caller pages the audit trail the same\nway it pages them.",
+        "description": "One keyset page of a subject's write ledger.\n\nThe ``items`` (newest first) and the ``next_cursor`` a caller feeds the next call.\n``next_cursor`` is an opaque cursor when the page is full, else ``None`` — the page-model idiom\nthe subject and search pages share, so a caller pages the audit trail the same way it pages them.",
         "properties": {
           "items": {
             "items": {
@@ -35345,6 +35345,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -36617,7 +36627,7 @@
     },
     "/api/interactions": {
       "get": {
-        "description": "The pending questions the inbox shows, one page at a time.\n\nThe initial-load surface a client reads BEFORE applying the live stream\n(``GET /api/interactions/stream``).\n\nOrder is the store's pending order (each group's most-recent question ``created_at``,\nthen stream order within a group). A caller sees only the questions it reads\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so\n``total`` is honest. A ``page_size`` below 1, or a ``cursor`` no page returned, is a 400; a\n``page_size`` above the cap is capped, never refused. A page continues after the cursor's\nplace, so a question answered or added ahead of it moves no later page. The pending read\nreconciles phantom/abandoned questions as it goes (phantom-group prune, abandoned\npast-deadline prune, answered/missing skip). Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\"}`` — ``items``\ncarry the same shape as the stream's add frames, ``next_cursor`` is ``None`` on the last\npage, and ``truncated`` is always ``false`` (the pending index is the whole set, sliced in\nmemory).",
+        "description": "The pending questions the inbox shows, one page at a time.\n\nThe initial-load surface a client reads BEFORE applying the live stream\n(``GET /api/interactions/stream``).\n\nOrder is the store's pending order (the ``created_at`` of the question that made each group\npending, then stream order within a group). A caller sees only the questions it reads\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so\n``total`` is honest. A ``page_size`` below 1, or a ``cursor`` no page returned, is a 400; a\n``page_size`` above the cap is capped, never refused. A page continues after the cursor's\nplace, so a question answered or added ahead of it moves no later page. The pending read\nreconciles phantom/abandoned questions as it goes (phantom-group prune, abandoned\npast-deadline prune, answered/missing skip). Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\"}`` — ``items``\ncarry the same shape as the stream's add frames, ``next_cursor`` is ``None`` on the last\npage, and ``truncated`` is always ``false`` (the pending index is the whole set, sliced in\nmemory).",
         "operationId": "get_api_interactions",
         "parameters": [
           {
@@ -46364,6 +46374,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -47964,6 +47984,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -48048,6 +48078,16 @@
               }
             },
             "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
           },
           "401": {
             "content": {
@@ -49361,6 +49401,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -49550,6 +49600,16 @@
               }
             },
             "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
           },
           "401": {
             "content": {

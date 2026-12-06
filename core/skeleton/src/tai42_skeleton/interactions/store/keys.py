@@ -44,8 +44,8 @@ class _StoreKeys:
         """Parallel index to ``pending_key``, scored by each group's FURTHEST question deadline.
 
         Extend-only via ``ZADD GT``. ``pending_key`` is scored by creation TIME, not deadline — ``add`` sets
-        a group's score to its most recent question's ``created_at`` — so the pending list reads in
-        creation-timestamp order rather than deadline order; only this parallel index carries the deadline
+        a group's score once, to the ``created_at`` of the question that made it pending — so the pending
+        list reads in creation-timestamp order rather than deadline order; only this parallel index carries the deadline
         the atomic phantom purge keys on, and the purge never rescores ``pending_key``.
         """
         return f"{self._p}pending:deadline"

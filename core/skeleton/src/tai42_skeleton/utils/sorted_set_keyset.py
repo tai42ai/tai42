@@ -7,11 +7,11 @@ in either direction, and a read after a position never moves when a member is ad
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor, unpack_cursor
+from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
 from tai42_skeleton.utils.redis_typing import awaited
 
@@ -35,7 +35,7 @@ class SortedSetPosition:
     @classmethod
     def from_token(cls, token: str) -> SortedSetPosition:
         """The position a :meth:`to_token` cursor names; :class:`MalformedCursorError` for any other token."""
-        return cls.from_parts(*unpack_cursor(token, 2))
+        return decode_cursor(token, 2, cls.from_parts)
 
     def to_parts(self) -> tuple[str, str]:
         """The position as the two cursor parts :meth:`from_parts` reads back exactly."""
@@ -43,13 +43,10 @@ class SortedSetPosition:
 
     @classmethod
     def from_parts(cls, score: str, member: str) -> SortedSetPosition:
-        """The position two cursor parts name; :class:`MalformedCursorError` for any other pair."""
-        try:
-            value = float(score)
-        except ValueError:
-            raise MalformedCursorError("the cursor is malformed") from None
+        """The position two cursor parts name; ``ValueError`` for any other pair."""
+        value = float(score)
         if not math.isfinite(value) or not member:
-            raise MalformedCursorError("the cursor is malformed")
+            raise ValueError(f"no sorted-set position: score {score!r}, member {member!r}")
         return cls(score=value, member=member)
 
 
@@ -90,3 +87,19 @@ async def members_after(
             break
         start += size
     return found[:count]
+
+
+async def walk_members(
+    r: Any, key: str, *, descending: bool, window: int, after: SortedSetPosition | None = None
+) -> AsyncIterator[SortedSetPosition]:
+    """Every member of ``key`` past ``after`` in its order, read ``window`` at a time, each window past the last.
+
+    A member added or removed between two windows neither repeats nor hides another, as a read by rank would.
+    """
+    while True:
+        read = await members_after(r, key, after, window, descending=descending)
+        for position in read:
+            yield position
+        if len(read) < window:
+            return
+        after = read[-1]

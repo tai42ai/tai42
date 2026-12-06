@@ -27,7 +27,6 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
-from tai42_kit.utils.keyset_paging import MalformedCursorError
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -37,7 +36,7 @@ from tai42_skeleton.operations import (
     operation_metadata_of,
     register_operation_route,
 )
-from tai42_skeleton.operations._paging import MALFORMED_CURSOR
+from tai42_skeleton.operations._paging import read_cursor
 from tai42_skeleton.operations.response_models.runs import RunView
 from tai42_skeleton.operations.runs import RunsFilterQuery, export_run_views
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op
@@ -108,11 +107,7 @@ async def _extract_runs_query(request: Request) -> dict[str, Any]:
     Raises the door's explicit 400 on a malformed filter, cursor, page size or time bound.
     """
     page_size = _int(request, "pageSize", 50)
-    token = request.query_params.get("cursor")
-    try:
-        cursor = RunIndexCursor.from_token(token) if token is not None else None
-    except MalformedCursorError:
-        raise BadRequestError(MALFORMED_CURSOR) from None
+    cursor = read_cursor(request.query_params.get("cursor"), RunIndexCursor.from_token)
     return {**_extract_runs_filter(request), "cursor": cursor, "page_size": page_size}
 
 

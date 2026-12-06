@@ -8,14 +8,21 @@ carries a NUL byte).
 from __future__ import annotations
 
 import base64
-import binascii
 from collections.abc import Callable, Sequence
+
+from tai42_contract.errors import ErrorKind
 
 _SEPARATOR = "\x00"
 
 
 class MalformedCursorError(ValueError):
-    """A cursor that is not a token :func:`pack_cursor` made with the expected number of parts."""
+    """A cursor that is no token :func:`pack_cursor` made for the listing that reads it."""
+
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+    def __init__(self) -> None:
+        """The one refusal every paged listing answers a malformed cursor with."""
+        super().__init__("'cursor' is malformed; use only a next_cursor a prior page returned")
 
 
 def pack_cursor(*parts: str) -> str:
@@ -26,16 +33,23 @@ def pack_cursor(*parts: str) -> str:
     return base64.urlsafe_b64encode(packed).decode("ascii").rstrip("=")
 
 
-def unpack_cursor(cursor: str, parts: int) -> tuple[str, ...]:
-    """The ``parts`` strings ``cursor`` packs; :class:`MalformedCursorError` for any other token."""
+def decode_cursor[T](cursor: str, parts: int, decode: Callable[..., T]) -> T:
+    """The position ``decode`` builds from the ``parts`` strings ``cursor`` packs.
+
+    :class:`MalformedCursorError` when the token packs another number of parts or ``decode`` refuses them
+    with a ``ValueError``.
+    """
     try:
-        raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
-        unpacked = raw.decode()
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        raise MalformedCursorError("the cursor is malformed") from None
-    split = tuple(unpacked.split(_SEPARATOR))
+        return decode(*_unpack(cursor, parts))
+    except ValueError as exc:
+        raise MalformedCursorError from exc
+
+
+def _unpack(cursor: str, parts: int) -> list[str]:
+    raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+    split = raw.decode().split(_SEPARATOR)
     if len(split) != parts:
-        raise MalformedCursorError("the cursor is malformed")
+        raise ValueError(f"the token packs {len(split)} parts, not {parts}")
     return split
 
 

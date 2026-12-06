@@ -42,7 +42,7 @@ from tai42_kit.clients import client_ctx
 
 from tai42_skeleton.states.db import states_settings
 
-from .cursors import make_cursor
+from .cursors import make_cursor, make_row_cursor, split_row_cursor
 from .retention import store_settings_default_retention, store_settings_retention
 from .store import PostgresStatesStore
 
@@ -55,6 +55,8 @@ __all__ = [
     "PostgresStatesStore",
     "client_ctx",
     "make_cursor",
+    "make_row_cursor",
+    "split_row_cursor",
     "stamp_trace",
     "states_settings",
     "store_settings_default_retention",

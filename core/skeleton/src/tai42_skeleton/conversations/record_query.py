@@ -25,7 +25,7 @@ from tai42_skeleton.conversations.record_pages import (
 )
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
 from tai42_skeleton.utils.redis_typing import awaited
-from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after, past_position
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after, past_position, walk_members
 
 logger = logging.getLogger(__name__)
 
@@ -106,18 +106,13 @@ class RecordQueryMixin(RecordStoreBase):
         unparseable is logged and skipped by the shared loader, never a silent empty result.
         """
         thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
-        depth = self.settings.thread_queue_depth
-        start = 0
+        window = self.settings.thread_queue_depth
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            while True:
-                members = await awaited(r.zrevrange(thread_key, start, start + depth - 1))
-                for member in members:
-                    record = await self._load_searched_record(r, _member(member))
-                    if record is not None and not (skip_sends and record.origin == "send"):
-                        return record
-                if len(members) < depth:
-                    return None
-                start += depth
+            async for position in walk_members(r, thread_key, descending=True, window=window):
+                record = await self._load_searched_record(r, position.member)
+                if record is not None and not (skip_sends and record.origin == "send"):
+                    return record
+        return None
 
     async def list_route_threads(
         self,
@@ -188,33 +183,25 @@ class RecordQueryMixin(RecordStoreBase):
         """
         matched: list[ThreadSummary] = []
         examined = 0
-        rank = 0
         truncated = False
         unreadable = 0
-        while True:
-            window = await awaited(r.zrevrange(key, rank, rank + _records._FILTER_SCAN_WINDOW - 1, withscores=True))
-            if not window:
+        async for position in walk_members(r, key, descending=True, window=_records._FILTER_SCAN_WINDOW):
+            if examined >= _records._FILTER_THREAD_SCAN:
+                truncated = True
                 break
-            for member, score in window:
-                if examined >= _records._FILTER_THREAD_SCAN:
-                    truncated = True
-                    break
-                examined += 1
-                thread_id = _member(member)
-                if address is not None:
-                    suffix = _thread_address_suffix(thread_id, route_name)
-                    if suffix is None or address not in suffix:
-                        continue
-                summary = await self._thread_summary(r, route_name, thread_id, last_activity_at=float(score))
-                if summary is None:
-                    unreadable += 1
+            examined += 1
+            thread_id = position.member
+            if address is not None:
+                suffix = _thread_address_suffix(thread_id, route_name)
+                if suffix is None or address not in suffix:
                     continue
-                if status is not None and summary.last_delivery_status not in status:
-                    continue
-                matched.append(summary)
-            if truncated:
-                break
-            rank += len(window)
+            summary = await self._thread_summary(r, route_name, thread_id, last_activity_at=position.score)
+            if summary is None:
+                unreadable += 1
+                continue
+            if status is not None and summary.last_delivery_status not in status:
+                continue
+            matched.append(summary)
         threads, following = page_past(
             [(_thread_position(summary), summary) for summary in matched], limit, past_position(after, descending=True)
         )
@@ -315,29 +302,17 @@ class RecordQueryMixin(RecordStoreBase):
         matched: list[tuple[SortedSetPosition, ConversationRecord]] = []
         examined = 0
         unreadable = 0
-        rank = 0
-        while True:
-            end = rank + _records._FILTER_SCAN_WINDOW - 1
-            window = (
-                r.zrevrange(thread_key, rank, end, withscores=True)
-                if newest_first
-                else r.zrange(thread_key, rank, end, withscores=True)
-            )
-            members = await awaited(window)
-            if not members:
-                return matched, False, unreadable
-            for member, score in members:
-                if examined >= _records._FILTER_RECORD_SCAN:
-                    return matched, True, unreadable
-                examined += 1
-                position = SortedSetPosition(score=float(score), member=_member(member))
-                record = await self._load_searched_record(r, position.member)
-                if record is None:
-                    unreadable += 1
-                    continue
-                if _record_matches(record, needle):
-                    matched.append((position, record))
-            rank += len(members)
+        async for position in walk_members(r, thread_key, descending=newest_first, window=_records._FILTER_SCAN_WINDOW):
+            if examined >= _records._FILTER_RECORD_SCAN:
+                return matched, True, unreadable
+            examined += 1
+            record = await self._load_searched_record(r, position.member)
+            if record is None:
+                unreadable += 1
+                continue
+            if _record_matches(record, needle):
+                matched.append((position, record))
+        return matched, False, unreadable
 
     async def list_person_thread_records(
         self,
@@ -454,41 +429,28 @@ class RecordQueryMixin(RecordStoreBase):
         threads_examined = 0
         unreadable = 0
         truncated = False
-        thread_rank = 0
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            while not truncated:
-                threads = [
-                    SortedSetPosition(score=float(score), member=_member(member))
-                    for member, score in await awaited(
-                        r.zrevrange(
-                            route_key, thread_rank, thread_rank + _records._FILTER_SCAN_WINDOW - 1, withscores=True
-                        )
-                    )
-                ]
-                if not threads:
+            async for thread in walk_members(r, route_key, descending=True, window=_records._FILTER_SCAN_WINDOW):
+                if threads_examined >= _records._FILTER_THREAD_SCAN:
+                    truncated = True
                     break
-                for thread in threads:
-                    if threads_examined >= _records._FILTER_THREAD_SCAN:
-                        truncated = True
-                        break
-                    threads_examined += 1
-                    (
-                        thread_matches,
-                        thread_examined,
-                        hit_budget,
-                        thread_unreadable,
-                    ) = await self._scan_thread_for_matches(
-                        r, route_name, thread.member, needle, _records._FILTER_RECORD_SCAN - examined
-                    )
-                    matched += [
-                        (RouteSearchPosition(thread=thread, record=place), record) for place, record in thread_matches
-                    ]
-                    examined += thread_examined
-                    unreadable += thread_unreadable
-                    if hit_budget:
-                        truncated = True
-                        break
-                thread_rank += len(threads)
+                threads_examined += 1
+                (
+                    thread_matches,
+                    thread_examined,
+                    hit_budget,
+                    thread_unreadable,
+                ) = await self._scan_thread_for_matches(
+                    r, route_name, thread.member, needle, _records._FILTER_RECORD_SCAN - examined
+                )
+                matched += [
+                    (RouteSearchPosition(thread=thread, record=place), record) for place, record in thread_matches
+                ]
+                examined += thread_examined
+                unreadable += thread_unreadable
+                if hit_budget:
+                    truncated = True
+                    break
         records, following = page_past(
             matched, limit, None if after is None else lambda position: position.follows(after)
         )
@@ -508,29 +470,17 @@ class RecordQueryMixin(RecordStoreBase):
         matches: list[tuple[SortedSetPosition, ConversationRecord]] = []
         examined = 0
         unreadable = 0
-        member_rank = 0
-        while True:
-            members = [
-                SortedSetPosition(score=float(score), member=_member(member))
-                for member, score in await awaited(
-                    r.zrevrange(
-                        thread_key, member_rank, member_rank + _records._FILTER_SCAN_WINDOW - 1, withscores=True
-                    )
-                )
-            ]
-            if not members:
-                return matches, examined, False, unreadable
-            for position in members:
-                if examined >= record_budget:
-                    return matches, examined, True, unreadable
-                examined += 1
-                record = await self._load_searched_record(r, position.member)
-                if record is None:
-                    unreadable += 1
-                    continue
-                if _record_matches(record, needle):
-                    matches.append((position, record))
-            member_rank += len(members)
+        async for position in walk_members(r, thread_key, descending=True, window=_records._FILTER_SCAN_WINDOW):
+            if examined >= record_budget:
+                return matches, examined, True, unreadable
+            examined += 1
+            record = await self._load_searched_record(r, position.member)
+            if record is None:
+                unreadable += 1
+                continue
+            if _record_matches(record, needle):
+                matches.append((position, record))
+        return matches, examined, False, unreadable
 
     async def _thread_summary(
         self, r: AsyncRedis, route_name: str, thread_id: str, *, last_activity_at: float

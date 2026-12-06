@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-from tai42_cli.commands._common import app_context, covers, emit_records, emit_result, seg
+from tai42_cli.commands._common import PageCursor, app_context, covers, emit_records, emit_result, seg
 
 app = typer.Typer()
 
@@ -38,7 +38,7 @@ def search_messages(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
     q: Annotated[str, typer.Option("--q", help="The text to search the route's records for.")],
-    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
+    cursor: PageCursor = None,
     page_size: Annotated[int, typer.Option("--page-size", help="Records per page (capped server-side).")] = 50,
 ) -> None:
     """Search a route's answer records by text, across all its threads (admin only).

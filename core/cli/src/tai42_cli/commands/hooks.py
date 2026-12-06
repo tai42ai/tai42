@@ -12,6 +12,7 @@ from typing import Annotated
 import typer
 
 from tai42_cli.commands._common import (
+    PageCursor,
     app_context,
     compact,
     covers,
@@ -318,8 +319,8 @@ def list_hook_runs(
         str | None,
         typer.Option("--status", help="'outstanding' (pending and running runs) or 'failed' (the failed ones)."),
     ] = None,
-    limit: Annotated[int | None, typer.Option("--limit", help="Page size.")] = None,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
+    page_size: Annotated[int | None, typer.Option("--page-size", help="Runs per page.")] = None,
+    cursor: PageCursor = None,
 ) -> None:
     """List the kept hook runs, never their payloads; ``--json`` adds the outstanding and failed totals.
 
@@ -330,7 +331,7 @@ def list_hook_runs(
     Example: ``tai hooks runs list --status failed``
     """
     ctx_obj = app_context(ctx)
-    params = compact({"status": status, "limit": limit, "cursor": cursor})
+    params = compact({"status": status, "limit": page_size, "cursor": cursor})
     with ctx_obj.client() as client:
         data = client.get("/api/hook-runs", params=params or None)
     emit_records(ctx_obj, data, route=("GET", "/api/hook-runs"))

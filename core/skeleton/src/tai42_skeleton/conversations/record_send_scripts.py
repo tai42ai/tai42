@@ -15,11 +15,11 @@ from tai42_skeleton.conversations.record_scripts import (
     _INDEXED_STATUSES,
     _OWNED_LIB,
     _ROUTE_ROW_KEY,
-    _ROUTE_THREADS_KEY,
     _TARGET_INDEX_KEY,
     _THREAD_INDEX_KEY,
     _WRITER_LIB,
     _reindex,
+    _stamp_thread_activity,
 )
 
 # -- send records ------------------------------------------------------------------------------
@@ -103,7 +103,7 @@ if redis.call('EXISTS', {_ROUTE_ROW_KEY}) == 0 then
   placed = 0
 else
   redis.call('ZADD', {_THREAD_INDEX_KEY}, created, mid)
-  redis.call('ZADD', {_ROUTE_THREADS_KEY}, created, place_thread)
+  {_stamp_thread_activity("created", "place_thread")}
   if person_routes then redis.call('SADD', person_routes, route_name) end
 end
 """

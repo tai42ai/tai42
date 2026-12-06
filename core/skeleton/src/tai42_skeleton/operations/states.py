@@ -60,12 +60,14 @@ from tai42_contract.states.errors import (
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import (
+    BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     ValidationRejectedError,
     operation,
 )
+from tai42_skeleton.operations._paging import cursor_refusal
 from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.states import (
@@ -125,7 +127,8 @@ def _states_door() -> Iterator[None]:
     The one seam every states operation runs its facet call through.
     """
     try:
-        yield
+        with cursor_refusal():
+            yield
     except StatesNotConfiguredError as exc:
         raise NotSupportedError(str(exc), extra={"code": _NOT_CONFIGURED_CODE}) from exc
     except StatesError as exc:
@@ -375,7 +378,7 @@ async def detach_state_template(name: str, template: str) -> dict[str, Any]:
 @operation(
     summary="List a state's subjects",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
     response_model=StateSubjectsPage,
 )
 async def list_state_subjects(
@@ -389,7 +392,7 @@ async def list_state_subjects(
 @operation(
     summary="Search a state's records",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
     response_model=StateSearchPage,
 )
 async def search_state_records(
@@ -421,7 +424,7 @@ async def validate_state_record(name: str, data: Any) -> dict[str, Any]:
 @operation(
     summary="Check a state's stored records against its schema",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
     response_model=RecordCheckPage,
 )
 async def check_state_records(
@@ -628,7 +631,14 @@ async def fold_state_record(
 @operation(
     summary="A subject's write audit trail",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[
+        BadRequestError,
+        NotSupportedError,
+        NotFoundError,
+        ValidationRejectedError,
+        ConflictError,
+        UnavailableError,
+    ],
     response_model=WritesPage,
 )
 async def list_state_writes(

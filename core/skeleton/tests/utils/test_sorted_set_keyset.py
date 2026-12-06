@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from fakeredis import aioredis
-from tai42_kit.utils.keyset_paging import MalformedCursorError
+from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
 
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
 
@@ -58,4 +58,4 @@ def test_the_cursor_parts_round_trip_a_score_exactly() -> None:
 @pytest.mark.parametrize(("score", "member"), [("x", "m"), ("nan", "m"), ("inf", "m"), ("1.0", "")])
 def test_malformed_cursor_parts_are_refused(score: str, member: str) -> None:
     with pytest.raises(MalformedCursorError):
-        SortedSetPosition.from_parts(score, member)
+        SortedSetPosition.from_token(pack_cursor(score, member))

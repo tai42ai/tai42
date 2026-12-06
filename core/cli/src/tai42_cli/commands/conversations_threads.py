@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-from tai42_cli.commands._common import app_context, covers, emit_records, emit_result, seg
+from tai42_cli.commands._common import PageCursor, app_context, covers, emit_records, emit_result, seg
 
 app = typer.Typer()
 
@@ -16,7 +16,7 @@ app = typer.Typer()
 def list_threads(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
+    cursor: PageCursor = None,
     page_size: Annotated[int, typer.Option("--page-size", help="Threads per page (capped server-side).")] = 50,
     status: Annotated[
         str | None,
@@ -54,7 +54,7 @@ def get_transcript(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
     thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
-    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
+    cursor: PageCursor = None,
     page_size: Annotated[int, typer.Option("--page-size", help="Records per page (capped server-side).")] = 50,
     order: Annotated[str, typer.Option("--order", help="Record order: 'asc' (oldest first) or 'desc'.")] = "asc",
     q: Annotated[

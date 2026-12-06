@@ -239,9 +239,18 @@ def test_subjects_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "subjects", "status", "--kind", "person", "--limit", "2", "--cursor", "c1"],
+        ["states", "subjects", "status", "--kind", "person", "--page-size", "2", "--cursor", "c1"],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_a_subjects_page_with_more_after_it_ends_with_the_next_page_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response({"subjects": [], "next_cursor": "TOKEN123", "held": []})
+
+    result = run_cli(monkeypatch, handler, ["states", "subjects", "status", "--page-size", "1"])
+    assert result.exit_code == 0, result.output
+    assert result.output.rstrip().endswith("Next page: --cursor TOKEN123")
 
 
 def test_subjects_omits_absent_params(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,7 +272,7 @@ def test_search_posts_filters_with_paging(monkeypatch: pytest.MonkeyPatch) -> No
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "search", "status", "--filters", '{"tier": "gold"}', "--limit", "5", "--cursor", "c2"],
+        ["states", "search", "status", "--filters", '{"tier": "gold"}', "--page-size", "5", "--cursor", "c2"],
     )
     assert result.exit_code == 0, result.output
 
@@ -300,7 +309,7 @@ def test_check_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "check", "status", "--kind", "person", "--limit", "2", "--cursor", "c1"],
+        ["states", "check", "status", "--kind", "person", "--page-size", "2", "--cursor", "c1"],
     )
     assert result.exit_code == 0, result.output
 
@@ -673,7 +682,7 @@ def test_writes_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
             "person",
             "--key",
             "alice",
-            "--limit",
+            "--page-size",
             "2",
             "--cursor",
             "c3",
@@ -826,7 +835,7 @@ def test_pending_saves_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) 
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "pending-saves", "list", "--status", "failed", "--limit", "10", "--cursor", "42"],
+        ["states", "pending-saves", "list", "--status", "failed", "--page-size", "10", "--cursor", "42"],
         json_output=True,
     )
     assert result.exit_code == 0, result.output

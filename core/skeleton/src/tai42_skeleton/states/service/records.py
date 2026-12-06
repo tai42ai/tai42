@@ -52,7 +52,7 @@ from tai42_skeleton.states.schema import document_reasons
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.states.store import make_cursor, store_settings_retention
+from tai42_skeleton.states.store import make_cursor, make_row_cursor, split_row_cursor, store_settings_retention
 from tai42_skeleton.states.store.trace import guard_skip_rows
 
 logger = logging.getLogger(__name__)
@@ -475,17 +475,13 @@ class _RecordMixin(_StatesServiceBase):
         """One keyset page of ``subject``'s audit trail, newest first.
 
         The ``items`` (each a write with its completed origin and touched paths) and the
-        ``next_cursor`` the next call pages from (the last row's id when the page is full, else
+        ``next_cursor`` the next call pages from (the last row's place when the page is full, else
         ``None``).
         """
         self._ensure_available()
         page = _page_limit(limit)
-        if cursor is not None:
-            try:
-                int(cursor)
-            except (TypeError, ValueError):
-                raise ValueValidationError(f"writes cursor must be a row id (an integer), got {cursor!r}") from None
-        rows = await drained(self, lambda: self._store.writes(state, subject, limit=page, cursor=cursor))
+        before = None if cursor is None else split_row_cursor(cursor)
+        rows = await drained(self, lambda: self._store.writes(state, subject, limit=page, before=before))
         items = [
             WriteEntry(
                 seq=row["seq"] if row["seq"] is not None else 0.0,
@@ -503,7 +499,7 @@ class _RecordMixin(_StatesServiceBase):
             )
             for row in rows
         ]
-        next_cursor = str(rows[-1]["id"]) if len(rows) == page else None
+        next_cursor = make_row_cursor(rows[-1]["id"]) if len(rows) == page else None
         return WritesPage(items=items, next_cursor=next_cursor)
 
     async def prune_expired(self) -> PruneResult:

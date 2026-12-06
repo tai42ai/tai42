@@ -492,6 +492,11 @@ class FakeRecordRedis:
         ctoken, cexp = claim.split(":", 1)
         return ctoken != token and float(cexp) > float(now)
 
+    def _stamp_thread_activity(self, route_threads_key: str, thread_id: str, score: float) -> None:
+        """``ZADD GT``, as the scripts stamp a thread's activity: the score only rises."""
+        threads = self._zsets.setdefault(route_threads_key, {})
+        threads[thread_id] = max(score, threads.get(thread_id, score))
+
     def _reindex(self, index_keys: list[str], member: str, score: str) -> None:
         """Move ``member`` into the target index (the LAST key) and out of every other, as
         the scripts' shared reindex step does."""
@@ -543,7 +548,7 @@ class FakeRecordRedis:
             indexed = 0
         else:
             self._zsets.setdefault(thread_key, {})[message_id] = float(argv[10])
-            self._zsets.setdefault(route_threads_key, {})[thread_id] = float(argv[10])
+            self._stamp_thread_activity(route_threads_key, thread_id, float(argv[10]))
             if person_routes is not None:
                 self._sadd(person_routes, argv[14])
         if ref_key is not None:
@@ -631,7 +636,7 @@ class FakeRecordRedis:
             placed = 0
         else:
             self._zsets.setdefault(keys[_N + 2], {})[message_id] = float(created)
-            self._zsets.setdefault(keys[_N + 3], {})[place_thread] = float(created)
+            self._stamp_thread_activity(keys[_N + 3], place_thread, float(created))
             if person_routes is not None:
                 self._sadd(person_routes, route_name)
         return [placed, final]
@@ -1092,7 +1097,7 @@ class FakeRecordRedis:
             # script's guard does: a route delete reclaims both, and an unconditional
             # stamp would resurrect the route index behind it.
             if self._zsets.get(thread_keys[0]):
-                self._zsets.setdefault(thread_keys[1], {})[argv[4]] = float(argv[1])
+                self._stamp_thread_activity(thread_keys[1], argv[4], float(argv[1]))
             return 1
         if "conversations:record:complete_silent" in script:
             if status is None:
@@ -1106,7 +1111,7 @@ class FakeRecordRedis:
             self._refresh_refs(key, argv[2])
             self._reindex(threaded, argv[3], argv[4])
             if self._zsets.get(thread_keys[0]):
-                self._zsets.setdefault(thread_keys[1], {})[argv[5]] = float(argv[1])
+                self._stamp_thread_activity(thread_keys[1], argv[5], float(argv[1]))
             return 1
         if "conversations:record:merge" in script or "conversations:record:supersede" in script:
             # The channel-door overlap terminals share the ``complete_silent`` shape, differing
@@ -1124,7 +1129,7 @@ class FakeRecordRedis:
             self._refresh_refs(key, argv[2])
             self._reindex(threaded, argv[3], argv[4])
             if self._zsets.get(thread_keys[0]):
-                self._zsets.setdefault(thread_keys[1], {})[argv[5]] = float(argv[1])
+                self._stamp_thread_activity(thread_keys[1], argv[5], float(argv[1]))
             return 1
         if "conversations:record:intake_claim" in script:
             now, lease, token = float(argv[0]), float(argv[1]), argv[2]

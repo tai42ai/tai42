@@ -12,7 +12,15 @@ from typing import Annotated
 
 import typer
 
-from tai42_cli.commands._common import app_context, compact, covers, emit_records, emit_result, fetch_download
+from tai42_cli.commands._common import (
+    PageCursor,
+    app_context,
+    compact,
+    covers,
+    emit_records,
+    emit_result,
+    fetch_download,
+)
 
 app = typer.Typer(
     name="runs",
@@ -51,7 +59,7 @@ def list_runs(
     to: Annotated[
         str | None, typer.Option("--to", help="Inclusive upper bound on the run start as an ISO-8601 instant.")
     ] = None,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
+    cursor: PageCursor = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,
     export: Annotated[bool, typer.Option("--export", help="Download the filtered list instead of paging it.")] = False,
     fmt: Annotated[

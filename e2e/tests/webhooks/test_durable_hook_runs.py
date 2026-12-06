@@ -120,7 +120,7 @@ def _cli(stack: TaiStack, tmp_path: Path, *args: str) -> Any:
 
 def _cli_failed_run(stack: TaiStack, tmp_path: Path, topic: str) -> dict[str, Any]:
     def failed() -> dict[str, Any] | None:
-        page = _cli(stack, tmp_path, "hooks", "runs", "list", "--status", "failed", "--limit", "200")
+        page = _cli(stack, tmp_path, "hooks", "runs", "list", "--status", "failed", "--page-size", "200")
         runs = [run for run in page["items"] if run["topic"] == topic]
         return runs[0] if runs else None
 

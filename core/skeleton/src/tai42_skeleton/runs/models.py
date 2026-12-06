@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, get_args
 
-from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor, unpack_cursor
+from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
 # The closed outcome vocabulary the ``run_index_outcome_check`` constraint enforces:
 # ``running`` is the dispatch-start state (``ended_at`` still NULL); ``success`` /
@@ -145,14 +145,14 @@ class RunIndexCursor:
     @classmethod
     def from_token(cls, token: str) -> RunIndexCursor:
         """The position ``token`` names; :class:`MalformedCursorError` for a token no page answered."""
-        started_at, order_key = unpack_cursor(token, 2)
-        try:
-            instant = datetime.fromisoformat(started_at)
-            uuid.UUID(order_key)
-        except ValueError:
-            raise MalformedCursorError("the cursor is malformed") from None
+        return decode_cursor(token, 2, cls._from_parts)
+
+    @classmethod
+    def _from_parts(cls, started_at: str, order_key: str) -> RunIndexCursor:
+        instant = datetime.fromisoformat(started_at)
+        uuid.UUID(order_key)
         if instant.tzinfo is None:
-            raise MalformedCursorError("the cursor is malformed")
+            raise ValueError(f"the run index's started_at is an aware instant, got {started_at!r}")
         return cls(started_at=instant, order_key=order_key)
 
 

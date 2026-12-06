@@ -678,9 +678,8 @@ class WritesPage(BaseModel):
     """One keyset page of a subject's write ledger.
 
     The ``items`` (newest first) and the ``next_cursor`` a caller feeds the next call.
-    ``next_cursor`` is the last row's id (a string) when the page is full, else ``None`` — the
-    page-model idiom the subject and search pages share, so a caller pages the audit trail the same
-    way it pages them.
+    ``next_cursor`` is an opaque cursor when the page is full, else ``None`` — the page-model idiom
+    the subject and search pages share, so a caller pages the audit trail the same way it pages them.
     """
 
     model_config = ConfigDict(extra="forbid")

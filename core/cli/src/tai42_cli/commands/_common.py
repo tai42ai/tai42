@@ -19,7 +19,7 @@ import json
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 
 import typer
@@ -360,6 +360,17 @@ def reject_double_stdin(first: str | None, second: str | None, *, param_hint: st
         raise typer.BadParameter("only one option may read from stdin ('-')", param_hint=param_hint)
 
 
+#: The ``--cursor`` option of every paged list command: where the page it prints starts.
+PageCursor = Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")]
+
+
+def print_next_page(data: Any) -> None:
+    """Print the flag that reads the next page when the answered page names one."""
+    next_cursor = data.get("next_cursor") if isinstance(data, Mapping) else None
+    if next_cursor is not None:
+        print(f"Next page: --cursor {strip_control(str(next_cursor))}")
+
+
 def emit_records(
     ctx_obj: AppContext,
     data: Any,
@@ -403,14 +414,14 @@ def emit_records(
     rows: Any = data.get(items_key, []) if items_key is not None and isinstance(data, Mapping) else data
     normalized = [row if isinstance(row, Mapping) else {columns[0]: row} for row in rows]
     print_records(normalized, columns, json_output=False)
-    next_cursor = data.get("next_cursor") if isinstance(data, Mapping) else None
-    if next_cursor is not None:
-        print(f"Next page: --cursor {strip_control(str(next_cursor))}")
+    print_next_page(data)
 
 
 def emit_result(ctx_obj: AppContext, data: Any) -> None:
-    """Render a single result, honoring ``--json``."""
+    """Render a single result, honoring ``--json``; a page that names a next page ends with its flag."""
     print_result(data, json_output=ctx_obj.json_output)
+    if not ctx_obj.json_output:
+        print_next_page(data)
 
 
 def stream_frames(

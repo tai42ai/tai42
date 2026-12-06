@@ -10,8 +10,9 @@ from datetime import datetime
 
 import pytest
 from jsonschema import Draft202012Validator
-from tai42_contract.states.errors import RegimeViolationError, StatesError, ValueValidationError
+from tai42_contract.states.errors import RegimeViolationError, StatesError
 from tai42_contract.states.models import CompletedOrigin
+from tai42_kit.utils.keyset_paging import MalformedCursorError
 
 from tai42_skeleton.states import store as store_mod
 from tai42_skeleton.states.store import (
@@ -185,7 +186,7 @@ def test_split_cursor_round_trips_a_packed_identity() -> None:
 
 
 def test_split_cursor_refuses_a_malformed_cursor() -> None:
-    # A client-supplied cursor that is not a packed four-part identity is a 422, never a
-    # 500 from unpacking deep in the subjects/search query.
-    with pytest.raises(ValueValidationError, match="malformed"):
+    # A client-supplied cursor that is not a packed four-part identity is the codec's bad input,
+    # never a 500 from unpacking deep in the subjects/search query.
+    with pytest.raises(MalformedCursorError):
         _split_cursor("not-a-packed-cursor")

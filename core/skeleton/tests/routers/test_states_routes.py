@@ -32,7 +32,7 @@ from tai42_contract.states.models import (
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.route_registry import load_api_routes
-from tai42_skeleton.operations import NotFoundError, NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
 
@@ -713,3 +713,21 @@ def test_put_state_template_keeps_an_explicit_null_parameter_default(monkeypatch
         saved = asyncio.run(ops.put_state_template("nullable", {"parameters": parameters, "schema": schema}))
         assert saved["parameters"] == parameters
         assert asyncio.run(ops.get_state_template("nullable"))["parameters"] == parameters
+
+
+class _CursorRefusingStates:
+    """A facet whose paged reads decode the cursor with the states' own decoder, as the service does."""
+
+    async def list_subjects(self, state, *, kind=None, limit=None, cursor: str):
+        from tai42_skeleton.states.store.cursors import _split_cursor
+
+        _split_cursor(cursor)
+        raise AssertionError("a malformed cursor never reaches the store")
+
+
+def test_a_malformed_states_cursor_is_refused_as_every_paged_door_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ops, "_states", lambda: _CursorRefusingStates())
+    with pytest.raises(BadRequestError) as refused:
+        asyncio.run(ops.list_state_subjects("alerts", cursor="not-a-cursor"))
+    assert refused.value.status == 400
+    assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"

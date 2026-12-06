@@ -14,8 +14,10 @@ from typing import Annotated
 import typer
 
 from tai42_cli.commands._common import (
+    PageCursor,
     app_context,
     covers,
+    emit_records,
     emit_result,
     parse_json_value,
     seg,
@@ -33,7 +35,7 @@ app = typer.Typer(
 @covers(("GET", "/api/interactions"))
 def list_interactions(
     ctx: typer.Context,
-    cursor: Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")] = None,
+    cursor: PageCursor = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Items per page (capped at 200).")] = None,
 ) -> None:
     """Print one page of pending interactions.
@@ -48,7 +50,7 @@ def list_interactions(
         params["pageSize"] = str(page_size)
     with ctx_obj.client() as client:
         data = client.get("/api/interactions", params=params or None)
-    emit_result(ctx_obj, data)
+    emit_records(ctx_obj, data, route=("GET", "/api/interactions"))
 
 
 @app.command("pending")

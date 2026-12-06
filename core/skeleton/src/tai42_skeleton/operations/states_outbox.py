@@ -11,11 +11,13 @@ from typing import Any, Literal, NoReturn
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import (
+    BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     ValidationRejectedError,
 )
+from tai42_skeleton.operations._paging import read_cursor
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.states_outbox import (
     StatePendingSave,
@@ -27,6 +29,7 @@ from tai42_skeleton.operations.response_models.states_outbox import (
 )
 from tai42_skeleton.operations.states import _states_door
 from tai42_skeleton.states.outbox.models import OutboxRow
+from tai42_skeleton.states.store import make_row_cursor, split_row_cursor
 
 _MAX_LIMIT = 200
 
@@ -74,7 +77,7 @@ async def _failed_or_raise(row_id: int) -> NoReturn:
 @operation(
     summary="List pending state saves",
     tags=["states"],
-    errors=[NotSupportedError, ValidationRejectedError],
+    errors=[BadRequestError, NotSupportedError, ValidationRejectedError],
     response_model=StatePendingSavesPage,
 )
 async def list_state_pending_saves(
@@ -90,12 +93,12 @@ async def list_state_pending_saves(
         raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
     if not 1 <= limit <= _MAX_LIMIT:
         raise ValidationRejectedError(f"limit is between 1 and {_MAX_LIMIT}, got {limit}")
-    before = None if cursor is None else _row_id(cursor)
+    before = read_cursor(cursor, split_row_cursor)
     with _states_door():
         rows, counts = await _states().list_pending_saves(status=status, limit=limit, before=before)
     return {
         "items": [pending_save_view(row) for row in rows],
-        "next_cursor": str(rows[-1].id) if len(rows) == limit else None,
+        "next_cursor": make_row_cursor(rows[-1].id) if len(rows) == limit else None,
         "outstanding": sum(counts.values()),
         "failed": counts.get("failed", 0),
     }

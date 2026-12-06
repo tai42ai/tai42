@@ -4,7 +4,6 @@ retention, the write audit page, the template catalog) — against the in-memory
 from __future__ import annotations
 
 import pytest
-from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import (
     AttachBody,
     StateDeclaration,
@@ -12,6 +11,7 @@ from tai42_contract.states.models import (
     StateTemplateDocument,
     WritesPage,
 )
+from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
 
 from tai42_skeleton.states.service import StatesService
 
@@ -134,18 +134,18 @@ async def test_writes_returns_a_keyset_page_with_next_cursor(unbound_svc: States
     assert isinstance(first, WritesPage)
     assert [e.seq for e in first.items] == [3.0, 2.0]
     # A full page hands back the last row's id as the cursor for the next call.
-    assert first.next_cursor == "2"
+    assert first.next_cursor == pack_cursor("2")
     second = await unbound_svc.writes("alerts", subject, limit=2, cursor=first.next_cursor)
     assert [e.seq for e in second.items] == [1.0]
     # The last page is exhausted, so it carries no cursor.
     assert second.next_cursor is None
 
 
-async def test_writes_refuses_a_malformed_cursor_with_a_value_error(unbound_svc: StatesService) -> None:
-    # A client-supplied opaque cursor that is not a row id is a 422 (ValueValidationError →
-    # ValidationRejectedError at the door), never a 500 from ``int()`` deep in the store.
-    with pytest.raises(ValueValidationError, match="cursor"):
-        await unbound_svc.writes("alerts", _subject(), limit=2, cursor="not-a-row-id")
+@pytest.mark.parametrize("cursor", ["not-a-row-id", "17", pack_cursor("x"), pack_cursor("0")])
+async def test_writes_refuses_a_malformed_cursor_as_the_codec_does(unbound_svc: StatesService, cursor: str) -> None:
+    # A client-supplied cursor that names no row id is the codec's bad input, never a 500 from ``int()``.
+    with pytest.raises(MalformedCursorError):
+        await unbound_svc.writes("alerts", _subject(), limit=2, cursor=cursor)
 
 
 async def test_list_templates_catalog_adds_attached_to_and_shipped_default(unbound_svc: StatesService) -> None:

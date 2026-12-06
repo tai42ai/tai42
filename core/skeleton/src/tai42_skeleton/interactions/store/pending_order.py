@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 
 from tai42_contract.interactions import InteractionRequest
-from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor, unpack_cursor
+from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
@@ -20,7 +20,7 @@ _STREAM_ID = re.compile(r"(\d+)-(\d+)")
 def _stream_place(entry_id: str) -> tuple[int, int]:
     match = _STREAM_ID.fullmatch(entry_id)
     if match is None:
-        raise MalformedCursorError("the cursor is malformed")
+        raise ValueError(f"no stream entry id: {entry_id!r}")
     return int(match[1]), int(match[2])
 
 
@@ -45,7 +45,10 @@ class PendingPosition:
     @classmethod
     def from_token(cls, token: str) -> PendingPosition:
         """The place a :meth:`to_token` cursor names; :class:`MalformedCursorError` for any other token."""
-        score, group_id, entry_id = unpack_cursor(token, 3)
+        return decode_cursor(token, 3, cls._from_parts)
+
+    @classmethod
+    def _from_parts(cls, score: str, group_id: str, entry_id: str) -> PendingPosition:
         _stream_place(entry_id)
         return cls(group=SortedSetPosition.from_parts(score, group_id), entry_id=entry_id)
 

@@ -160,20 +160,29 @@ async def test_a_filter_scan_reads_the_route_index_in_bounded_windows(
         await create_record(
             line_record_store, _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+100{index}")
         )
-    windows: list[tuple[int, int]] = []
-    inner = line_record_redis.zrevrange
+    route_key = ConversationsSettings().keyspace.route_threads_key(_ROUTE)
+    windows: list[int] = []
+    first_window = line_record_redis.zrevrange
+    next_window = line_record_redis.zrevrangebyscore
 
-    async def _windowed(key, start, end, withscores=False):
-        if key == ConversationsSettings().keyspace.route_threads_key(_ROUTE):
-            windows.append((start, end))
-        return await inner(key, start, end, withscores)
+    async def _first(key, start, end, withscores=False):
+        if key == route_key:
+            windows.append(end - start + 1)
+        return await first_window(key, start, end, withscores)
 
-    monkeypatch.setattr(line_record_redis, "zrevrange", _windowed)
+    async def _next(key, maximum, minimum, start=None, num=None, withscores=False):
+        if key == route_key:
+            windows.append(num)
+        return await next_window(key, maximum, minimum, start=start, num=num, withscores=withscores)
 
-    await line_record_store.list_route_threads(_ROUTE, limit=10, address="100")
+    monkeypatch.setattr(line_record_redis, "zrevrange", _first)
+    monkeypatch.setattr(line_record_redis, "zrevrangebyscore", _next)
 
-    assert windows
-    assert all(end - start + 1 == 2 for start, end in windows)
+    page, _ = await line_record_store.list_route_threads(_ROUTE, limit=10, address="100")
+
+    assert len(page.threads) == 5
+    # The first window reads 2; each later one reads 2 past the last read member, plus that member itself.
+    assert windows == [2, 3, 3]
 
 
 # -- transcript q search -----------------------------------------------------
@@ -330,3 +339,84 @@ async def test_search_route_messages_bounds_the_thread_dimension_on_empty_indexe
     assert found.records == []
     assert found.total == 0
     assert found.truncated is True
+
+
+# -- a scan walks the live index by position ---------------------------------
+
+
+async def test_a_thread_created_during_a_filtered_scan_is_listed_once(line_record_store, monkeypatch):
+    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 2)
+    now = time.time()
+    for index in range(4):
+        await create_record(
+            line_record_store, _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+100{index}")
+        )
+    summarize = type(line_record_store)._thread_summary
+    calls = 0
+
+    async def _summary_then_create(self, r, route_name, thread_id, *, last_activity_at):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await create_record(self, _record("m9", created_at=now + 9, thread_id="bridge:line:+1009"))
+        return await summarize(self, r, route_name, thread_id, last_activity_at=last_activity_at)
+
+    monkeypatch.setattr(type(line_record_store), "_thread_summary", _summary_then_create)
+
+    page, _ = await line_record_store.list_route_threads(_ROUTE, limit=10, address="+100")
+
+    assert [thread.thread_id for thread in page.threads] == [f"bridge:line:+100{index}" for index in (3, 2, 1, 0)]
+    assert page.total == 4
+
+
+async def test_a_record_written_during_a_transcript_q_search_is_matched_once(line_record_store, monkeypatch):
+    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 2)
+    now = time.time()
+    for index in range(4):
+        await create_record(
+            line_record_store, _record(f"m{index}", created_at=now + index, thread_id=_THREAD, inbound_text="widget")
+        )
+    load = type(line_record_store)._load_searched_record
+    calls = 0
+
+    async def _load_then_write(self, r, message_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await create_record(self, _record("m9", created_at=now + 9, thread_id=_THREAD, inbound_text="widget"))
+        return await load(self, r, message_id)
+
+    monkeypatch.setattr(type(line_record_store), "_load_searched_record", _load_then_write)
+
+    page, _ = await line_record_store.list_thread_records(_ROUTE, _THREAD, limit=10, newest_first=True, q="widget")
+
+    assert [record.message_id for record in page.records] == ["m3", "m2", "m1", "m0"]
+    assert page.total == 4
+
+
+async def test_a_thread_created_during_a_route_search_is_scanned_once(line_record_store, monkeypatch):
+    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 2)
+    now = time.time()
+    for index in range(4):
+        await create_record(
+            line_record_store,
+            _record(f"m{index}", created_at=now + index, thread_id=f"bridge:line:+100{index}", inbound_text="widget"),
+        )
+    scan = type(line_record_store)._scan_thread_for_matches
+    calls = 0
+
+    async def _scan_then_create(self, r, route_name, thread_id, needle, record_budget):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await create_record(
+                self, _record("m9", created_at=now + 9, thread_id="bridge:line:+1009", inbound_text="widget")
+            )
+        return await scan(self, r, route_name, thread_id, needle, record_budget)
+
+    monkeypatch.setattr(type(line_record_store), "_scan_thread_for_matches", _scan_then_create)
+
+    found, _ = await line_record_store.search_route_messages(_ROUTE, limit=10, q="widget")
+
+    assert [record.message_id for record in found.records] == ["m3", "m2", "m1", "m0"]
+    assert found.total == 4

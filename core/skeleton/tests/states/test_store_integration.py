@@ -116,7 +116,7 @@ async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore
     assert read is not None
     assert read["a"]["items"][0]["id"] == 1
 
-    writes = await store.writes(state, subject, limit=10, cursor=None)
+    writes = await store.writes(state, subject, limit=10, before=None)
     assert len(writes) == 1
     assert writes[0]["door"] == "api:conversations-messages"
     assert writes[0]["actor"] == "user-1"

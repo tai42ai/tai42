@@ -44,6 +44,11 @@ _RECEIPT_FLAG_KEY = f"KEYS[{3 + len(_INDEXED_STATUSES)}]"
 _NO_EXPIRY_SCORE = "+inf"
 
 
+def _stamp_thread_activity(score: str, thread: str) -> str:
+    """Lua stamping ``thread``'s activity on the route index; the score only rises, as the listing's cursor needs."""
+    return f"redis.call('ZADD', {_ROUTE_THREADS_KEY}, 'GT', {score}, {thread})"
+
+
 def _status_index_key(status: DeliveryStatus) -> str:
     """The shared layout's slot of the per-status index of ``status``."""
     return f"KEYS[{2 + _INDEXED_STATUSES.index(status)}]"
@@ -224,7 +229,7 @@ if redis.call('EXISTS', {_ROUTE_ROW_KEY}) == 0 then
   indexed = 0
 else
   redis.call('ZADD', {_THREAD_INDEX_KEY}, ARGV[11], ARGV[8])
-  redis.call('ZADD', {_ROUTE_THREADS_KEY}, ARGV[11], ARGV[10])
+  {_stamp_thread_activity("ARGV[11]", "ARGV[10]")}
   if person_routes then redis.call('SADD', person_routes, ARGV[15]) end
 end
 if ref_key then own_ref(KEYS[1], ref_key, ARGV[8], ARGV[16]) end
@@ -244,7 +249,7 @@ return {{indexed, ARGV[8]}}
 # TTL expires and the prune (which walks LIVE routes only) never sees.
 _RESTAMP_LIVE_THREAD = f"""
 if redis.call('ZCARD', {_THREAD_INDEX_KEY}) > 0 then
-  redis.call('ZADD', {_ROUTE_THREADS_KEY}, ARGV[2], ARGV[{{slot}}])
+  {_stamp_thread_activity("ARGV[2]", "ARGV[{slot}]")}
 end
 """
 

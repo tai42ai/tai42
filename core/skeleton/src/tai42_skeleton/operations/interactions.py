@@ -39,7 +39,7 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.utils.keyset_paging import MalformedCursorError, page_past
+from tai42_kit.utils.keyset_paging import page_past
 
 from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.channels.settle import complete_owed_settle
@@ -72,7 +72,7 @@ from tai42_skeleton.operations import (
     UpstreamError,
     operation,
 )
-from tai42_skeleton.operations._paging import MALFORMED_CURSOR, page_limit
+from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.response_models.interactions import (
     InteractionActionResult,
     InteractionWindow,
@@ -587,8 +587,8 @@ async def list_interactions(cursor: str | None = None, page_size: int = 50) -> d
     The initial-load surface a client reads BEFORE applying the live stream
     (``GET /api/interactions/stream``).
 
-    Order is the store's pending order (each group's most-recent question ``created_at``,
-    then stream order within a group). A caller sees only the questions it reads
+    Order is the store's pending order (the ``created_at`` of the question that made each group
+    pending, then stream order within a group). A caller sees only the questions it reads
     (:class:`~tai42_skeleton.interactions.readers.AskReader`) — the filter runs BEFORE paging so
     ``total`` is honest. A ``page_size`` below 1, or a ``cursor`` no page returned, is a 400; a
     ``page_size`` above the cap is capped, never refused. A page continues after the cursor's
@@ -601,10 +601,7 @@ async def list_interactions(cursor: str | None = None, page_size: int = 50) -> d
     memory).
     """
     limit = page_limit(page_size, max_page_size=MAX_INTERACTIONS_PAGE_SIZE)
-    try:
-        after = PendingPosition.from_token(cursor) if cursor is not None else None
-    except MalformedCursorError:
-        raise BadRequestError(MALFORMED_CURSOR) from None
+    after = read_cursor(cursor, PendingPosition.from_token)
     # OFF gate: with no store configured nothing is pending — the honest empty page
     # (the malformed-window 400 above still applies, so the door is no configured oracle).
     if not interactions_store_configured():

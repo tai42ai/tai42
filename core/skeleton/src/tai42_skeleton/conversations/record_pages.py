@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, get_args
 
-from tai42_kit.utils.keyset_paging import pack_cursor, unpack_cursor
+from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
@@ -93,7 +93,10 @@ class RouteSearchPosition:
     @classmethod
     def from_token(cls, token: str) -> RouteSearchPosition:
         """The place a :meth:`to_token` cursor names; :class:`MalformedCursorError` for any other token."""
-        thread_score, thread_id, record_score, message_id = unpack_cursor(token, 4)
+        return decode_cursor(token, 4, cls._from_parts)
+
+    @classmethod
+    def _from_parts(cls, thread_score: str, thread_id: str, record_score: str, message_id: str) -> RouteSearchPosition:
         return cls(
             thread=SortedSetPosition.from_parts(thread_score, thread_id),
             record=SortedSetPosition.from_parts(record_score, message_id),

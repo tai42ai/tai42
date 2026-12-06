@@ -159,6 +159,26 @@ async def test_complete_turn_reports_a_missing_record(store):
     assert await store.complete_turn(_record("gone")) == -1
 
 
+def _dated(message_id: str, thread_id: str, at: float, status: DeliveryStatus) -> ConversationRecord:
+    return _record(message_id, status=status).model_copy(
+        update={"thread_id": thread_id, "created_at": at, "updated_at": at}
+    )
+
+
+async def test_a_turn_finishing_behind_its_threads_newer_record_moves_no_thread_behind_a_cursor(store):
+    await create_record(store, _dated("a", "bridge:line:a", 100.0, DeliveryStatus.ACCEPTED), intake_token="w")
+    await create_record(store, _dated("a2", "bridge:line:a", 300.0, DeliveryStatus.PENDING_DELIVERY))
+    await create_record(store, _dated("b", "bridge:line:b", 200.0, DeliveryStatus.PENDING_DELIVERY))
+    first, _ = await store.list_route_threads("line", limit=1)
+
+    # The turn stamped its finish before the thread's newer record was written, and lands after it.
+    assert await store.complete_turn(_dated("a", "bridge:line:a", 150.0, DeliveryStatus.PENDING_DELIVERY)) == 1
+    second, _ = await store.list_route_threads("line", limit=10, after=first.next)
+
+    assert [thread.thread_id for thread in first.threads] == ["bridge:line:a"]
+    assert [thread.thread_id for thread in second.threads] == ["bridge:line:b"]
+
+
 # -- the guarded overlap terminals (conversations:record:merge / :supersede) --
 
 

@@ -6,8 +6,8 @@ furthest question deadline has passed from ``pending_key`` /
 TTL basis). Covers the SIGKILL phantom, the deterministic revive-during-purge
 atomicity (re-read inside the script), the GT extend-only guarantee (a shorter
 later deadline never shortens), the count-key ``idle_ttl`` refresh basis, and the
-invariant that the purge never rescores ``pending_key`` (scored by each group's
-most-recent question ``created_at``) so it stays in creation-timestamp order and
+invariant that the purge never rescores ``pending_key`` (scored by the ``created_at``
+of the question that made each group pending) so it stays in creation-timestamp order and
 the pending read order is unchanged.
 """
 
