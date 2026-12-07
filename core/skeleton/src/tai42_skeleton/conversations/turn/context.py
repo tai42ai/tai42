@@ -57,7 +57,7 @@ def _turn_block(
     thread_id: str,
     reply_window: ReplyWindow,
 ) -> dict[str, object]:
-    """The generic ``turn`` block surfaced on every turn's payload, tool and agent target alike.
+    """The generic ``turn`` block surfaced on a tool turn's payload.
 
     Carries the turn id (the record's ``message_id``, no new mint), the inbound
     descriptor (``inbound.id`` / ``inbound.kind`` message/event /

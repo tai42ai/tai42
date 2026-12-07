@@ -1,22 +1,11 @@
-"""Request/query/body DTOs and paging constants for the conversation-route doors.
-
-Plus the option/section type adapters the send seam coerces raw dicts through.
-"""
+"""Request/query/body DTOs and paging constants for the conversation-route doors."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
-from tai42_contract.channels import Option, OptionSection
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from tai42_contract.conversations import ConversationMode
 
 from tai42_skeleton.conversations.record_pages import TranscriptOrder
-
-# Coerces raw option dicts into the typed ``Option`` discriminated union once, so the send seam
-# and the AnswerPart validation both see typed models rather than raw dicts.
-_OPTIONS_ADAPTER = TypeAdapter(list[Option])
-# The sectioned-options counterpart, coerced once so the send seam and the AnswerPart validation
-# both see typed ``OptionSection`` models rather than raw dicts.
-_SECTIONS_ADAPTER = TypeAdapter(list[OptionSection])
 
 #: The largest page either thread read door serves. A larger ``page_size`` is capped to it —
 #: valid data, not an error — so one read can never ask for an unbounded slice.

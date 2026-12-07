@@ -30,6 +30,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import Doo
 from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, write_route
 from tai42_skeleton.conversations.turn.route_identity import ROUTE_FEATURE
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations.ownership_acts import (
@@ -259,31 +260,32 @@ async def create_conversation_route(
     Returns ``{"created", "route_name", "route", "callback_secret"}``.
     """
     # Validate the whole body shape at the operation, not the edge: the MCP tool and a
-    # direct call take these flat parameters and bypass the HTTP extractor.
-    try:
-        create = ConversationRouteCreateBody.model_validate(
-            {
-                "route_name": route_name,
-                "door": door,
-                "target_kind": target_kind,
-                "target_name": target_name,
-                "start_expr": start_expr,
-                "cancel_expr": cancel_expr,
-                "resume_expr": resume_expr,
-                "extras_expr": extras_expr,
-                "reply_expr": reply_expr,
-                "initial_mode": initial_mode,
-                "runs_as": runs_as,
-                "our_identity": our_identity,
-                "callback_url": callback_url,
-                "turns_per_hour_override": turns_per_hour_override,
-                "reply_texts": reply_texts,
-                "locale": locale,
-                "overlap": overlap if overlap is not None else OverlapPolicy(),
-            }
-        ).root
-    except ValueError as exc:
-        raise BadRequestError(f"invalid conversation route: {exc}") from exc
+    # direct call take these flat parameters and bypass the HTTP extractor. A ``None`` parameter
+    # is an absent field, as in a body that omits it.
+    given = {
+        "route_name": route_name,
+        "door": door,
+        "target_kind": target_kind,
+        "target_name": target_name,
+        "start_expr": start_expr,
+        "cancel_expr": cancel_expr,
+        "resume_expr": resume_expr,
+        "extras_expr": extras_expr,
+        "reply_expr": reply_expr,
+        "initial_mode": initial_mode,
+        "runs_as": runs_as,
+        "our_identity": our_identity,
+        "callback_url": callback_url,
+        "turns_per_hour_override": turns_per_hour_override,
+        "reply_texts": reply_texts,
+        "locale": locale,
+        "overlap": overlap,
+    }
+    create = validate_body(
+        ConversationRouteCreateBody,
+        {field: value for field, value in given.items() if value is not None},
+        "conversation route",
+    ).root
 
     manager = _require_backend()
 

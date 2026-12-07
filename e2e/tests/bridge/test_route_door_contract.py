@@ -8,10 +8,10 @@ started run's kwargs (null starts nothing), ``resume_expr`` resumes/takes a park
 (``$asks`` the caller-ask entries when the run asked, ``$turn`` the turn ids, ``.`` the finished
 result).
 
-The legs run over ``bridge``, each on a tool route, and cover a null start (nothing runs),
+The legs run over ``bridge``. Three run on a tool route and cover a null start (nothing runs),
 ``start_expr`` + ``extras_expr`` reaching the run, and ``cancel_expr`` whole-run killing a parked
 run (its ``withdrawn`` terminal delivered: the park leaves the inbox and nothing is said to the
-person). An agent route carrying a program is refused at the create.
+person); one creates an agent route carrying a program and sees it refused at the create.
 """
 
 from __future__ import annotations

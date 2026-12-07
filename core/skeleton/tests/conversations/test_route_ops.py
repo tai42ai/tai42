@@ -10,7 +10,6 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.conversations import (
-    CONVERSATION_DOOR_RULE,
     ApiConversationRoute,
     ApiConversationRouteCreate,
     ConversationRouteCreate,
@@ -220,6 +219,31 @@ async def test_the_operation_stores_and_refuses_reply_texts_on_a_direct_call(wir
         )
     assert "reply_texts" in str(caught.value)
     assert "other" not in wired.rows
+
+
+async def test_the_operation_refuses_a_route_body_with_the_http_door_text(wired):
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    with tai42_app.bound(instance.build_app()):
+        from tai42_skeleton.routers.conversations import _extract_route_create
+
+    sent = "sent-value-7f3a"
+    fields: dict[str, Any] = {
+        "door": "api:conversations-messages",
+        "target_kind": "agent",
+        "target_name": "relay",
+        "runs_as": "svc",
+        "reply_texts": {"pairing_code": sent},
+    }
+    with pytest.raises(BadRequestError) as at_http:
+        await _extract_route_create(cast(Any, _FakeRouteRequest(fields, "chat")))
+    with pytest.raises(BadRequestError) as at_operation:
+        await ops.create_conversation_route(route_name="chat", **fields)
+    assert str(at_operation.value) == str(at_http.value)
+    assert sent not in str(at_operation.value)
+    assert wired.rows == {}
 
 
 async def test_route_create_seam_persists_locale(wired):
@@ -706,7 +730,7 @@ async def test_create_refuses_a_door_expr_on_a_session_target(wired, monkeypatch
 
 
 async def test_create_rejects_a_colon_route_name(wired):
-    with pytest.raises(BadRequestError, match=r"api\.route_name\n  String should match pattern"):
+    with pytest.raises(BadRequestError, match=r"^invalid conversation route: route_name: String should match pattern"):
         await ops.create_conversation_route(
             route_name="bad:name",
             door="api:conversations-messages",
@@ -1672,13 +1696,13 @@ async def test_the_channel_identity_is_stored_canonical(wired):
     assert wired.rows["line"].our_identity == "+15550001111"
 
 
-@pytest.mark.parametrize(("overrides", "location"), DOOR_RULE_REFUSALS)
-async def test_the_operation_refuses_each_door_rule_with_a_400(wired, overrides: dict, location: str):
+@pytest.mark.parametrize(("overrides", "rule"), DOOR_RULE_REFUSALS)
+async def test_the_operation_refuses_each_door_rule_with_a_400(wired, overrides: dict, rule: str):
     # The MCP tool and a direct call bypass the HTTP extractor; the operation validates the same union.
     fields = {"route_name": "line", "target_kind": "agent", "target_name": "relay", "runs_as": "svc", **overrides}
-    with pytest.raises(BadRequestError, match="invalid conversation route") as caught:
+    with pytest.raises(BadRequestError, match=r"^invalid conversation route: ") as caught:
         await ops.create_conversation_route(**fields)
-    assert location in str(caught.value) or (location == "door" and CONVERSATION_DOOR_RULE in str(caught.value))
+    assert rule in caught.value.message
     assert wired.rows == {}
 
 

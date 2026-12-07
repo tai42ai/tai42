@@ -36,6 +36,7 @@ from tai42_skeleton.access_control.roles import (
 )
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations.response_models.roles import RoleDeleted, RoleVersionsView
@@ -47,7 +48,6 @@ from tai42_skeleton.operations.response_models.roles import RoleDeleted, RoleVer
 _BASE_TIER_BUILDERS = {"editor": editor_jq, "viewer": viewer_jq}
 
 _GrantLevel = Literal["none", "read", "write"]
-_GrantMap = dict[str, _GrantLevel]
 _GRANT_LEVELS = frozenset(get_args(_GrantLevel))
 
 
@@ -123,21 +123,20 @@ async def _resolved_create(name: str, description: str, base_tier: str, grants: 
     _validate_grants(grants)
     condition = _BASE_TIER_BUILDERS[base_tier]()
     # Belt-and-suspenders lock-out guard: the resolved base jq compiles cleanly (a
-    # non-compiling base would deny every request the role governs). The grant LEVELS are
-    # already the validated ``none``/``read``/``write`` Literal (the request model / the
-    # RoleDefinition validator enforce it), so the cast only re-narrows the value type.
+    # non-compiling base would deny every request the role governs).
     await compile_check(condition)
-    try:
-        return RoleDefinition(
-            name=name,
-            description=description,
-            base_tier=base_tier,
-            scopes=[UNIVERSAL_SCOPE],
-            grants=cast("_GrantMap", dict(grants)),
-            condition=TemplatedText(content=condition),
-        )
-    except ValueError as exc:
-        raise BadRequestError(str(exc)) from exc
+    return validate_body(
+        RoleDefinition,
+        {
+            "name": name,
+            "description": description,
+            "base_tier": base_tier,
+            "scopes": [UNIVERSAL_SCOPE],
+            "grants": dict(grants),
+            "condition": TemplatedText(content=condition),
+        },
+        "role",
+    )
 
 
 @operation(

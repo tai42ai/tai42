@@ -15,7 +15,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.routing import Route
 from starlette.testclient import TestClient
-from tai42_contract.conversations import CONVERSATION_DOOR_RULE, ConversationAnswer, ThreadQueueOverflowError
+from tai42_contract.conversations import ConversationAnswer, ThreadQueueOverflowError
 
 import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.conversations.caps import AddressRateLimitedError
@@ -517,37 +517,7 @@ def test_a_malformed_locale_is_a_400(monkeypatch):
     assert engine.calls == []
 
 
-# The HTTP door renders each refusal through the one body rule: the violated rule, never the input.
-_DOOR_RULE_TEXTS = [
-    ({"door": "api:conversations-messages", "our_identity": "+15550001111"}, "Input should be None"),
-    (
-        {"door": "api:conversations-messages", "callback_url": "https://user@cb.example/x"},
-        "String should match pattern",
-    ),
-    ({"door": "api:conversations-messages", "callback_url": "http://cb.example/x"}, "String should match pattern"),
-    (
-        {
-            "door": "channel:twilio",
-        },
-        "Field required",
-    ),
-    (
-        {"door": "channel:twi:lio", "our_identity": "+15550001111"},
-        CONVERSATION_DOOR_RULE,
-    ),
-    (
-        {"door": "channel:twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
-        "Input should be None",
-    ),
-    ({"door": "email"}, CONVERSATION_DOOR_RULE),
-]
-
-
-def test_the_door_rule_texts_cover_every_door_rule_refusal():
-    assert [overrides for overrides, _ in _DOOR_RULE_TEXTS] == [overrides for overrides, _ in DOOR_RULE_REFUSALS]
-
-
-@pytest.mark.parametrize(("overrides", "rule"), _DOOR_RULE_TEXTS)
+@pytest.mark.parametrize(("overrides", "rule"), DOOR_RULE_REFUSALS)
 async def test_extract_route_create_refuses_each_door_rule(overrides: dict, rule: str):
     router = conversations_router()
     body = {"target_kind": "agent", "target_name": "relay", "runs_as": "svc", **overrides}

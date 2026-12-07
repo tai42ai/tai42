@@ -13,6 +13,7 @@ from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.adapter import validate_body
 
 
 def read_element(element: Any) -> ExtensionElement:
@@ -108,10 +109,7 @@ def _read_map(field: str, value: Any) -> TemplatedText | str | None:
         return value
     if not isinstance(value, dict):
         raise BadRequestError(f"'{field}' must be a jq program string or a stored-body reference")
-    try:
-        return TemplatedText.model_validate(value)
-    except ValidationError as exc:
-        raise BadRequestError(f"invalid '{field}': {exc.errors(include_url=False)}") from exc
+    return validate_body(TemplatedText, value, f"'{field}'")
 
 
 def read_input_map(value: Any) -> TemplatedText | str | None:
@@ -133,7 +131,4 @@ def read_state_binding(value: Any) -> StateBinding | None:
     """
     if value is None:
         return None
-    try:
-        return StateBinding.model_validate(value)
-    except ValidationError as exc:
-        raise BadRequestError(f"invalid 'state_binding': {exc.errors(include_url=False)}") from exc
+    return validate_body(StateBinding, value, "'state_binding'")

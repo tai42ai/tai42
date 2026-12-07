@@ -281,7 +281,7 @@ def test_a_create_of_a_taken_name_is_refused() -> None:
     [
         ({"kind": "absent"}, "kind absent is not registered"),
         ({"tools": ["weather", "no_such_tool"]}, "unknown tool no_such_tool"),
-        ({"kind_settings": {"depth": "deep"}}, "kind_settings is not valid for kind neutral: depth:"),
+        ({"kind_settings": {"depth": "deep"}}, "invalid kind_settings for kind neutral: depth:"),
     ],
 )
 def test_the_create_the_new_version_and_the_validate_share_each_refusal(over: dict[str, Any], refusal: str) -> None:

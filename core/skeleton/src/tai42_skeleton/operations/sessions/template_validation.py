@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from tai42_contract.sessions import AgentTemplateBody, is_tool_pattern
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions.kind_registry import installed_kind
 from tai42_skeleton.sessions.network_tier import ceiling_refusal
@@ -36,12 +37,7 @@ async def refuse_template(body: AgentTemplateBody) -> None:
     refusal = None if body.network is None else ceiling_refusal(body.network)
     if refusal is not None:
         raise BadRequestError(refusal)
-    try:
-        installed.kind.kind_settings_schema.model_validate(body.kind_settings)
-    except ValidationError as exc:
-        raise BadRequestError(
-            f"kind_settings is not valid for kind {body.kind}: {validation_errors_text(exc)}"
-        ) from exc
+    validate_body(installed.kind.kind_settings_schema, body.kind_settings, f"kind_settings for kind {body.kind}")
 
 
 __all__ = ["refuse_template", "validation_errors_text"]

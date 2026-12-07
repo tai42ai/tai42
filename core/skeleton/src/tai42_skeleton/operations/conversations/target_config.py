@@ -11,6 +11,7 @@ from tai42_contract.conversations import ConversationTargetKind, TargetConversat
 from tai42_contract.states.binding import StateBinding
 
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.reference_check import assert_references_resolve
@@ -104,16 +105,17 @@ async def set_conversation_config(
     """
     # Validate the whole body at the operation, not the edge: the MCP tool and a direct
     # call take these flat parameters and bypass the HTTP extractor.
-    try:
-        config = TargetConversationConfig(
-            target_kind=target_kind,  # pyright: ignore[reportArgumentType]
-            target_name=target_name,
-            multichannel=multichannel,
-            greeting_template=greeting_template,
-            state_binding=state_binding,
-        )
-    except ValueError as exc:
-        raise BadRequestError(f"invalid conversation config: {exc}") from exc
+    config = validate_body(
+        TargetConversationConfig,
+        {
+            "target_kind": target_kind,
+            "target_name": target_name,
+            "multichannel": multichannel,
+            "greeting_template": greeting_template,
+            "state_binding": state_binding,
+        },
+        "conversation config",
+    )
     manager = _require_backend()
     await assert_references_resolve(
         conversation_target_reference("conversation config target", config.target_kind, config.target_name)

@@ -26,6 +26,7 @@ from tai42_contract.agent import Agent
 from tai42_contract.channels import ChannelDeliveryError, ReplyWindow
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
+    CONVERSATION_DOOR_RULE,
     ApiConversationRoute,
     ChannelConversationRoute,
     ConversationMode,
@@ -1469,23 +1470,26 @@ async def _intake_lease(fake: FakeRecordRedis, message_id: str) -> str:
 
 
 # The door rules the route-create union carries, one refused body per rule: (body overrides,
-# the failing location) — refused alike at the HTTP extractor and at the operation.
+# the violated rule its refusal names) — refused alike at the HTTP extractor and at the operation.
 DOOR_RULE_REFUSALS = [
-    ({"door": "api:conversations-messages", "our_identity": "+15550001111"}, "api.our_identity"),
-    ({"door": "api:conversations-messages", "callback_url": "https://user@cb.example/x"}, "api.callback_url"),
-    ({"door": "api:conversations-messages", "callback_url": "http://cb.example/x"}, "api.callback_url"),
+    ({"door": "api:conversations-messages", "our_identity": "+15550001111"}, "Input should be None"),
+    (
+        {"door": "api:conversations-messages", "callback_url": "https://user@cb.example/x"},
+        "String should match pattern",
+    ),
+    ({"door": "api:conversations-messages", "callback_url": "http://cb.example/x"}, "String should match pattern"),
     (
         {
             "door": "channel:twilio",
         },
-        "channel.our_identity",
+        "Field required",
     ),
-    ({"door": "channel:twi:lio", "our_identity": "+15550001111"}, "door"),
+    ({"door": "channel:twi:lio", "our_identity": "+15550001111"}, CONVERSATION_DOOR_RULE),
     (
         {"door": "channel:twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
-        "channel.callback_url",
+        "Input should be None",
     ),
-    ({"door": "email"}, "door"),
+    ({"door": "email"}, CONVERSATION_DOOR_RULE),
 ]
 
 
