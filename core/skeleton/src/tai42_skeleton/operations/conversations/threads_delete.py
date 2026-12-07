@@ -30,7 +30,7 @@ from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 from tai42_skeleton.operations.sessions.address_sessions import address_entry
-from tai42_skeleton.operations.sessions.session_acts import close_reached, close_refusal
+from tai42_skeleton.operations.sessions.session_acts import close_reached, close_refusal, close_refused
 from tai42_skeleton.operations.sessions.session_views import reached_session
 from tai42_skeleton.states import states_store_configured
 
@@ -118,12 +118,6 @@ async def _close_thread_sessions(
             raise refused
     for session in sessions:
         await close_reached(session, force)
-
-
-def _thread_close_refusal(session: SessionRecord) -> ConflictError | None:
-    """The thread delete's refusal of a session's close: the close's own, ``force`` its way past."""
-    why = close_refusal(session, force_offered=True)
-    return None if why is None else ConflictError(why)
 
 
 def _erase_close_refusal(person_id: str) -> Callable[[SessionRecord], ConflictError | None]:
@@ -367,7 +361,7 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
         # before any teardown, never left to run after the delete and re-create the checkpoint.
         if await store.thread_has_live_intake(thread_id):
             raise ConflictError(in_flight_409)
-        await _close_thread_sessions(route_names, thread_id, force=force, refusal=_thread_close_refusal)
+        await _close_thread_sessions(route_names, thread_id, force=force, refusal=close_refused)
         # The thread's own declared-state memory goes last (``thread``-subject only; state a binding
         # scopes to the ``person`` is cross-thread memory that an "Erase person" clears).
         removed, states_erased = await _tear_down_thread(

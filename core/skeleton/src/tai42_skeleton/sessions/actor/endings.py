@@ -32,7 +32,7 @@ from tai42_skeleton.sessions.ended import ENDED_STATES
 from tai42_skeleton.sessions.idle import is_idle
 from tai42_skeleton.sessions.inputs import inputs_with_attachments, read_input, release_input_media
 from tai42_skeleton.sessions.log import newest_event
-from tai42_skeleton.sessions.open_work import open_work_refusal
+from tai42_skeleton.sessions.open_work import CLOSE_REFUSED, open_work_refusal
 from tai42_skeleton.sessions.queue import Command, pending_commands
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.streams import delete_session_streams
@@ -172,7 +172,7 @@ async def execute_close(holder: Holder, command: Command) -> None:
         return
     refusal = None if force else open_work_refusal(record, closing=True)
     if refusal is not None:
-        await leave_unapplied(held, command, "close_refused", refusal)
+        await leave_unapplied(held, command, CLOSE_REFUSED, refusal)
         return
     async with held.fenced() as write:
         await write.take(command.id, held.token)

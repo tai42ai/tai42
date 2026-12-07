@@ -38,7 +38,7 @@ from tai42_skeleton.operations.sessions.session_views import (
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail
 from tai42_skeleton.sessions.log import open_turn_started
-from tai42_skeleton.sessions.open_work import open_work_refusal
+from tai42_skeleton.sessions.open_work import CLOSE_REFUSED, open_work_refusal
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.store import list_records, read_record
 from tai42_skeleton.sessions.template_reach import reached_build_sources, reached_template
@@ -114,6 +114,12 @@ def close_refusal(record: SessionRecord, *, force_offered: bool) -> str | None:
     if _turn_open(record):
         return "a turn is running; close with force to stop it" if force_offered else "a turn is running"
     return open_work_refusal(record, closing=force_offered)
+
+
+def close_refused(record: SessionRecord) -> ConflictError | None:
+    """The ``409`` of a close without ``force``, typed by its code, ``force`` its way past; ``None`` for none."""
+    why = close_refusal(record, force_offered=True)
+    return None if why is None else ConflictError(why, extra={"code": CLOSE_REFUSED})
 
 
 async def close_reached(record: SessionRecord, force: bool) -> dict[str, Any]:
@@ -199,9 +205,9 @@ async def stop_session(session_id: str) -> dict[str, Any]:
 async def close_session(session_id: str, force: bool = False) -> dict[str, Any]:
     """Close the session; refused while a turn runs or waits or work is open, unless ``force``."""
     record = await reached_session(session_id)
-    refusal = None if force else close_refusal(record, force_offered=True)
+    refusal = None if force else close_refused(record)
     if refusal is not None:
-        raise ConflictError(refusal)
+        raise refusal
     return await close_reached(record, force)
 
 
@@ -249,6 +255,7 @@ async def rewind_session(session_id: str, turn: int) -> dict[str, Any]:
 __all__ = [
     "close_reached",
     "close_refusal",
+    "close_refused",
     "close_session",
     "get_session",
     "list_sessions",

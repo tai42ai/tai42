@@ -1810,7 +1810,7 @@ async def test_create_binds_a_session_target_of_the_route_owner(wired, monkeypat
 
 async def test_create_refuses_a_session_target_of_another_principal(wired, monkeypatch):
     _sessions_owned_by(monkeypatch, "someone-else")
-    with pytest.raises(BadRequestError, match=r"^session s-1 is not yours$"):
+    with pytest.raises(BadRequestError, match=r"^session s-1 is not yours$") as refused:
         await ops.create_conversation_route(
             route_name="chat",
             door="api:conversations-messages",
@@ -1819,6 +1819,7 @@ async def test_create_refuses_a_session_target_of_another_principal(wired, monke
             runs_as="svc",
             callback_url="https://example.com/cb",
         )
+    assert refused.value.extra == {"field": "target_name"}
     assert wired.rows == {}
 
 
@@ -1846,7 +1847,37 @@ def test_the_http_door_answers_a_400_for_a_session_target_not_the_owner_s(wired,
         },
     )
     assert response.status_code == 400
-    assert response.json()["error"] == "session s-1 is not yours"
+    assert response.json() == {"error": "session s-1 is not yours", "field": "target_name"}
+    assert wired.rows == {}
+
+
+def test_the_http_door_names_runs_as_on_its_refusal(wired, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.operations import _authority as authority
+
+    with tai42_app.bound(instance.build_app()):
+        from tai42_skeleton.routers import conversations as router
+
+    set_access_control(monkeypatch, enable=False)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
+    response = TestClient(Starlette(routes=routes)).post(
+        "/api/conversations/chat",
+        json={
+            "door": "api:conversations-messages",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "runs_as": "svc",
+            "callback_url": "https://example.com/cb",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": "runs_as names a key the owner does not hold", "field": "runs_as"}
     assert wired.rows == {}
 
 

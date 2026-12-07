@@ -145,8 +145,9 @@ async def test_delete_thread_with_a_turn_in_flight_is_a_409(wired, record_redis,
     await _seed_accepted(message_id="live", route_name="chat", thread_id=THREAD)
     settings = ConversationsSettings()
 
-    with pytest.raises(ConflictError, match="turn in flight"):
+    with pytest.raises(ConflictError, match="turn in flight") as refused:
         await ops.delete_conversation_thread("chat", THREAD)
+    assert refused.value.extra == {}
     # Refused before any teardown: the intake record stands and the checkpoint is untouched.
     assert checkpoint_saver.deleted == []
     assert settings.keyspace.record_key("live") in record_redis._hashes
@@ -238,8 +239,9 @@ async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, reco
     await holder
     # The delete acquires the lock, re-checks, and refuses — from within the lock, never a
     # teardown that would strand the admitted turn's memory half-forgotten.
-    with pytest.raises(ConflictError, match="turn in flight"):
+    with pytest.raises(ConflictError, match="turn in flight") as refused:
         await delete
+    assert refused.value.extra == {}
     assert checkpoint_saver.deleted == []
     settings = ConversationsSettings()
     assert settings.keyspace.record_key("m0") in record_redis._hashes
@@ -407,8 +409,9 @@ async def test_delete_person_thread_with_a_turn_in_flight_is_a_409(wired, record
     record_redis.seed_route("chat-b")
     await _seed_accepted(message_id="plive", route_name="chat-a", thread_id=PERSON_THREAD)
 
-    with pytest.raises(ConflictError, match="turn in flight"):
+    with pytest.raises(ConflictError, match="turn in flight") as refused:
         await ops.delete_conversation_thread("chat-a", PERSON_THREAD)
+    assert refused.value.extra == {}
     # Refused before any teardown: the intake record stands, the checkpoint is untouched.
     assert checkpoint_saver.deleted == []
     assert settings.keyspace.record_key("plive") in record_redis._hashes
@@ -629,8 +632,9 @@ async def test_an_agent_route_s_thread_delete_whose_close_is_refused_forgets_not
     await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
     closed = _closes(monkeypatch, "s-1", running=frozenset({"s-1"}))
 
-    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it"):
+    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it") as refused:
         await ops.delete_conversation_thread("chat", THREAD)
+    assert refused.value.extra == {"code": "close_refused"}
 
     assert closed == []
     assert ConversationsSettings().keyspace.record_key("m0") in record_redis._hashes
@@ -745,8 +749,9 @@ async def test_a_person_thread_delete_whose_second_route_s_close_is_refused_clos
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
 
-    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it"):
+    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it") as refused:
         await ops.delete_conversation_thread("chat-a", PERSON_THREAD)
+    assert refused.value.extra == {"code": "close_refused"}
 
     assert closed == []
     assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
@@ -761,8 +766,9 @@ async def test_a_person_erase_whose_second_route_s_close_is_refused_closes_and_f
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
 
-    with pytest.raises(ConflictError, match="its session s-b cannot be closed"):
+    with pytest.raises(ConflictError, match="its session s-b cannot be closed") as refused:
         await ops.delete_conversation_person("p1")
+    assert refused.value.extra == {}
 
     assert closed == []
     assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
@@ -807,6 +813,7 @@ async def test_an_agent_route_s_thread_delete_refused_by_the_recheck_under_the_l
     release.set()
     await holder
 
-    with pytest.raises(ConflictError, match="turn in flight"):
+    with pytest.raises(ConflictError, match="turn in flight") as refused:
         await delete
+    assert refused.value.extra == {}
     assert closed == []

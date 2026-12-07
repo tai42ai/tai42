@@ -230,7 +230,7 @@ async def assert_runs_as_bindable(caller: Caller, kind: str, runs_as: str | None
     fingerprint = policy.policy_data.get(KEY_FINGERPRINT_CLAIM)
     if not isinstance(fingerprint, str) or not fingerprint:
         if await management.get_principal(key) is not None:
-            raise BadRequestError(
+            raise RunsAsWriteError(
                 f"runs_as key {key!r} is an account, not an api key; a route, hook, trigger link or "
                 "schedule runs as an api key, so set runs_as to an api key instead"
             )

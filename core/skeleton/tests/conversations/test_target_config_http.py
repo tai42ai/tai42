@@ -146,7 +146,7 @@ def test_a_put_to_a_session_target_of_another_principal_is_a_400(client, monkeyp
     monkeypatch.setattr(target_config_ops_module, "caller", lambda: "alice")
     resp = client.put("/api/conversation-configs/session/s-1", json={"multichannel": True})
     assert resp.status_code == 400
-    assert resp.json()["error"] == "session s-1 is not yours"
+    assert resp.json() == {"error": "session s-1 is not yours", "field": "target_name"}
     assert client.get("/api/conversation-configs/session/s-1").status_code == 404
 
 

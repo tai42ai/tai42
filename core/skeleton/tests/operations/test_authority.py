@@ -198,6 +198,7 @@ async def test_an_account_binding_its_own_identity_is_a_400(monkeypatch: pytest.
     with pytest.raises(BadRequestError) as refused:
         await authority.assert_runs_as_bindable(_caller("alice", admin=False), "hook", "alice", owner="alice")
     assert str(refused.value) == _ACCOUNT_LINE
+    assert refused.value.extra == {"field": "runs_as"}
 
 
 @pytest.mark.parametrize("admin", [False, True])
@@ -213,8 +214,9 @@ async def test_a_key_of_another_principal_or_none_is_the_one_400_whoever_writes(
     monkeypatch.setattr(management, "get_principal", _never)
 
     for runs_as in ("bob-bot", "alice", "nobody"):
-        with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
+        with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$") as refused:
             await authority.assert_runs_as_bindable(_caller("carol", admin=admin), "hook", runs_as, owner="carol")
+        assert refused.value.extra == {"field": "runs_as"}
 
 
 async def test_a_row_without_a_fingerprint_and_no_principal_is_the_loud_500(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -256,6 +258,7 @@ async def test_the_write_rule_requires_a_key_with_access_control_on(
     with pytest.raises(RunsAsWriteError) as refused:
         await authority.assert_runs_as_bindable(_caller("root", admin=True), "trigger link", runs_as, owner="root")
     assert str(refused.value) == "a trigger link needs a key to run as: set runs_as"
+    assert refused.value.extra == {"field": "runs_as"}
     assert isinstance(refused.value, BadRequestError)
 
 
@@ -267,6 +270,7 @@ async def test_the_write_rule_refuses_a_key_with_access_control_off(monkeypatch:
             _caller("deployment", admin=True), "hook", "alice-bot", owner="deployment"
         )
     assert str(refused.value) == "runs_as names a key the owner does not hold"
+    assert refused.value.extra == {"field": "runs_as"}
 
 
 async def test_a_keyless_write_with_access_control_off_stores_no_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -26,12 +26,12 @@ def conversation_target_reference(
 
 
 async def assert_session_target_owned(target_kind: ConversationTargetKind, target_name: str, owner: str) -> None:
-    """Refuse a ``session`` target that is not a session of ``owner``: ``400 session <id> is not yours``."""
+    """Refuse a ``session`` target not of ``owner``: ``400 session <id> is not yours``, naming ``target_name``."""
     if target_kind != "session":
         return
     record = await read_record(target_name)
     if record is None or record.owner != owner:
-        raise BadRequestError(f"session {target_name} is not yours")
+        raise BadRequestError(f"session {target_name} is not yours", extra={"field": "target_name"})
 
 
 __all__ = ["assert_session_target_owned", "conversation_target_reference"]
