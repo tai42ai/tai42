@@ -1,7 +1,7 @@
 """Every door that reads its own JSON body answers the one shared set of ``400`` texts.
 
 ``invalid JSON body`` for a body that does not parse, ``body must be a JSON object`` for one that is
-not an object, and ``invalid <what>: <rule>; <rule>`` naming each violated rule, never the value.
+not an object, and ``invalid <what>: <rule>; <rule>`` naming each violated rule at its field path.
 """
 
 from __future__ import annotations

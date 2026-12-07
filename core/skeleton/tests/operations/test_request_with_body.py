@@ -1,4 +1,5 @@
-"""The shared HTTP-edge body helpers: a JSON-object parser, a value-free validator, a request over bounded bytes."""
+"""The shared HTTP-edge body helpers: a JSON-object parser, a validator naming each refusal's field path, a request
+over bounded bytes."""
 
 from __future__ import annotations
 

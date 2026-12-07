@@ -166,9 +166,10 @@ def refusals_text(model: type[BaseModel], exc: ValidationError) -> str:
 
     The path steps through a list item's index and through the tag of a discriminated union's chosen
     variant, and stops at content the caller chose: a mapping key or a key that names no declared
-    field. The path and pydantic's own rule texts carry no input value (a union's unknown tag is
-    rendered from the error's context); a model validator's own ``ValueError`` text is rendered as
-    its author wrote it.
+    field. The path carries no input value, and a union's unknown tag is rendered from the error's
+    context. The rule is the error's own text, shown as written: a validator's ``ValueError`` text as
+    its author wrote it, and pydantic's text, which for some types quotes part of the input (a UUID's
+    first invalid character).
     """
     return "; ".join(_refusal(model, error["loc"], _rule_text(error)) for error in exc.errors())
 
