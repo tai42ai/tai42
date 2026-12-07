@@ -13,14 +13,12 @@ import textwrap
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import fakeredis
 import pytest
 from rq import Queue
-from rq import scheduler as rq_scheduler
 from rq.scheduler import RQScheduler
 from rq.worker.base import BaseWorker
 from tai42_kit.backend import fork_safety
@@ -238,44 +236,10 @@ def _fork_the_work_horse(
     return lambda: os.waitpid(worker.horse_pid, 0)
 
 
-def _start_the_scheduler(
-    monkeypatch: pytest.MonkeyPatch, worker: Any, in_child: Callable[[], None]
-) -> Callable[[], object]:
-    """rq starts its scheduler process with the work loop, whose run is ``in_child``; returns its join."""
-    monkeypatch.setattr(rq_scheduler, "run", lambda scheduler: in_child())
-    worker._start_scheduler(False, "INFO")
-    return lambda: worker.scheduler._process.join(5.0)
-
-
-def _respawn_the_scheduler(
-    monkeypatch: pytest.MonkeyPatch, worker: Any, in_child: Callable[[], None]
-) -> Callable[[], object]:
-    """rq's maintenance pass re-spawns a scheduler that is not running, whose run is ``in_child``; returns its join."""
-    monkeypatch.setattr(rq_scheduler, "run", lambda scheduler: in_child())
-    worker.scheduler = RQScheduler(worker.queues, connection=worker.connection)
-    worker.last_cleaned_at = datetime.now(UTC)
-    worker.run_maintenance_tasks()
-    return lambda: worker.scheduler._process.join(5.0)
-
-
-# Each fork the prefork worker makes itself, through rq's own code: the work-horse, the scheduler
-# process rq starts with the work loop (``RQScheduler.start``, a ``multiprocessing`` fork process),
-# and the scheduler re-spawn from rq's maintenance pass.
-_OWN_FORKS = [
-    pytest.param(_fork_the_work_horse, id="work-horse"),
-    pytest.param(_start_the_scheduler, id="scheduler-start"),
-    pytest.param(_respawn_the_scheduler, id="maintenance"),
-]
-
-
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
-@pytest.mark.parametrize("fork", _OWN_FORKS)
-def test_a_fork_the_worker_makes_waits_out_a_running_reimport_reporting_its_progress(
-    app, monkeypatch, fork: Callable[..., Callable[[], object]]
-):
-    """The fork guard holds each fork rq makes for the worker until a running re-import ends, and the
-    worker reports its progress each tick meanwhile: rq makes each of them in its work loop, on the
-    loop's own thread."""
+def test_the_work_horse_s_fork_waits_out_a_running_reimport_reporting_the_worker_s_progress(app, monkeypatch):
+    """The fork guard holds the fork of a work-horse until a running re-import ends, and the worker
+    reports its progress each tick meanwhile: rq makes it in its work loop, on the loop's own thread."""
     reports: list[float] = []
     conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
     worker = worker_pools.CustomRQWorker(
@@ -305,7 +269,7 @@ def test_a_fork_the_worker_makes_waits_out_a_running_reimport_reporting_its_prog
     reaps: list[Callable[[], object]] = []
 
     def one_pass_forking(self: Any, *args: Any, **kwargs: Any) -> bool:
-        reaps.append(fork(monkeypatch, self, in_child))
+        reaps.append(_fork_the_work_horse(monkeypatch, self, in_child))
         return True
 
     monkeypatch.setattr(worker_pools.Worker, "work", one_pass_forking)
@@ -326,51 +290,33 @@ def test_a_fork_the_worker_makes_waits_out_a_running_reimport_reporting_its_prog
     assert fork_gate._fork_hooks.fork_spans == {}
 
 
-# The scheduler start and the maintenance pass of the forking pools: each reaches rq's own body,
-# which forks at most once and otherwise does bounded Redis work.
+# What the worker's scheduler start and maintenance pass reach: the scheduler runs as a thread, so neither forks.
 _SCHEDULER_SEAMS = [
-    pytest.param(cls, seam, args, id=f"{cls_id}-{seam_id}")
-    for cls, cls_id in ((worker_pools.CustomRQWorker, "prefork"), (worker_pools.CustomRQSimpleWorker, "solo"))
-    for seam, args, seam_id in (
-        ("_start_scheduler", (False, "INFO"), "scheduler-start"),
-        ("run_maintenance_tasks", (), "maintenance"),
-    )
-]
-
-
-@pytest.mark.parametrize(("cls", "seam", "args"), _SCHEDULER_SEAMS)
-def test_a_scheduler_seam_that_forks_nothing_holds_no_job_span(
-    monkeypatch, cls: type, seam: str, args: tuple[Any, ...]
-):
-    """Only a fork instant is gated: the Redis work around it holds no config reload up."""
-    spans: list[int] = []
-    monkeypatch.setattr(BaseWorker, seam, lambda self, *a, **kw: spans.append(fork_gate.live_spans))
-    worker = object.__new__(cls)
-
-    getattr(worker, seam)(*args)
-
-    assert spans == [0]
-
-
-# What the gevent worker's scheduler start and maintenance pass reach: it runs the scheduler as a thread and
-# forks nothing.
-_GEVENT_SCHEDULER_SEAMS = [
     pytest.param("_start_scheduler", (False, "INFO"), RQScheduler, "acquire_locks", id="scheduler-start"),
-    pytest.param("run_maintenance_tasks", (), worker_pools.SimpleWorker, "run_maintenance_tasks", id="maintenance"),
+    pytest.param("run_maintenance_tasks", (), BaseWorker, "run_maintenance_tasks", id="maintenance"),
 ]
 
 
-@pytest.mark.parametrize(("seam", "args", "owner", "reached"), _GEVENT_SCHEDULER_SEAMS)
-def test_the_gevent_worker_s_scheduler_seams_take_no_fork_span(
-    monkeypatch, seam: str, args: tuple[Any, ...], owner: type, reached: str
+@pytest.mark.parametrize(
+    "cls",
+    [
+        pytest.param(worker_pools.CustomRQWorker, id="prefork"),
+        pytest.param(worker_pools.CustomRQSimpleWorker, id="solo"),
+        pytest.param(worker_pools.CustomRQGeventWorker, id="gevent"),
+    ],
+)
+@pytest.mark.parametrize(("seam", "args", "owner", "reached"), _SCHEDULER_SEAMS)
+def test_the_worker_s_scheduler_seams_hold_no_job_span(
+    monkeypatch, cls: type, seam: str, args: tuple[Any, ...], owner: type, reached: str
 ):
+    """The Redis work of the scheduler start and the maintenance pass holds no config reload up."""
     spans: list[int] = []
 
     def record(self: Any, *a: Any, **kw: Any) -> None:
         spans.append(fork_gate.live_spans)
 
     monkeypatch.setattr(owner, reached, record)
-    worker = _fakeredis_worker(worker_pools.CustomRQGeventWorker)
+    worker = _fakeredis_worker(cls)
 
     getattr(worker, seam)(*args)
 
@@ -555,7 +501,7 @@ def test_the_redis_url_flag_wins_for_the_worker_connection(worker_env):
 def test_build_worker_builds_the_solo_pool_s_worker_without_forking_setup(worker_env):
     worker_module._build_worker("redis://custom", "w2", 100, "solo", None, _no_report)
     assert worker_env["prepared"] == 0
-    # The solo pool still spawns the rq-scheduler child, so it needs the fork safety.
+    # Other code in the process may fork, so every pool installs the fork safety.
     assert worker_env["guarded"] is True
     assert worker_env["default_result_ttl"] == 100
 
@@ -766,7 +712,7 @@ def test_an_idle_worker_stops_within_the_dequeue_poll_bound():
 
     def work_loop() -> None:
         try:
-            worker.dequeue_job_and_maintain_ttl(None)
+            worker.dequeue_job_and_maintain_ttl(1)
         except StopRequested:
             stopped.set()
 
@@ -779,6 +725,35 @@ def test_an_idle_worker_stops_within_the_dequeue_poll_bound():
     assert stopped.wait(timeout=5), "the idle worker never honored the drain"
     # Each poll is bounded, which is what makes the flag observable at all.
     assert worker.polls[0] == (worker_pools._DEQUEUE_POLL_SECONDS, worker_pools._DEQUEUE_POLL_SECONDS)
+
+
+@pytest.mark.parametrize(
+    "worker_class",
+    [
+        pytest.param(worker_pools.CustomRQWorker, id="prefork"),
+        pytest.param(worker_pools.CustomRQSimpleWorker, id="solo"),
+        pytest.param(worker_pools.CustomRQGeventWorker, id="gevent"),
+    ],
+)
+def test_a_burst_worker_ends_its_work_loop_once_the_queue_is_empty(
+    monkeypatch: pytest.MonkeyPatch, worker_class: Any
+) -> None:
+    conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
+    queue = Queue("q", connection=conn)
+    jobs = [queue.enqueue("builtins.len", "x").id for _ in range(2)]
+    ran: list[str] = []
+    monkeypatch.setattr(worker_class, "execute_job", lambda self, job, queue: ran.append(job.id))
+    worker = worker_class([queue], connection=conn, report_progress=_no_report)
+
+    loop = threading.Thread(target=lambda: worker.work(burst=True, with_scheduler=True), daemon=True)
+    loop.start()
+    loop.join(timeout=10)
+    ended = not loop.is_alive()
+    worker._stop_requested = True
+    loop.join(timeout=10)
+
+    assert ran == jobs
+    assert ended, "the burst worker still waits for jobs"
 
 
 def test_request_terminate_kills_the_work_horse():
