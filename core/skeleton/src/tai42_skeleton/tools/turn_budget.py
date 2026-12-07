@@ -1,10 +1,7 @@
 """The single arming point for the synchronous turn budget.
 
-Every synchronous tool call flows through one of two live-caller doors: the shared
-``ToolBinding.run_tool`` execution seam (the sync HTTP run-tool door, the agent run
-tool, and every in-process re-dispatch) and the MCP session tool-call edge (which
-dispatches to ``Tool.run`` through the FastMCP middleware chain, never the seam). Both
-arm the budget through :func:`turn_budget`.
+Every tool call, whichever door makes it, goes through the one ``ToolBinding.run_tool``
+seam, whose dispatch scope arms the budget through :func:`turn_budget`.
 
 Re-entrancy: only the OUTERMOST tool call of a turn opens a window. A ContextVar guard
 is set while a window is held; a nested call (a nested tool dispatch mid-turn) sees the
@@ -26,7 +23,6 @@ from tai42_kit.utils.run_bound import bounded_run
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.settings.turn import turn_settings
-from tai42_skeleton.tools.attribution import stamp_run_attribution
 
 # Armed while the outermost tool call of a turn holds the budget window; a nested
 # ``turn_budget`` seen armed runs unwrapped so it cannot open a fresh window.
@@ -89,40 +85,3 @@ async def turn_budget() -> AsyncIterator[None]:
             raise
     finally:
         _turn_budget_armed.reset(token)
-
-
-@asynccontextmanager
-async def drive_live_caller_astream[EventT](stream: AsyncIterator[EventT]) -> AsyncIterator[AsyncIterator[EventT]]:
-    """Drive a live-caller agent ``astream`` under the turn budget and the attribution scope.
-
-    The ONE shared seam every live-caller agent-run door routes through::
-
-        async with drive_live_caller_astream(agent.astream(**run_kwargs)) as events:
-            async for event in events:
-                ...
-
-    The three live-caller doors that call ``agent.astream`` directly (the conversation
-    bridge and both agent-run SSE routes) hold a live client connection, so they are NOT
-    in the design-exempt detached set and MUST be budgeted; routing them here keeps the
-    budget single-sourced and stamps their run's trace with its attribution, so no future
-    door can add an unbudgeted/unattributed astream. The budget window spans the whole
-    block, the door's own handling of each event included. On expiry :func:`turn_budget`
-    raises ``TurnTimeoutError`` out of the block to the door's existing raise path;
-    ``turn_budget``'s re-entrancy guard keeps a nested tool re-dispatch from opening a
-    second window. Detached runs stay exempt by ``turn_budget``'s own ``in_detached_run``
-    no-op — this seam never arms a budget there.
-
-    Leaving the block closes the agent stream right there, whether the door read it to its
-    end, stopped at a terminal event, raised, or was cancelled: the agent's own cleanup runs
-    inside the door's request, and a cleanup failure raises out of the block to the door.
-    ``stream`` is an agent's ``astream``, an async iterator: one with an ``aclose`` (an async
-    generator) is closed by it; a plain async iterator has nothing to close and is left as is.
-    """
-    with stamp_run_attribution():
-        async with turn_budget():
-            try:
-                yield stream
-            finally:
-                aclose = getattr(stream, "aclose", None)
-                if aclose is not None:
-                    await aclose()

@@ -92,7 +92,7 @@ def trace_outline(
 @app.command("capabilities")
 @covers(("GET", "/api/observability/capabilities"))
 def capabilities(ctx: typer.Context) -> None:
-    """Show what the monitoring backend serves: the page maximum, the sorts and the sort/filter combinations.
+    """Show what the monitoring backend serves: the measures and dimensions of its metrics query.
 
     Example: ``tai traces capabilities``
     """
