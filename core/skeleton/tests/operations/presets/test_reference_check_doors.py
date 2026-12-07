@@ -276,13 +276,22 @@ def test_a_malformed_agent_spec_is_a_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # The agent-authoring check reads a typed field before the reference walk does.
-            with pytest.raises(BadRequestError, match=r"^fixed_kwargs field 'tool_names' is invalid for agent "):
-                await _create("p", base_tool=_AGENT, fixed_kwargs={"tool_names": "x"})
+            with pytest.raises(BadRequestError) as caught:
+                await _create("p", base_tool=_AGENT, fixed_kwargs={"tool_names": "secret-value"})
+            assert caught.value.message == (
+                f"fixed_kwargs field 'tool_names' is invalid for agent {_AGENT!r}: Input should be a valid list"
+            )
             verdict = await preset_ops.validate_preset(
                 name="p", base_tool=_AGENT, description="d", fixed_kwargs={"presets": [{"name": "x"}]}
             )
             assert verdict["valid"] is False
-            assert verdict["error"].startswith("fixed_kwargs.presets[0] is not a valid preset spec:")
+            assert verdict["error"] == "fixed_kwargs.presets[0] is not a valid preset spec: base_tool: Field required"
+            verdict = await preset_ops.validate_preset(
+                name="p", base_tool=_AGENT, description="d", fixed_kwargs={"presets": [{"name": 5, "base_tool": "t"}]}
+            )
+            assert verdict["error"] == (
+                "fixed_kwargs.presets[0] is not a valid preset spec: name: Input should be a valid string"
+            )
             with pytest.raises(
                 BadRequestError, match=r"^at step 'a': tool_kwargs\.subagents must be a list of sub-agent specs$"
             ):

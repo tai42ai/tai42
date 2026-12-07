@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 from tai42_contract.manifest import ExtensionElement, normalize_extension_element
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
@@ -81,10 +81,7 @@ def _read_schema_body(field: str, value: Any) -> TemplatedText | dict[str, Any] 
         return None
     if not isinstance(value, dict):
         raise BadRequestError(f"'{field}' must be a JSON object (a JSON Schema) or a stored-body reference")
-    try:
-        return TypeAdapter(TemplatedText | dict[str, Any]).validate_python(value)
-    except ValidationError as exc:
-        raise BadRequestError(f"invalid '{field}': {exc.errors(include_url=False)}") from exc
+    return TypeAdapter(TemplatedText | dict[str, Any]).validate_python(value)
 
 
 def read_output_schema(value: Any) -> TemplatedText | dict[str, Any] | None:

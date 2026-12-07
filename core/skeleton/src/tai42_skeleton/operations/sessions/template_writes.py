@@ -12,7 +12,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
-from pydantic import ValidationError
 from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.sandbox.models import SandboxNetwork
@@ -35,7 +34,7 @@ from tai42_skeleton.operations import (
     ValidationRejectedError,
     operation,
 )
-from tai42_skeleton.operations.adapter import refusals_text
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.limits import effective_limits, person_count_lock
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.response_models.agent_templates import (
@@ -91,21 +90,21 @@ def _body(
     kind_settings: dict[str, Any] | None,
 ) -> AgentTemplateBody:
     """The template body a write's fields give; one the model refuses is a 422 naming the fields."""
-    try:
-        return AgentTemplateBody.model_validate(
-            {
-                "kind": kind,
-                "instructions": instructions,
-                "environment": environment if environment is not None else {},
-                "skills": skills if skills is not None else [],
-                "tools": tools,
-                "network": network,
-                "keep_running": keep_running,
-                "kind_settings": kind_settings if kind_settings is not None else {},
-            }
-        )
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid agent: {refusals_text(AgentTemplateBody, exc)}") from exc
+    return validate_body(
+        AgentTemplateBody,
+        {
+            "kind": kind,
+            "instructions": instructions,
+            "environment": environment if environment is not None else {},
+            "skills": skills if skills is not None else [],
+            "tools": tools,
+            "network": network,
+            "keep_running": keep_running,
+            "kind_settings": kind_settings if kind_settings is not None else {},
+        },
+        "agent",
+        error=ValidationRejectedError,
+    )
 
 
 async def _create_counted(name: str, body: AgentTemplateBody, owner: str) -> None:

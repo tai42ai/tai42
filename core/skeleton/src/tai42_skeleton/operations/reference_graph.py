@@ -18,6 +18,7 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.operations.adapter import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
 from tai42_skeleton.template.stored_names import stored_ids_named
@@ -119,14 +120,6 @@ def _too_deep(where: str, site: str | None) -> ReferenceShapeError:
     return ReferenceShapeError(_at(site, f"{where} nests more than {MAX_REFERENCE_DEPTH} levels deep"))
 
 
-def _spec_error_text(exc: ValidationError) -> str:
-    """Pydantic's errors without the input values, ``<loc>: <msg>`` joined by ``; ``."""
-    return "; ".join(
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-        for error in exc.errors(include_url=False, include_input=False)
-    )
-
-
 def _tool_names_references(node: dict[str, Any], where: str, site: str | None) -> list[RegistryReference]:
     tool_names = node.get("tool_names", [])
     if not isinstance(tool_names, list):
@@ -152,7 +145,7 @@ def _inline_preset_references(
             preset = PresetSpec.model_validate(entry)
         except ValidationError as exc:
             raise ReferenceShapeError(
-                _at(site, f"{place} is not a valid preset spec: {_spec_error_text(exc)}")
+                _at(site, f"{place} is not a valid preset spec: {refusals_text(PresetSpec, exc)}")
             ) from exc
         # An inline preset's description is the docstring of the tool it binds, read by the model.
         if not preset.description.strip():

@@ -149,20 +149,26 @@ def parse_json_object(raw: bytes) -> dict[str, Any]:
     return _json_object(body)
 
 
-def validate_body[M: BaseModel](model: type[M], body: object, what: str) -> M:
-    """``body`` validated as ``model``; ``BadRequestError("invalid <what>: <refusals>")`` (:func:`refusals_text`).
+def validate_body[M: BaseModel](
+    model: type[M], body: object, what: str, *, error: type[OperationError] = BadRequestError
+) -> M:
+    """``body`` validated as ``model``; refused as ``error("invalid <what>: <refusals>")`` (:func:`refusals_text`).
 
-    ``body`` is any decoded JSON value: a value that is not an object is refused by the model's own
-    rule ("Input should be a valid dictionary or instance of …").
+    ``error`` is ``BadRequestError`` (400) unless the door answers another status. ``body`` is any
+    decoded JSON value: a value that is not an object is refused by the model's own rule ("Input
+    should be a valid dictionary or instance of …").
     """
     try:
         return model.model_validate(body)
     except ValidationError as exc:
-        raise BadRequestError(f"invalid {what}: {refusals_text(model, exc)}") from exc
+        raise error(f"invalid {what}: {refusals_text(model, exc)}") from exc
 
 
-def refusals_text(model: type[BaseModel], exc: ValidationError) -> str:
+def refusals_text(annotation: Any, exc: ValidationError) -> str:
     """Each refusal of ``exc`` as ``<declared field path>: <rule>``, joined by ``"; "``.
+
+    ``annotation`` is the type the refused value was validated as: a model, or any annotation a
+    ``TypeAdapter`` validates.
 
     The path steps through a list item's index and through the tag of a discriminated union's chosen
     variant, and stops at content the caller chose: a mapping key or a key that names no declared
@@ -171,7 +177,7 @@ def refusals_text(model: type[BaseModel], exc: ValidationError) -> str:
     its author wrote it, and pydantic's text, which for some types quotes part of the input (a UUID's
     first invalid character).
     """
-    return "; ".join(_refusal(model, error["loc"], _rule_text(error)) for error in exc.errors())
+    return "; ".join(_refusal(annotation, error["loc"], _rule_text(error)) for error in exc.errors())
 
 
 def refuse_unknown_fields(body: dict[str, Any], fields: Collection[str], what: str) -> None:
@@ -183,10 +189,9 @@ def refuse_unknown_fields(body: dict[str, Any], fields: Collection[str], what: s
         raise BadRequestError(f"invalid {what}: Extra inputs are not permitted")
 
 
-def _refusal(model: type[BaseModel], loc: tuple[int | str, ...], msg: str) -> str:
+def _refusal(annotation: Any, loc: tuple[int | str, ...], msg: str) -> str:
     """``<declared field path>: <rule>``, or the rule alone when the path names no declared field."""
     path: list[str] = []
-    annotation: Any = model
     discriminator: Any = None
     for part in loc:
         step = _path_step(annotation, discriminator, part)

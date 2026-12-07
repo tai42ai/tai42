@@ -237,6 +237,22 @@ async def test_create_with_no_scope_and_no_condition_is_400_and_writes_nothing(s
     assert await management.get_policy_body("u1") is None
 
 
+async def test_create_with_a_malformed_condition_names_the_field_and_never_the_value(store: _Fakes) -> None:
+    resp = await api_keys.create_api_key(
+        _req(
+            body={
+                "user_id": "u1",
+                "description": "desc",
+                "scopes": ["scope-a"],
+                "condition": {"content": ["secret-value"]},
+            }
+        )
+    )
+    assert resp.status_code == 400
+    assert response_error(resp) == "invalid condition: content: Input should be a valid string"
+    assert await management.get_policy_body("u1") is None
+
+
 # -- claim links -------------------------------------------------------------
 
 
@@ -1163,6 +1179,16 @@ async def test_validate_condition_malformed_body_400(bound_app: Any) -> None:
     resp = await api_keys.validate_condition(_req(body={"condition": 123}))
     assert resp.status_code == 400
     assert "condition" in response_error(resp)
+
+
+async def test_validate_condition_malformed_sample_context_names_each_field_and_never_the_value(bound_app: Any) -> None:
+    resp = await api_keys.validate_condition(
+        _req(body={"condition": _cond("."), "sample_context": {"sub": 5, "scopes": "secret-value"}})
+    )
+    assert resp.status_code == 400
+    assert response_error(resp) == (
+        "invalid sample_context: sub: Input should be a valid string; scopes: Input should be a valid list"
+    )
 
 
 # -- route catalog (GET /api/auth/routes) ------------------------------------

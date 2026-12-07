@@ -19,6 +19,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._authority import require_admin
+from tai42_skeleton.operations.adapter import refusals_text
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.presets.definition import (
     PresetDefinitionError,
@@ -73,10 +74,11 @@ async def _agent_authoring_error(base_tool: str, fixed_kwargs: dict[str, Any]) -
                 f"fixed_kwargs field {key!r} is not preset-bakeable for agent {base_tool!r}: "
                 "the agent is not spec_runnable and does not declare it in preset_bakeable_fields"
             )
+        annotation = annotations[key]
         try:
-            TypeAdapter(annotations[key]).validate_python(value)
+            TypeAdapter(annotation).validate_python(value)
         except ValidationError as exc:
-            return f"fixed_kwargs field {key!r} is invalid for agent {base_tool!r}: {exc}"
+            return f"fixed_kwargs field {key!r} is invalid for agent {base_tool!r}: {refusals_text(annotation, exc)}"
     return None
 
 

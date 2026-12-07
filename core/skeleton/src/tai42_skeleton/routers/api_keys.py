@@ -52,7 +52,6 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from pydantic import ValidationError
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
@@ -62,7 +61,7 @@ from tai42_kit.doors import register_door
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_body_int, read_json_object, require_body_int
+from tai42_skeleton.operations.adapter import read_body_int, read_json_object, require_body_int, validate_body
 from tai42_skeleton.operations.api_keys import add_scope_url as _add_scope_url_op
 from tai42_skeleton.operations.api_keys import create_api_key as _create_api_key_op
 from tai42_skeleton.operations.api_keys import create_claim_link as _create_claim_link_op
@@ -143,10 +142,7 @@ def _opt_templated_text(body: dict, key: str) -> TemplatedText | None:
         return None
     if not isinstance(value, dict):
         raise BadRequestError(f"{key} must be a JSON object")
-    try:
-        return TemplatedText.model_validate(value)
-    except ValidationError as exc:
-        raise BadRequestError(f"{key} is not a valid templated text: {exc}") from exc
+    return validate_body(TemplatedText, value, key)
 
 
 # -- Extractors: raw request -> the operation's flat kwargs -------------------

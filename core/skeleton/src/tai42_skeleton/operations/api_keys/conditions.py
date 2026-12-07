@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.access_control.models import AccessCondition, JqAuthContext
 from tai42_contract.template import TemplateRenderError
 from tai42_kit.utils.data import JqProgramError
@@ -12,6 +11,7 @@ from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.policy import ConditionVerdict, PolicyEnforcer, render_condition
 from tai42_skeleton.operations import BadRequestError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.response_models.api_keys import ConditionCheckResult
 
 from .models import ConditionValidation
@@ -52,7 +52,8 @@ async def validate_condition(
             if sample_context is not None:
                 # The sample result is enforcement's own verdict on the sample (ALLOW only
                 # when the jq emits exactly ``True``) — a clean ``bool | null``.
-                verdict = await PolicyEnforcer.evaluate(JqAuthContext(**sample_context).model_dump(), rendered)
+                context = validate_body(JqAuthContext, sample_context, "sample_context")
+                verdict = await PolicyEnforcer.evaluate(context.model_dump(), rendered)
                 result = verdict is ConditionVerdict.ALLOW
         elif rendered.configured:
             # A configured condition that renders to an EMPTY string denies at
@@ -63,10 +64,9 @@ async def validate_condition(
                 "condition renders empty, which denies at enforcement and would lock the key out; "
                 "author a condition that renders to a non-empty jq expression"
             )
-    except (JqProgramError, ValidationError, TemplateRenderError) as exc:
+    except (JqProgramError, TemplateRenderError) as exc:
         # AUTHOR errors only — the jq seam's ``JqProgramError`` (the condition does not
-        # compile, raised while it ran, ran past its budget, or emitted nothing), the
-        # pydantic ``ValidationError`` from a malformed ``sample_context``, and the render
+        # compile, raised while it ran, ran past its budget, or emitted nothing) and the render
         # seam's ``TemplateRenderError`` for a condition that cannot be rendered as
         # authored (a missing stored ``id`` included). Their message is the actionable feedback
         # the author needs, surfaced verbatim as a 400. Any other exception (an

@@ -20,7 +20,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states import (
     ApplyResult,
@@ -68,7 +67,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._paging import cursor_refusal, page_limit
-from tai42_skeleton.operations.adapter import refusals_text
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.states import (
@@ -153,12 +152,12 @@ def _subject(target_kind: str, target_name: str, kind: str, key: str) -> StateSu
 
     A malformed segment (a bad target kind, an over-long key) is a 422 rejected input.
     """
-    try:
-        return StateSubject.model_validate(
-            {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key}
-        )
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid subject: {refusals_text(StateSubject, exc)}") from exc
+    return validate_body(
+        StateSubject,
+        {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key},
+        "subject",
+        error=ValidationRejectedError,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -213,10 +212,7 @@ async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
     save counts as records present and an accepted re-declare names it in ``held``.
     """
     body = {**declaration, "name": name}
-    try:
-        decl = StateDeclaration.model_validate(body)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid declaration: {refusals_text(StateDeclaration, exc)}") from exc
+    decl = validate_body(StateDeclaration, body, "declaration", error=ValidationRejectedError)
     with _states_door():
         try:
             saved = await _states().put_declaration(decl)
@@ -298,10 +294,7 @@ async def attach_state_template(name: str, template: str, body: dict[str, Any]) 
 
     Recomposes and validates the effective schema in one transaction.
     """
-    try:
-        attach_body = AttachBody.model_validate(body)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid attach body: {refusals_text(AttachBody, exc)}") from exc
+    attach_body = validate_body(AttachBody, body, "attach body", error=ValidationRejectedError)
     with _states_door():
         held = await _states().attach(name, template, attach_body)
     return {"attached": True, "state": name, "template": template, "held": [h.model_dump(mode="json") for h in held]}
@@ -627,10 +620,7 @@ async def fold_state_record(
     Refused on a self-fold, a cycle, or a merge that no longer validates.
     """
     subject = _subject(target_kind, target_name, kind, key)
-    try:
-        into_subject = StateSubject.model_validate(into)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid fold target: {refusals_text(StateSubject, exc)}") from exc
+    into_subject = validate_body(StateSubject, into, "fold target", error=ValidationRejectedError)
     with _states_door():
         return await _states().fold(name, subject, into_subject, mode, origin=WriteOrigin())
 
@@ -732,12 +722,7 @@ async def put_state_template(name: str, document: dict[str, Any], replace: bool 
     An existing name without ``replace`` is refused so an overwrite is deliberate.
     """
     body = {**document, "name": name}
-    try:
-        doc = StateTemplateDocument.model_validate(body)
-    except ValidationError as exc:
-        raise ValidationRejectedError(
-            f"invalid template document: {refusals_text(StateTemplateDocument, exc)}"
-        ) from exc
+    doc = validate_body(StateTemplateDocument, body, "template document", error=ValidationRejectedError)
     with _states_door():
         saved = await _states().put_template(doc, replace=replace)
     return saved.model_dump()
