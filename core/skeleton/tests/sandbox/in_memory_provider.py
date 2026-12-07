@@ -108,6 +108,11 @@ class InMemorySandbox(ManagedSandbox):
     def dispatch_settings(self) -> SandboxDispatchSettings:
         return SandboxDispatchSettings()
 
+    @property
+    def mounts_home_disk(self) -> bool:
+        """A spec's ``home_path`` is a path on the workspace's one in-memory disk, kept as that disk is."""
+        return True
+
     async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
         key = str(spec.workspace_key)
         self.created_keys.append(key)
