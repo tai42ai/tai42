@@ -75,20 +75,14 @@ async def test_an_exec_past_its_deadline_is_killed_and_times_out() -> None:
 async def test_an_exec_first_read_past_its_deadline_times_out_at_once_and_its_group_is_killed(tmp_path: Path) -> None:
     fifo = tmp_path / "output"
     os.mkfifo(fifo)
-    # The exec writes output only once the test writes into the FIFO it reads.
+    # The FIFO is the hold: ``cat`` waits in ``open()`` with no writer until the deadline kills its group.
     process = await spawn("sh", "-c", f"cat {fifo}")
     handle = exec_handle(process, timeout_seconds=1.0)
     pgid = process._transport.get_pid()
     # The exec runs past its deadline before its output is first read.
     await deadline_stop_ran(handle)
-    reading = asyncio.ensure_future(anext(handle.output))
-    await asyncio.sleep(0)
-    # Output given once the read waits: a deadline started at the first read would let the read take it.
-    writer = os.open(fifo, os.O_RDWR)
-    os.write(writer, b"late\n")
-    os.close(writer)
     with pytest.raises(SandboxExecTimeoutError):
-        await reading
+        await anext(handle.output)
     assert await group_becomes(pgid, set())
 
 

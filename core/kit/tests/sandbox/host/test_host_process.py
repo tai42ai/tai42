@@ -149,7 +149,7 @@ async def test_a_write_the_child_stops_reading_mid_way_raises(tmp_path: Path) ->
         # One loop pass runs the write up to its wait on the full pipe.
         await asyncio.sleep(0)
         assert not writing.done()
-        release_the_reader(release)
+        await release_the_reader(release)
         with pytest.raises(
             SandboxError, match=r"^sandbox exec stdin write failed: the exec's stdin pipe is closed$"
         ) as raised:

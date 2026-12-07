@@ -58,8 +58,8 @@ SSE_MANIFEST = {
 # A reply far larger than the loopback socket buffers between the server and a client that
 # does not read hold, so the session stream's write of it waits on the client's reads.
 LARGE_REPLY_CHARS = 16 * 1024 * 1024
-# Time for a call that answers to hand its reply to the session stream.
-HAND_OFF_S = 0.3
+# How long a stop that waits on a run is watched for not ending.
+STOP_WATCHED_S = 0.3
 # The response library's stream watch polls its shutdown flag every 0.5 s; the call is held
 # in flight past that poll after the signal, so a stream the library ends never carries it.
 HOLD_AFTER_SIGNAL_S = 1.0
@@ -218,9 +218,9 @@ async def test_an_sse_reply_handed_to_its_stream_before_the_graceful_stop_is_wri
             await post(_tool_call(2, "held_reply", {"text": "answered"}))
             await asyncio.wait_for(held.ENTERED.wait(), REQUEST_TIMEOUT_S)
             await post(_tool_call(3, "sized_reply", {"size": LARGE_REPLY_CHARS}))
-            await asyncio.sleep(HAND_OFF_S)
+            await asyncio.wait_for(held.SIZED_ENTERED.wait(), REQUEST_TIMEOUT_S)
             held.RELEASE.set()
-            await asyncio.sleep(HAND_OFF_S)
+            await asyncio.wait_for(held.ANSWERED.wait(), REQUEST_TIMEOUT_S)
             signal.raise_signal(signal.SIGTERM)
             await asyncio.sleep(HOLD_AFTER_SIGNAL_S)
             replies: dict[object, dict[str, object]] = {}
@@ -590,7 +590,7 @@ async def test_uvicorn_reaches_the_lifespan_shutdown_only_after_the_in_process_r
 
     serve_exit._start_drain(server)
     stop = asyncio.create_task(server.shutdown())
-    await asyncio.sleep(HAND_OFF_S)
+    await asyncio.sleep(STOP_WATCHED_S)
     assert not stop.done()
     assert lifespan.run_done_at_shutdown is None
 

@@ -9,9 +9,7 @@ import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
-from tai42_kit.time_testing import poll_until
-
-from ..fifo_release import release_the_reader  # noqa: TID252 shared across the suite's packages
+from ..fifo_release import hold_the_reader  # noqa: TID252 shared across the suite's packages
 
 
 @contextlib.asynccontextmanager
@@ -22,11 +20,11 @@ async def a_job_holding_its_worker(
 
     The job exits 0 once released.
     """
-    started, release = scratch / "started", scratch / "release"
+    release = scratch / "release"
     os.mkfifo(release)
-    job = asyncio.ensure_future(run(subprocess.call, ["sh", "-c", f'touch "{started}" && cat "{release}" >/dev/null']))
+    job = asyncio.ensure_future(run(subprocess.call, ["cat", str(release)]))
+    end = await hold_the_reader(release)
     try:
-        await poll_until(started.exists)
         yield job
     finally:
-        release_the_reader(release)
+        os.close(end)

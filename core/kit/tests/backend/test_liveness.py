@@ -187,7 +187,7 @@ async def test_a_loop_that_keeps_passing_stays_alive(app: FakeApp, liveness_path
         app.lifecycle.mark_ready()
         runtime = await running_runtime(_WedgingThreadWorker)
         assert isinstance(runtime, _WedgingThreadWorker)
-        await poll_until(lambda: liveness_path.exists())
+        await poll_until(lambda: bool(runtime.pass_times))
 
         # Each check reads the file as at the end of the latest pass's promise: the loop has kept every
         # promise up to then, whatever the host's pace.
