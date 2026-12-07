@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import SecretStr, ValidationError
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_kit.settings import require_secret, reset_all_settings
+from tai42_kit.settings import NotConfiguredError, require_secret, reset_all_settings
 
 from tai42_channel_twilio.settings import (
     TwilioRedisSettings,
@@ -122,7 +122,7 @@ def test_empty_env_secret_is_treated_as_missing(no_twilio_env, monkeypatch: pyte
     reset_all_settings()
     settings = TwilioSettings()
     assert settings.auth_token is None
-    with pytest.raises(ValueError, match="CHANNEL_TWILIO_AUTH_TOKEN"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_TWILIO_AUTH_TOKEN"):
         require_secret(settings.auth_token, "Twilio channel", "CHANNEL_TWILIO_AUTH_TOKEN")
 
 

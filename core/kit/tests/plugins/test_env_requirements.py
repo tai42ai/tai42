@@ -196,15 +196,15 @@ def test_required_env_for_spec_connector_pair_order():
 
 
 def test_accepts_env_true_for_defaulted_only_markers():
-    # A defaulted marker yields no required_env, yet the installer still offers an
-    # env step so an operator can override the default.
+    # A defaulted marker yields no required_env, yet the spec references env: an
+    # operator may override the default.
     item = _mcp_item("relay", MCPConfig(command="relay", env={"R": "!ENV ${RELAY_REGION:us}"}))
     assert accepts_env(_spec(item, contract=None)) is True
 
 
 def test_accepts_env_false_for_tool_without_markers():
     # A tool is a code/module item, so its spec must name a package; with no env
-    # markers the installer offers no env step.
+    # markers the spec references no env.
     assert accepts_env(_spec(_tool_item(), package="acme-tools")) is False
 
 

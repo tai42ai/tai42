@@ -96,7 +96,7 @@ class _InstallFlow(_InstallerBase):
         it restarts verifies the finished install.
 
         ``env`` / ``secret_keys`` land in the env store in the SAME combined
-        transaction as the provides entry when the spec declares install-time env;
+        transaction as the provides entry, for any plugin;
         ``route_mounts`` remaps a route-carrying item's base and any public route
         requires ``accept_public_routes`` — both checked BEFORE pip. Each step past
         the swap unwinds in reverse on failure, the environment swapped back first (a failed
@@ -182,7 +182,7 @@ class _InstallFlow(_InstallerBase):
             "version": pinned_version,
             "package": spec.package,
             "advisories": resolve.require_list(resolved, "advisories"),
-            "notes": [*notes.install_notes(spec), *environment_notes],
+            "notes": [*notes.install_notes(spec), *notes.stored_env_notes(env), *environment_notes],
             "reload": apply_result,
             "pip_output": None if change is None else change.pip_output,
             "routes": routes_mod.mounted_rows(resolved_route_list),

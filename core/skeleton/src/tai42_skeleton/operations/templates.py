@@ -134,7 +134,7 @@ async def get_template(template_id: str) -> dict:
     summary="Upload a template",
     tags=["templates"],
     destructive=True,
-    errors=[BadRequestError, ConflictError],
+    errors=[BadRequestError, ConflictError, NotSupportedError],
     request_model=TemplateUpload,
     response_model=TemplateUploadResult,
 )
@@ -178,7 +178,7 @@ async def upload_template(path: str, content: str) -> dict:
     summary="Delete a template",
     tags=["templates"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotSupportedError, OperationFailedError],
     request_model=TemplateDelete,
     response_model=TemplateDeleteResult,
 )
@@ -211,7 +211,7 @@ async def delete_template(path: str) -> dict:
     summary="Delete a template directory",
     tags=["templates"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError],
     request_model=TemplateDirDelete,
     response_model=TemplateDeleteResult,
 )
@@ -233,11 +233,11 @@ async def delete_template_dir(path: str) -> dict:
     # Failure splits by phase, and the phase is the store's statement. A failure before
     # deletion begins propagates as it is and aborts before any broadcast — a missing
     # directory (``FileNotFoundError`` → 404), a rejected path (``ValueError`` → 400), a
-    # held template (409), an unreadable holder (500), a referee's own error with its own
-    # status. The store raises ``PartialDirectoryDeleteError`` once destructive deletion may
-    # have begun: only then the eviction still fans out (idempotent — a spurious evict costs
-    # one re-render) before the error propagates as a ``FleetBroadcastError`` carrying the
-    # fleet report.
+    # held template (409), an unset provider setting (501), an unreadable holder (500), a
+    # referee's own error with its own status. The store raises
+    # ``PartialDirectoryDeleteError`` once destructive deletion may have begun: only then the
+    # eviction still fans out (idempotent — a spurious evict costs one re-render) before the
+    # error propagates as a ``FleetBroadcastError`` carrying the fleet report.
     try:
         async with template_door():
             fleet = FleetResult.model_validate(
@@ -258,7 +258,7 @@ async def delete_template_dir(path: str) -> dict:
 @operation(
     summary="Render a template",
     tags=["templates"],
-    errors=[BadRequestError, NotFoundError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError],
     request_model=TemplateRender,
     response_model=RenderedTemplate,
 )

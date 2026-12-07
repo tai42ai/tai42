@@ -15,6 +15,7 @@ import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, Wording
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_twilio.correlation import (
     claim_delivery,
@@ -218,7 +219,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
     reset_all_settings()
     monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
-    with pytest.raises(ValueError, match="CHANNEL_TWILIO_REDIS_URL"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_TWILIO_REDIS_URL"):
         await twilio_correlation_store.get_correlation(_KEY)
 
 

@@ -201,7 +201,7 @@ class _UpdateFlow(_InstallerBase):
             "version": pinned_version,
             "package": new_spec.package,
             "advisories": resolve.require_list(resolved, "advisories"),
-            "notes": [*notes.install_notes(new_spec), *environment_notes],
+            "notes": [*notes.install_notes(new_spec), *notes.stored_env_notes(env), *environment_notes],
             "reload": apply_result,
             "pip_output": None if change is None else change.pip_output,
             "routes": routes_mod.mounted_rows(resolved_route_list),

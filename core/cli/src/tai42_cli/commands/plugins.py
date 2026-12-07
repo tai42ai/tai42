@@ -176,8 +176,7 @@ def _env_map(env: list[str] | None) -> dict[str, str]:
     """Parse repeated ``--env KEY=VALUE`` pairs into a ``{KEY: VALUE}`` map.
 
     Rejects a duplicated key so a value is never silently last-wins. These are
-    the install-time env values the plugin's spec declares (an mcp entry's ``!ENV``
-    markers or an oauth connector's client credentials).
+    the env values the server stores together with the plugin.
     """
     values: dict[str, str] = {}
     for pair in env or []:
@@ -339,7 +338,7 @@ def install(
     # call order, so this is a purely additive (minor) surface change.
     env: Annotated[
         list[str] | None,
-        typer.Option("--env", help="Supply an install-time env value as KEY=VALUE (repeatable)."),
+        typer.Option("--env", help="Store an env value with the plugin as KEY=VALUE (repeatable)."),
     ] = None,
     secret: Annotated[
         list[str] | None,
@@ -349,9 +348,9 @@ def install(
     """Install a marketplace plugin by ref, optionally pinning a version.
 
     ``--mount`` remaps a route-carrying item's base prefix; ``--env KEY=VALUE`` and
-    ``--secret KEY`` supply the install-time env the spec declares (an mcp entry's
-    ``!ENV`` markers or an oauth connector's client credentials, the secret
-    auto-marked); ``--dry-run`` previews the resolved routes, delivery, and required
+    ``--secret KEY`` store env values together with the plugin: the settings it reads,
+    an mcp entry's ``!ENV`` markers, or an oauth connector's client credentials (its
+    secret auto-marked); ``--dry-run`` previews the resolved routes, delivery, and required
     env (exiting non-zero on any collision) without installing; and
     ``--accept-public-routes`` is required when the plugin declares routes that
     answer without authentication.
@@ -454,7 +453,7 @@ def update(
     version: Annotated[str | None, typer.Option("--version", help="Target version; omit for latest.")] = None,
     env: Annotated[
         list[str] | None,
-        typer.Option("--env", help="Supply an install-time env value as KEY=VALUE (repeatable)."),
+        typer.Option("--env", help="Store an env value with the plugin as KEY=VALUE (repeatable)."),
     ] = None,
     secret: Annotated[
         list[str] | None,
@@ -467,8 +466,8 @@ def update(
 ) -> None:
     """Update an installed plugin to a newer (or named) version.
 
-    ``--env KEY=VALUE`` and ``--secret KEY`` supply env a new version newly requires
-    (a fresh ``!ENV`` marker or connector credential); ``--dry-run`` previews the
+    ``--env KEY=VALUE`` and ``--secret KEY`` store env with the update, for any plugin
+    (what a new version newly requires included); ``--dry-run`` previews the
     target's delivery and required env. A required var still missing and not passed
     via ``--env`` fails the command before any update is posted.
 

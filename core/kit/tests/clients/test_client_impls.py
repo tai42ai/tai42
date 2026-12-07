@@ -21,6 +21,7 @@ from tai42_contract.errors import ClientConnectError, ClientDisconnectedError
 from tai42_kit.clients.impl import http as http_mod
 from tai42_kit.clients.impl import mcp as mcp_mod
 from tai42_kit.clients.settings import PostgresConnectionSettings, RedisConnectionSettings
+from tai42_kit.settings import NotConfiguredError
 from tai42_kit.settings.cache_registry import reset_all_settings
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ def test_redis_validate_url_errors():
     # An empty URL is an unconfigured connection: the named error tells the
     # operator which env var to set (defaulting to the unprefixed base name).
     with pytest.raises(
-        ValueError, match=r"Redis connection is not configured: set REDIS_URL \(or TAI_DEFAULT_REDIS_URL\)\."
+        NotConfiguredError, match=r"Redis connection is not configured: set REDIS_URL \(or TAI_DEFAULT_REDIS_URL\)\."
     ):
         redis_mod._validate_url({"url": ""})
     with pytest.raises(TypeError):
@@ -109,7 +110,7 @@ def test_redis_validate_url_errors():
 def test_redis_validate_url_names_the_store_env_prefix():
     # env_prefix rides in the kwargs so a store-specific missing URL names its own var.
     redis_mod = _redis_mod()
-    with pytest.raises(ValueError, match=r"set CHANNEL_TELEGRAM_REDIS_URL \(or TAI_DEFAULT_REDIS_URL\)\."):
+    with pytest.raises(NotConfiguredError, match=r"set CHANNEL_TELEGRAM_REDIS_URL \(or TAI_DEFAULT_REDIS_URL\)\."):
         redis_mod._validate_url({"url": "", "env_prefix": "CHANNEL_TELEGRAM_"})
 
 

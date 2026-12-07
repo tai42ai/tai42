@@ -12,7 +12,7 @@ import sys
 import httpx
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_kit.settings import reset_all_settings
+from tai42_kit.settings import NotConfiguredError, reset_all_settings
 
 from tai42_channel_telegram import TelegramChannel
 
@@ -135,7 +135,7 @@ async def test_startup_hook_non_json_error_body_falls_back_to_bounded_text(stub_
 async def test_startup_hook_missing_public_base_url_aborts(stub_app, http_recorder, monkeypatch: pytest.MonkeyPatch):
     _import_register_module(stub_app)
     monkeypatch.setattr(stub_app.http, "public_base_url_value", None)
-    with pytest.raises(ValueError, match="set TAI_PUBLIC_BASE_URL"):
+    with pytest.raises(NotConfiguredError, match="set TAI_PUBLIC_BASE_URL"):
         await stub_app.lifecycle.startup_hooks[0]()
     assert http_recorder.requests == []
 
@@ -145,7 +145,7 @@ async def test_startup_hook_no_recipients_aborts(stub_app, http_recorder, monkey
     monkeypatch.delenv("CHANNEL_TELEGRAM_DEFAULT_RECIPIENT")
     monkeypatch.delenv("CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS")
     reset_all_settings()
-    with pytest.raises(ValueError, match="CHANNEL_TELEGRAM_DEFAULT_RECIPIENT"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_DEFAULT_RECIPIENT"):
         await stub_app.lifecycle.startup_hooks[0]()
     assert http_recorder.requests == []
 
@@ -154,6 +154,6 @@ async def test_startup_hook_empty_webhook_secret_aborts(stub_app, http_recorder,
     _import_register_module(stub_app)
     monkeypatch.setenv("CHANNEL_TELEGRAM_WEBHOOK_SECRET", "")
     reset_all_settings()
-    with pytest.raises(ValueError, match="CHANNEL_TELEGRAM_WEBHOOK_SECRET"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_WEBHOOK_SECRET"):
         await stub_app.lifecycle.startup_hooks[0]()
     assert http_recorder.requests == []

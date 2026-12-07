@@ -2,9 +2,9 @@
 
 :func:`install_error_handlers` installs, on a freshly built base app (``sse_app`` and
 ``http_app`` alike), the handlers that render an unexpected exception as the generic masked
-``500``, a plugin-load failure or a schema-gate refusal of a live rebuild verbatim (with its
-notes), a work
-refusal during a config reload as the reload gate's retriable ``503``, and the router's native ``404`` as
+``500``, a plugin-load failure, a schema-gate refusal or an unset setting a lifecycle handler
+refused on during a live rebuild verbatim (with its notes), a work refusal during a config
+reload as the reload gate's retriable ``503``, and the router's native ``404`` as
 ``{"error": "not found"}``.
 """
 
@@ -102,14 +102,29 @@ async def schema_gate_error_handler(request: Request, exc: Exception) -> Respons
     return JSONResponse({"error": operator_message(exc)}, status_code=500)
 
 
+async def lifecycle_handlers_error_handler(request: Request, exc: Exception) -> Response:
+    """Surface the unset settings a rebuild's lifecycle handlers refused on; mask any other handler failure.
+
+    A handler's "not configured" refusal names the env var to set and is written for the user.
+    Any other handler error may carry internal detail, so it stays in the log.
+    """
+    from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
+
+    text = exc.not_configured() if isinstance(exc, LifecycleHandlersError) else None
+    if text is None:
+        return await internal_error_handler(request, exc)
+    return JSONResponse({"error": operator_message(exc, text=text)}, status_code=500)
+
+
 async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Response:
     """Surface a fleet-broadcast failure whose cause is an operator-facing rebuild error; mask any other cause.
 
     A reload that broadcasts to the fleet wraps a failed local rebuild as
     ``FleetBroadcastError``. When the underlying cause is a plugin that could not load
     (``CorePluginBootError``), a route mount collision (``CrossOwnerRouteCollisionError``,
-    whose message names the remap remedy) or a schema-gate refusal (``SchemaOutOfDateError`` or
-    ``MigrationDiscoveryError``, see :func:`schema_gate_error_handler`), that message plus the
+    whose message names the remap remedy), a schema-gate refusal (``SchemaOutOfDateError`` or
+    ``MigrationDiscoveryError``, see :func:`schema_gate_error_handler`) or an unset setting a
+    lifecycle handler refused on (:func:`lifecycle_handlers_error_handler`), that message plus the
     fleet report reach the caller (the CLI prints it and exits non-zero); the cause's notes and
     then the broadcast error's own notes (a marketplace unwind notes the restored plugin
     environment there) follow the message. Any other cause — a bus transport error
@@ -121,6 +136,7 @@ async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Res
     once the reply is sent (:mod:`~tai42_skeleton.app.writer_exit`): this handler runs inside the
     base app's middleware stack, so the request's writer-exit scope settles after this reply.
     """
+    from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
     from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
     from tai42_skeleton.marketplace.compat import CorePluginBootError
     from tai42_skeleton.operations._broadcast import FleetBroadcastError, roll_outcome_body
@@ -134,9 +150,16 @@ async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Res
         SchemaOutOfDateError,
         MigrationDiscoveryError,
     )
+    text: str | None = None
     if isinstance(cause, operator_facing):
-        error = operator_message(exc, text=operator_message(cause))
-        body: dict[str, Any] = {"error": error, "report": exc.report.model_dump(mode="json")}
+        text = operator_message(cause)
+    elif isinstance(cause, LifecycleHandlersError) and (refusals := cause.not_configured()) is not None:
+        text = operator_message(cause, text=refusals)
+    if text is not None:
+        body: dict[str, Any] = {
+            "error": operator_message(exc, text=text),
+            "report": exc.report.model_dump(mode="json"),
+        }
     else:
         body = _masked_error_body(request, exc)
     if exc.roll is not None:
@@ -153,12 +176,13 @@ def install_error_handlers(base_app: Any) -> None:
     """Install the shared error-envelope handlers on a freshly built base app.
 
     ``FleetBroadcastError`` / ``CorePluginBootError`` / ``SchemaOutOfDateError`` /
-    ``MigrationDiscoveryError`` render the operator-facing reload failure;
+    ``MigrationDiscoveryError`` / ``LifecycleHandlersError`` render the operator-facing reload failure;
     ``ServerReloadingError`` (a turn refused while a reload holds the gate, raised from any
     door, a plugin's included) renders the reload gate's retriable 503; every other
     unexpected exception falls back to the generic masked 500, and the router's native 404 is
     rendered as the shared envelope.
     """
+    from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
     from tai42_skeleton.marketplace.compat import CorePluginBootError
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -168,4 +192,5 @@ def install_error_handlers(base_app: Any) -> None:
     base_app.add_exception_handler(CorePluginBootError, core_plugin_boot_error_handler)
     base_app.add_exception_handler(SchemaOutOfDateError, schema_gate_error_handler)
     base_app.add_exception_handler(MigrationDiscoveryError, schema_gate_error_handler)
+    base_app.add_exception_handler(LifecycleHandlersError, lifecycle_handlers_error_handler)
     base_app.add_exception_handler(404, not_found_handler)

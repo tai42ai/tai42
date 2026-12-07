@@ -86,7 +86,7 @@ from tai42_contract.channels import (
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
 from tai42_contract.interactions.models import MediaItem
 from tai42_kit.conversations.pending_reply import reply_lifetime_seconds
-from tai42_kit.settings import require, require_secret
+from tai42_kit.settings import NotConfiguredError, require, require_secret
 
 from tai42_channel_telegram.client import call_method, send_chat_action
 from tai42_channel_telegram.compose import (
@@ -121,7 +121,7 @@ def _require_delivery_secret(value: SecretStr | None, env_name: str) -> str:
     """
     try:
         return require_secret(value, "the telegram channel", env_name)
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelDeliveryError(str(exc)) from exc
 
 
@@ -160,7 +160,7 @@ def _default_target() -> str:
         return require(
             telegram_settings().default_recipient, "the telegram channel", "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT"
         )
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelAddressError(str(exc)) from exc
 
 

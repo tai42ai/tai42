@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.storage import Storage
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_github import GithubStorage
 
@@ -55,7 +56,7 @@ def test_join_strips_empty_and_stray_slash_segments():
 async def test_unset_username_raises_config_error(client, settings):
     settings.username = None
 
-    with pytest.raises(RuntimeError, match="STORAGE_GITHUB_USERNAME"):
+    with pytest.raises(NotConfiguredError, match="STORAGE_GITHUB_USERNAME"):
         await GithubStorage().load("x.j2")
 
     client.get.assert_not_called()
@@ -64,7 +65,7 @@ async def test_unset_username_raises_config_error(client, settings):
 async def test_unset_repo_raises_config_error(client, settings):
     settings.repo = None
 
-    with pytest.raises(RuntimeError, match="STORAGE_GITHUB_REPO"):
+    with pytest.raises(NotConfiguredError, match="STORAGE_GITHUB_REPO"):
         await GithubStorage().list()
 
     client.get.assert_not_called()
@@ -74,7 +75,7 @@ async def test_unset_username_and_repo_both_named(client, settings):
     settings.username = None
     settings.repo = None
 
-    with pytest.raises(RuntimeError, match="STORAGE_GITHUB_USERNAME and STORAGE_GITHUB_REPO"):
+    with pytest.raises(NotConfiguredError, match="STORAGE_GITHUB_USERNAME and STORAGE_GITHUB_REPO"):
         await GithubStorage().upload("x.j2", "content")
 
     client.get.assert_not_called()

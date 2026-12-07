@@ -12,6 +12,7 @@ import mimetypes
 
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import ObjectStat, Storage, StoredObject, assert_not_root
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_local.driver import AsyncLocalDriver
 from tai42_storage_local.settings import storage_settings
@@ -23,7 +24,7 @@ def _root_path() -> str:
     """The configured storage root; raises a clear config error when unset."""
     root_path = storage_settings().root_path
     if root_path is None:
-        raise RuntimeError(
+        raise NotConfiguredError(
             "local storage is not configured: set STORAGE_LOCAL_ROOT_PATH to the storage root directory."
         )
     return root_path

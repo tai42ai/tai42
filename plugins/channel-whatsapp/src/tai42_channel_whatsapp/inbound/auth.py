@@ -16,7 +16,7 @@ import logging
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
-from tai42_kit.settings import require_secret
+from tai42_kit.settings import NotConfiguredError, require_secret
 
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
@@ -56,7 +56,7 @@ def validate_signature(app_secret: str, body: bytes, provided: str | None) -> No
 async def authenticated_body(request: Request) -> bytes:
     """Bounded-read and signature-validate the POST body; return the RAW bytes.
 
-    Nothing in the body is trusted until the signature validates. Raises ``ValueError`` (app secret unset →
+    Nothing in the body is trusted until the signature validates. Raises ``NotConfiguredError`` (app secret unset →
     logged 500), ``RequestBodyTooLargeError`` (→ 413), or ``SignatureRejectedError`` (→ 401).
     """
     app_secret = require_secret(whatsapp_settings().app_secret, "WhatsApp channel", "CHANNEL_WHATSAPP_APP_SECRET")
@@ -65,7 +65,7 @@ async def authenticated_body(request: Request) -> bytes:
     return raw
 
 
-def auth_error_response(exc: ValueError | RequestBodyTooLargeError | SignatureRejectedError) -> Response:
+def auth_error_response(exc: NotConfiguredError | RequestBodyTooLargeError | SignatureRejectedError) -> Response:
     """Map an ``authenticated_body`` failure to its response.
 
     413 oversize, 401 bad signature, 500 for an unset app secret (operator misconfig, never a 401
@@ -91,7 +91,7 @@ def verify_handshake(request: Request) -> Response:
         return PlainTextResponse("unsupported hub.mode", status_code=403)
     try:
         expected = require_secret(whatsapp_settings().verify_token, "WhatsApp channel", "CHANNEL_WHATSAPP_VERIFY_TOKEN")
-    except ValueError:
+    except NotConfiguredError:
         logger.exception("whatsapp verify: CHANNEL_WHATSAPP_VERIFY_TOKEN is unset or empty; failing closed")
         return JSONResponse({"error": "channel misconfigured"}, status_code=500)
     provided = params.get("hub.verify_token")

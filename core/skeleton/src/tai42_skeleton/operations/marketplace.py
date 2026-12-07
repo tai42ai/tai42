@@ -81,10 +81,9 @@ _NOT_CONFIGURED_NOUN = "marketplace install store"
 class MarketplaceInstall(BaseModel):
     """Install a marketplace plugin by ref, optionally pinning a version.
 
-    ``env`` / ``secret_keys`` are accepted for an install whose spec declares
-    install-time env (an mcp entry's required ``!ENV`` markers or an oauth connector's
-    client-credential env): these values are written to the env store in the same
-    transaction that writes the provides entry (never deferred), and ``secret_keys``
+    ``env`` carries env values for any plugin: the settings it reads, an mcp entry's
+    ``!ENV`` markers, or an oauth connector's client-credential env. They are written to
+    the env store in the same transaction that writes the provides entry (never deferred), and ``secret_keys``
     marks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``; an oauth
     connector's client secret is masked by derivation with no mark needed). Declared on
     the model so a Studio body carrying them is not silently dropped (pydantic ignores
@@ -112,7 +111,7 @@ class MarketplaceUninstall(BaseModel):
 class MarketplaceUpdate(BaseModel):
     """Update an installed plugin to a newer (or named) version.
 
-    ``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version
+    ``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`, for any plugin; a new version
     adding a required ``!ENV`` marker or connector-env is loudly refused unless its
     value is supplied here. ``route_mounts`` remaps a route-carrying item's base (a
     surviving item with no override keeps its stored base); ``accept_public_routes``
@@ -436,9 +435,9 @@ async def marketplace_install(
     """Resolve, pip install, patch the manifest, reload, and record attribution.
 
     Nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any
-    failure (see :meth:`Installer.install`). When the spec declares install-time env
-    ``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers or connector-env in
-    the same combined transaction. ``route_mounts`` remaps declared route bases;
+    failure (see :meth:`Installer.install`). ``env`` / ``secret_keys`` are stored for any
+    plugin in the same transaction that writes its manifest entry. ``route_mounts`` remaps
+    declared route bases;
     ``accept_public_routes`` acknowledges public routes. The result's ``routes`` lists
     every route the install mounted. An install-time env change carrying a recycle-class key
     rolls a worker recycle (the receipt's ``reload.recycle``); when it converged and this worker

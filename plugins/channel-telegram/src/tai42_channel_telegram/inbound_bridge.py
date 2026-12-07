@@ -17,7 +17,7 @@ from tai42_contract.channels import InboundAnswerOutcome, InboundBridge
 from tai42_contract.interactions import MediaItem
 from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params, put_entry_param
-from tai42_kit.settings import require_secret
+from tai42_kit.settings import NotConfiguredError, require_secret
 
 from tai42_channel_telegram.correlation import (
     StoredOption,
@@ -73,7 +73,7 @@ def _our_identity(settings: TelegramSettings) -> str | JSONResponse:
     """
     try:
         return bot_numeric_id(require_secret(settings.bot_token, "the telegram channel", "CHANNEL_TELEGRAM_BOT_TOKEN"))
-    except ValueError:
+    except (NotConfiguredError, ValueError):
         return _misconfigured("CHANNEL_TELEGRAM_BOT_TOKEN")
 
 

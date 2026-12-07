@@ -2,7 +2,7 @@
 
 Each note explains a consequence the manifest patch alone does not show — an
 env-selected item installed but inactive until ``TAI_CONFIG_MODE`` selects it, an
-mcp-server item mounted in the manifest, or the stored env values an uninstalled
+mcp-server item mounted in the manifest, the env keys stored with the plugin, or the stored env values an uninstalled
 mcp server leaves behind untouched.
 """
 
@@ -32,6 +32,11 @@ def install_notes(spec: PluginSpec) -> list[str]:
         for item in mcp_entry_items(spec)
     )
     return notes
+
+
+def stored_env_notes(env: dict[str, str] | None) -> list[str]:
+    """One note naming the env keys the install or update stored, never their values."""
+    return [f"stored env {', '.join(sorted(env))}"] if env else []
 
 
 def uninstall_notes(spec: PluginSpec) -> list[str]:

@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 from tai42_contract.tools import TemplateRef
+from tai42_kit.settings import NotConfiguredError, require
 
 from tai42_skeleton.template.references import assert_templates_stored, template_reference_faults
 
@@ -145,3 +146,15 @@ async def test_failures_that_land_together_propagate_as_their_group(
     with pytest.raises(ExceptionGroup) as caught:
         await template_reference_faults(store, refs)
     assert sorted(str(error) for error in caught.value.exceptions) == ["jq/a unreachable", "jq/b unreachable"]
+
+
+async def test_an_unset_provider_setting_propagates_as_itself_for_several_ids(
+    store: RecordingStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _stat(path: str) -> None:
+        require(None, "sample storage", "SAMPLE_STORAGE_ROOT")
+
+    monkeypatch.setattr(store, "stat", _stat)
+    refs = [TemplateRef(id=resource_id, site="system_prompt") for resource_id in ("jq/a", "jq/b")]
+    with pytest.raises(NotConfiguredError, match=r"^sample storage is not configured: set SAMPLE_STORAGE_ROOT\.$"):
+        await template_reference_faults(store, refs)

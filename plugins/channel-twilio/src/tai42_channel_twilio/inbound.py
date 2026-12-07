@@ -49,7 +49,7 @@ from tai42_kit.net.media_faults import (
     media_rejection_reason,
 )
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
-from tai42_kit.settings import require, require_secret
+from tai42_kit.settings import NotConfiguredError, require, require_secret
 
 from tai42_channel_twilio.correlation import (
     WHATSAPP_ADDRESS_PREFIX,
@@ -127,7 +127,7 @@ def _validate_signature(
 async def _authenticated_form_pairs(request: Request) -> list[tuple[str, str]]:
     """Bounded-read and Twilio-signature-validate the request; return the RAW form pairs (duplicates kept).
 
-    Nothing in the body is trusted until the signature validates. Raises ``ValueError`` (auth token unset →
+    Nothing in the body is trusted until the signature validates. Raises ``NotConfiguredError`` (auth token unset →
     logged 500), ``RequestBodyTooLargeError`` (→ 413), or ``SignatureRejectedError`` (→ 401).
     """
     auth_token = require_secret(twilio_settings().auth_token, "Twilio channel", "CHANNEL_TWILIO_AUTH_TOKEN")
@@ -143,7 +143,9 @@ async def _authenticated_form_pairs(request: Request) -> list[tuple[str, str]]:
     return form_pairs
 
 
-def _auth_error_response(exc: ValueError | RequestBodyTooLargeError | SignatureRejectedError, route: str) -> Response:
+def _auth_error_response(
+    exc: NotConfiguredError | RequestBodyTooLargeError | SignatureRejectedError, route: str
+) -> Response:
     """Map an ``_authenticated_form_pairs`` failure to its response.
 
     413 oversize, 401 bad signature, 500 for an unset auth token (operator misconfig, never a
@@ -187,7 +189,7 @@ async def twilio_inbound(request: Request) -> Response:
     """
     try:
         form_pairs = await _authenticated_form_pairs(request)
-    except (ValueError, RequestBodyTooLargeError, SignatureRejectedError) as exc:
+    except (NotConfiguredError, RequestBodyTooLargeError, SignatureRejectedError) as exc:
         return _auth_error_response(exc, "inbound")
 
     # Collapse to single values only now, after the signature validated the raw pairs.
@@ -525,7 +527,7 @@ async def twilio_status(request: Request) -> Response:
     """
     try:
         form_pairs = await _authenticated_form_pairs(request)
-    except (ValueError, RequestBodyTooLargeError, SignatureRejectedError) as exc:
+    except (NotConfiguredError, RequestBodyTooLargeError, SignatureRejectedError) as exc:
         return _auth_error_response(exc, "status")
 
     form = dict(form_pairs)

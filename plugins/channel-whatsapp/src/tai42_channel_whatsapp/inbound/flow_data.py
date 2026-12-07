@@ -24,7 +24,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
-from tai42_kit.settings import require_secret
+from tai42_kit.settings import NotConfiguredError, require_secret
 
 from tai42_channel_whatsapp.flow_crypto import (
     FlowPayloadDecryptError,
@@ -68,7 +68,7 @@ async def whatsapp_flow_data(request: Request) -> Response:
     settings = whatsapp_settings()
     try:
         app_secret = require_secret(settings.app_secret, "WhatsApp channel", "CHANNEL_WHATSAPP_APP_SECRET")
-    except ValueError:
+    except NotConfiguredError:
         logger.exception("whatsapp flow endpoint: CHANNEL_WHATSAPP_APP_SECRET is unset; failing closed")
         return PlainTextResponse("channel misconfigured", status_code=500)
     try:

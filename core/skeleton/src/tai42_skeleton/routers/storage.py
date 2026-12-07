@@ -36,6 +36,7 @@ import posixpath
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -157,6 +158,8 @@ async def download_resource(request: Request) -> Response:
     except ValueError as exc:
         # A provider-reported boundary violation is a client error (400), never a 500.
         return _error(str(exc), 400)
+    except NotConfiguredError as exc:
+        return _error(str(exc), 501)
     filename = posixpath.basename(resource_id)
     return Response(
         content=stored.data,

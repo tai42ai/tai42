@@ -6,6 +6,7 @@ import os
 
 import pytest
 from tai42_contract.storage import ObjectStat, Storage, StoredObject
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_local.settings import storage_settings
 from tai42_storage_local.storage import LocalStorage
@@ -265,7 +266,7 @@ def unconfigured(monkeypatch: pytest.MonkeyPatch, tmp_path):
     ],
 )
 async def test_every_call_refuses_until_the_root_is_set(unconfigured, tmp_path, method, args):
-    with pytest.raises(RuntimeError) as exc:
+    with pytest.raises(NotConfiguredError) as exc:
         await getattr(unconfigured, method)(*args)
     assert str(exc.value) == _UNSET_ROOT_MESSAGE
     # Nothing is created anywhere: the refusal precedes every filesystem touch.
@@ -276,5 +277,5 @@ async def test_an_empty_root_reads_as_unset(unconfigured, monkeypatch):
     monkeypatch.setenv("STORAGE_LOCAL_ROOT_PATH", "")
     storage_settings.cache_clear()  # type: ignore[attr-defined]
     assert storage_settings().root_path is None
-    with pytest.raises(RuntimeError, match="STORAGE_LOCAL_ROOT_PATH"):
+    with pytest.raises(NotConfiguredError, match="STORAGE_LOCAL_ROOT_PATH"):
         await unconfigured.list()

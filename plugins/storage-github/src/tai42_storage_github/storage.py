@@ -28,6 +28,7 @@ from tai42_contract.storage import (
     assert_not_root,
     directory_prefix,
 )
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_github.client import GithubHttpxClient
 from tai42_storage_github.settings import GithubStorageSettings, github_storage_settings
@@ -96,7 +97,9 @@ def _configured_settings() -> GithubStorageSettings:
         if not value
     ]
     if missing:
-        raise RuntimeError(f"GitHub storage is not configured: set {' and '.join(missing)} to the target repository.")
+        raise NotConfiguredError(
+            f"GitHub storage is not configured: set {' and '.join(missing)} to the target repository."
+        )
     return settings
 
 

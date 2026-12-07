@@ -11,7 +11,7 @@ at startup. Importing the package ``__init__`` alone does NOT register (library 
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
-from tai42_kit.settings import require, require_secret
+from tai42_kit.settings import NotConfiguredError, require, require_secret
 
 import tai42_channel_telegram.inbound  # noqa: F401  (import registers the inbound route)
 from tai42_channel_telegram.channel import TelegramChannel
@@ -44,7 +44,7 @@ async def _register_telegram_webhook() -> None:
     base = require(tai42_app.http.public_base_url(), "the telegram channel", "TAI_PUBLIC_BASE_URL")
     # No default recipient AND an empty allowlist can never deliver — abort startup.
     if settings.default_recipient is None and not settings.allowed_recipients:
-        raise ValueError(
+        raise NotConfiguredError(
             "the telegram channel is not configured: set CHANNEL_TELEGRAM_DEFAULT_RECIPIENT "
             "and/or CHANNEL_TELEGRAM_ALLOWED_RECIPIENTS"
         )

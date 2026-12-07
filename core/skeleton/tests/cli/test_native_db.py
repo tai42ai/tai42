@@ -264,6 +264,21 @@ def test_status_clean_on_half_set_admin_identity(monkeypatch: pytest.MonkeyPatch
     assert "Traceback" not in result.output
 
 
+@pytest.mark.parametrize("command", [["migrate"], ["migrate", "--plan"], ["status"]])
+def test_an_unset_database_host_is_one_error_line_naming_it(
+    monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    # A database is configured by its password alone, so the unset host is refused at the connection.
+    _use_real_discovery(monkeypatch)
+    for name in ("TAI_DATABASE_DEFAULT_PG_ADMIN_USER", "TAI_DATABASE_DEFAULT_PG_HOST"):
+        monkeypatch.delenv(name, raising=False)
+
+    result = CliRunner().invoke(app_module.app, ["db", *command])
+
+    assert result.exit_code == 1
+    assert result.output == ("Error: the Postgres connection is not configured: set TAI_DATABASE_DEFAULT_PG_HOST.\n")
+
+
 def test_migrate_loud_on_rewritten_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _boom(entries: object) -> list[AppliedMigration]:
         raise ChecksumMismatchError("component 'skeleton' version 1 ('baseline') was applied with a different checksum")

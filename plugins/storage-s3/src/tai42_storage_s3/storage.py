@@ -22,6 +22,7 @@ from tai42_contract.storage import (
     assert_not_root,
     directory_prefix,
 )
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_s3.client import S3Client
 from tai42_storage_s3.settings import s3_settings
@@ -71,7 +72,7 @@ def _bucket() -> str:
     """The configured target bucket; raises a clear config error when unset."""
     bucket = s3_settings().bucket
     if not bucket:
-        raise RuntimeError("S3 storage is not configured: set STORAGE_S3_BUCKET to the target bucket.")
+        raise NotConfiguredError("S3 storage is not configured: set STORAGE_S3_BUCKET to the target bucket.")
     return bucket
 
 

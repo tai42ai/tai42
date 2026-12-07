@@ -2,8 +2,8 @@
 
 Derived from a validated :class:`~tai42_contract.plugins.PluginSpec`: an
 ``mcp-server`` item's required ``!ENV`` markers and an ``oauth`` connector's
-client-credential pair. The installer reads :func:`accepts_env` to decide
-whether to offer an env-supply step.
+client-credential pair. :func:`accepts_env` says whether a spec references env at all;
+any plugin may also read settings from the env that its spec does not reference.
 """
 
 from __future__ import annotations
@@ -101,12 +101,11 @@ def required_env_for_spec(spec: PluginSpec) -> tuple[EnvRequirement, ...]:
 
 
 def accepts_env(spec: PluginSpec) -> bool:
-    """Whether the installer offers an env-supply step for this spec.
+    """Whether the spec itself references env.
 
     True iff any item carries at least one ``!ENV`` marker (required OR defaulted
     — an operator may override even a defaulted marker) or the spec has a
-    non-empty :func:`required_env_for_spec`. This is the installer's
-    env-acceptance and routing key.
+    non-empty :func:`required_env_for_spec`.
     """
     if required_env_for_spec(spec):
         return True

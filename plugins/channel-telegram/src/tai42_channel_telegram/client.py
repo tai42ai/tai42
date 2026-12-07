@@ -17,7 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.net.transient_http import is_transient_status
-from tai42_kit.settings import require_secret
+from tai42_kit.settings import NotConfiguredError, require_secret
 
 from tai42_channel_telegram.settings import telegram_settings
 
@@ -148,7 +148,7 @@ async def send_chat_action(chat_id: int, action: str) -> None:
     settings = telegram_settings()
     try:
         token = require_secret(settings.bot_token, "the telegram channel", "CHANNEL_TELEGRAM_BOT_TOKEN")
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelDeliveryError(str(exc)) from exc
     await call_method(token, "sendChatAction", {"chat_id": chat_id, "action": action}, context=f"chat {chat_id}")
 
@@ -166,7 +166,7 @@ async def answer_callback_query(callback_query_id: str) -> None:
     settings = telegram_settings()
     try:
         token = require_secret(settings.bot_token, "the telegram channel", "CHANNEL_TELEGRAM_BOT_TOKEN")
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelDeliveryError(str(exc)) from exc
     await call_method(
         token,
