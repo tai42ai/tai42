@@ -54,13 +54,14 @@ from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCanc
 from tai42_skeleton.connectors.oauth.redirect import compute_deployment_origin
 from tai42_skeleton.connectors.service import connection_service
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.model_refusals import validation_error_fields
 from tai42_skeleton.operations import (
     BadRequestError,
     PermissionDeniedError,
     operation_metadata_of,
     register_operation_route,
 )
-from tai42_skeleton.operations.adapter import read_json_object, read_query_int, validation_error_fields
+from tai42_skeleton.operations.adapter import read_json_object, read_query_int
 from tai42_skeleton.operations.connections import disconnect as _disconnect_op
 from tai42_skeleton.operations.connections import get_connection as _get_connection_op
 from tai42_skeleton.operations.connections import list_connections as _list_connections_op

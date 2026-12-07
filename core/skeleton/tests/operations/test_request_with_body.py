@@ -7,10 +7,10 @@ import json
 from typing import Annotated, Literal
 
 import pytest
-from pydantic import BaseModel, Field, RootModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, RootModel
 from starlette.requests import Request
 
-from tai42_skeleton.operations.adapter import read_json_object, refusals_text, request_with_body, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, request_with_body, validate_body
 from tai42_skeleton.operations.errors import BadRequestError, ValidationRejectedError
 
 
@@ -142,15 +142,6 @@ def test_validate_body_refuses_as_the_error_class_the_door_names() -> None:
     assert excinfo.value.message == (
         "invalid probe params: count: Input should be a valid integer, unable to parse string as an integer"
     )
-
-
-def test_refusals_text_renders_a_refusal_of_any_validated_annotation() -> None:
-    with pytest.raises(ValidationError) as excinfo:
-        TypeAdapter(list[str]).validate_python(["a", 5])
-    assert refusals_text(list[str], excinfo.value) == "1: Input should be a valid string"
-    with pytest.raises(ValidationError) as excinfo:
-        TypeAdapter(list[str]).validate_python("secret-value")
-    assert refusals_text(list[str], excinfo.value) == "Input should be a valid list"
 
 
 # -- request_with_body -------------------------------------------------------------

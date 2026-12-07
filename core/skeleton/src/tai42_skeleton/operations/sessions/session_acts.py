@@ -18,6 +18,7 @@ from tai42_contract.sessions import SessionInput, SessionRecord, SessionState
 
 from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import (
     InputAccepted,
@@ -161,7 +162,8 @@ async def get_session(session_id: str) -> dict[str, Any]:
 )
 async def send_session_input(session_id: str, text: str | None = None, attachments: list[str] | None = None) -> dict:
     """Write an input on the session: it starts a turn, or queues behind the holder's work."""
-    return await deliver_input(session_id, SessionInput(text=text, attachments=attachments or []))
+    sent = validate_body(SessionInput, {"text": text, "attachments": attachments or []}, "session input")
+    return await deliver_input(session_id, sent)
 
 
 async def running_turn(session_id: str) -> int | None:

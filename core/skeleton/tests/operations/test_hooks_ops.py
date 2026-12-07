@@ -190,17 +190,21 @@ async def test_register_rejects_invalid_jq_condition(hooks_manager: InMemoryHook
 
 
 async def test_register_rejects_invalid_flat_params(hooks_manager: InMemoryHooksManager) -> None:
-    # A flat-field validation failure reaching the op from the MCP/CLI edge (no HTTP
-    # extractor) is a loud BadRequestError, never an escaped ValidationError.
-    with pytest.raises(BadRequestError, match="invalid hook params"):
+    # A flat-field break reaching the op from the MCP or direct edge (no HTTP extractor) is a
+    # BadRequestError naming the declared field, never an escaped ValidationError.
+    with pytest.raises(BadRequestError, match=r"^invalid hook params: condition: ") as excinfo:
         await hooks_ops.register_hook(name="x", topic="t", tool="noop", runs_as=None, condition=5)  # type: ignore[arg-type]
+    assert "input_value" not in excinfo.value.message
+    assert "errors.pydantic.dev" not in excinfo.value.message
 
 
 async def test_register_rejects_a_topic_that_is_not_a_url_segment(hooks_manager: InMemoryHooksManager) -> None:
-    # The HookParams construction runs inside the door's definition mapping, so a model refusal is
-    # the same 400 with the hook-params prefix and the model's own text.
-    with pytest.raises(BadRequestError, match=r"(?s)^invalid hook params: .*topic 'Bad Topic' must match"):
+    # The caller's fields are validated as the HTTP body is: the 400 names the declared field path
+    # beside the rule, the same text on every door.
+    with pytest.raises(BadRequestError, match=r"^invalid hook params: topic: Value error, ") as excinfo:
         await hooks_ops.register_hook(name="x", topic="Bad Topic", tool="noop", runs_as=None)
+    assert "input_value" not in excinfo.value.message
+    assert "errors.pydantic.dev" not in excinfo.value.message
     assert await hooks_manager.list_hooks() == {}
 
 

@@ -69,6 +69,7 @@ from tai42_skeleton.hooks.trigger_auth import webhook_trigger_auth
 from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
 from tai42_skeleton.operations._paging import page_limit, read_cursor
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
 from tai42_skeleton.operations.ownership_acts import (
@@ -282,6 +283,24 @@ async def register_hook(
     alike. The hook tool and every name its ``tool_kwargs`` compose must be served (a 400);
     what ``start_expr`` builds at fire is judged at fire.
     """
+    register = validate_body(
+        HookRegister,
+        {
+            "name": name,
+            "topic": topic,
+            "tool": tool,
+            "runs_as": runs_as,
+            "tool_kwargs": tool_kwargs or {},
+            "subject": subject,
+            "state_binding": state_binding,
+            "condition": condition,
+            "start_expr": start_expr,
+            "cancel_expr": cancel_expr,
+            "resume_expr": resume_expr,
+            "extras_expr": extras_expr,
+        },
+        "hook params",
+    )
     caller = await resolve_caller()
     async with upserted_ownership(HOOK_KIND, name, feature=HOOK_FEATURE, read=lambda: _hook_named(name)) as ownership:
         runs_as_fingerprint = await assert_runs_as_bindable(
@@ -290,26 +309,12 @@ async def register_hook(
         await assert_blob_references_resolve(
             RegistryReference("hook tool", tool), tool, tool_kwargs or {}, "tool_kwargs"
         )
-        # The model parse and the write service both run inside the definition mapping: a field the
-        # model refuses, a jq that does not compile and a binding the states store refuses are each a
-        # 4xx that stores no hook; a store or transport failure stays unmapped (a 500).
+        # The stored record adds only server-composed fields to the validated body, so a refusal here
+        # is a fault. The write service runs inside the definition mapping: a jq that does not compile
+        # and a binding the states store refuses are each a 4xx that stores no hook; a store or
+        # transport failure stays unmapped (a 500).
+        params = HookParams(**dict(register), **ownership, runs_as_fingerprint=runs_as_fingerprint)
         with definition_door("hook params"):
-            params = HookParams(
-                **ownership,
-                name=name,
-                topic=topic,
-                tool=tool,
-                runs_as=runs_as,
-                runs_as_fingerprint=runs_as_fingerprint,
-                tool_kwargs=tool_kwargs or {},
-                subject=subject,
-                state_binding=state_binding,
-                condition=condition,
-                start_expr=start_expr,
-                cancel_expr=cancel_expr,
-                resume_expr=resume_expr,
-                extras_expr=extras_expr,
-            )
             registered = await get_hooks_manager().register(params)
     return {"registered": registered, "name": name}
 

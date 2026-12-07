@@ -18,7 +18,7 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations.adapter import refusals_text
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
 from tai42_skeleton.template.stored_names import stored_ids_named
