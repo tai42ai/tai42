@@ -37,7 +37,7 @@ from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
-from .conftest import FakeManager, _FakeApp, create_record, sent, sent_ids
+from .conftest import FakeManager, _FakeApp, create_record, poll_until, sent, sent_ids
 from .delivery_harness import (
     CHUNK_CHARS,
     ScriptedSendChannel,
@@ -802,11 +802,7 @@ async def test_a_send_in_flight_holds_the_record_against_a_racing_sweep(monkeypa
     sender = asyncio.create_task(
         delivery_channel_module._deliver_channel(store, await stored_record(store, "m-race"), "worker-1")
     )
-    for _ in range(200):
-        if len(hanging.sends) == 3:
-            break
-        await asyncio.sleep(0.01)
-    assert len(hanging.sends) == 3
+    await poll_until(lambda: len(hanging.sends) == 3)
 
     sweeper = ScriptedSendChannel("sweeper")
     _wire_channel(monkeypatch, sweeper)

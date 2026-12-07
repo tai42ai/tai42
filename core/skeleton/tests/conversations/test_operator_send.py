@@ -23,6 +23,7 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _channel_route,
@@ -422,7 +423,7 @@ async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
     release = asyncio.Event()
 
     holder = asyncio.create_task(hold_thread_turn(caps, thread_id, holding, release))
-    await asyncio.wait_for(holding.wait(), 1.0)
+    await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
 
     send = asyncio.create_task(
         operator_send(

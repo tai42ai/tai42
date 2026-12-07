@@ -22,7 +22,7 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 
-from .conftest import _channel_route, _tool_channel_route, fail_person_state_erase_once, pause_call
+from .conftest import WAIT_TIMEOUT_S, _channel_route, _tool_channel_route, fail_person_state_erase_once, pause_call
 from .linked_erase import (
     CHAT,
     I2,
@@ -298,7 +298,7 @@ async def test_a_write_in_a_left_chat_cleared_during_the_erase_goes_with_the_nex
     thread, ids = await _shared_chat(world)
     paused = pause_call(monkeypatch, world.persons, "erase", when=lambda erased, *_a, **_k: erased.person_id == Q)
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
-    await asyncio.wait_for(paused.reached.wait(), 10)
+    await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     assert await thread_writers(world, thread) == {Q, X}
     if cleared_by == "the_other_writers_erase":
         assert (await ops.delete_conversation_person(X))["erased"] is True
@@ -308,7 +308,7 @@ async def test_a_write_in_a_left_chat_cleared_during_the_erase_goes_with_the_nex
     late = await world.record(f"{Q}-late", LINE, thread, Q1)
     paused.go.set()
 
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
 
     await _late_write_goes_with_the_next_holders_chat(world, thread, late, writes=writes)
 
@@ -317,11 +317,11 @@ async def test_a_write_in_a_left_chat_the_other_writer_still_holds_keeps_its_wri
     thread, ids = await _shared_chat(world)
     paused = pause_call(monkeypatch, world.persons, "erase", when=lambda erased, *_a, **_k: erased.person_id == Q)
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
-    await asyncio.wait_for(paused.reached.wait(), 10)
+    await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     late = await world.record(f"{Q}-late", LINE, thread, Q1)
     paused.go.set()
 
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
 
     assert await standing_records(world, [*ids, late]) == [*ids, late]
     assert await world.redis.hget(world.settings.keyspace.record_key(late), "writer") == Q
@@ -341,12 +341,12 @@ async def test_a_chat_the_other_writers_erase_cleared_during_a_refused_erase_sta
     paused = pause_call(monkeypatch, threads_delete_module, "_clear_route_thread", when=lambda _p, _e, t, _c: t == own)
     _thread_state_unsettled_on(monkeypatch, own)
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
-    await asyncio.wait_for(paused.reached.wait(), 10)
+    await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     assert (await ops.delete_conversation_person(X))["erased"] is True
     paused.go.set()
 
     with pytest.raises(UnavailableError):
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert await world.redis.exists(world.settings.keyspace.person_erasing_key(Q)) == 0
     assert await world.redis.exists(world.settings.keyspace.person_key(Q)) == 1
@@ -433,12 +433,12 @@ async def test_a_foreign_write_between_the_check_and_the_hold_leaves_the_thread(
         when=_the_check_before_the_hold,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
-    await asyncio.wait_for(paused.reached.wait(), 10)
+    await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     await world.lua_env.manager.put_route(LINE_I2)
     x_chat = await world.record(f"{X}-in-1", LINE_I2, thread, Q1, our_identity=I2)
     paused.go.set()
 
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert result["erased"] is True
     assert await standing_records(world, [*q_ids, x_chat]) == [*q_ids, x_chat]
@@ -461,12 +461,12 @@ async def test_a_foreign_write_before_the_check_leaves_the_thread_and_inside_the
     else:
         paused = pause_call(monkeypatch, world.lua_env.manager.records, "drop_thread", when=lambda _r, t: t == thread)
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(paused.reached.wait(), 10)
+    await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     await world.lua_env.manager.put_route(LINE_I2)
     x_chat = await world.record(f"{X}-in-1", LINE_I2, thread, Q1, our_identity=I2)
     paused.go.set()
 
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert result["erased"] is True
     if lands == "before_the_check":
@@ -516,10 +516,10 @@ async def test_a_write_after_the_drop_by_the_person_being_erased_goes_with_the_n
         when=lambda _r, t: t == thread,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(dropped.reached.wait(), 10)
+    await asyncio.wait_for(dropped.reached.wait(), WAIT_TIMEOUT_S)
     late = await world.record(f"{P}-late", LINE, thread, P1)
     dropped.go.set()
-    await asyncio.wait_for(erase, 30)
+    await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert await standing_records(world, [*p_ids, late]) == [late]
     assert await thread_writers(world, thread) == {P}

@@ -22,7 +22,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
 
-from .conftest import fail_person_state_erase_once, pause_call
+from .conftest import WAIT_TIMEOUT_S, fail_person_state_erase_once, pause_call, poll_until
 from .linked_erase import (
     LINE,
     LINE_B,
@@ -141,11 +141,11 @@ async def test_a_link_landing_just_before_the_mark_is_erased_with_the_person(wor
     q_ids = await two_address_person(world, Q, Q1, Q2, age_days=0)
     marking = pause_call(monkeypatch, world.persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(marking.reached.wait(), 10)
+    await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
     assert (await world.link(Q, P)).person_id == P
     marking.go.set()
 
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert (result["erased"], result["absorbed_person_ids"]) == (True, [Q])
     await assert_clean(
@@ -164,12 +164,12 @@ async def test_a_person_merged_away_before_its_mark_is_refused_and_its_survivor_
     assert (await world.link(Q, P)).person_id == P
     marking = pause_call(monkeypatch, world.persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(marking.reached.wait(), 10)
+    await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
     assert (await world.link(P, S)).person_id == S
     marking.go.set()
 
     with pytest.raises(ConflictError) as refused:
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert (str(refused.value), refused.value.extra) == (absorbed_into_refusal(P, S), {"absorbed_into_person_id": S})
     assert await standing_records(world, [*p_ids, *q_ids]) == [*p_ids, *q_ids]
@@ -240,12 +240,12 @@ async def test_a_turn_live_in_an_absorbed_thread_after_the_early_checks_refuses_
         when=lambda _person, absorbed_id, _routes, _caps: absorbed_id == R,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(clearing.reached.wait(), 10)
+    await asyncio.wait_for(clearing.reached.wait(), WAIT_TIMEOUT_S)
     await _taken(world, pending, lease)
     clearing.go.set()
 
     with pytest.raises(ConflictError, match=re.escape(_in_flight(R))):
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert not await _exists(world, settings.keyspace.person_erasing_key(P))
     assert await _exists(world, settings.keyspace.person_key(P))
@@ -392,12 +392,12 @@ async def test_a_turn_live_in_an_absorbed_thread_after_the_early_check_gives_the
     states = world.states_naming(P, person_thread_id(P))
     marking = pause_call(monkeypatch, world.persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(marking.reached.wait(), 10)
+    await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
     await _taken(world, pending, lease)
     marking.go.set()
 
     with pytest.raises(ConflictError) as refused:
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert str(refused.value) == _in_flight(Q)
     assert not await _exists(world, world.settings.keyspace.person_erasing_key(P))
@@ -428,16 +428,16 @@ async def test_a_turn_holding_an_absorbed_thread_past_the_bound_is_the_503_and_g
             await release.wait()
 
     turn = asyncio.ensure_future(_turn())
-    await asyncio.wait_for(held.wait(), 10)
+    await asyncio.wait_for(held.wait(), WAIT_TIMEOUT_S)
 
     with pytest.raises(ThreadBusyError, match=re.escape(person_thread_id(Q))) as refused:
-        await asyncio.wait_for(ops.delete_conversation_person(P), 10)
+        await asyncio.wait_for(ops.delete_conversation_person(P), WAIT_TIMEOUT_S)
 
     assert refused.value.status == 503
     assert not await _exists(world, world.settings.keyspace.person_erasing_key(P))
     assert await world.persons.get_by_id(P) == survivor
     release.set()
-    await asyncio.wait_for(turn, 10)
+    await asyncio.wait_for(turn, WAIT_TIMEOUT_S)
 
 
 async def test_a_send_to_an_absorbed_thread_still_going_out_is_deleted_at_its_end(world, caplog):
@@ -509,7 +509,7 @@ async def test_a_turn_waiting_for_the_gate_on_an_absorbed_thread_is_the_503_then
     caps = get_turn_caps()
     clearing = pause_call(monkeypatch, threads_delete_module, "_clear_absorbed_thread")
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(clearing.reached.wait(), 10)
+    await asyncio.wait_for(clearing.reached.wait(), WAIT_TIMEOUT_S)
     ran = asyncio.Event()
 
     async def _turn() -> None:
@@ -518,18 +518,20 @@ async def test_a_turn_waiting_for_the_gate_on_an_absorbed_thread_is_the_503_then
             ran.set()
 
     turn = asyncio.ensure_future(_turn())
-    for _ in range(100):
-        if caps._thread_locks.get(person_thread_id(Q)) is not None and caps._thread_locks[person_thread_id(Q)].locked():
-            break
-        await asyncio.sleep(0.01)
+
+    def _turn_holds_the_lock() -> bool:
+        lock = caps._thread_locks.get(person_thread_id(Q))
+        return lock is not None and lock.locked()
+
+    await poll_until(_turn_holds_the_lock)
     assert not ran.is_set()
     clearing.go.set()
 
     with pytest.raises(ThreadBusyError, match=re.escape(person_thread_id(Q))):
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert not await _exists(world, world.settings.keyspace.person_erasing_key(P))
-    await asyncio.wait_for(turn, 10)
+    await asyncio.wait_for(turn, WAIT_TIMEOUT_S)
     assert ran.is_set()
 
     result = await ops.delete_conversation_person(P)

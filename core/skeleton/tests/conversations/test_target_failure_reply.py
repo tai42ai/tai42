@@ -31,6 +31,7 @@ from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
 from .conftest import (
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _connected,
@@ -251,7 +252,7 @@ async def test_an_api_event_turn_failing_without_a_reply_waits_out_an_error_with
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
     result = await turn_module.submit_event(
-        "tool-api", event_submission(address="u-7", wait_seconds=5), "alice", client_connected=_connected
+        "tool-api", event_submission(address="u-7", wait_seconds=WAIT_TIMEOUT_S), "alice", client_connected=_connected
     )
     await _settle()
 

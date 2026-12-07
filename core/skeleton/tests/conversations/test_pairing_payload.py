@@ -16,6 +16,7 @@ from tai42_skeleton.conversations.turn import keys as keys_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
 from .conftest import (
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -252,7 +253,9 @@ async def test_api_door_join_discovers_the_person_thread_key(conversations_env, 
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
 
     # The redeem submit's OWN response carries the PRE-merge route key (fixed at accept).
-    redeem = await turn_module.submit_api_message("chat", "u7", code, "alice", 5, client_connected=_connected)
+    redeem = await turn_module.submit_api_message(
+        "chat", "u7", code, "alice", WAIT_TIMEOUT_S, client_connected=_connected
+    )
     await _settle()
     assert redeem.thread_id == "bridge:chat:alice/u7"
     assert redeem.answer is not None
@@ -282,8 +285,8 @@ async def test_api_door_concurrent_double_redeem_has_exactly_one_winner(conversa
     # Two callers redeem the SAME code at once: the atomic GETDEL admits exactly one winner
     # (the api door has no claim_inbound dedupe of its own).
     first, second = await asyncio.gather(
-        turn_module.submit_api_message("chat", "u-a", code, "alice", 5, client_connected=_connected),
-        turn_module.submit_api_message("chat", "u-b", code, "bob", 5, client_connected=_connected),
+        turn_module.submit_api_message("chat", "u-a", code, "alice", WAIT_TIMEOUT_S, client_connected=_connected),
+        turn_module.submit_api_message("chat", "u-b", code, "bob", WAIT_TIMEOUT_S, client_connected=_connected),
     )
     await _settle()
     answers = sorted(

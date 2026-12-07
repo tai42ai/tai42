@@ -16,7 +16,7 @@ from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 
-from .conftest import _channel_route, past_deadline, pause_call
+from .conftest import WAIT_TIMEOUT_S, _channel_route, past_deadline, pause_call
 from .linked_erase import (
     _TARGET_KEY,
     CHAT,
@@ -577,7 +577,7 @@ async def test_a_write_inside_a_thread_delete_goes_with_it(
     await world.record(f"{R}-in-1", LINE_I2, thread, Q1, our_identity=I2)
     dropping = pause_call(monkeypatch, world.lua_env.store, "drop_thread")
     deleted = asyncio.ensure_future(ops.delete_conversation_thread(LINE.route_name, thread))
-    await asyncio.wait_for(dropping.reached.wait(), 10)
+    await asyncio.wait_for(dropping.reached.wait(), WAIT_TIMEOUT_S)
     await _i2_inbound("PID-R")
     assert await thread_writers(world, thread) == {R}
     dropping.go.set()
@@ -680,13 +680,13 @@ async def test_a_thread_a_fresh_person_continued_after_an_unlink_is_left(
             when=lambda _person, _erased, thread, _caps: thread == q_thread,
         )
         erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-        await asyncio.wait_for(cleared.reached.wait(), 10)
+        await asyncio.wait_for(cleared.reached.wait(), WAIT_TIMEOUT_S)
         # N's turn is still at intake when the erase reaches the thread: N is a writer of it now, so it is left.
         n_ids.append(await _n_inbound("PID-N"))
         assert [intake.thread_id for intake in scheduled] == [q_thread]
         assert await world.lua_env.store.thread_has_live_intake(q_thread)
         cleared.go.set()
-        result = await asyncio.wait_for(erase, 30)
+        result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
     else:
         result = await ops.delete_conversation_person(P)
     if held is not None:
@@ -907,12 +907,12 @@ async def test_a_thread_another_person_wrote_in_before_the_link_is_left(
         monkeypatch.setattr(world.persons, "read_for_erase", _read_spy)
         marking = pause_call(monkeypatch, world.persons, "mark_erasing")
         erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-        await asyncio.wait_for(marking.reached.wait(), 10)
+        await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
         i2_chat = await _i2_inbound("PID-I2")
         await answer_newest_turn(world, scheduled)
         assert (await world.link(Q, P)).person_id == P
         marking.go.set()
-        result = await asyncio.wait_for(erase, 30)
+        result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
         first, after_the_mark, _before_the_final_step = reads
         assert first.absorbed_ids == []
         assert after_the_mark.absorbed_ids == [Q]

@@ -34,6 +34,7 @@ from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.presets.bind import preset_bind
 
 from .conftest import (
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -289,7 +290,7 @@ async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_th
     _wire_tool(monkeypatch, lambda kw: "inline answer")
     result = await turn_module.submit_event(
         "tool-api",
-        _event_submission(address="u-7", event=_event(), wait_seconds=5),
+        _event_submission(address="u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
         client_connected=_connected,
     )
@@ -325,7 +326,7 @@ async def test_event_api_thread_gone_client_falls_to_the_callback(conversations_
 
     result = await turn_module.submit_event(
         "tool-api",
-        _event_submission(address="u-7", event=_event(), wait_seconds=5),
+        _event_submission(address="u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
         client_connected=_gone,
     )
@@ -577,7 +578,7 @@ async def test_event_runs_after_an_in_flight_message_turn_on_the_thread(conversa
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    await asyncio.wait_for(tools.first_entered.wait(), timeout=2.0)
+    await asyncio.wait_for(tools.first_entered.wait(), timeout=WAIT_TIMEOUT_S)
 
     # The event submits behind the FIFO while the message turn holds the lease.
     await turn_module.submit_event(

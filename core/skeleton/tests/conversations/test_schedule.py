@@ -24,6 +24,7 @@ from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 
 from .conftest import (
+    WAIT_TIMEOUT_S,
     BlockingTool,
     EchoTool,
     FakeChannel,
@@ -38,6 +39,8 @@ from .conftest import (
     _wire_tool,
     create_record,
     echo,
+    poll_until,
+    record_is,
     sent,
     serve_tool,
 )
@@ -144,13 +147,7 @@ async def test_record_delivery_status_confirms_provisional(conversations_env, mo
         reply_to_medium_message_id=None,
     )
     # Let the turn + channel send run, but not the (1h) grace confirm.
-    for _ in range(50):
-        record = await _store().get_record(message_id)
-        if record is not None and record.delivery_status is DeliveryStatus.PROVISIONAL:
-            break
-        await asyncio.sleep(0.01)
-    assert record is not None
-    assert record.delivery_status is DeliveryStatus.PROVISIONAL
+    await poll_until(lambda: record_is(message_id, DeliveryStatus.PROVISIONAL))
 
     # A positive out-of-band receipt confirms it delivered.
     await delivery_module.record_delivery_status("twilio", "out-1", DeliveryReceipt.DELIVERED)
@@ -297,7 +294,7 @@ async def test_redrive_races_executor_delivers_once(conversations_env, monkeypat
     claim_delivery = records_module.ConversationRecordStore.claim_delivery
 
     async def _claim_together(self, message_id, now_, token, lease_seconds):
-        await asyncio.wait_for(at_the_claim.wait(), 2)
+        await asyncio.wait_for(at_the_claim.wait(), WAIT_TIMEOUT_S)
         return await claim_delivery(self, message_id, now_, token, lease_seconds)
 
     monkeypatch.setattr(records_module.ConversationRecordStore, "claim_delivery", _claim_together)
@@ -353,7 +350,7 @@ async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(convers
     monkeypatch.setattr(records_module.ConversationRecordStore, "mark_delivered", _hold_after_the_claim)
 
     waiter = asyncio.create_task(delivery_module.mark_wait_delivered("wait-race"))
-    await asyncio.wait_for(claimed.wait(), 2)
+    await asyncio.wait_for(claimed.wait(), WAIT_TIMEOUT_S)
     held = await _store().get_record("wait-race")
     assert held is not None
     assert held.delivery_status is DeliveryStatus.PENDING_DELIVERY  # nothing terminal yet
@@ -389,7 +386,7 @@ async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(conversat
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    await asyncio.wait_for(agent.entered.wait(), 2)
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
 
     await turn_module.redrive_accepted()
     await asyncio.sleep(0)
@@ -432,7 +429,7 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    await asyncio.wait_for(agent.entered.wait(), 2)
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
     at_accept = await _intake_lease(conversations_env, message_id)
 
     # Past the lease the accept wrote, so only a refresh can still be holding it.
@@ -477,7 +474,7 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    await asyncio.wait_for(agent.entered.wait(), 2)
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
     # Same address, so the second message queues behind the first on the thread's FIFO.
     queued = await turn_module.accept(
         "twilio",

@@ -23,6 +23,8 @@ from tai42_skeleton.conversations.thread_ids import (
     thread_address,
 )
 
+from .conftest import WAIT_TIMEOUT_S
+
 
 def test_the_builders_spell_the_grammar() -> None:
     assert BRIDGE_THREAD_PREFIX == "bridge:"
@@ -83,7 +85,7 @@ def test_the_grammar_imports_without_a_cycle_in_either_order(first: str) -> None
         "tai42_skeleton.conversations" if first == "tai42_skeleton.agent.binding" else "tai42_skeleton.agent.binding"
     )
     code = f"import {first}; import {second}; import tai42_skeleton.conversations.thread_ids"
-    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True, timeout=120)
+    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True, timeout=WAIT_TIMEOUT_S)
 
 
 def _person(*address_routes: list[str]) -> SimpleNamespace:

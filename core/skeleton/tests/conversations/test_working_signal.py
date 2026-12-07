@@ -29,6 +29,7 @@ from ._working_signal_support import (
     record,
     stop_all,
 )
+from .conftest import WAIT_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)
@@ -304,7 +305,7 @@ async def test_stop_cancels_a_running_loop_and_the_clear_fires(monkeypatch):
     working_signal.start_turn(rec)
     task = working_signal._SIGNALS[rec.message_id].task
     assert task is not None
-    await asyncio.wait_for(reached_sleep.wait(), timeout=1.0)
+    await asyncio.wait_for(reached_sleep.wait(), timeout=WAIT_TIMEOUT_S)
 
     working_signal.stop(rec.message_id)
     with contextlib.suppress(asyncio.CancelledError):
@@ -326,7 +327,7 @@ async def test_a_stop_during_the_first_assert_still_clears_once(monkeypatch):
     working_signal.start_turn(rec)
     task = working_signal._SIGNALS[rec.message_id].task
     assert task is not None
-    await asyncio.wait_for(channel.entered.wait(), timeout=1.0)
+    await asyncio.wait_for(channel.entered.wait(), timeout=WAIT_TIMEOUT_S)
 
     working_signal.stop(rec.message_id)
     with contextlib.suppress(asyncio.CancelledError):

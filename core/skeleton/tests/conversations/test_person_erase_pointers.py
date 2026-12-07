@@ -19,7 +19,7 @@ from tai42_skeleton.interactions.helper import rekey_park_subjects
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import ConflictError
 
-from .conftest import Pause, pause_call
+from .conftest import WAIT_TIMEOUT_S, Pause, pause_call
 from .linked_erase import (
     LINE,
     LINE_B,
@@ -199,13 +199,13 @@ async def _q_call_paused_after_its_pointer_read(world, monkeypatch) -> tuple[asy
     """A ``delete-person Q`` started before Q is linked into P, paused under Q's FIFO after its pointer read."""
     marking = pause_call(monkeypatch, world.persons, "mark_erasing", when=lambda person_id: person_id == Q)
     call = asyncio.ensure_future(ops.delete_conversation_person(Q))
-    await asyncio.wait_for(marking.reached.wait(), 10)
+    await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
     assert (await world.link(Q, P)).person_id == P
     reading = pause_call(
         monkeypatch, world.persons, "read_for_erase", after=True, when=lambda person_id: person_id == Q
     )
     marking.go.set()
-    await asyncio.wait_for(reading.reached.wait(), 10)
+    await asyncio.wait_for(reading.reached.wait(), WAIT_TIMEOUT_S)
     return call, reading
 
 
@@ -217,15 +217,15 @@ async def test_an_erase_waits_out_a_delete_person_call_holding_an_absorbed_threa
     holding = _HoldSpy(monkeypatch, person_thread_id(Q))
 
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(holding.reached.wait(), 10)
+    await asyncio.wait_for(holding.reached.wait(), WAIT_TIMEOUT_S)
     await asyncio.sleep(0.2)
     assert not erase.done()
     reading.go.set()
 
     with pytest.raises(ConflictError) as refused:
-        await asyncio.wait_for(q_call, 10)
+        await asyncio.wait_for(q_call, WAIT_TIMEOUT_S)
     assert str(refused.value) == absorbed_into_refusal(Q, P)
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert (result["erased"], result["absorbed_person_ids"]) == (True, [Q])
     await assert_clean(
@@ -247,14 +247,14 @@ async def test_an_erase_behind_a_delete_person_call_past_the_bound_is_the_503_wi
     caps.reconfigure()
 
     with pytest.raises(ThreadBusyError, match=re.escape(person_thread_id(Q))) as refused:
-        await asyncio.wait_for(ops.delete_conversation_person(P), 10)
+        await asyncio.wait_for(ops.delete_conversation_person(P), WAIT_TIMEOUT_S)
 
     assert refused.value.status == 503
     assert await world.redis.exists(world.settings.keyspace.person_erasing_key(P)) == 0
     assert await world.persons.get_by_id(P) is not None
     reading.go.set()
     with pytest.raises(ConflictError):
-        await asyncio.wait_for(q_call, 10)
+        await asyncio.wait_for(q_call, WAIT_TIMEOUT_S)
 
 
 @pytest.mark.parametrize("rekeyed", ["before_the_absorbed_cancel", "between_the_cancels", "after_both_cancels"])
@@ -273,11 +273,11 @@ async def test_a_redeems_park_rekey_during_the_survivors_erase_leaves_no_park(wo
         when=lambda thread_id, **_kwargs: thread_id == watched,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(S))
-    await asyncio.wait_for(cancelling.reached.wait(), 10)
+    await asyncio.wait_for(cancelling.reached.wait(), WAIT_TIMEOUT_S)
 
     await rekey_park_subjects([("person", P, S), ("thread", person_thread_id(P), person_thread_id(S))])
     cancelling.go.set()
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert (result["erased"], result["absorbed_person_ids"]) == (True, [P])
     assert [park for park in person_parks(P, S) if await world.park_stands(park)] == []

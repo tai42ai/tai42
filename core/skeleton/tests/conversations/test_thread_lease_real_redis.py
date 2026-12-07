@@ -19,6 +19,8 @@ from redis.asyncio import Redis
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_lease import ThreadTurnLease
 
+from .conftest import WAIT_TIMEOUT_S
+
 pytestmark = pytest.mark.integration
 
 _READ_TIMEOUT_SECONDS = 0.5
@@ -54,15 +56,15 @@ async def test_a_waiter_outlasting_the_read_timeout_takes_the_lease_at_the_relea
             return time.perf_counter()
 
     holding = asyncio.create_task(_hold())
-    await asyncio.wait_for(held.wait(), 5)
+    await asyncio.wait_for(held.wait(), WAIT_TIMEOUT_S)
     taking = asyncio.create_task(_take())
-    await asyncio.wait_for(waiting.wait(), 5)
+    await asyncio.wait_for(waiting.wait(), WAIT_TIMEOUT_S)
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.thread_lease"):
         await asyncio.sleep(_READ_TIMEOUT_SECONDS * 3)
         assert not taking.done()
         release.set()
         released_at = await holding
-        acquired_at = await asyncio.wait_for(taking, 5)
+        acquired_at = await asyncio.wait_for(taking, WAIT_TIMEOUT_S)
     assert acquired_at - released_at < 0.1
     assert "lost its subscription" not in caplog.text
 

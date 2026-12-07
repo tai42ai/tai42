@@ -36,7 +36,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 
 from .._fakes.kit_redis import KitFakeRedis
-from .conftest import _tool_api_route, durable_manager, fixed_settings, hold_thread_turn
+from .conftest import WAIT_TIMEOUT_S, _tool_api_route, durable_manager, fixed_settings, hold_thread_turn, poll_until
 from .fake_record_redis import FakeRecordRedis
 
 _THREAD = "bridge:line:+15550002222"
@@ -149,13 +149,13 @@ async def test_headline_two_workers_serialize_and_keep_both_turns(fake):
 
     ta = _aio.create_task(_worker(worker_a, "A", memory, spans, order, hold, a_in))
     tb = _aio.create_task(_worker(worker_b, "B", memory, spans, order, hold, b_in))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
     # A holds the lease; B is waiting for its release and cannot enter — its turn has not started.
     await _aio.sleep(0.1)
     assert not b_in.is_set()
 
     hold.set()
-    await _aio.wait_for(_aio.gather(ta, tb), 2)
+    await _aio.wait_for(_aio.gather(ta, tb), WAIT_TIMEOUT_S)
 
     # b. both turns' messages survived — the lost update the bug produces did not happen.
     assert memory["messages"] == ["A", "B"]
@@ -179,12 +179,12 @@ async def test_headline_without_the_lease_loses_an_update(fake):
 
     ta = _aio.create_task(_worker(worker_a, "A", memory, spans, order, hold, a_in))
     tb = _aio.create_task(_worker(worker_b, "B", memory, spans, order, hold, b_in))
-    await _aio.wait_for(a_in.wait(), 1)
-    await _aio.wait_for(b_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
+    await _aio.wait_for(b_in.wait(), WAIT_TIMEOUT_S)
     # Both turns entered concurrently and read the same empty parent.
     await _aio.sleep(0.05)
     hold.set()
-    await _aio.wait_for(_aio.gather(ta, tb), 2)
+    await _aio.wait_for(_aio.gather(ta, tb), WAIT_TIMEOUT_S)
 
     # One update was lost: only a single turn's message survives.
     assert len(memory["messages"]) == 1
@@ -208,7 +208,7 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
 
     ta = _aio.create_task(_worker(worker_a, "A", memory, spans, order, hold, a_in))
     tb = _aio.create_task(_worker(worker_b, "B", memory, spans, order, hold, b_in))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
 
     # Age the lease most of the way to expiry, then let the heartbeat refresh it — three times
     # over, well past one lease. Each refresh resets the TTL before B's retry can find it gone.
@@ -218,7 +218,7 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
         assert not b_in.is_set()
 
     hold.set()
-    await _aio.wait_for(_aio.gather(ta, tb), 2)
+    await _aio.wait_for(_aio.gather(ta, tb), WAIT_TIMEOUT_S)
     assert b_in.is_set()
     assert memory["messages"] == ["A", "B"]
 
@@ -238,7 +238,7 @@ async def test_crash_steal_lost_lease_cancels_the_turn(fake, monkeypatch):
     a_in = _aio.Event()
 
     ta = _aio.create_task(_stall_until_the_lease_is_lost(worker_a, memory, a_in))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
 
     # A's heartbeat is never granted a tick (crashed); its lease lapses.
     fake.advance(2.0)
@@ -247,13 +247,13 @@ async def test_crash_steal_lost_lease_cancels_the_turn(fake, monkeypatch):
     hold_b = _aio.Event()
     hold_b.set()
     tb = _aio.create_task(_worker(worker_b, "B", memory, [], count(), hold_b, _aio.Event()))
-    await _aio.wait_for(tb, 2)
+    await _aio.wait_for(tb, WAIT_TIMEOUT_S)
     assert memory["messages"] == ["B"]
 
     # A's next refresh sees the lease is no longer its own and cancels the turn.
     await clock.beat()
     with pytest.raises(ThreadLeaseLostError):
-        await _aio.wait_for(ta, 2)
+        await _aio.wait_for(ta, WAIT_TIMEOUT_S)
     # Exactly one outcome: B's write, never A's.
     assert memory["messages"] == ["B"]
 
@@ -289,7 +289,7 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
     a_in = _aio.Event()
 
     ta = _aio.create_task(_stall_until_the_lease_is_lost(worker_a, memory, a_in))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
 
     # One second in: the refresh raises, but the lease is still under its full TTL, so the
     # holder logs and retries — it does NOT self-cancel.
@@ -302,7 +302,7 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
     hold_b = _aio.Event()
     hold_b.set()
     tb = _aio.create_task(_worker(worker_b, "B", memory, [], count(), hold_b, _aio.Event()))
-    await _aio.wait_for(tb, 2)
+    await _aio.wait_for(tb, WAIT_TIMEOUT_S)
     assert memory["messages"] == ["B"]
 
     # The next heartbeat crosses thread_lease_seconds since the last proven refresh: the hold
@@ -310,7 +310,7 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
     mono.advance(1.0)
     await clock.beat()
     with pytest.raises(ThreadLeaseLostError):
-        await _aio.wait_for(ta, 2)
+        await _aio.wait_for(ta, WAIT_TIMEOUT_S)
     # Exactly one outcome: B's write, never A's.
     assert memory["messages"] == ["B"]
 
@@ -346,12 +346,12 @@ async def test_external_cancel_during_cleanup_is_not_swallowed(fake, monkeypatch
             await release_body.wait()
 
     task = _aio.create_task(_hold())
-    await _aio.wait_for(heartbeat_started.wait(), 1)
-    await _aio.wait_for(entered.wait(), 1)
+    await _aio.wait_for(heartbeat_started.wait(), WAIT_TIMEOUT_S)
+    await _aio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
 
     # The body finishes normally; cleanup begins and parks inside the heartbeat cancel window.
     release_body.set()
-    await _aio.wait_for(heartbeat_cancelling.wait(), 1)
+    await _aio.wait_for(heartbeat_cancelling.wait(), WAIT_TIMEOUT_S)
 
     # The external cancel lands in the cleanup window, then the heartbeat is let go.
     task.cancel()
@@ -359,7 +359,7 @@ async def test_external_cancel_during_cleanup_is_not_swallowed(fake, monkeypatch
     release_heartbeat.set()
 
     with pytest.raises(_aio.CancelledError):
-        await _aio.wait_for(task, 1)
+        await _aio.wait_for(task, WAIT_TIMEOUT_S)
 
 
 async def test_release_is_token_guarded(fake):
@@ -411,7 +411,7 @@ async def _lease_held_by_a(thread_id: str):
     holding, release = _aio.Event(), _aio.Event()
 
     task = _aio.create_task(hold_thread_turn(worker_a, thread_id, holding, release))
-    await _aio.wait_for(holding.wait(), 1)
+    await _aio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
     caps_module._CAPS_CACHE.clear()  # the door builds a fresh singleton, distinct from worker A
     try:
         yield release
@@ -464,7 +464,7 @@ async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkp
         assert not delete.done()
         assert checkpoint_saver.deleted == []  # nothing torn down while it waits on the lease
 
-    result = await _aio.wait_for(delete, 2)
+    result = await _aio.wait_for(delete, WAIT_TIMEOUT_S)
     assert result == {"removed": 0, "route_name": "chat", "thread_id": thread_id, "states_erased": 0}
     assert checkpoint_saver.deleted == [thread_id]
 
@@ -481,7 +481,7 @@ async def test_door_person_gone_branch_serializes_behind_a_turn(fake, monkeypatc
         assert not delete.done()  # the person-gone checkpoint delete waits under the lease too
         assert checkpoint_saver.deleted == []
 
-    result = await _aio.wait_for(delete, 2)
+    result = await _aio.wait_for(delete, WAIT_TIMEOUT_S)
     assert result == {"person_id": "PID1", "removed": 0, "erased": False, "states_erased": 0, "absorbed_person_ids": []}
     assert checkpoint_saver.deleted == [thread_id]
 
@@ -629,41 +629,44 @@ async def _wait_and_take(lease: ThreadTurnLease, thread_id: str, waiting: _aio.E
         pass
 
 
-def _record_wait_endings(monkeypatch) -> list[str]:
-    """Record how each of the lease's release waits ended: ``"woken"`` or ``"lease bound"``.
+def _record_release_waits(monkeypatch) -> list[str]:
+    """Record each of the lease's release waits: ``"waiting"``, then how it ended, ``"woken"`` or ``"lease bound"``.
 
     A wait ends either on the listener's wake-up or when the holder's remaining lease runs out.
     """
-    endings: list[str] = []
+    waits: list[str] = []
     real_wait = thread_lease_module._wait_for_release
 
     async def _recording(woken: _aio.Event, seconds: float) -> None:
+        index = len(waits)
+        waits.append("waiting")
         await real_wait(woken, seconds)
-        endings.append("woken" if woken.is_set() else "lease bound")
+        waits[index] = "woken" if woken.is_set() else "lease bound"
 
     monkeypatch.setattr(thread_lease_module, "_wait_for_release", _recording)
-    return endings
+    return waits
 
 
 async def test_a_waiter_takes_the_lease_within_one_listener_round_of_the_release(lua, monkeypatch):
     settings = ConversationsSettings()
-    endings = _record_wait_endings(monkeypatch)
+    waits = _record_release_waits(monkeypatch)
     worker_a, worker_b = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     a_in, a_release, b_waiting = _aio.Event(), _aio.Event(), _aio.Event()
     holder = _aio.create_task(_hold(worker_a, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
     lua.client.commands.clear()
 
     waiter = _aio.create_task(_wait_and_take(worker_b, _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), 1)
+    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await poll_until(lambda: waits == ["waiting"])
     await _aio.sleep(0.6)  # still waiting while A holds
     assert not waiter.done()
 
     a_release.set()
     await holder
-    await _aio.wait_for(waiter, 1)
+    await _aio.wait_for(waiter, WAIT_TIMEOUT_S)
     # The one wait ended on the release's wake-up, not on A's remaining lease.
-    assert endings == ["woken"]
+    assert waits == ["woken"]
     # One attempt before the listener, one after it subscribed, one after the release.
     assert lua.client.acquire_attempts() == 3
 
@@ -671,19 +674,19 @@ async def test_a_waiter_takes_the_lease_within_one_listener_round_of_the_release
 async def test_a_listener_without_decoded_responses_wakes_the_waiter(lua, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_DECODE_RESPONSES", "false")
     settings = ConversationsSettings()
-    endings = _record_wait_endings(monkeypatch)
+    waits = _record_release_waits(monkeypatch)
     worker_a, worker_b = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     a_in, a_release, b_waiting = _aio.Event(), _aio.Event(), _aio.Event()
     holder = _aio.create_task(_hold(worker_a, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
     waiter = _aio.create_task(_wait_and_take(worker_b, _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), 1)
-    await _aio.sleep(0.05)
+    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await poll_until(lambda: waits == ["waiting"])
     a_release.set()
     await holder
-    await _aio.wait_for(waiter, 1)
+    await _aio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert lua.fresh_settings[0]["decode_responses"] is False
-    assert endings == ["woken"]
+    assert waits == ["woken"]
 
 
 async def test_an_uncontended_turn_takes_the_lease_without_a_listener(lua):
@@ -738,21 +741,14 @@ async def test_a_release_during_a_resubscribe_is_not_missed(lua, monkeypatch, ca
     worker_a, worker_b = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     a_in, a_release, b_waiting = _aio.Event(), _aio.Event(), _aio.Event()
     holder = _aio.create_task(_hold(worker_a, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
     waiter = _aio.create_task(_wait_and_take(worker_b, _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), 1)
-    for _ in range(100):
-        if lua.open_subscriptions == 1:
-            break
-        await real_sleep(0.01)
-    assert lua.open_subscriptions == 1
+    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await poll_until(lambda: lua.open_subscriptions == 1)
 
     # The subscription is lost; while the listener backs off, A releases — nobody hears it.
     lua.lose_subscription.set()
-    for _ in range(100):
-        if backoffs:
-            break
-        await real_sleep(0.01)
+    await poll_until(lambda: bool(backoffs))
     assert backoffs == [1.0]
     assert lua.open_subscriptions == 0
     a_release.set()
@@ -761,7 +757,7 @@ async def test_a_release_during_a_resubscribe_is_not_missed(lua, monkeypatch, ca
 
     # The re-subscribe wakes every waiter, so B re-attempts and takes the released lease.
     backoff_gate.set()
-    await _aio.wait_for(waiter, 1)
+    await _aio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert "thread lease release listener lost its subscription; re-subscribing" in caplog.text
 
 
@@ -769,32 +765,29 @@ async def test_a_release_during_a_reconnect_the_retry_hides_wakes_the_waiter(lua
     # The listener's connection drops and its read reconnects and re-subscribes inside the
     # call, so no error reaches the listener; the release sent in between is never heard.
     settings = ConversationsSettings()
-    endings = _record_wait_endings(monkeypatch)
+    waits = _record_release_waits(monkeypatch)
     worker_a, worker_b = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     a_in, a_release, b_waiting = _aio.Event(), _aio.Event(), _aio.Event()
     holder = _aio.create_task(_hold(worker_a, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
     waiter = _aio.create_task(_wait_and_take(worker_b, _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), 1)
-    for _ in range(100):
-        if lua.open_subscriptions == 1:
-            break
-        await _aio.sleep(0.01)
-    assert lua.open_subscriptions == 1
+    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await poll_until(lambda: lua.open_subscriptions == 1)
 
     lua.drop_under_read.set()
-    await _aio.wait_for(lua.dropped.wait(), 1)
+    await _aio.wait_for(lua.dropped.wait(), WAIT_TIMEOUT_S)
     a_release.set()
     await holder
     lua.reconnect_gap.set()
 
     # The reconnect wakes every waiter, so B re-attempts and takes the released lease.
-    await _aio.wait_for(waiter, 1)
-    assert endings == ["woken"]
+    await _aio.wait_for(waiter, WAIT_TIMEOUT_S)
+    assert waits == ["woken"]
 
 
-async def test_the_listener_subscribes_for_the_first_waiter_and_closes_after_the_last(lua):
+async def test_the_listener_subscribes_for_the_first_waiter_and_closes_after_the_last(lua, monkeypatch):
     settings = ConversationsSettings()
+    waits = _record_release_waits(monkeypatch)
     holder_lease = ThreadTurnLease(lambda: settings)
     a_in, a_release = _aio.Event(), _aio.Event()
     b_in, b_release = _aio.Event(), _aio.Event()
@@ -802,7 +795,7 @@ async def test_the_listener_subscribes_for_the_first_waiter_and_closes_after_the
         _aio.create_task(_hold(holder_lease, "thread-1", a_in, a_release)),
         _aio.create_task(_hold(holder_lease, "thread-2", b_in, b_release)),
     ]
-    await _aio.wait_for(_aio.gather(a_in.wait(), b_in.wait()), 1)
+    await _aio.wait_for(_aio.gather(a_in.wait(), b_in.wait()), WAIT_TIMEOUT_S)
     assert lua.open_subscriptions == 0
 
     w1, w2 = _aio.Event(), _aio.Event()
@@ -810,29 +803,30 @@ async def test_the_listener_subscribes_for_the_first_waiter_and_closes_after_the
         _aio.create_task(_wait_and_take(ThreadTurnLease(lambda: settings), "thread-1", w1)),
         _aio.create_task(_wait_and_take(ThreadTurnLease(lambda: settings), "thread-2", w2)),
     ]
-    await _aio.wait_for(_aio.gather(w1.wait(), w2.wait()), 1)
-    await _aio.sleep(0.05)
+    await _aio.wait_for(_aio.gather(w1.wait(), w2.wait()), WAIT_TIMEOUT_S)
+    await poll_until(lambda: waits == ["waiting", "waiting"])
     # Two waiters on two threads share this loop's one subscription.
     assert lua.open_subscriptions == 1
     assert lua.fresh_opened == 1
 
     a_release.set()
-    await _aio.wait_for(waiters[0], 1)
+    await _aio.wait_for(waiters[0], WAIT_TIMEOUT_S)
     assert lua.open_subscriptions == 1
     b_release.set()
-    await _aio.wait_for(waiters[1], 1)
+    await _aio.wait_for(waiters[1], WAIT_TIMEOUT_S)
     await _aio.gather(*holders)
     assert lua.open_subscriptions == 0
     # The listener reads on a dedicated connection with no read timeout: it waits for releases indefinitely.
     assert "socket_timeout" not in lua.fresh_settings[0]
 
 
-async def test_a_first_subscription_that_fails_raises_to_the_waiter(lua):
+async def test_a_first_subscription_that_fails_raises_to_the_waiter(lua, monkeypatch):
     settings = ConversationsSettings()
+    waits = _record_release_waits(monkeypatch)
     holder = ThreadTurnLease(lambda: settings)
     a_in, a_release = _aio.Event(), _aio.Event()
     holding = _aio.create_task(_hold(holder, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), 1)
+    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
 
     lua.refuse_subscribe = True
     with pytest.raises(ConnectionError, match="subscribe refused"):
@@ -842,11 +836,12 @@ async def test_a_first_subscription_that_fails_raises_to_the_waiter(lua):
     # The next waiter starts a fresh listener, which subscribes and wakes it on the release.
     b_waiting = _aio.Event()
     waiter = _aio.create_task(_wait_and_take(ThreadTurnLease(lambda: settings), _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), 1)
-    await _aio.sleep(0.05)
+    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await poll_until(lambda: waits == ["waiting"])
     a_release.set()
     await holding
-    await _aio.wait_for(waiter, 1)
+    await _aio.wait_for(waiter, WAIT_TIMEOUT_S)
+    assert waits == ["woken"]
 
 
 def test_two_loops_get_two_listeners() -> None:
@@ -882,7 +877,7 @@ async def test_a_stale_release_neither_deletes_nor_publishes(lua):
     await lua.client.set(key, "adopter", px=2000)
     pubsub = lua.client.pubsub()
     await pubsub.subscribe(settings.keyspace.thread_lease_released_channel)
-    await pubsub.get_message(timeout=1)
+    await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
 
     await lease._release(key, "stale", _THREAD)
     assert await lua.client.get(key) == "adopter"
@@ -890,7 +885,7 @@ async def test_a_stale_release_neither_deletes_nor_publishes(lua):
 
     await lease._release(key, "adopter", _THREAD)
     assert await lua.client.get(key) is None
-    message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1)
+    message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=WAIT_TIMEOUT_S)
     assert message is not None
     assert message["data"] == _THREAD
     await pubsub.aclose()

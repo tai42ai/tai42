@@ -44,7 +44,7 @@ from tai42_skeleton.states.service import StatesService
 from .._real_pg_opt_in import require_real_pg
 from ..states.fake_service_store import _FakeStorage
 from ..states.outbox.conftest import SCHEMA, execute
-from .conftest import LuaEnv, _channel_route, pause_call, standing_person
+from .conftest import WAIT_TIMEOUT_S, LuaEnv, _channel_route, pause_call, poll_until, standing_person
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
@@ -166,18 +166,16 @@ async def test_a_write_admitted_before_the_erase_settles_its_gate_commits_first_
     await _standing(lua_env)
     order, admitted, release = _held_admit_and_settles(monkeypatch, svc)
     write = asyncio.ensure_future(svc.replace(state, _subject(), {"n": 5}, origin=_ORIGIN))
-    await asyncio.wait_for(admitted.wait(), 10)
+    await asyncio.wait_for(admitted.wait(), WAIT_TIMEOUT_S)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    async with asyncio.timeout(10):
-        while "settling" not in order:
-            await asyncio.sleep(0.01)
+    await poll_until(lambda: "settling" in order)
     await asyncio.sleep(0.5)
 
     assert order == ["settling"]
     assert not erase.done()
     release.set()
-    assert (await asyncio.wait_for(write, 30)).data == {"n": 5}
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(write, WAIT_TIMEOUT_S)).data == {"n": 5}
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert order == ["settling", "settled"]
     assert await _person_rows(state) == []
 
@@ -235,10 +233,10 @@ async def test_a_pending_save_whose_base_moved_is_replayed_by_the_erase_drain_an
     monkeypatch.setattr(svc, "_replay_subject", _replay_spy)
     marked = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing", after=True)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await asyncio.wait_for(marked.reached.wait(), 10)
+    await asyncio.wait_for(marked.reached.wait(), WAIT_TIMEOUT_S)
     marked.go.set()
 
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert replays == [kind]
     assert await _person_rows(state) == []
     assert await _outbox_rows(state) == []
@@ -298,12 +296,12 @@ async def test_a_write_through_an_alias_resolved_before_the_erase_is_refused_aft
 
     monkeypatch.setattr(svc._store, "_resolve_subject", _held_resolve)
     write = asyncio.ensure_future(_write_on(svc, state, kind))
-    await asyncio.wait_for(resolved.wait(), 10)
+    await asyncio.wait_for(resolved.wait(), WAIT_TIMEOUT_S)
 
-    assert (await asyncio.wait_for(ops.delete_conversation_person(_PERSON), 30))["erased"] is True
+    assert (await asyncio.wait_for(ops.delete_conversation_person(_PERSON), WAIT_TIMEOUT_S))["erased"] is True
     release.set()
     with pytest.raises((SubjectRefusedError, PersonErasingError)):
-        await asyncio.wait_for(write, 30)
+        await asyncio.wait_for(write, WAIT_TIMEOUT_S)
     assert await _person_rows(state) == []
 
 
@@ -315,16 +313,14 @@ async def test_a_write_through_an_alias_admitted_before_the_erase_holds_the_eras
     await _thread_folded_into_the_person(svc, state)
     order, admitted, release = _held_admit_and_settles(monkeypatch, svc)
     write = asyncio.ensure_future(_write_on(svc, state, "replace"))
-    await asyncio.wait_for(admitted.wait(), 10)
+    await asyncio.wait_for(admitted.wait(), WAIT_TIMEOUT_S)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    async with asyncio.timeout(10):
-        while "settling" not in order:
-            await asyncio.sleep(0.01)
+    await poll_until(lambda: "settling" in order)
     await asyncio.sleep(0.5)
 
     assert order == ["settling"]
     assert not erase.done()
     release.set()
-    assert (await asyncio.wait_for(write, 30)).data == {"n": 9}
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(write, WAIT_TIMEOUT_S)).data == {"n": 9}
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert await _person_rows(state) == []

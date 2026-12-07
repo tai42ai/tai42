@@ -44,6 +44,7 @@ from tai42_skeleton.states.service import StatesService
 from ..states.conftest import FakeStatesPg, serve_states_store_to_any_client
 from ..states.fake_service_store import _FakeStorage
 from .conftest import (
+    WAIT_TIMEOUT_S,
     FakeChannel,
     LuaEnv,
     RecordingSaver,
@@ -298,7 +299,7 @@ class World:
                 bound=bound,
             )
         )
-        await asyncio.wait_for(entered.wait(), 10)
+        await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
         [message_id] = await self.record_ids() - before
         return HeldSend(message_id=message_id, task=task, medium=medium)
 

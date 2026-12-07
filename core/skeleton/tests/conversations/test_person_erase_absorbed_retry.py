@@ -21,7 +21,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
 
-from .conftest import _channel_route, pause_call
+from .conftest import WAIT_TIMEOUT_S, _channel_route, pause_call
 from .linked_erase import (
     I2,
     LINE,
@@ -167,13 +167,13 @@ async def test_a_write_inside_the_clearing_is_cleared_with_the_thread(world, mon
         when=lambda route_name, thread_id: thread_id == thread,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(dropping.reached.wait(), 10)
+    await asyncio.wait_for(dropping.reached.wait(), WAIT_TIMEOUT_S)
     await world.lua_env.manager.put_route(LINE_I2)
     m_write = await world.record(f"{M}-in-1", LINE_I2, thread, Q1, our_identity=I2)
     assert await thread_writers(world, thread) == {Q, M}
     dropping.go.set()
 
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert result["erased"] is True
     assert result["removed"] == len(p_ids) + 2
@@ -275,7 +275,7 @@ async def test_a_refusal_after_one_route_thread_was_cleared_keeps_that_clearing(
         when=lambda _person, _erased, thread, _caps: thread == relay,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(reached.reached.wait(), 10)
+    await asyncio.wait_for(reached.reached.wait(), WAIT_TIMEOUT_S)
     assert world.states_naming(first) == []
     await intake_module.accept(
         "twilio", LINE_IDENTITY, Q1, Q1, "hi", "PID-W2", medium_message_id="m-PID-W2", reply_to_medium_message_id=None
@@ -284,7 +284,7 @@ async def test_a_refusal_after_one_route_thread_was_cleared_keeps_that_clearing(
     reached.go.set()
 
     with pytest.raises(ConflictError):
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert world.states_naming(first) == []
     assert await thread_writers(world, first) == set()
@@ -307,7 +307,7 @@ async def test_a_turns_state_in_a_thread_written_after_its_clearing_is_kept(worl
     assert (await world.link(Q, P)).person_id == P
     final = pause_call(monkeypatch, threads_delete_module, "_erase_person_state")
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(final.reached.wait(), 10)
+    await asyncio.wait_for(final.reached.wait(), WAIT_TIMEOUT_S)
     assert world.states_naming(thread) == []
     assert await thread_writers(world, thread) == set()
     await world.lua_env.manager.put_route(LINE_I2)
@@ -316,7 +316,7 @@ async def test_a_turns_state_in_a_thread_written_after_its_clearing_is_kept(worl
     world.thread_state(thread)
     final.go.set()
 
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert result["erased"] is True
     assert result["removed"] == len(p_ids) + len(q_ids)
@@ -381,13 +381,13 @@ async def test_a_write_after_the_drop_stays_recorded(world, monkeypatch, cleared
         assert (await world.link(Q, P)).person_id == P
         clearing = asyncio.ensure_future(ops.delete_conversation_person(P))
         writer, route, our_identity, survivor = R, LINE_I2, I2, M
-    await asyncio.wait_for(dropped.reached.wait(), 10)
+    await asyncio.wait_for(dropped.reached.wait(), WAIT_TIMEOUT_S)
     if cleared_by == "erase":
         await world.lua_env.manager.put_route(LINE_I2)
         await world.seed(person(R, channel_address(LINE_I2, Q1)), state=False)
     late = await world.record(f"{writer}-late", route, thread, Q1, our_identity=our_identity)
     dropped.go.set()
-    await asyncio.wait_for(clearing, 30)
+    await asyncio.wait_for(clearing, WAIT_TIMEOUT_S)
 
     assert await thread_writers(world, thread) == {writer}
     assert await writer_threads(world, writer) == {thread}
@@ -412,10 +412,10 @@ async def test_a_write_after_a_thread_deletes_drop_is_wiped_by_its_writers_own_e
         when=lambda route_name, thread_id: thread_id == thread,
     )
     clearing = asyncio.ensure_future(ops.delete_conversation_thread(LINE.route_name, thread))
-    await asyncio.wait_for(dropped.reached.wait(), 10)
+    await asyncio.wait_for(dropped.reached.wait(), WAIT_TIMEOUT_S)
     late = await world.record(f"{Q}-late", LINE, thread, Q1)
     dropped.go.set()
-    await asyncio.wait_for(clearing, 30)
+    await asyncio.wait_for(clearing, WAIT_TIMEOUT_S)
     assert await thread_writers(world, thread) == {Q}
 
     result = await ops.delete_conversation_person(Q)
@@ -502,7 +502,7 @@ async def test_a_live_intake_in_a_thread_continued_after_the_read_is_no_409(
         when=lambda _person, _erased, paused, _caps: paused == thread,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(clearing.reached.wait(), 10)
+    await asyncio.wait_for(clearing.reached.wait(), WAIT_TIMEOUT_S)
     await world.lua_env.manager.put_route(LINE_I2)
     pending = await intake_module.accept(
         "twilio", I2, Q1, Q1, "hi", "PID-R2", medium_message_id="m-PID-R2", reply_to_medium_message_id=None
@@ -511,7 +511,7 @@ async def test_a_live_intake_in_a_thread_continued_after_the_read_is_no_409(
     assert await thread_writers(world, thread) == {Q, R}
     clearing.go.set()
 
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert result["erased"] is True
     assert result["removed"] == len(p_ids)
@@ -571,7 +571,7 @@ async def test_a_live_intake_after_the_early_check_is_a_409_before_the_hold(
         when=lambda _person, _erased, paused, _caps: paused == thread,
     )
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(clearing.reached.wait(), 10)
+    await asyncio.wait_for(clearing.reached.wait(), WAIT_TIMEOUT_S)
     pending = await intake_module.accept(
         "twilio", LINE_IDENTITY, Q1, Q1, "hi", "PID-Q3", medium_message_id="m-PID-Q3", reply_to_medium_message_id=None
     )
@@ -580,7 +580,7 @@ async def test_a_live_intake_after_the_early_check_is_a_409_before_the_hold(
     clearing.go.set()
 
     with pytest.raises(ConflictError, match=re.escape(_in_flight_message(thread))):
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert await world.redis.exists(world.settings.keyspace.person_erasing_key(P)) == 0
     assert (await world.lua_env.store.get_record(chat)).thread_id == thread
@@ -605,7 +605,7 @@ async def test_a_live_intake_after_the_check_before_the_hold_is_the_409_under_it
     assert (await world.link(Q, P)).person_id == P
     held = pause_call(monkeypatch, world.persons, "outside_writer", when=look_under_the_hold(thread))
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(held.reached.wait(), 10)
+    await asyncio.wait_for(held.reached.wait(), WAIT_TIMEOUT_S)
     pending = await intake_module.accept(
         "twilio", LINE_IDENTITY, Q1, Q1, "hi", "PID-Q9", medium_message_id="m-PID-Q9", reply_to_medium_message_id=None
     )
@@ -613,7 +613,7 @@ async def test_a_live_intake_after_the_check_before_the_hold_is_the_409_under_it
     held.go.set()
 
     with pytest.raises(ConflictError, match=re.escape(_in_flight_message(thread))):
-        await asyncio.wait_for(erase, 30)
+        await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert await world.redis.exists(world.settings.keyspace.person_erasing_key(P)) == 0
     assert (await world.lua_env.store.get_record(chat)).thread_id == thread
@@ -644,12 +644,12 @@ async def test_a_send_in_the_erase_window_is_deleted_and_a_message_after_the_dro
     before_drop = pause_call(monkeypatch, world.lua_env.manager.records, "drop_thread", when=_is_thread)
     after_drop = pause_call(monkeypatch, world.lua_env.manager.records, "drop_thread", after=True, when=_is_thread)
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
-    await asyncio.wait_for(before_drop.reached.wait(), 10)
+    await asyncio.wait_for(before_drop.reached.wait(), WAIT_TIMEOUT_S)
     held = await world.held_send(Q1)
     begun = await world.lua_env.store.get_record(held.message_id)
     assert (begun.thread_id, begun.delivery_status) == (thread, DeliveryStatus.SENDING)
     before_drop.go.set()
-    await asyncio.wait_for(after_drop.reached.wait(), 10)
+    await asyncio.wait_for(after_drop.reached.wait(), WAIT_TIMEOUT_S)
     await held.answer(Q1, LINE_IDENTITY)
     assert await world.lua_env.store.get_record(held.message_id) is None
     assert any(record.levelname == "WARNING" and held.message_id in record.getMessage() for record in caplog.records)
@@ -659,7 +659,7 @@ async def test_a_send_in_the_erase_window_is_deleted_and_a_message_after_the_dro
     assert [intake.thread_id for intake in scheduled] == [thread]
     after_drop.go.set()
 
-    result = await asyncio.wait_for(erase, 30)
+    result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert result["erased"] is True
     assert result["removed"] == len(p_ids) + 1

@@ -37,6 +37,7 @@ from tai42_skeleton.conversations.turn import target as target_module
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _api_route,
@@ -247,7 +248,7 @@ async def test_manual_api_delivers_the_silent_marker(env, monkeypatch):
     tools = _wire(monkeypatch, FakeManager(route))
 
     result = await turn_module.submit_api_message(
-        "chat", "u1", "help", "caller-1", wait_seconds=5, client_connected=_connected
+        "chat", "u1", "help", "caller-1", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
 

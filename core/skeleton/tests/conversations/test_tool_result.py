@@ -26,6 +26,7 @@ from tai42_skeleton.states.context import current_state_context
 
 from .conftest import (
     _TURN_LOGGER,
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _connected,
@@ -421,7 +422,7 @@ async def test_a_parked_typed_value_over_the_api_door_delivers_a_silent_marker(c
     monkeypatch.setattr(delivery_module, "_post_callback", _post)
 
     result = await turn_module.submit_api_message(
-        "tool-api", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
+        "tool-api", "user-7", "hi", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
 

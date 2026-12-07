@@ -39,6 +39,7 @@ from .conftest import (
     create_record,
     echo,
     fixed_settings,
+    poll_until,
     serve_tool,
 )
 from .delivery_harness import no_grace_timers
@@ -188,10 +189,7 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(conversatio
     try:
         await holding.wait()
         message_id = await _accept_hi()
-        for _ in range(1000):
-            if caps._gate._waiters:
-                break
-            await asyncio.sleep(0)
+        await poll_until(lambda: bool(caps._gate._waiters))
         assert len(caps._gate._waiters) == 1  # the turn stands at the gate
 
         assert signal_channel.calls == []
@@ -243,10 +241,7 @@ async def test_deliver_channel_stops_the_records_working_signal_loop(conversatio
     task = working_signal._SIGNALS[record.message_id].task
     assert task is not None
     # Let the loop assert once and settle onto its (real, long) refresh sleep.
-    for _ in range(200):
-        if signal_channel.calls:
-            break
-        await asyncio.sleep(0)
+    await poll_until(lambda: bool(signal_channel.calls))
     assert [c[0] for c in signal_channel.calls] == [True]
 
     stored = await store.get_record(record.message_id)

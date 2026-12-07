@@ -15,6 +15,7 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
 from .conftest import (
+    WAIT_TIMEOUT_S,
     EchoTool,
     FakeChannel,
     FakeManager,
@@ -53,7 +54,7 @@ async def test_api_wait_fast_returns_answer_and_suppresses_callback(conversation
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
-        "chat", "user-7", "hello", "alice", wait_seconds=5, client_connected=_connected
+        "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
 
@@ -84,7 +85,7 @@ async def test_an_api_error_outcome_carries_the_route_reply_texts_error(conversa
     monkeypatch.setattr(delivery_module, "_post_callback", _post)
 
     result = await turn_module.submit_api_message(
-        "tool-api", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
+        "tool-api", "user-7", "hi", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
 
@@ -211,7 +212,7 @@ async def test_api_wait_gone_client_falls_to_the_signed_callback(conversations_e
     )
 
     result = await turn_module.submit_api_message(
-        "chat", "user-7", "hello", "alice", wait_seconds=5, client_connected=_gone
+        "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_gone
     )
     assert result.answer is None  # no inline answer written to a gone client
     await _settle()
@@ -243,7 +244,7 @@ async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_not
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
-        "chat", "user-7", "hello", "alice", wait_seconds=5, client_connected=_gone
+        "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_gone
     )
     assert result.answer is None
     await _settle()
@@ -294,7 +295,9 @@ async def test_api_wait_probe_that_raises_propagates(conversations_env, monkeypa
         raise _ProbeError("probe failed")
 
     with pytest.raises(_ProbeError):
-        await turn_module.submit_api_message("chat", "user-7", "hello", "alice", wait_seconds=5, client_connected=_boom)
+        await turn_module.submit_api_message(
+            "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_boom
+        )
     await _settle()
 
 
@@ -337,7 +340,7 @@ async def test_a_caller_cannot_reach_another_callers_thread_by_naming_its_end_us
     )
     await _settle()
     bob = await turn_module.submit_api_message(
-        "chat", "shared-user", "what did I say?", "bob", 5, client_connected=_connected
+        "chat", "shared-user", "what did I say?", "bob", WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
 
@@ -544,7 +547,9 @@ async def test_two_api_routes_give_a_caller_independent_buckets(conversations_en
         await turn_module.submit_api_message("chat", "u-2", "hi", "alice", 0, client_connected=_connected)
 
     # ``account``'s budget for alice is untouched: her message there is admitted and answered.
-    result = await turn_module.submit_api_message("account", "u-1", "hi", "alice", 5, client_connected=_connected)
+    result = await turn_module.submit_api_message(
+        "account", "u-1", "hi", "alice", WAIT_TIMEOUT_S, client_connected=_connected
+    )
     await _settle()
     assert result.answer is not None
     assert result.answer.answer == "echo: hi"

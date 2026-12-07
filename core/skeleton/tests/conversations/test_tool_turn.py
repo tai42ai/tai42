@@ -27,6 +27,7 @@ from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     NO_REPLY_WINDOW,
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -829,7 +830,7 @@ async def test_tool_target_over_the_api_door_silent_sync_wait_returns_the_marker
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
 
     result = await turn_module.submit_api_message(
-        "tool-api", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
+        "tool-api", "user-7", "hi", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
 

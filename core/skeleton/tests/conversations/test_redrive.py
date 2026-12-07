@@ -19,6 +19,7 @@ from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import target as target_module
 
 from .conftest import (
+    WAIT_TIMEOUT_S,
     BlockingTool,
     EchoTool,
     FakeChannel,
@@ -58,7 +59,7 @@ async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(co
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    await asyncio.wait_for(agent.entered.wait(), 2)
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
 
     # The thread's only slot is taken, so the next message is refused LOUDLY...
     with pytest.raises(ThreadQueueOverflowError):

@@ -19,7 +19,7 @@ from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import AddressAdmission, ThreadBusyError, TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import fixed_settings, hold_thread_turn
+from .conftest import WAIT_TIMEOUT_S, fixed_settings, hold_thread_turn, poll_until
 from .fake_record_redis import FakeRecordRedis
 
 
@@ -212,7 +212,7 @@ async def test_distinct_threads_run_concurrently(monkeypatch):
                 both_in.set()
             await both_in.wait()
 
-    await asyncio.wait_for(asyncio.gather(run("a"), run("b")), timeout=1.0)
+    await asyncio.wait_for(asyncio.gather(run("a"), run("b")), timeout=WAIT_TIMEOUT_S)
     assert count == 2
 
 
@@ -304,8 +304,7 @@ async def test_a_reload_that_lowers_the_ceiling_counts_the_turns_already_running
             running -= 1
 
     first = [asyncio.create_task(run(t)) for t in ("a", "b")]
-    await asyncio.sleep(0.02)
-    assert running == 2
+    await poll_until(lambda: running == 2)
 
     monkeypatch.setenv("CONVERSATIONS_MAX_CONCURRENT_TURNS", "1")
     current = ConversationsSettings()

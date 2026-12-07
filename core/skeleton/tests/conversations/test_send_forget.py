@@ -39,6 +39,7 @@ from .conftest import (
     keys_naming,
     owned_keys,
     past_deadline,
+    poll_until,
     send_records,
     standing_person,
 )
@@ -471,8 +472,11 @@ async def test_a_send_moving_into_a_forgotten_thread_is_forgotten_and_its_neighb
     neighbour = asyncio.ensure_future(
         notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     )
-    while len(await send_records(lua_env)) < 2:
-        await asyncio.sleep(0)
+
+    async def _both_begun() -> bool:
+        return len(await send_records(lua_env)) == 2
+
+    await poll_until(_both_begun)
     by_address = {record.client_address: record for record in await send_records(lua_env)}
 
     landing = route_thread_id("line", "12345")

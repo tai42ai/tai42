@@ -33,6 +33,7 @@ from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
 from .conftest import (
+    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -41,6 +42,7 @@ from .conftest import (
     _store,
     _wire_tool,
     poll_until,
+    record_is,
 )
 from .pairing_harness import (
     ASSISTANT_TARGET,
@@ -575,7 +577,7 @@ async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external
     # (one past the threshold of 2 → the lock arms on the caller, if the source is the caller).
     for index in range(3):
         res = await turn_module.submit_api_message(
-            "chat", f"victim-{index}", "LINK-QQQQQQQQ", "mallory", 5, client_connected=_connected
+            "chat", f"victim-{index}", "LINK-QQQQQQQQ", "mallory", WAIT_TIMEOUT_S, client_connected=_connected
         )
         await _settle()
         assert res.answer is not None
@@ -585,7 +587,7 @@ async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external
     # another external_user_id) is refused with the SAME uniform reply and does NOT consume
     # the live code — proving external_user_id rotation no longer evades the throttle.
     locked = await turn_module.submit_api_message(
-        "chat", "victim-final", good_code, "mallory", 5, client_connected=_connected
+        "chat", "victim-final", good_code, "mallory", WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
     assert locked.answer is not None
@@ -972,11 +974,11 @@ async def test_a_greeting_carries_to_the_successor_when_the_first_turn_is_cancel
     first = await turn_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, "one", "PID-1", medium_message_id=None, reply_to_medium_message_id=None
     )
-    await asyncio.wait_for(agent.entered.wait(), 2)  # the first turn is running (and blocking)
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)  # the first turn is running (and blocking)
     second = await turn_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, "two", "PID-2", medium_message_id=None, reply_to_medium_message_id=None
     )
-    await poll_until(lambda: _record_status(first, DeliveryStatus.SUPERSEDED))
+    await poll_until(lambda: record_is(first, DeliveryStatus.SUPERSEDED))
     agent.release.set()  # let the surviving second turn deliver
     await _settle()
 
@@ -985,11 +987,6 @@ async def test_a_greeting_carries_to_the_successor_when_the_first_turn_is_cancel
     assert r1.delivery_status is DeliveryStatus.SUPERSEDED
     # The greeting rode the successor turn, not the cancelled first one.
     assert (await answer_of(second)) == "Welcome!\n\necho: two"
-
-
-async def _record_status(message_id: str, status: DeliveryStatus) -> bool:
-    record = await _store().get_record(message_id)
-    return record is not None and record.delivery_status is status
 
 
 async def test_a_greeting_carries_to_the_successor_on_the_api_door(conversations_env, monkeypatch):

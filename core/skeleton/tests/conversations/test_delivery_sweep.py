@@ -19,7 +19,7 @@ from tai42_skeleton.conversations.models import ConversationsIndexLayoutError, D
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import FakeManager, _FakeApp, create_record, sent
+from .conftest import FakeManager, _FakeApp, create_record, poll_until, sent
 from .delivery_harness import (
     ScriptedSendChannel,
     answered_channel_record,
@@ -164,10 +164,7 @@ async def test_the_periodic_loop_runs_every_recovery_pass(monkeypatch):
     monkeypatch.setattr(records_module.ConversationRecordStore, "prune_expired_terminal_indexes", _prune_pass)
 
     loop = asyncio.create_task(delivery_sweep_module._sweep_loop(0.01))
-    for _ in range(200):
-        if ran.count("prune") >= 2:
-            break
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: ran.count("prune") >= 2)
     loop.cancel()
     with pytest.raises(asyncio.CancelledError):
         await loop

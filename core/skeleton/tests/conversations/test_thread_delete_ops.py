@@ -18,7 +18,7 @@ from tai42_skeleton.operations.conversations import threads_delete as threads_de
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
-from .conftest import _assert_park_cancelled, _seed_park, create_record, hold_thread_turn
+from .conftest import WAIT_TIMEOUT_S, _assert_park_cancelled, _seed_park, create_record, hold_thread_turn
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
 from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
 
@@ -178,7 +178,7 @@ async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, reco
     release = asyncio.Event()
 
     holder = asyncio.create_task(hold_thread_turn(caps, THREAD, holding, release))
-    await asyncio.wait_for(holding.wait(), 1.0)
+    await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
 
     delete = asyncio.create_task(ops.delete_conversation_thread("chat", THREAD))
     # While the holder keeps the thread, the delete is blocked before any teardown: the
@@ -223,7 +223,7 @@ async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, reco
     release = asyncio.Event()
 
     holder = asyncio.create_task(hold_thread_turn(caps, THREAD, holding, release))
-    await asyncio.wait_for(holding.wait(), 1.0)
+    await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
 
     delete = asyncio.create_task(ops.delete_conversation_thread("chat", THREAD))
     # The delete clears the outer check (no live intake yet) and blocks on the held lock: it is
@@ -805,7 +805,7 @@ async def test_an_agent_route_s_thread_delete_refused_by_the_recheck_under_the_l
     holding = asyncio.Event()
     release = asyncio.Event()
     holder = asyncio.create_task(hold_thread_turn(caps, THREAD, holding, release))
-    await asyncio.wait_for(holding.wait(), 1.0)
+    await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
 
     delete = asyncio.create_task(ops.delete_conversation_thread("chat", THREAD))
     await asyncio.sleep(0.05)

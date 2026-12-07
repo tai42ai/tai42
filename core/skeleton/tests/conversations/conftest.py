@@ -1298,10 +1298,10 @@ def _store() -> ConversationRecordStore:
     return ConversationRecordStore(ConversationsSettings())
 
 
-# How long a wait of these tests runs before it fails. A wait returns as soon as its condition
-# holds, so the bound costs a passing test nothing; it stands well above a run on a loaded host
-# and below the suite's per-test timeout.
-WAIT_TIMEOUT_S = 60.0
+# The seconds at which a timed wait for something the test caused fails. Such a wait returns as soon
+# as it happens, so the bound costs a passing test nothing; it stands well above a run on a loaded
+# host and below the suite's per-test timeout.
+WAIT_TIMEOUT_S = 60
 
 
 async def _settle() -> None:
@@ -1330,14 +1330,22 @@ async def _settle() -> None:
         )
 
 
-async def poll_until(predicate: Callable[[], Awaitable[bool]]) -> None:
-    """Await ``predicate`` every 10 ms until it answers true; raise when ``WAIT_TIMEOUT_S`` passes first."""
+async def poll_until(predicate: Callable[[], bool | Awaitable[bool]]) -> None:
+    """Ask ``predicate`` every 10 ms until it answers true; raise when ``WAIT_TIMEOUT_S`` passes first."""
     deadline = time.monotonic() + WAIT_TIMEOUT_S
     while time.monotonic() < deadline:
-        if await predicate():
+        answer = predicate()
+        if not isinstance(answer, bool):
+            answer = await answer
+        if answer:
             return
         await asyncio.sleep(0.01)
     raise AssertionError(f"condition not met within {WAIT_TIMEOUT_S}s")
+
+
+async def record_is(message_id: str, status: DeliveryStatus) -> bool:
+    record = await _store().get_record(message_id)
+    return record is not None and record.delivery_status is status
 
 
 def _wire(

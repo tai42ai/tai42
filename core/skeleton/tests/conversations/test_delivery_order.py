@@ -28,7 +28,16 @@ from tai42_skeleton.conversations.send_scope import current_send_scope, send_sco
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
-from .conftest import LuaEnv, _channel_route, _FakeApp, create_record, install_send_channel, send_records
+from .conftest import (
+    WAIT_TIMEOUT_S,
+    LuaEnv,
+    _channel_route,
+    _FakeApp,
+    create_record,
+    install_send_channel,
+    poll_until,
+    send_records,
+)
 from .delivery_harness import ScriptedSendChannel, answered_parts_record, no_grace_timers
 
 # Every ``notify_user`` send also writes the in-app notifications feed.
@@ -143,21 +152,9 @@ async def _start_delivery(lua_env: LuaEnv, record: ConversationRecord) -> asynci
     return asyncio.ensure_future(delivery_channel_module._deliver_channel(store, stored, "worker-1"))
 
 
-async def _until(predicate: Callable[[], bool], timeout: float = 2.0) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() > deadline:
-            raise AssertionError("the condition never held")
-        await asyncio.sleep(0.005)
-
-
-async def _until_indexed(lua_env: LuaEnv, provider_message_id: str, timeout: float = 2.0) -> None:
-    """Wait until the outbound index maps ``provider_message_id``: the id a receipt resolves through."""
-    deadline = time.monotonic() + timeout
-    while await lua_env.store.resolve_outbound(_CHANNEL, provider_message_id) is None:
-        if time.monotonic() > deadline:
-            raise AssertionError(f"the outbound id {provider_message_id!r} was never indexed")
-        await asyncio.sleep(0.005)
+async def _indexed(lua_env: LuaEnv, provider_message_id: str) -> bool:
+    """Whether the outbound index maps ``provider_message_id``: the id a receipt resolves through."""
+    return await lua_env.store.resolve_outbound(_CHANNEL, provider_message_id) is not None
 
 
 async def _receipt(provider_message_id: str, status: DeliveryReceipt = DeliveryReceipt.DELIVERED, errors=None):
@@ -174,19 +171,19 @@ async def test_each_part_waits_for_the_previous_parts_delivery_receipt(lua_env, 
     channel = wire(ReceiptChannel())
     task = await _start_delivery(lua_env, answered_parts_record("m-order", _parts("first", "second", "third")))
 
-    await _until(lambda: channel.sends == ["first"])
+    await poll_until(lambda: channel.sends == ["first"])
     await asyncio.sleep(0.1)
     assert channel.sends == ["first"]
 
-    await _until_indexed(lua_env, "w1-1")
+    await poll_until(lambda: _indexed(lua_env, "w1-1"))
     await _receipt("w1-1")
-    await _until(lambda: channel.sends == ["first", "second"])
+    await poll_until(lambda: channel.sends == ["first", "second"])
     await asyncio.sleep(0.1)
     assert channel.sends == ["first", "second"]
 
-    await _until_indexed(lua_env, "w1-2")
+    await poll_until(lambda: _indexed(lua_env, "w1-2"))
     await _receipt("w1-2")
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert channel.sends == ["first", "second", "third"]
 
 
@@ -194,7 +191,7 @@ async def test_a_missing_receipt_releases_the_next_part_after_the_wait_with_one_
     channel = wire(ReceiptChannel())
     with caplog.at_level(logging.WARNING):
         task = await _start_delivery(lua_env, answered_parts_record("m-late", _parts("first", "second")))
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.sends == ["first", "second"]
     assert channel.sent_at[1] - channel.sent_at[0] >= _WAIT
@@ -209,10 +206,10 @@ async def test_a_failed_receipt_for_the_previous_part_stops_the_answer_and_fails
     channel = wire(ReceiptChannel())
     with caplog.at_level(logging.ERROR):
         task = await _start_delivery(lua_env, answered_parts_record("m-failed", _parts("first", "second", "third")))
-        await _until(lambda: channel.sends == ["first"])
-        await _until_indexed(lua_env, "w1-1")
+        await poll_until(lambda: channel.sends == ["first"])
+        await poll_until(lambda: _indexed(lua_env, "w1-1"))
         await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.sends == ["first", outcome_module._ERROR_ANSWER_TEXT]
     assert await _status(lua_env, "m-failed") is DeliveryStatus.FAILED
@@ -225,7 +222,7 @@ async def test_a_receipt_that_landed_before_the_hold_releases_the_next_part_at_o
     await lua_env.store.signal_receipt(_CHANNEL, "w1-1", DeliveryReceipt.DELIVERED)
 
     task = await _start_delivery(lua_env, answered_parts_record("m-early", _parts("first", "second")))
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.sends == ["first", "second"]
     assert channel.sent_at[1] - channel.sent_at[0] < _WAIT / 2
@@ -234,7 +231,7 @@ async def test_a_receipt_that_landed_before_the_hold_releases_the_next_part_at_o
 async def test_a_channel_that_declares_nothing_sends_back_to_back_and_writes_no_order_keys(lua_env, wire):
     channel = wire(ScriptedSendChannel("w1"))
     task = await _start_delivery(lua_env, answered_parts_record("m-plain", _parts("first", "second", "third")))
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.sends == ["first", "second", "third"]
     assert await lua_env.redis.keys("*:receipt:*") == []
@@ -244,7 +241,7 @@ async def test_a_channel_that_declares_nothing_sends_back_to_back_and_writes_no_
 async def test_a_notify_user_send_waits_for_the_answer_last_sent_to_the_same_participant(lua_env, wire):
     channel = wire(ReceiptChannel())
     task = await _start_delivery(lua_env, answered_parts_record("m-cross", _parts("answer")))
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     # Another participant of the same channel is not held.
     elsewhere = time.monotonic()
@@ -257,9 +254,9 @@ async def test_a_notify_user_send_waits_for_the_answer_last_sent_to_the_same_par
     await asyncio.sleep(0.1)
     assert channel.sends == ["answer", "elsewhere"]
 
-    await _until_indexed(lua_env, "w1-1")
+    await poll_until(lambda: _indexed(lua_env, "w1-1"))
     await _receipt("w1-1")
-    assert await asyncio.wait_for(notice, 2) == ["w1-3"]
+    assert await asyncio.wait_for(notice, WAIT_TIMEOUT_S) == ["w1-3"]
     assert channel.sends == ["answer", "elsewhere", "follow-up"]
 
 
@@ -267,27 +264,25 @@ async def test_the_next_part_waits_on_its_own_previous_part_whatever_the_partici
     channel = wire(ReceiptChannel())
     store = lua_env.store
     task = await _start_delivery(lua_env, answered_parts_record("m-own", _parts("first", "second", "third")))
-    await _until(lambda: channel.sends == ["first"])
-    await _until_indexed(lua_env, "w1-1")
+    await poll_until(lambda: channel.sends == ["first"])
+    await poll_until(lambda: _indexed(lua_env, "w1-1"))
     await _receipt("w1-1")
-    await _until(lambda: channel.sends == ["first", "second"])
+    await poll_until(lambda: channel.sends == ["first", "second"])
 
-    async def _marker_names_part_two() -> None:
-        while (marker := await store.previous_outbound(_CHANNEL, _IDENTITY, _ADDRESS)) is None or (
-            marker.provider_message_id != "w1-2"
-        ):
-            await asyncio.sleep(0.005)
+    async def _marker_names_part_two() -> bool:
+        marker = await store.previous_outbound(_CHANNEL, _IDENTITY, _ADDRESS)
+        return marker is not None and marker.provider_message_id == "w1-2"
 
-    await asyncio.wait_for(_marker_names_part_two(), 2)
+    await poll_until(_marker_names_part_two)
     # Another sender's message, already delivered, now names the participant's last message.
     await store.set_previous_outbound(_CHANNEL, _IDENTITY, _ADDRESS, "foreign-1", time.time())
     await store.signal_receipt(_CHANNEL, "foreign-1", DeliveryReceipt.DELIVERED)
     await asyncio.sleep(0.1)
     assert channel.sends == ["first", "second"]
 
-    await _until_indexed(lua_env, "w1-2")
+    await poll_until(lambda: _indexed(lua_env, "w1-2"))
     await _receipt("w1-2")
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert channel.sends == ["first", "second", "third"]
 
 
@@ -298,7 +293,7 @@ async def test_a_resumed_send_sends_its_next_part_at_once(lua_env, wire):
 
     started = time.monotonic()
     task = await _start_delivery(lua_env, answered_parts_record("m-resume", _parts("first", "second")))
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.sends == ["second"]
     assert channel.sent_at[0] - started < _WAIT / 2
@@ -313,7 +308,7 @@ async def test_a_resumed_send_stops_the_answer_on_a_failed_receipt_for_its_ledge
 
     with caplog.at_level(logging.ERROR):
         task = await _start_delivery(lua_env, answered_parts_record("m-resume-failed", _parts("first", "second")))
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert "second" not in channel.sends
     assert await _status(lua_env, "m-resume-failed") is DeliveryStatus.FAILED
@@ -468,7 +463,7 @@ async def test_the_holds_inside_one_notify_do_not_spend_the_sends_medium_bound(
     channel = wire(FanOutChannel(4))
     with caplog.at_level(logging.WARNING):
         task = await _start_delivery(lua_env, answered_parts_record("m-fan", _parts("one")))
-        await asyncio.wait_for(task, 3)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     record = await lua_env.store.get_record("m-fan")
     assert record is not None
@@ -485,11 +480,11 @@ async def test_the_claim_is_kept_alive_by_every_hold_inside_a_notify(holds_past_
     # Four holds of 0.5s inside one notify outlast the 1s claim lease taken before the chunk.
     channel = wire(FanOutChannel(5))
     task = await _start_delivery(lua_env, answered_parts_record("m-lease", _parts("one")))
-    await _until(lambda: len(channel.provider_ids) >= 4, timeout=3)
+    await poll_until(lambda: len(channel.provider_ids) >= 4)
 
     assert await lua_env.store.claim_delivery("m-lease", time.time(), "worker-2", 1) == 0
 
-    await asyncio.wait_for(task, 3)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     record = await lua_env.store.get_record("m-lease")
     assert record is not None
     assert record.delivery_status is DeliveryStatus.PROVISIONAL
@@ -504,12 +499,12 @@ async def test_a_later_part_keeps_its_claim_from_the_hold_before_it_through_the_
     # time, then it holds 0.4s inside the notify: 1.2s after its claim against a 1s lease.
     channel = wire(FanOutChannel(2, slow_first=0.4))
     task = await _start_delivery(lua_env, answered_parts_record("m-later", _parts("one", "two")))
-    await _until(lambda: len(channel.provider_ids) >= 3, timeout=3)
+    await poll_until(lambda: len(channel.provider_ids) >= 3)
     await asyncio.sleep(0.3)
 
     assert await lua_env.store.claim_delivery("m-later", time.time(), "worker-2", 1) == 0
 
-    await asyncio.wait_for(task, 3)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     record = await lua_env.store.get_record("m-later")
     assert record is not None
     assert record.delivery_status is DeliveryStatus.PROVISIONAL
@@ -524,7 +519,7 @@ async def test_a_single_send_with_holds_inside_it_completes_and_is_not_settled_w
     notice = asyncio.ensure_future(
         notify_user(ChannelNotification(message="notice", recipient=_ADDRESS), channel=_CHANNEL)
     )
-    await _until(lambda: len(channel.provider_ids) >= 4, timeout=3)
+    await poll_until(lambda: len(channel.provider_ids) >= 4)
     [sending] = await send_records(lua_env)
     settings = lua_env.store.settings
     # Past the settle deadline the record was begun with; the holds since moved it on.
@@ -534,7 +529,7 @@ async def test_a_single_send_with_holds_inside_it_completes_and_is_not_settled_w
     assert await lua_env.store.settle_due_sends() == []
     assert await _status(lua_env, sending.message_id) is DeliveryStatus.SENDING
 
-    assert await asyncio.wait_for(notice, 3) == channel.provider_ids
+    assert await asyncio.wait_for(notice, WAIT_TIMEOUT_S) == channel.provider_ids
     assert len(channel.provider_ids) == 5
     assert await _status(lua_env, sending.message_id) is DeliveryStatus.PROVISIONAL
 
@@ -546,7 +541,7 @@ async def test_the_medium_bound_still_cuts_a_provider_that_does_not_answer_after
     channel = wire(FanOutChannel(3, slow_after_hold=0.6))
     with caplog.at_level(logging.WARNING):
         task = await _start_delivery(lua_env, answered_parts_record("m-slow", _parts("one")))
-        await asyncio.wait_for(task, 3)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.provider_ids == ["w1-1-0"]
     assert await _status(lua_env, "m-slow") is DeliveryStatus.PENDING_DELIVERY
