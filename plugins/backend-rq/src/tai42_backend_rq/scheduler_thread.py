@@ -1,13 +1,16 @@
-"""rq's scheduler as a thread of the worker process, for the ``gevent`` pool.
+"""rq's scheduler as a thread of the worker process.
 
 rq's ``RQScheduler`` moves ``enqueue_at`` / ``enqueue_in`` jobs out of the scheduled-job registry; rq
-forks it as a child process. A process ``gevent.monkey.patch_all`` has patched runs its worker loop as a
-greenlet on the OS thread that also runs the host event loop, so a fork from there copies the hub, the
-host loop's tasks and its sockets into the child, which then runs them. This scheduler runs in the
-worker process instead: a ``threading.Thread`` (a greenlet under the patch) that keeps the Redis client
-it built in this process, is supervised by rq's own ``is_alive()`` check and is stopped by flag and
-join. The recurring-schedule runtime (``tai backend beat``, the rq-scheduler package) is a different
-program.
+forks it as a child process. The worker process runs more threads than rq's loop: the host's event
+loop and the threads that serve it. A child forked while one of them holds a lock inherits that lock
+held with no owner to release it, and blocks on it for ever; rq's stop only sets a flag such a child
+never reads, then joins it without a limit, so the worker's drain would never end. In a process
+``gevent.monkey.patch_all`` has patched, where the worker loop is a greenlet on the host loop's OS
+thread, a fork would also copy the hub, the host loop's tasks and its sockets into the child, which
+then runs them. This scheduler runs in the worker process instead: a ``threading.Thread`` (a greenlet
+under the patch) that keeps the Redis client it built in this process, is supervised by rq's own
+``is_alive()`` check and is stopped by flag and join. The recurring-schedule runtime (``tai backend
+beat``, the rq-scheduler package) is a different program.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ class ThreadedScheduler(RQScheduler):
         rq drops the connection before it forks because a client cannot cross the fork; here the
         loop runs in this process, so it keeps the client. The thread is a daemon so a loop stuck in
         Redis I/O cannot hold the process open past the worker's end; the worker's normal end is a
-        joined stop (``CustomRQGeventWorker.stop_scheduler``).
+        joined stop (the worker's ``stop_scheduler``).
         """
         self._status = self.Status.STARTED
         self._process = threading.Thread(target=run, args=(self,), name="Scheduler", daemon=True)

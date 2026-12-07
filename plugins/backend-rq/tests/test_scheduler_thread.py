@@ -1,8 +1,9 @@
-"""The gevent pool's worker runs rq's scheduler as a thread of its own process.
+"""Every pool's worker runs rq's scheduler as a thread of its own process.
 
-rq forks its scheduler as a child; the gevent worker starts it on a thread of the worker process
+rq forks its scheduler as a child; the worker starts it on a thread of the worker process
 instead, so the scheduler registers this process's pid, holds the queue's scheduler lock from
-here, and a stop joins the thread, releasing the lock and deleting the scheduler's key. A thread
+here, and a stop joins the thread, releasing the lock and deleting the scheduler's key. A lock
+another thread holds as the scheduler starts delays it only until that thread lets go. A thread
 that dies is restarted by the worker's maintenance pass.
 
 The restart case runs against a real Redis and is skipped when none is reachable — set
@@ -42,10 +43,22 @@ def _no_report(*, next_within: float) -> None:
     """A progress reporter that drops every report."""
 
 
-def _gevent_worker() -> tuple[worker_pools.CustomRQGeventWorker, Queue, fakeredis.FakeStrictRedis]:
+_PoolWorker = worker_pools.CustomRQWorker | worker_pools.CustomRQSimpleWorker
+
+_each_pool = pytest.mark.parametrize(
+    "worker_class",
+    [
+        pytest.param(worker_pools.CustomRQWorker, id="prefork"),
+        pytest.param(worker_pools.CustomRQSimpleWorker, id="solo"),
+        pytest.param(worker_pools.CustomRQGeventWorker, id="gevent"),
+    ],
+)
+
+
+def _pool_worker(worker_class: type[_PoolWorker]) -> tuple[_PoolWorker, Queue, fakeredis.FakeStrictRedis]:
     conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
     queue = Queue("q", connection=conn)
-    return worker_pools.CustomRQGeventWorker([queue], connection=conn, report_progress=_no_report), queue, conn
+    return worker_class([queue], connection=conn, report_progress=_no_report), queue, conn
 
 
 def _scheduler_thread(scheduler: RQScheduler | None) -> threading.Thread:
@@ -73,8 +86,9 @@ def _wait_for(predicate: Callable[[], object], *, within: float = 5.0) -> bool:
     return False
 
 
-def test_the_gevent_worker_runs_rq_s_scheduler_on_a_thread_of_its_own_process() -> None:
-    worker, _, conn = _gevent_worker()
+@_each_pool
+def test_the_worker_runs_rq_s_scheduler_on_a_thread_of_its_own_process(worker_class: type[_PoolWorker]) -> None:
+    worker, _, conn = _pool_worker(worker_class)
 
     worker._start_scheduler(False, "INFO")
     scheduler = worker.scheduler
@@ -93,8 +107,52 @@ def test_the_gevent_worker_runs_rq_s_scheduler_on_a_thread_of_its_own_process() 
     assert not conn.exists(scheduler.key)
 
 
-def test_a_burst_gevent_worker_enqueues_the_due_jobs_and_starts_no_thread() -> None:
-    worker, queue, conn = _gevent_worker()
+@_each_pool
+def test_a_stop_ends_a_scheduler_started_while_another_thread_held_a_lock_it_takes(
+    monkeypatch: pytest.MonkeyPatch, worker_class: type[_PoolWorker]
+) -> None:
+    worker, _, conn = _pool_worker(worker_class)
+    lock = threading.Lock()
+    register_birth = RQScheduler.register_birth
+
+    def register_birth_under_the_lock(self: RQScheduler) -> None:
+        with lock:
+            register_birth(self)
+
+    monkeypatch.setattr(RQScheduler, "register_birth", register_birth_under_the_lock)
+    held, scheduler_started = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with lock:
+            held.set()
+            scheduler_started.wait(5.0)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(5.0)
+    worker._start_scheduler(False, "INFO")
+    scheduler = worker.scheduler
+    assert scheduler is not None
+    runner = scheduler._process
+    assert runner is not None
+    scheduler_started.set()
+    holder.join(5.0)
+
+    stop = threading.Thread(target=worker.stop_scheduler, daemon=True)
+    stop.start()
+    stop.join(5.0)
+    stopped = not stop.is_alive()
+    if not stopped and not isinstance(runner, threading.Thread):
+        runner.kill()
+        stop.join(5.0)
+
+    assert stopped, "the stop still waits for the scheduler"
+    assert not conn.exists(RQScheduler.get_locking_key("q"))
+
+
+@_each_pool
+def test_a_burst_worker_enqueues_the_due_jobs_and_starts_no_thread(worker_class: type[_PoolWorker]) -> None:
+    worker, queue, conn = _pool_worker(worker_class)
     job = queue.enqueue_at(datetime.now(UTC) - timedelta(seconds=1), "builtins.len", "x")
 
     worker._start_scheduler(True, "INFO")
@@ -108,11 +166,14 @@ def test_a_burst_gevent_worker_enqueues_the_due_jobs_and_starts_no_thread() -> N
 
 
 @pytest.mark.skipif(not _redis_reachable(_REDIS_URL), reason=f"no Redis reachable at {_REDIS_URL}")
-def test_the_maintenance_pass_restarts_a_scheduler_thread_that_died(monkeypatch: pytest.MonkeyPatch) -> None:
+@_each_pool
+def test_the_maintenance_pass_restarts_a_scheduler_thread_that_died(
+    monkeypatch: pytest.MonkeyPatch, worker_class: type[_PoolWorker]
+) -> None:
     conn = Redis.from_url(_REDIS_URL)
     queue = Queue(f"scheduler-restart-{uuid.uuid4().hex}", connection=conn)
     lock_key = ThreadedScheduler.get_locking_key(queue.name)
-    worker = worker_pools.CustomRQGeventWorker([queue], connection=conn, report_progress=_no_report)
+    worker = worker_class([queue], connection=conn, report_progress=_no_report)
     crashes: list[BaseException | None] = []
     monkeypatch.setattr(threading, "excepthook", lambda hook_args: crashes.append(hook_args.exc_value))
 

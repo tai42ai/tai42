@@ -77,10 +77,9 @@ coroutine then runs on the host's event loop, the one loop the process's OS
 thread runs, beside the process's own work on it (the worker-bus subscription);
 the kit resources bound to that loop (pooled clients, checkpoint savers, stores)
 are the host's, released at its stop. rq's own scheduler, which moves delayed
-(`eta` / `countdown`) jobs onto the queue, runs as a thread of this worker
-process on this pool rather than as the forked child the other pools use; a job
-that holds the CPU stalls the host loop and that thread alike until it yields.
-A job past `RQ_TASK_TIMEOUT` has its
+(`eta` / `countdown`) jobs onto the queue, runs as a thread of the worker
+process on every pool; on this one a job that holds the CPU stalls the host loop
+and that thread alike until it yields. A job past `RQ_TASK_TIMEOUT` has its
 coroutine cancelled on that loop at the budget, its cleanup run there, and fails
 with rq's `JobTimeoutException`. On `prefork` and `solo` each job runs its
 coroutine on a fresh loop of its own. A job past `RQ_TASK_TIMEOUT` there has its
