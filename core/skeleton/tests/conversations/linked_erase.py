@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelAddress, ChannelDeliveryError, SendOutcome
+from tai42_contract.channels import ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, ConversationRoute, Person, PersonAddress, TargetConversationConfig
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 
@@ -250,7 +250,7 @@ class World:
     async def notify(self, address: str) -> str:
         """A ``notify_user`` send to the twilio ``address``; answers the send record's id."""
         before = await self.record_ids()
-        await notify_user("hello", channel="twilio", recipient=address)
+        await notify_user(ChannelNotification(message="hello", recipient=address), channel="twilio")
         [message_id] = await self.record_ids() - before
         return message_id
 

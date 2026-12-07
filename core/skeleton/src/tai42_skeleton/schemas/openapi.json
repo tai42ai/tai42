@@ -52362,7 +52362,7 @@
         ]
       },
       "post": {
-        "description": "Author all of a tool's extension combos through the pipeline (persist, reload, broadcast).\n\nOwner resolution, the consolidation-conflict check, and the registry combo\nvalidation all run BEFORE the pipeline (nothing persisted on a reject). The\nmutator then upserts the providing config's ``extensions`` entry, and\nConfigService validates the whole document, persists, reloads locally, and\nbroadcasts the reload so every worker rebinds; the per-worker fleet report rides\nthe response as its ``fanout`` summary. The persist + local reload have already\nlanded, so re-running the apply (or a ``reload_config``) is the recovery for a\nsibling that did not converge.",
+        "description": "Author all of a tool's extension combos through the pipeline (persist, reload, broadcast).\n\nOwner resolution, the consolidation-conflict check, the contract's combo rules and the\nregistry combo validation all run BEFORE the pipeline (nothing persisted on a reject). The\nmutator then upserts the providing config's ``extensions`` entry, and\nConfigService validates the whole document, persists, reloads locally, and\nbroadcasts the reload so every worker rebinds; the per-worker fleet report rides\nthe response as its ``fanout`` summary. The persist + local reload have already\nlanded, so re-running the apply (or a ``reload_config``) is the recovery for a\nsibling that did not converge.",
         "operationId": "post_api_tools_name_extensions",
         "parameters": [
           {

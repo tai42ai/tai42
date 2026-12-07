@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError, SendOutcome
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, DeliveryReceipt
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
@@ -248,10 +248,12 @@ async def test_a_notify_user_send_waits_for_the_answer_last_sent_to_the_same_par
 
     # Another participant of the same channel is not held.
     elsewhere = time.monotonic()
-    await notify_user("elsewhere", channel=_CHANNEL, recipient=_OTHER_ADDRESS)
+    await notify_user(ChannelNotification(message="elsewhere", recipient=_OTHER_ADDRESS), channel=_CHANNEL)
     assert time.monotonic() - elsewhere < _WAIT / 2
 
-    notice = asyncio.ensure_future(notify_user("follow-up", channel=_CHANNEL, recipient=_ADDRESS))
+    notice = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="follow-up", recipient=_ADDRESS), channel=_CHANNEL)
+    )
     await asyncio.sleep(0.1)
     assert channel.sends == ["answer", "elsewhere"]
 
@@ -519,7 +521,9 @@ async def test_a_single_send_with_holds_inside_it_completes_and_is_not_settled_w
 ):
     await lua_env.manager.put_route(_channel_route())
     channel = wire(FanOutChannel(5))
-    notice = asyncio.ensure_future(notify_user("notice", channel=_CHANNEL, recipient=_ADDRESS))
+    notice = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="notice", recipient=_ADDRESS), channel=_CHANNEL)
+    )
     await _until(lambda: len(channel.provider_ids) >= 4, timeout=3)
     [sending] = await send_records(lua_env)
     settings = lua_env.store.settings
@@ -556,7 +560,7 @@ async def test_the_medium_bound_still_cuts_a_provider_that_does_not_answer_after
     channel = wire(FanOutChannel(3, slow_after_hold=0.6))
 
     with pytest.raises(ChannelDeliveryError, match=r"did not answer within 0\.5s") as raised:
-        await notify_user("notice", channel=_CHANNEL, recipient=_ADDRESS)
+        await notify_user(ChannelNotification(message="notice", recipient=_ADDRESS), channel=_CHANNEL)
 
     assert raised.value.retryable is False
     assert channel.provider_ids == ["w1-1-0"]

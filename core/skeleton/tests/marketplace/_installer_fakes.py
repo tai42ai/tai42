@@ -26,7 +26,7 @@ from tests._fakes.plugin_environment_dists import lay_server_requirement
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ApplyResult, PersistedChange
-from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.config.service.validation import validated_manifest
 from tai42_skeleton.marketplace.environments import build as build_module
 from tai42_skeleton.marketplace.environments.layout import EnvironmentDir, layer_dir, read_build_record, server_dir
 from tai42_skeleton.marketplace.errors import (
@@ -256,7 +256,7 @@ class FakeConfigService:
     composed document BEFORE it persists — ``!ENV`` markers materialized through the
     same ``dump_manifest`` / ``parse_config`` round-trip — so a marker on a non-string
     manifest field validates against its resolved value, and a schema-invalid resolved
-    compose raises a :class:`ValidationError` with nothing persisted. ``raise_on_validate``
+    compose raises a :class:`ManifestSchemaError` with nothing persisted. ``raise_on_validate``
     injects an invariant failure the pipeline would raise in that same gate (e.g. a
     backend-needs-bus refusal).
 
@@ -308,7 +308,7 @@ class FakeConfigService:
         if self.raise_on_validate is not None:
             raise self.raise_on_validate
         resolved = parse_config(data=dump_manifest(cast("Any", document))) or {}
-        Manifest.model_validate(resolved)
+        validated_manifest(resolved)
 
     async def deployment_ownership(self, op_name: str) -> DeploymentOwnership:
         return DeploymentOwnership()

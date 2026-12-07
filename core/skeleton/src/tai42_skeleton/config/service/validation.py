@@ -15,6 +15,8 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+from pydantic import ValidationError
+
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
     check_backend_needs_bus,
@@ -36,6 +38,7 @@ from tai42_skeleton.config.boundary import (
     refuse_unrecyclable_env_change,
     refuse_x_band,
 )
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.service.base import _ConfigServiceBase
 from tai42_skeleton.config.service.resolution import _environ
 from tai42_skeleton.db.discovery import manifest_plugin_specs
@@ -43,6 +46,7 @@ from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import distribution_map_or_refusal
 from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_env_write
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.sub_mcp.settings import SubMcpSettings
@@ -63,6 +67,14 @@ if TYPE_CHECKING:
 
 #: The name a settings write's hold of the stored files its env names is released under.
 STORED_FILES_HOLD: Final = "the stored files' records hold"
+
+
+def validated_manifest(resolved: Mapping[str, Any]) -> Manifest:
+    """``resolved`` validated as ``Manifest``; a schema break is a ``ManifestSchemaError`` (:func:`refusals_text`)."""
+    try:
+        return Manifest.model_validate(resolved)
+    except ValidationError as exc:
+        raise ManifestSchemaError(refusals_text(Manifest, exc)) from exc
 
 
 def _stored_after(stored: Mapping[str, str], changes: Mapping[str, str]) -> dict[str, str]:
@@ -454,9 +466,10 @@ class _ValidationMixin(_ConfigServiceBase):
         tool the served tools of ``inputs`` hold under the combo's tool name (none when they hold
         no such tool). Raises on an invalid document; a ``tools`` row of an item that declares a
         connector and names none raises ``ValueError`` naming each such row; a refused combo
-        raises ``ValueError`` naming its path.
+        raises ``ValueError`` naming its path; a document that breaks the ``Manifest`` schema raises
+        ``ManifestSchemaError`` naming each declared field path beside its rule, never a resolved value.
         """
-        manifest = Manifest.model_validate(self._resolve(document))
+        manifest = validated_manifest(self._resolve(document))
         specs = [spec for spec, _package_root in manifest_plugin_specs(manifest, inputs.installed).values()]
         refuse_tools_rows_missing_their_connector(manifest, specs)
         for path, tool, combo in _extension_combos(manifest):

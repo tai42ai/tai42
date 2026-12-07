@@ -17,7 +17,6 @@ from typing import Any, cast
 import jsonschema
 import pytest
 from pyaml_env import parse_config
-from pydantic import ValidationError
 from tai42_kit.utils.data import dump_manifest
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 
@@ -25,6 +24,7 @@ from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import BackendNeedsBusError
 from tai42_skeleton.app.bus import OpOutcome
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.secret_seal import ResolvedSecretError
 from tai42_skeleton.operations._broadcast import apply_response
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
@@ -95,7 +95,7 @@ async def test_apply_change_invalid_manifest_raises_with_nothing_persisted(monke
     def break_manifest(document: dict[str, Any]) -> None:
         document["tools"] = "not-a-list"  # fails Manifest schema validation
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ManifestSchemaError):
         await service.apply_change(break_manifest)
 
     # Validation rejected the mutated document before the transaction ran: nothing persisted, no reload,
@@ -114,7 +114,7 @@ async def test_apply_change_refuses_an_unknown_nested_key_naming_it(monkeypatch:
     def misspell(document: dict[str, Any]) -> None:
         document["mcp"] = [{"title": "srv", "config": {"url": "http://x", "header": {"X-Key": "v"}}}]
 
-    with pytest.raises(ValidationError, match=r"mcp\.0\.config\.header\n  Extra inputs are not permitted"):
+    with pytest.raises(ManifestSchemaError, match=r"^mcp\.0\.config: Extra inputs are not permitted$"):
         await service.apply_change(misspell)
 
     assert store.persisted == []
@@ -122,17 +122,66 @@ async def test_apply_change_refuses_an_unknown_nested_key_naming_it(monkeypatch:
     assert bus.publish_calls == []
 
 
-async def test_apply_replace_refuses_an_unknown_nested_key_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_apply_replace_refuses_an_unknown_nested_key_naming_the_section(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ValidationError, match=r"api_tools\.expose_destrutive\n  Extra inputs are not permitted"):
+    with pytest.raises(ManifestSchemaError, match=r"^api_tools: Extra inputs are not permitted$"):
         await service.apply_replace({"api_tools": {"expose_destrutive": False}})
 
     assert store.persisted == []
     assert admin.calls == 0
     assert bus.publish_calls == []
+
+
+def _assert_value_free(exc: pytest.ExceptionInfo[ManifestSchemaError], *values: str) -> None:
+    text = str(exc.value)
+    assert "input_value=" not in text
+    assert "errors.pydantic.dev" not in text
+    for value in values:
+        assert value not in text
+
+
+async def test_apply_replace_names_a_missing_field_never_its_resolved_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    monkeypatch.setenv("TOKEN", _TOKEN)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, admin, _bus = _service(store)
+    document = {"mcp": [{"config": {"url": "http://x", "headers": {"Authorization": "!ENV ${TOKEN}"}}}]}
+
+    with pytest.raises(ManifestSchemaError, match=r"^mcp\.0\.title: Field required$") as exc:
+        await service.apply_replace(document)
+
+    _assert_value_free(exc, _TOKEN)
+    assert store.persisted == []
+    assert admin.calls == 0
+
+
+async def test_apply_replace_names_a_tools_row_with_an_unknown_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ManifestSchemaError, match=r"^tools\.0: Extra inputs are not permitted$") as exc:
+        await service.apply_replace({"tools": [{"title": "t", "module": "pkg.tools", "modul": "pkg.tools.typo"}]})
+
+    _assert_value_free(exc, "pkg.tools.typo")
+    assert store.persisted == []
+
+
+async def test_apply_replace_stops_an_extension_refusal_at_the_extensions_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, _admin, _bus = _service(store)
+    document = {"mcp": [{"title": "srv", "config": {"url": "http://x"}, "extensions": {"echo": [[12345]]}}]}
+
+    with pytest.raises(ManifestSchemaError, match=r"^mcp\.0\.extensions: ") as exc:
+        await service.apply_replace(document)
+
+    _assert_value_free(exc, "12345")
+    assert "echo" not in str(exc.value).split(": ", 1)[0]
+    assert store.persisted == []
 
 
 async def test_apply_change_mutator_rerun_is_tolerated(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,7 +226,7 @@ async def test_apply_replace_validates_before_persist(monkeypatch: pytest.Monkey
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ManifestSchemaError):
         await service.apply_replace({"tools": "not-a-list"})
 
     # A replace has no mutator to abort, so validation must precede the persist.

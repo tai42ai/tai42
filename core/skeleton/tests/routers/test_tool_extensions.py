@@ -19,17 +19,20 @@ from copy import deepcopy
 from typing import Any
 
 import pytest
-from tai42_contract.manifest import normalize_extension_element
+from fastmcp.exceptions import ToolError
+from tai42_contract.manifest import ApiToolsConfig, normalize_extension_element
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations import tool_extensions as tool_extension_ops
 from tai42_skeleton.routers import tool_extensions as router
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_surface import clean_server, presets_and_tools_removed_after
+from .._fakes.projected_tools import projected_operation_tools
 from .._http_requests import json_request, raw_json_request
 from .._http_responses import response_data, response_error
 from .._writer_exit_edge import stand_in_edge
@@ -53,7 +56,7 @@ async def _get(name: str) -> Any:
     return await router.get_tool_extensions(json_request("GET", f"/api/tools/{name}/extensions", name=name))
 
 
-async def _post(name: str, combos: list[list[str]]):
+async def _post(name: str, combos: list[list[Any]]):
     return await router.set_tool_extensions(
         json_request("POST", f"/api/tools/{name}/extensions", name=name, body={"combos": combos})
     )
@@ -300,6 +303,42 @@ def test_post_empty_inner_combo_400_both_shapes(cfg):
             before = deepcopy(cfg["manifest"])
             assert (await _post("shout", [[]])).status_code == 400
             assert (await _post("shout", [["marka"], []])).status_code == 400
+            assert cfg["manifest"] == before
+
+    asyncio.run(run())
+
+
+_EMPTY_COMBO = (
+    "invalid extensions for tool 'shout': extensions: Value error, extensions['shout'] combo must not be empty; "
+    "a combo names at least one extension"
+)
+
+
+def _mcp_tools() -> dict[str, Any]:
+    registry = OperationRegistry()
+    registry.register(operation_metadata_of(tool_extension_ops.set_tool_extensions))
+    registry.register(operation_metadata_of(tool_extension_ops.modify_tool_extension_combos))
+    return projected_operation_tools(registry, ApiToolsConfig(expose_destructive=True))
+
+
+async def _direct_and_mcp_refusals(tool: str, **kwargs: Any) -> list[str]:
+    with pytest.raises(BadRequestError) as direct:
+        await getattr(tool_extension_ops, tool)(name="shout", **kwargs)
+    with pytest.raises(ToolError) as mcp:
+        await _mcp_tools()[tool](name="shout", **kwargs)
+    return [str(direct.value), str(mcp.value)]
+
+
+@pytest.mark.parametrize("combos", [[[]], [["marka"], []]])
+def test_an_empty_combo_answers_one_text_on_the_http_mcp_and_direct_doors(cfg, combos):
+    async def run():
+        async with _running(cfg, _single()):
+            before = deepcopy(cfg["manifest"])
+            set_http = response_error(await _post("shout", combos))
+            add_http = response_error(await _post_combos("shout", add=combos))
+            set_others = await _direct_and_mcp_refusals("set_tool_extensions", combos=combos)
+            add_others = await _direct_and_mcp_refusals("modify_tool_extension_combos", add=combos)
+            assert [set_http, *set_others, add_http, *add_others] == [_EMPTY_COMBO] * 6
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -845,9 +884,16 @@ def test_post_rejects_unregistered_dict_element_name(cfg):
 
 
 @pytest.mark.parametrize("element", ["", 5, {"config": {}}, {"name": "x"}, {"name": "x", "config": {}, "bogus": 1}])
-def test_combo_element_refuses_with_the_contract_normalizer_message(element: object) -> None:
+def test_combo_element_refuses_with_the_contract_normalizer_message(cfg, element: object) -> None:
     with pytest.raises(ValueError, match="extension") as contract:
         normalize_extension_element(element)
-    with pytest.raises(BadRequestError) as caught:
-        router._read_combo_members([[element]])
-    assert str(caught.value) == str(contract.value)
+
+    async def run():
+        async with _running(cfg, _single()):
+            resp = await _post("shout", [[element]])
+            assert resp.status_code == 400
+            assert response_error(resp) == (
+                f"invalid extensions for tool 'shout': extensions: Value error, extensions['shout']: {contract.value}"
+            )
+
+    asyncio.run(run())

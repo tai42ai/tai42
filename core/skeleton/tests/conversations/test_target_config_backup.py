@@ -99,6 +99,16 @@ async def test_a_malformed_row_is_rejected_per_row(store):
     assert await store.get("agent", "bad") is None
 
 
+async def test_a_row_breaking_its_model_is_reported_naming_the_rule_never_the_row(store):
+    payload = {"target_configs": [{"target_kind": "nope", "target_name": "x", "greeting_template": "s3cr3t"}]}
+    report = await import_target_configs(payload, "skip")
+    [error] = report.errors
+    assert error.startswith("config ('nope', 'x'): ")
+    assert "s3cr3t" not in error
+    assert "input_value=" not in error
+    assert "errors.pydantic.dev" not in error
+
+
 async def test_a_missing_envelope_key_raises(store):
     with pytest.raises(ValueError, match="missing the required 'target_configs' key"):
         await import_target_configs({}, "skip")

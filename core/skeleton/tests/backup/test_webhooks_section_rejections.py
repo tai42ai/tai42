@@ -74,6 +74,39 @@ async def test_per_item_malformation_error_and_skipped_rest_proceeds(store, reco
     assert set(await store.manager.list_hooks()) == {"h"}
 
 
+async def test_a_hook_and_a_link_record_breaking_their_models_are_reported_naming_the_rule_never_the_row(
+    store,
+) -> None:
+    doc = {
+        "hooks": [{"name": "h", "topic": "t", "tool": "notify", "webhook_secret": "s3cr3t"}],
+        "trigger_links": [
+            {
+                "name": "g",
+                "token_hash": "f" * 64,
+                "record": {
+                    "name": "g",
+                    "topic": "t",
+                    "runs_as": None,
+                    "runs_as_fingerprint": None,
+                    "tool_kwargs": "s3cr3t-kwargs",
+                    "created_at": "2026-07-21T00:00:00+00:00",
+                    "expires_at": None,
+                },
+            }
+        ],
+        "topic_verifiers": {},
+        "tombstones": [],
+    }
+    report = await webhooks_section._import_webhooks(doc)
+    hook_error, link_error = report.errors
+    assert hook_error.startswith("hook 'h': ")
+    assert link_error.startswith("trigger link 'g': invalid trigger link record: ")
+    for error in (hook_error, link_error):
+        assert "s3cr3t" not in error
+        assert "input_value=" not in error
+        assert "errors.pydantic.dev" not in error
+
+
 async def test_import_with_access_control_off_rejects_a_keyed_row_per_record_and_restores_a_keyless_one(
     store,
 ) -> None:

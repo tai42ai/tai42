@@ -19,6 +19,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import load_manifest
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideComboCheck
@@ -111,7 +112,7 @@ async def test_a_host_side_write_refuses_an_invalid_manifest_with_nothing_persis
     def misspell(document: dict[str, Any]) -> None:
         document["tools"][0]["modul"] = "x"
 
-    with pytest.raises(ValueError, match="modul"):
+    with pytest.raises(ManifestSchemaError, match=r"^tools\.0: Extra inputs are not permitted$"):
         await ConfigService.host_side().persist_change(misspell)
 
     assert (tmp_path / "manifest.yml").read_text() == text

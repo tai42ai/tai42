@@ -56,6 +56,7 @@ from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, R
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report, current_import_mode, defer_to_import_end
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
@@ -289,13 +290,6 @@ class _StoredObjectEntry(BaseModel):
         return self
 
 
-def _entry_problem(exc: ValidationError) -> str:
-    return "; ".join(
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" if error["loc"] else error["msg"]
-        for error in exc.errors()
-    )
-
-
 def _stored_object_entry(data: bytes, content_type: str | None, ownership: StoredFileOwnership) -> dict[str, Any]:
     # Strict UTF-8 is the store's own definition of text; the decode is lossless, so
     # ``content_text`` reproduces the bytes exactly.
@@ -342,7 +336,7 @@ def _accepted_storage_row(
     try:
         entry = _StoredObjectEntry.model_validate(raw_entry)
     except ValidationError as exc:
-        _reject_template(report, path, _entry_problem(exc))
+        _reject_template(report, path, refusals_text(_StoredObjectEntry, exc))
         return None
     if entry.content_text is not None:
         return entry.content_text.encode("utf-8"), entry
@@ -460,6 +454,36 @@ async def _export_schedules() -> list[dict[str, Any]]:
     return [record.model_dump(mode="json") for record in records]
 
 
+async def _schedule_definition_refusal(kwargs: dict[str, Any]) -> str | None:
+    """Why the state binding and contract a schedule row's ``kwargs`` carry are refused, or ``None``.
+
+    A binding or contract that breaks its model is named by its field paths and rules, never its
+    values; a stored id the records lack and a binding the states store refuses are named by their
+    own text. Any other error propagates.
+    """
+    raw = kwargs.get(SCHEDULE_STATE_BINDING_ARG)
+    raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG)
+    if raw is None and raw_contract is None:
+        return None
+    try:
+        binding = StateBinding.model_validate(raw) if raw is not None else None
+    except ValidationError as exc:
+        return refusals_text(StateBinding, exc)
+    try:
+        contract = ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None
+    except ValidationError as exc:
+        return refusals_text(ParkableDoorMixin, exc)
+    try:
+        await check_restored_schedule_definition(binding, contract)
+    except ValueError as exc:
+        return str(exc)
+    except StatesError as exc:
+        if not is_binding_refusal(exc):
+            raise
+        return str(exc)
+    return None
+
+
 async def _check_schedule_rows(payload: Any, scan: RunsAsScan) -> tuple[Any, list[int], list[dict[str, Any]]]:
     """Run the ``runs_as`` write rule and key scan, then the schedule definition check, over every row.
 
@@ -489,22 +513,10 @@ async def _check_schedule_rows(payload: Any, scan: RunsAsScan) -> tuple[Any, lis
             except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
                 refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
                 continue
-        raw = kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None
-        raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG) if isinstance(kwargs, dict) else None
-        if raw is not None or raw_contract is not None:
-            try:
-                await check_restored_schedule_definition(
-                    StateBinding.model_validate(raw) if raw is not None else None,
-                    ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None,
-                )
-            except ValueError as exc:
-                refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
-                continue
-            except StatesError as exc:
-                if not is_binding_refusal(exc):
-                    raise
-                refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
-                continue
+        refusal = await _schedule_definition_refusal(kwargs) if isinstance(kwargs, dict) else None
+        if refusal is not None:
+            refused.append({"index": index, "name": row.get("name"), "error": refusal})
+            continue
         forwarded.append(row)
         positions.append(index)
     return forwarded, positions, refused

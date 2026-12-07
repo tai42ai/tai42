@@ -64,6 +64,7 @@ from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation import continuation_frame
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.model_refusals import refusals_text
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,7 @@ def _normalize_event(event: Any, reactions: FormReactions) -> dict[str, Any]:
     try:
         parsed = _EVENT_ADAPTER.validate_python(event)
     except ValidationError as exc:
-        raise FormReactionRequestError(f"invalid reaction event: {_first_error(exc)}") from None
+        raise FormReactionRequestError(f"invalid reaction event: {refusals_text(FormReactionEvent, exc)}") from None
     if isinstance(parsed, FieldChangedEvent) and parsed.field not in reactions.field_changed:
         raise FormReactionRequestError(f"field_changed event names {parsed.field!r}, not a declared field trigger")
     if isinstance(parsed, PageAdvancedEvent) and parsed.page not in reactions.page_advanced:
@@ -150,13 +151,6 @@ def _normalize_event(event: Any, reactions: FormReactions) -> dict[str, Any]:
     if isinstance(parsed, SubmittedEvent) and not reactions.submitted:
         raise FormReactionRequestError("submitted is not a declared reaction trigger")
     return parsed.model_dump(mode="json")
-
-
-def _first_error(exc: ValidationError) -> str:
-    # The first validation fault as ``<location>: <message>``; the event carries no secret.
-    error = exc.errors()[0]
-    location = ".".join(str(part) for part in error["loc"])
-    return f"{location}: {error['msg']}" if location else error["msg"]
 
 
 def _validate_update_values(values: Any, schema: dict[str, Any], declared: set[str]) -> None:

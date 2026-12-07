@@ -703,14 +703,12 @@ async def test_update_manifest_invalid_body_400(fake_full):
     assert "invalid manifest" in response_error(resp)
 
 
-async def test_update_manifest_unknown_nested_key_400_naming_it(fake_full):
+async def test_update_manifest_unknown_nested_key_400_naming_the_section(fake_full):
     resp = await router.update_manifest(
         json_body_stand_in({"manifest_text": "api_tools:\n  expose_destrutive: false\n"})
     )
     assert resp.status_code == 400
-    error = response_error(resp)
-    assert error.startswith("invalid manifest: ")
-    assert "api_tools.expose_destrutive\n  Extra inputs are not permitted" in error
+    assert response_error(resp) == "invalid manifest: api_tools: Extra inputs are not permitted"
     assert fake_full.cm.written is None
 
 

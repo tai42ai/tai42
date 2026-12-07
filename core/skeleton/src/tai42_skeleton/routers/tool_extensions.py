@@ -28,8 +28,8 @@ The doors:
 
 These doors are thin adapters over operations in
 ``tai42_skeleton.operations.tool_extensions``. The POST body carries a nested
-combo structure the operation validates itself with typed errors, so it is parsed
-here at the HTTP edge (producing the operation's flat ``combos`` argument) rather
+combo structure the operation reads by the contract's combo rules itself, so the
+body is parsed here at the HTTP edge into the operation's flat arguments rather
 than by the adapter's plain request-model parse. Success bodies are
 ``{"data": ...}``; failures are ``{"error": "<message>"}``.
 """
@@ -41,13 +41,11 @@ from typing import Any
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
-from tai42_contract.manifest import ExtensionElement
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.manifest import Manifest  # noqa: F401 — the model-validate seam tests patch
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
-from tai42_skeleton.operations.presets.readers import read_element
 from tai42_skeleton.operations.tool_extensions import get_tool_extensions as _get_tool_extensions_op
 from tai42_skeleton.operations.tool_extensions import modify_tool_extension_combos as _modify_tool_extension_combos_op
 from tai42_skeleton.operations.tool_extensions import set_tool_extensions as _set_tool_extensions_op
@@ -64,45 +62,28 @@ API_TOOL_EXTENSIONS_DOOR = DoorDeclaration(
 register_door(API_TOOL_EXTENSIONS_DOOR)
 
 
-def _read_combo_members(combos: list[Any]) -> list[list[ExtensionElement]]:
-    """One list-of-combos, each inner combo a non-empty list of combo elements.
-
-    The empty inner combo (``[[]]`` or any ``[]`` member) is rejected because the bare branch is seeded
-    implicitly and is never requested as an empty combo.
-    """
-    result: list[list[ExtensionElement]] = []
-    for combo in combos:
-        if not isinstance(combo, list) or not combo:
-            raise BadRequestError("each combo must be a non-empty list of extension elements")
-        result.append([read_element(element) for element in combo])
-    return result
+def _read_combo_list(value: Any, field: str) -> list[list[Any]]:
+    """``value`` as the list of combos the operation reads; a value that is not a list of lists is a loud 400."""
+    if not isinstance(value, list) or not all(isinstance(combo, list) for combo in value):
+        raise BadRequestError(f"'{field}' must be a list of combos")
+    return value
 
 
-def _read_combos(body: dict[str, Any]) -> list[list[ExtensionElement]]:
+def _read_combos(body: dict[str, Any]) -> list[list[Any]]:
     """The full list-of-combos to author.
 
     A top-level ``combos: []`` is legal — it CLEARS the tool's extensions (drops the map key).
     """
     if "combos" not in body:
         raise BadRequestError("body must contain a 'combos' list")
-    combos = body["combos"]
-    if not isinstance(combos, list):
-        raise BadRequestError("'combos' must be a list of combos")
-    return _read_combo_members(combos)
+    return _read_combo_list(body["combos"], "combos")
 
 
-def _read_change_combos(body: dict[str, Any], field: str) -> list[list[ExtensionElement]]:
-    """One side of the granular combo change.
-
-    An absent field is an empty list (a one-sided add or remove); a present non-list is a loud 400 naming
-    it.
-    """
+def _read_change_combos(body: dict[str, Any], field: str) -> list[list[Any]]:
+    """One side of the granular combo change; an absent field is an empty list (a one-sided add or remove)."""
     if field not in body:
         return []
-    value = body[field]
-    if not isinstance(value, list):
-        raise BadRequestError(f"'{field}' must be a list of combos")
-    return _read_combo_members(value)
+    return _read_combo_list(body[field], field)
 
 
 async def _extract_combos(request: Request) -> dict:
@@ -117,7 +98,7 @@ async def _extract_combos(request: Request) -> dict:
 async def _extract_combo_changes(request: Request) -> dict:
     """Parse the granular ``{"add": [...], "remove": [...]}`` body into the operation's ``add``/``remove`` args.
 
-    Validates each combo's element shape at the edge (as the full-write POST does) before the operation runs.
+    Rejects a malformed structure with a loud 400 before the operation runs.
     """
     body = await read_json_object(request)
     return {"add": _read_change_combos(body, "add"), "remove": _read_change_combos(body, "remove")}

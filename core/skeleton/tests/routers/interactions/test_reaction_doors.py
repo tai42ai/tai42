@@ -137,6 +137,19 @@ async def test_callback_react_an_event_outside_the_contract_vocabulary_is_400(wi
         assert "invalid reaction event" in response_error(resp)
 
 
+async def test_callback_react_names_every_refused_field_of_the_event(wired, fake_client_ctx):
+    _wire_reaction(wired, fake_client_ctx)
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+    event = {"kind": "field_changed", "field": 5, "x": 1}
+    resp = await router.callback_react(
+        make_request("POST", path_params={"ticket": "TKT"}, body=_body(event, {"name": "x"}))
+    )
+    assert resp.status_code == 400
+    assert response_error(resp) == (
+        "invalid reaction event: field: Input should be a valid string; Extra inputs are not permitted"
+    )
+
+
 # === the authenticated in-app reaction operation ============================
 
 

@@ -12,6 +12,7 @@ from tai42_contract.app import tai42_app
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_STATE_BINDING_ARG,
     in_platform_schedule_write,
 )
 
@@ -83,6 +84,22 @@ async def test_a_row_naming_a_key_is_refused_with_access_control_off(import_tool
     assert report.errors == [f"schedule 'keyed' (row 0): {RUNS_AS_NOT_HELD}"]
     assert report.skipped == 1
     assert report.created == 1
+
+
+async def test_a_row_with_a_malformed_state_binding_is_refused_naming_the_rule_never_the_value(
+    import_tool: _ImportTool,
+) -> None:
+    malformed = _row("bound")
+    malformed["kwargs"][SCHEDULE_STATE_BINDING_ARG] = {"states": [], "secret": "s3cr3t"}
+
+    report = await sections._import_schedules([malformed])
+
+    assert import_tool.forwarded == [[]]
+    [error] = report.errors
+    assert error.startswith("schedule 'bound' (row 0): ")
+    assert "s3cr3t" not in error
+    assert "input_value=" not in error
+    assert "errors.pydantic.dev" not in error
 
 
 # -- access control on: the key must carry a fire ------------------------------------------------

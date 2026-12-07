@@ -16,14 +16,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from tai42_contract.connectors.providers import (
-    ConnectorDescriptor,
     ConnectorWay,
-    McpServerDescriptor,
     OAuthSignIn,
-    SubServiceDescriptor,
     WayCredential,
 )
-from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec
+from tai42_contract.plugins import PluginItemKind
 from tai42_contract.urls import is_loopback_host
 
 from tai42_skeleton.connectors.oauth.discovery import DiscoveredAuthorization
@@ -116,7 +113,7 @@ def suggested_display_name(url: str, discovered: DiscoveredAuthorization) -> str
     return discovered.resource_name or _host(url)
 
 
-def address_spec(
+def address_spec_document(
     address: str,
     discovered: DiscoveredAuthorization,
     *,
@@ -126,48 +123,48 @@ def address_spec(
     icon_url: str | None,
     category: str | None,
     scopes: list[str],
-) -> PluginSpec:
-    """The spec of the one-item plugin an install from ``address`` records, under ``name``.
+) -> dict[str, Any]:
+    """The spec document of the one-item plugin an install from ``address`` records, under ``name``.
 
     One ``mcp-server`` item ``name`` that ships the connector ``name``: the discovered sign-in way
     and one sub-service :data:`SUB_SERVICE_ID` on the server's address requesting ``scopes``. Raises
-    ``ValueError`` for a category that is not seeded or a spec that does not validate.
+    ``ValueError`` for a category that is not seeded.
     """
     chosen_category = category or DEFAULT_CATEGORY
     if chosen_category not in SEED_CATEGORY_IDS:
         raise ValueError(f"category {chosen_category} is not one of {', '.join(SEED_CATEGORY_IDS)}")
     shown = display_name or suggested_display_name(address, discovered)
-    connector = ConnectorDescriptor(
-        id=name,
-        category=chosen_category,
-        ways=[SIGN_IN_WAY],
-        sub_services={
-            SUB_SERVICE_ID: SubServiceDescriptor(
-                id=SUB_SERVICE_ID,
-                display_name=shown,
-                scopes=list(scopes),
-                mcp_server=McpServerDescriptor(type="http", url=address),
-            )
-        },
-    )
-    item = PluginItem(
-        kind=PluginItemKind.MCP_SERVER,
-        name=name,
-        connector=connector,
-        description=description or shown,
-    )
-    return PluginSpec(
-        spec_version=1,
-        namespace=ADDRESS_NAMESPACE,
-        name=name.replace("_", "-"),
-        display_name=shown,
-        version=ADDRESS_VERSION,
-        description=description or shown,
-        icon=icon_url,
-        license=ADDRESS_LICENSE,
-        categories=[chosen_category],
-        provides=[item],
-    )
+    return {
+        "spec_version": 1,
+        "namespace": ADDRESS_NAMESPACE,
+        "name": name.replace("_", "-"),
+        "display_name": shown,
+        "version": ADDRESS_VERSION,
+        "description": description or shown,
+        "icon": icon_url,
+        "license": ADDRESS_LICENSE,
+        "categories": [chosen_category],
+        "provides": [
+            {
+                "kind": PluginItemKind.MCP_SERVER,
+                "name": name,
+                "description": description or shown,
+                "connector": {
+                    "id": name,
+                    "category": chosen_category,
+                    "ways": [SIGN_IN_WAY],
+                    "sub_services": {
+                        SUB_SERVICE_ID: {
+                            "id": SUB_SERVICE_ID,
+                            "display_name": shown,
+                            "scopes": list(scopes),
+                            "mcp_server": {"type": "http", "url": address},
+                        }
+                    },
+                },
+            }
+        ],
+    }
 
 
 async def taken_names(manifest_dict: Mapping[str, Any]) -> set[str]:

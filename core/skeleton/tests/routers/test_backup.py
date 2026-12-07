@@ -395,6 +395,17 @@ async def test_manifest_import_invalid_document_reports_error_and_leaves_store_u
     assert cm._manifest == original  # store untouched
 
 
+async def test_manifest_import_schema_break_reports_the_field_path_never_the_value(monkeypatch):
+    original = {"mcp": [{"title": "keep", "config": {"url": "http://keep"}}]}
+    cm = _FakeConfigManager(manifest=dict(original))
+    _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
+    broken = {"mcp": [{"config": {"url": "http://x", "headers": {"Authorization": "s3cr3t-token"}}}]}
+    document = {"version": 1, "sections": {"manifest": broken}}
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["manifest"]})))
+    assert data["sections"]["manifest"]["errors"] == ["mcp.0.title: Field required"]
+    assert cm._manifest == original
+
+
 async def test_manifest_export_carries_preserved_env_marker_not_secret(monkeypatch):
     # The non-secret manifest section must export the PRESERVED-tag view: an
     # ``!ENV`` placeholder travels as its literal marker string, never the resolved

@@ -22,6 +22,7 @@ from tai42_contract.states.errors import StatesError
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, restore_target_config
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.tools.state_binding import is_binding_refusal
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,7 @@ async def import_target_configs(
             config = TargetConversationConfig.model_validate(item)
         except ValidationError as exc:
             # Rejected per row rather than written unvalidated.
-            report.errors.append(f"config {key!r}: {exc}")
+            report.errors.append(f"config {key!r}: {refusals_text(TargetConversationConfig, exc)}")
             report.skipped += 1
             continue
         pair = (config.target_kind, config.target_name)

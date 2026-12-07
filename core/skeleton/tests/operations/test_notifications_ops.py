@@ -18,9 +18,12 @@ from typing import cast
 import pytest
 from pydantic import ValidationError
 from tai42_contract.channels import (
+    NOTIFICATION_ADDRESS_MAX_CHARS,
+    NOTIFICATION_MESSAGE_MAX_CHARS,
     Channel,
     ChannelDeliveryError,
     ChannelInputError,
+    ChannelNotification,
     ChannelTemplate,
     OptionSection,
     ReplyOption,
@@ -109,26 +112,7 @@ async def test_notify_user_forwards_arguments_and_confirms(monkeypatch: pytest.M
 
     assert result == "notification sent via 'telegram'"
     assert helper.calls == [
-        (
-            ("Deploy finished",),
-            {
-                "channel": "telegram",
-                "recipient": "@ops",
-                "audience": None,
-                "media": None,
-                "template": None,
-                "options": None,
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": None,
-                "data": None,
-                "pages": None,
-                "form_tag": None,
-                "wording": None,
-            },
-        )
+        ((ChannelNotification(message="Deploy finished", recipient="@ops"),), {"channel": "telegram", "audience": None})
     ]
 
 
@@ -142,28 +126,7 @@ async def test_notify_user_defaults_forwarded_and_maps_valueerror(monkeypatch: p
     with pytest.raises(BadRequestError, match="no internal notifications surface configured"):
         await notifications_ops.notify_user("hello")
 
-    assert helper.calls == [
-        (
-            ("hello",),
-            {
-                "channel": None,
-                "recipient": None,
-                "audience": None,
-                "media": None,
-                "template": None,
-                "options": None,
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": None,
-                "data": None,
-                "pages": None,
-                "form_tag": None,
-                "wording": None,
-            },
-        )
-    ]
+    assert helper.calls == [((ChannelNotification(message="hello"),), {"channel": None, "audience": None})]
 
 
 async def test_notify_user_rejects_caller_sender_identity_as_400(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -252,46 +215,8 @@ async def test_notify_user_forwards_media_and_template(monkeypatch: pytest.Monke
     await notifications_ops.notify_user("done", channel="whatsapp", template=template)
 
     assert helper.calls == [
-        (
-            ("hi",),
-            {
-                "channel": "whatsapp",
-                "recipient": None,
-                "audience": None,
-                "media": media,
-                "template": None,
-                "options": None,
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": None,
-                "data": None,
-                "pages": None,
-                "form_tag": None,
-                "wording": None,
-            },
-        ),
-        (
-            ("done",),
-            {
-                "channel": "whatsapp",
-                "recipient": None,
-                "audience": None,
-                "media": None,
-                "template": template,
-                "options": None,
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": None,
-                "data": None,
-                "pages": None,
-                "form_tag": None,
-                "wording": None,
-            },
-        ),
+        ((ChannelNotification(message="hi", media=media),), {"channel": "whatsapp", "audience": None}),
+        ((ChannelNotification(message="done", template=template),), {"channel": "whatsapp", "audience": None}),
     ]
 
 
@@ -306,24 +231,8 @@ async def test_notify_user_forwards_schema_and_form_tag(monkeypatch: pytest.Monk
 
     assert helper.calls == [
         (
-            ("fill this in",),
-            {
-                "channel": "whatsapp",
-                "recipient": None,
-                "audience": None,
-                "media": None,
-                "template": None,
-                "options": None,
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": schema,
-                "data": None,
-                "pages": None,
-                "form_tag": "ref-42",
-                "wording": None,
-            },
+            (ChannelNotification(message="fill this in", schema=schema, form_tag="ref-42"),),
+            {"channel": "whatsapp", "audience": None},
         )
     ]
 
@@ -391,24 +300,12 @@ async def test_notify_user_forwards_options(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert helper.calls == [
         (
-            ("pick one",),
-            {
-                "channel": "web",
-                "recipient": None,
-                "audience": None,
-                "media": None,
-                "template": None,
-                "options": [ReplyOption(text="Item A"), ReplyOption(text="Item B")],
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": None,
-                "data": None,
-                "pages": None,
-                "form_tag": None,
-                "wording": None,
-            },
+            (
+                ChannelNotification(
+                    message="pick one", options=[ReplyOption(text="Item A"), ReplyOption(text="Item B")]
+                ),
+            ),
+            {"channel": "web", "audience": None},
         )
     ]
 
@@ -423,26 +320,7 @@ async def test_notify_user_forwards_schema(monkeypatch: pytest.MonkeyPatch) -> N
     await notifications_ops.notify_user("fill this in", channel="web", schema=schema)
 
     assert helper.calls == [
-        (
-            ("fill this in",),
-            {
-                "channel": "web",
-                "recipient": None,
-                "audience": None,
-                "media": None,
-                "template": None,
-                "options": None,
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": schema,
-                "data": None,
-                "pages": None,
-                "form_tag": None,
-                "wording": None,
-            },
-        )
+        ((ChannelNotification(message="fill this in", schema=schema),), {"channel": "web", "audience": None})
     ]
 
 
@@ -461,24 +339,12 @@ async def test_notify_user_forwards_full_vocabulary(monkeypatch: pytest.MonkeyPa
 
     assert helper.calls == [
         (
-            ("choose",),
-            {
-                "channel": "web",
-                "recipient": None,
-                "audience": None,
-                "media": None,
-                "template": None,
-                "options": None,
-                "location": location,
-                "sections": sections,
-                "header": header,
-                "footer": "thanks",
-                "schema": None,
-                "data": None,
-                "pages": None,
-                "form_tag": None,
-                "wording": None,
-            },
+            (
+                ChannelNotification(
+                    message="choose", location=location, sections=sections, header=header, footer="thanks"
+                ),
+            ),
+            {"channel": "web", "audience": None},
         )
     ]
 
@@ -496,24 +362,8 @@ async def test_notify_user_forwards_form_data_and_pages(monkeypatch: pytest.Monk
 
     assert helper.calls == [
         (
-            ("fill this in",),
-            {
-                "channel": "web",
-                "recipient": None,
-                "audience": None,
-                "media": None,
-                "template": None,
-                "options": None,
-                "location": None,
-                "sections": None,
-                "header": None,
-                "footer": None,
-                "schema": schema,
-                "data": data,
-                "pages": pages,
-                "form_tag": None,
-                "wording": None,
-            },
+            (ChannelNotification(message="fill this in", schema=schema, data=data, pages=pages),),
+            {"channel": "web", "audience": None},
         )
     ]
 
@@ -528,8 +378,7 @@ async def test_notify_user_forwards_wording(monkeypatch: pytest.MonkeyPatch) -> 
 
     await notifications_ops.notify_user("fill this in", channel="web", schema=schema, wording=wording)
 
-    call = helper.calls[0][1]
-    assert call["wording"] == wording
+    assert helper.calls[0][0][0].wording == wording
 
 
 def test_notify_user_projected_tool_carries_form_data_and_pages() -> None:
@@ -610,6 +459,88 @@ async def test_notify_user_media_without_channel_maps_valueerror_to_400(monkeypa
         await notifications_ops.notify_user(
             "photo", media=[MediaItem(kind=MediaKind.IMAGE, url="https://example.com/a.png")]
         )
+
+
+_IMAGE = MediaItem(kind=MediaKind.IMAGE, url="https://example.com/photo.png")
+_TEMPLATE = ChannelTemplate(name="status_update", language="en_US", parameters={"body": ["A-42"]})
+_FORM_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}}
+
+
+@pytest.mark.parametrize(
+    ("fields", "text"),
+    [
+        ({"media": []}, "invalid notification: media: Value error, media must be a non-empty list when present"),
+        ({"options": []}, "invalid notification: options: Value error, options must be a non-empty list when present"),
+        (
+            {"media": [_IMAGE], "template": _TEMPLATE},
+            "invalid notification: Value error, media and template are mutually exclusive on one notification",
+        ),
+    ],
+    ids=["empty-media", "empty-options", "media-and-template"],
+)
+async def test_a_notification_the_contract_refuses_is_a_400_naming_the_rule_and_writes_no_feed_record(
+    sink_redis, fields: dict, text: str
+) -> None:
+    with pytest.raises(BadRequestError) as exc_info:
+        await notifications_ops.notify_user("x", audience="alice", **fields)
+
+    assert str(exc_info.value) == text
+    assert await notifications_sink.read_notifications("alice", deployment_wide=False) == []
+    assert await notifications_sink.read_notifications("nobody", deployment_wide=True) == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "rule"),
+    [
+        ({"options": [ReplyOption(text="A")], "template": _TEMPLATE}, "options and template are mutually exclusive"),
+        (
+            {"options": [ReplyOption(text="A")], "sections": [OptionSection(title="t", rows=[ReplyOption(text="B")])]},
+            "options and sections are mutually exclusive",
+        ),
+        ({"schema": _FORM_SCHEMA, "options": [ReplyOption(text="A")]}, "schema and options are mutually exclusive"),
+        ({"message": "", "media": [_IMAGE], "options": [ReplyOption(text="A")]}, "carries no options"),
+        ({"data": FormData(values={"name": "x"})}, "no schema carries no form data"),
+        ({"pages": [FormPage(title="You", fields=["name"])]}, "no schema carries no form pages"),
+        ({"form_tag": "ref-42"}, "no schema carries no form tag"),
+        ({"schema": _FORM_SCHEMA, "form_tag": "has:colon"}, "form_tag: Value error, form_tag must be 1 to"),
+        (
+            {"schema": {"type": "object", "properties": {"__proto__": {"type": "string"}}}},
+            "form schema property '__proto__' is not an allowed name",
+        ),
+        (
+            {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "end": {"type": "string", "format": "date"},
+                        "note": {"type": "string", "timeOf": "end"},
+                    },
+                }
+            },
+            "form schema property 'note' carries timeOf but is not a time property",
+        ),
+        ({"recipient": "   "}, "recipient: Value error, must be a non-empty address"),
+        ({"recipient": "x" * (NOTIFICATION_ADDRESS_MAX_CHARS + 1)}, "recipient: Value error, address must be at most"),
+        ({"message": "x" * (NOTIFICATION_MESSAGE_MAX_CHARS + 1)}, "message: Value error, message must be at most"),
+        ({"message": "   "}, "message must be non-blank unless media or location"),
+    ],
+)
+@pytest.mark.parametrize("channel", [None, "fake"])
+async def test_a_notification_the_contract_refuses_never_reaches_the_channels_helper(
+    monkeypatch: pytest.MonkeyPatch, fields: dict, rule: str, channel: str | None
+) -> None:
+    helper = _RecordingHelper()
+    monkeypatch.setattr(notifications_ops, "_notify_user", helper)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        await notifications_ops.notify_user(**{"message": "x", **fields}, channel=channel)
+
+    text = str(exc_info.value)
+    assert text.startswith("invalid notification: ")
+    assert rule in text
+    assert "input_value=" not in text
+    assert "errors.pydantic.dev" not in text
+    assert helper.calls == []
 
 
 async def test_notify_user_capability_gap_maps_not_implemented_to_501(monkeypatch: pytest.MonkeyPatch) -> None:

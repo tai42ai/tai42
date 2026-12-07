@@ -184,6 +184,17 @@ async def test_import_rejects_a_row_missing_its_fingerprint(wired):
     assert "chat" not in wired.rows
 
 
+async def test_import_rejects_a_row_breaking_its_model_naming_the_rule_never_the_row(wired):
+    row = {"kind": "api", "route_name": "r1", "target_kind": "tool", "target_name": "echo", "api_token": "s3cr3t-token"}
+    report = await backup.import_conversation_routes({"routes": [row]})
+    assert report.skipped == 1
+    [error] = report.errors
+    assert error.startswith("route 'r1': ")
+    assert "s3cr3t-token" not in error
+    assert "input_value=" not in error
+    assert "errors.pydantic.dev" not in error
+
+
 async def test_export_empty_without_a_backend(monkeypatch):
     from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 

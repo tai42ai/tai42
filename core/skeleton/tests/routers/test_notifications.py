@@ -78,26 +78,8 @@ def _post_request(body: bytes) -> Request:
 async def test_notify_user_route_sends_and_wraps_in_envelope(monkeypatch) -> None:
     sent: list = []
 
-    async def _helper(
-        message,
-        *,
-        channel=None,
-        recipient=None,
-        audience=None,
-        media=None,
-        template=None,
-        options=None,
-        location=None,
-        sections=None,
-        header=None,
-        footer=None,
-        schema=None,
-        data=None,
-        pages=None,
-        form_tag=None,
-        wording=None,
-    ):
-        sent.append((message, channel, recipient, audience))
+    async def _helper(notification, *, channel=None, audience=None):
+        sent.append((notification.message, channel, notification.recipient, audience))
 
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "channel": "telegram"}'))
@@ -109,26 +91,8 @@ async def test_notify_user_route_sends_and_wraps_in_envelope(monkeypatch) -> Non
 async def test_notify_user_route_threads_audience_to_helper(monkeypatch) -> None:
     sent: list = []
 
-    async def _helper(
-        message,
-        *,
-        channel=None,
-        recipient=None,
-        audience=None,
-        media=None,
-        template=None,
-        options=None,
-        location=None,
-        sections=None,
-        header=None,
-        footer=None,
-        schema=None,
-        data=None,
-        pages=None,
-        form_tag=None,
-        wording=None,
-    ):
-        sent.append((message, channel, recipient, audience))
+    async def _helper(notification, *, channel=None, audience=None):
+        sent.append((notification.message, channel, notification.recipient, audience))
 
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(
@@ -140,25 +104,7 @@ async def test_notify_user_route_threads_audience_to_helper(monkeypatch) -> None
 
 
 async def test_notify_user_route_maps_valueerror_to_400(monkeypatch) -> None:
-    async def _helper(
-        message,
-        *,
-        channel=None,
-        recipient=None,
-        audience=None,
-        media=None,
-        template=None,
-        options=None,
-        location=None,
-        sections=None,
-        header=None,
-        footer=None,
-        schema=None,
-        data=None,
-        pages=None,
-        form_tag=None,
-        wording=None,
-    ):
+    async def _helper(notification, *, channel=None, audience=None):
         raise ValueError("channel must be a non-empty string")
 
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)

@@ -140,6 +140,29 @@ async def test_a_look_up_suggests_a_name_past_every_taken_one(taken, fake: FakeO
     assert view["suggested_display_name"] == "127.0.0.1"
 
 
+async def _address_install_spec(fake: FakeOAuthServer, **fields: Any) -> Any:
+    given = {"name": None, "display_name": None, "description": None, "icon_url": None, "category": None}
+    return await address_ops.address_install_spec(_publish(fake), scopes=None, **{**given, **fields})
+
+
+async def test_an_install_spec_that_breaks_the_plugin_spec_names_its_fields_never_the_dump(
+    taken, fake: FakeOAuthServer
+) -> None:
+    with pytest.raises(BadRequestError) as info:
+        await _address_install_spec(fake, name="Bad Name")
+    text = str(info.value)
+    assert text.startswith("invalid address install spec: name: ")
+    assert "; provides.0.name: " in text
+    assert "; provides.0.connector.id: " in text
+    assert "input_value=" not in text
+    assert "errors.pydantic.dev" not in text
+
+
+async def test_an_install_spec_with_an_unseeded_category_names_the_seeded_ones(taken, fake: FakeOAuthServer) -> None:
+    with pytest.raises(BadRequestError, match=r"^category nope is not one of "):
+        await _address_install_spec(fake, category="nope")
+
+
 async def test_a_server_without_registration_needs_client_credentials(taken, fake: FakeOAuthServer) -> None:
     view = await address_ops.marketplace_discover(address=_publish(fake), origin=ORIGIN)
     assert view["registration_supported"] is False

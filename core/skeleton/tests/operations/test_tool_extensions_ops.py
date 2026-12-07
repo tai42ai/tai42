@@ -181,6 +181,22 @@ def test_settings_breaking_the_declared_schema_are_refused_and_matching_ones_per
 
 
 @pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
+def test_an_empty_combo_added_is_refused_naming_the_rule_never_the_dump(live_store: LiveStore) -> None:
+    async def body() -> None:
+        with pytest.raises(BadRequestError) as caught:
+            await ops.modify_tool_extension_combos("echo", add=[[]])
+        assert str(caught.value) == (
+            "invalid extensions for tool 'echo': extensions: Value error, extensions['echo'] combo must not be empty; "
+            "a combo names at least one extension"
+        )
+        assert "input_value=" not in str(caught.value)
+        assert "errors.pydantic.dev" not in str(caught.value)
+        assert live_store.manifest_writes == 0
+
+    run_within(booted_check_app(), body)
+
+
+@pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
 def test_a_dangling_marker_is_refused_before_the_settings_are_checked(
     live_store: LiveStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

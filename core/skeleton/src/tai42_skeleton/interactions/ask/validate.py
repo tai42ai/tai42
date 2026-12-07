@@ -21,6 +21,7 @@ from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.interactions.form_schema import check_channel_form, validate_form_answer_schema
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
+from tai42_skeleton.model_refusals import refusals_text
 
 from .format_args import check_format_arguments, parse_answer_format
 from .payload import normalize_schema
@@ -284,7 +285,8 @@ def validate_verifier(verifier: Any) -> TopicVerifierBinding:
         binding = TopicVerifierBinding.model_validate(verifier)
     except ValidationError as exc:
         raise ValueError(
-            f"verifier must be a {{'verifier': <name>, 'config': {{...}}}} binding: {exc.errors()[0]['msg']}"
+            f"verifier must be a {{'verifier': <name>, 'config': {{...}}}} binding: "
+            f"{refusals_text(TopicVerifierBinding, exc)}"
         ) from None
     try:
         tai42_app.webhook_verifiers.get(binding.verifier)

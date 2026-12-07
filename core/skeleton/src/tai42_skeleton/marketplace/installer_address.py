@@ -1,6 +1,6 @@
 """The install of an item created from an MCP server's address, and its preview.
 
-The operation layer builds the one-item spec (:func:`~tai42_skeleton.marketplace.address_items.address_spec`)
+The operation layer builds the one-item spec (:func:`~tai42_skeleton.marketplace.address_items.address_spec_document`)
 after looking the address up; this flow installs it under the fleet lock as an install by ref does —
 the name free, the connector rules held, the manifest patched through the one door, the attribution
 row written under the name — with nothing to pip-install and no route to mount.

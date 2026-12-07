@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from tai42_contract.channels import ChannelNotification
 from tai42_contract.conversations import PersonAddress, TargetConversationConfig
 
 from tai42_skeleton.channels.notify import notify_user
@@ -150,7 +151,7 @@ async def test_an_interrupted_erase_keeps_the_mark_and_a_retry_finishes_it(lua_e
     settings = lua_env.store.settings
     assert await lua_env.redis.exists(settings.keyspace.person_key(_PERSON)) == 1
     assert await lua_env.redis.exists(settings.keyspace.person_erasing_key(_PERSON)) == 1
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [sent] = await send_records(lua_env)
     assert sent.thread_id == route_thread_id("line", _ADDRESS)
     with pytest.raises(NotFoundError):

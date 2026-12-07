@@ -27,6 +27,7 @@ from tai42_skeleton.hooks.trigger_link_backup import (
     restore_trigger_link,
 )
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.tools.state_binding import is_binding_refusal
 
 
@@ -82,7 +83,7 @@ async def _restore_hooks(
         try:
             params = HookParams.model_validate(item)
         except ValidationError as exc:
-            report.errors.append(f"hook {name!r}: {exc}")
+            report.errors.append(f"hook {name!r}: {refusals_text(HookParams, exc)}")
             report.skipped += 1
             continue
         if params.name in existing and mode == "skip":

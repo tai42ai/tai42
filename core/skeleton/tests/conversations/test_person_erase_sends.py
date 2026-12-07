@@ -16,7 +16,7 @@ import re
 import time
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     ConversationEvent,
@@ -134,7 +134,9 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
     person = await _linked_person(lua_env, "line")
     channel = install_send_channel(monkeypatch, RaisingGatedChannel() if ends == "raise" else GatedChannel())
     begin = pause_call(monkeypatch, lua_env.store, "begin_send_record")
-    send = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=_ADDRESS))
+    send = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+    )
     await begin.reached.wait()
 
     erase, walked, row = await _erase_paused_before_its_row_delete(lua_env, monkeypatch)
@@ -198,7 +200,7 @@ async def test_a_send_begun_after_the_mark_into_the_persons_route_thread_is_wipe
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
     await marked.reached.wait()
 
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
 
     [record] = await send_records(lua_env)
     assert record.thread_id == _OWN_THREAD

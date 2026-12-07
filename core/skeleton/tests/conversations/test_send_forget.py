@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError, SendOutcome
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import DeliveryReceipt, Person, TargetConversationConfig
 
 from tai42_skeleton.channels.notify import notify_user
@@ -322,7 +322,9 @@ async def test_a_reply_whose_thread_is_forgotten_mid_send_indexes_nothing_and_wa
 
 
 async def _start(channel: GatedChannel, recipient: str = _ADDRESS) -> asyncio.Future:
-    task = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=recipient))
+    task = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="hello", recipient=recipient), channel="twilio")
+    )
     await channel.entered.wait()
     return task
 
@@ -431,7 +433,7 @@ async def test_a_crashed_send_in_a_forgotten_thread_is_forgotten_by_the_settle(l
 
     monkeypatch.setattr(sends_module, "_complete", _stopped)
     install_send_channel(monkeypatch, FakeChannel())
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
 
     await lua_env.store.drop_thread("line", _THREAD)
@@ -466,7 +468,9 @@ async def test_a_send_moving_into_a_forgotten_thread_is_forgotten_and_its_neighb
     await lua_env.manager.put_route(_channel_route())
     channel = install_send_channel(monkeypatch, _MovingChannel())
     moving = await _start(channel, "@handle")
-    neighbour = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=_ADDRESS))
+    neighbour = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+    )
     while len(await send_records(lua_env)) < 2:
         await asyncio.sleep(0)
     by_address = {record.client_address: record for record in await send_records(lua_env)}

@@ -17,6 +17,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.marketplace import address_items
 from tai42_skeleton.operations import BadRequestError, NotSupportedError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.connector_discovery import (
     checked_address,
     discover_or_refuse,
@@ -74,7 +75,7 @@ async def address_install_spec(
     manifest_document = ConfigService.from_app().read_manifest_document()
     chosen = name or address_items.suggest_name(url, await address_items.taken_names(manifest_document))
     try:
-        spec = address_items.address_spec(
+        document = address_items.address_spec_document(
             url,
             found,
             name=chosen,
@@ -86,7 +87,7 @@ async def address_install_spec(
         )
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    return chosen, spec
+    return chosen, validate_body(PluginSpec, document, "address install spec")
 
 
 @operation(

@@ -16,11 +16,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.plugins import accepts_env, required_env_for_spec
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.service import ApplyResult, ConfigService
 from tai42_skeleton.marketplace.errors import EnvRevertConflictError, InstallEnvError, InstallStateError
 from tai42_skeleton.marketplace.manifest_apply import apply_composed, composed_manifest_invalid
@@ -203,7 +203,7 @@ async def apply_provides_change(
     with translate_config_invariants(composed_manifest_invalid):
         try:
             return await svc.apply_env_and_change(prepare, manifest_pointer=manifest_pointer)
-        except ValidationError as exc:
+        except ManifestSchemaError as exc:
             raise composed_manifest_invalid(str(exc)) from exc
         except ValueError as exc:
             # A dangling-marker refusal (each missing required var + json-pointer) or

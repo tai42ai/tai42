@@ -18,9 +18,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from pydantic import ValidationError
-
 from tai42_skeleton.app.boot_rules import translate_config_invariants
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.service import ApplyResult, ConfigService, PersistedChange, joined_span_release_errors
 from tai42_skeleton.marketplace.errors import ManifestComposeError, ManifestRefusedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -41,7 +40,7 @@ async def persist_composed(svc: ConfigService, mutator: Callable[[dict[str, Any]
     (e.g. ``api_tools.expose_destructive``) validates against its resolved value —
     the marketplace does no schema validation of its own. Because the marketplace
     fully controls the composed document, a resolved-projection schema failure
-    (:class:`~pydantic.ValidationError`) OR a registered-backend-without-a-bus refusal
+    (:class:`~tai42_skeleton.config.errors.ManifestSchemaError`) OR a registered-backend-without-a-bus refusal
     (:class:`~tai42_skeleton.app.boot_rules.BackendNeedsBusError`, which the whole-fleet
     boundary would otherwise let escape untyped) is a registry-spec + local fault,
     re-raised as :class:`ManifestComposeError` so the boundary attributes it a loud
@@ -57,7 +56,7 @@ async def persist_composed(svc: ConfigService, mutator: Callable[[dict[str, Any]
     with translate_config_invariants(composed_manifest_invalid):
         try:
             return await svc.persist_change(mutator)
-        except ValidationError as exc:
+        except ManifestSchemaError as exc:
             raise composed_manifest_invalid(str(exc)) from exc
         except ValueError as exc:
             raise ManifestRefusedError(str(exc)) from exc

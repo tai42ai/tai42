@@ -513,7 +513,7 @@ async def test_an_overwrite_row_colliding_with_a_directory_leaves_the_live_recor
             _row(content_text="a", content_base64="YQ==", content_type=None),
             "entry must carry exactly one of content_text or content_base64",
         ),
-        (_row(content_text="a", stray=1), "stray: Extra inputs are not permitted"),
+        (_row(content_text="a", stray=1), "Extra inputs are not permitted"),
         (_row(content_text=3), "content_text: Input should be a valid string"),
         (_row(content_base64="not base64!", content_type=None), "content_base64 is not valid base64"),
     ],

@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
+    ChannelNotification,
     ChannelTemplate,
     Option,
     OptionSection,
@@ -58,6 +59,7 @@ from tai42_skeleton.channels.notify import SenderIdentityNotAllowedError
 from tai42_skeleton.channels.notify import notify_user as _notify_user
 from tai42_skeleton.interactions.settings import interactions_store_configured
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotSupportedError, UpstreamError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.response_models.notifications import NotificationListing, NotifyResult
 
 with warnings.catch_warnings():
@@ -396,24 +398,27 @@ async def notify_user(
             raise SenderIdentityNotAllowedError(  # noqa: TRY301 raised to funnel through this function's own translate path (→ BadRequestError), unifying with _notify_user's identical rejection
                 "sender_identity is set internally by the conversation bridge and cannot be supplied by a caller"
             )
-        await _notify_user(
-            message,
-            channel=channel,
-            recipient=recipient,
-            audience=audience,
-            media=media,
-            template=template,
-            options=options,
-            location=location,
-            sections=sections,
-            header=header,
-            footer=footer,
-            schema=schema,
-            data=data,
-            pages=pages,
-            form_tag=form_tag,
-            wording=wording,
+        notification = validate_body(
+            ChannelNotification,
+            {
+                "message": message,
+                "recipient": recipient,
+                "media": media,
+                "template": template,
+                "options": options,
+                "location": location,
+                "sections": sections,
+                "header": header,
+                "footer": footer,
+                "schema": schema,
+                "data": data,
+                "pages": pages,
+                "form_tag": form_tag,
+                "wording": wording,
+            },
+            "notification",
         )
+        await _notify_user(notification, channel=channel, audience=audience)
     except SenderIdentityNotAllowedError as exc:
         raise BadRequestError(str(exc)) from exc
     except AudienceOutsidePersonError as exc:

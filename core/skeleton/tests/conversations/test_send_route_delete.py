@@ -14,7 +14,7 @@ import logging
 import time
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
 from tai42_contract.conversations import DeliveryReceipt
 
 from tai42_skeleton.channels.notify import notify_user
@@ -54,7 +54,7 @@ async def _send(lua_env: LuaEnv, monkeypatch, end: str, *, delete: bool) -> Conv
 
         monkeypatch.setattr(sends_module, "_complete", _stopped)
         install_send_channel(monkeypatch, FakeChannel())
-        await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
         [record] = await send_records(lua_env)
         if delete:
             await ops.delete_conversation_route("line")
@@ -62,7 +62,9 @@ async def _send(lua_env: LuaEnv, monkeypatch, end: str, *, delete: bool) -> Conv
         await delivery_module.sweep_stalled_deliveries()
     else:
         channel = install_send_channel(monkeypatch, GatedChannel() if end == "ok" else RaisingGatedChannel())
-        task = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=_ADDRESS))
+        task = asyncio.ensure_future(
+            notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+        )
         await channel.entered.wait()
         if delete:
             await ops.delete_conversation_route("line")

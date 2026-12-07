@@ -33,6 +33,7 @@ from tai42_skeleton.hooks.trigger_links import (
     scan_all_keys,
     validate_link_name,
 )
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -212,7 +213,7 @@ async def restore_trigger_link(*, name: str, token_hash: str, record: dict, scan
     try:
         model = TriggerLinkRecord.model_validate(record)
     except ValidationError as exc:
-        raise TriggerLinkError(400, f"invalid trigger link record: {exc}") from exc
+        raise TriggerLinkError(400, f"invalid trigger link record: {refusals_text(TriggerLinkRecord, exc)}") from exc
     if model.name != name:
         raise TriggerLinkError(400, f"record name {model.name!r} does not match its index name {name!r}")
 

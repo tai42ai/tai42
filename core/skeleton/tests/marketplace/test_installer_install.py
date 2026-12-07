@@ -463,15 +463,16 @@ async def test_install_unwind_substep_failure_escalates(monkeypatch: pytest.Monk
 async def test_install_compose_failure_is_manifest_compose_error(monkeypatch: pytest.MonkeyPatch) -> None:
     # A composed manifest whose RESOLVED projection fails the schema is a registry-spec
     # + local-manifest fault: the pipeline raises inside the transaction (nothing
-    # persists) and the installer maps that ValidationError to the typed compose error
+    # persists) and the installer maps that ManifestSchemaError to the typed compose error
     # (a 500), then swaps the plugin layer back. Here a pre-existing api_tools entry carries
     # a non-bool literal, so the resolved compose fails Manifest.model_validate.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness(manifest={"api_tools": {"expose_destructive": "not-a-bool"}})
     spec = make_spec()
     h.registry.resolved = make_resolved(spec)
-    with pytest.raises(ManifestComposeError):
+    with pytest.raises(ManifestComposeError) as exc:
         await h.installer().install("tai42/toolbox")
+    assert "input_value=" not in str(exc.value)
     # Nothing persisted; the layer is swapped back.
     assert h.svc.writes == []
     assert [c[0] for c in h.pip.calls] == ["install"]

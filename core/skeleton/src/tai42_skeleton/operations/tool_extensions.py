@@ -21,7 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 from tai42_contract.app.responses import ApplyResponse
-from tai42_contract.manifest import ExtensionElement
+from tai42_contract.manifest import ExtensionElement, ExtensionsConfigMixin
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import translate_config_invariants
@@ -30,6 +30,7 @@ from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest, union_tool_extensions
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import apply_response
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.manifest.reads import normalized_extension_map, read_preserved_document
 from tai42_skeleton.operations.response_models.tool_extensions import ToolExtensionCombosModified, ToolExtensionsView
 
@@ -169,14 +170,16 @@ def _stored_owner_combos(document: dict[str, Any], owner: tuple[str, str], name:
 
 
 def _normalized_combos(name: str, combos: list[list[ExtensionElement]]) -> list[list[ExtensionElement]]:
-    """Combos in the exact stored form the contract normalization produces.
+    """A caller's combos for tool ``name``, read by the contract's combo rules into their stored form.
 
-    So add/remove membership compares against the PERSISTED shape rather than the router
-    edge's element reader.
+    Every door reads them here, so a combo the rules refuse is one ``BadRequestError`` text on each,
+    and add/remove membership compares against the PERSISTED shape.
     """
     if not combos:
         return []
-    return normalized_extension_map({name: combos})[name]
+    return validate_body(
+        ExtensionsConfigMixin, {"extensions": {name: combos}}, f"extensions for tool {name!r}"
+    ).extensions[name]
 
 
 def _validate_combos_against_registry(combos: list[list[ExtensionElement]]) -> None:
@@ -249,8 +252,8 @@ async def get_tool_extensions(name: str) -> dict:
 async def set_tool_extensions(name: str, combos: list[list[ExtensionElement]]) -> object:
     """Author all of a tool's extension combos through the pipeline (persist, reload, broadcast).
 
-    Owner resolution, the consolidation-conflict check, and the registry combo
-    validation all run BEFORE the pipeline (nothing persisted on a reject). The
+    Owner resolution, the consolidation-conflict check, the contract's combo rules and the
+    registry combo validation all run BEFORE the pipeline (nothing persisted on a reject). The
     mutator then upserts the providing config's ``extensions`` entry, and
     ConfigService validates the whole document, persists, reloads locally, and
     broadcasts the reload so every worker rebinds; the per-worker fleet report rides
@@ -261,6 +264,7 @@ async def set_tool_extensions(name: str, combos: list[list[ExtensionElement]]) -
     manifest = _live_manifest()
     owner = _resolve_single_owner(manifest, name)
 
+    combos = _normalized_combos(name, combos)
     _validate_combos_against_registry(combos)
 
     def mutator(document: dict[str, Any]) -> None:

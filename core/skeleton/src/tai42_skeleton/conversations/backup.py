@@ -30,6 +30,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
     DoorFlipRefusedError,
 )
 from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, restore_route
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.tools.state_binding import is_binding_refusal
 
 logger = logging.getLogger(__name__)
@@ -73,7 +74,7 @@ def _validate_row(
         route = ConversationRouteBody.model_validate(item).root
     except ValidationError as exc:
         # Rejected per row rather than written unanchored.
-        report.errors.append(f"route {route_name!r}: {exc}")
+        report.errors.append(f"route {route_name!r}: {refusals_text(ConversationRouteBody, exc)}")
         report.skipped += 1
         return None
     if route.route_name in existing and mode == "skip":

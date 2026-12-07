@@ -108,7 +108,7 @@ from tai42_skeleton.config.service.profile_apply import _ProfileApplyMixin
 from tai42_skeleton.config.service.resolution import _environ, _ResolutionMixin
 from tai42_skeleton.config.service.results import ApplyResult, PersistedChange
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks
-from tai42_skeleton.config.service.validation import _ValidationMixin
+from tai42_skeleton.config.service.validation import _ValidationMixin, validated_manifest
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, format_secret_marks
 
@@ -403,7 +403,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
 
     def _typed_projection(self, document: Mapping[str, Any]) -> Manifest:
         """The resolved ``Manifest`` of a PRESERVED document, schema-checked, its combos not dry-run."""
-        return Manifest.model_validate(self._resolve(document))
+        return validated_manifest(self._resolve(document))
 
     async def apply_env_change(self, changes: dict[str, str], secret_keys: list[str] | None = None) -> ApplyResult:
         """Apply env changes, validating the effective config before anything is written.
