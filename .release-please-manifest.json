@@ -22,7 +22,7 @@
   "plugins/sandbox-docker": "4.1.13",
   "plugins/sandbox-local": "3.0.14",
   "plugins/storage-github": "5.0.0",
-  "plugins/storage-local": "6.0.0",
+  "plugins/storage-local": "6.0.1",
   "plugins/storage-s3": "6.0.0",
   "plugins/toolbox": "6.1.20",
   "plugins/tools-github": "3.0.14",
