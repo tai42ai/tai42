@@ -131,10 +131,9 @@ works anywhere.
   thread runs, beside the process's own work on it (the worker-bus subscription);
   the kit resources bound to that loop (pooled clients, checkpoint savers, stores)
   are the host's, released at its stop. rq's own scheduler, which moves delayed
-  (`eta` / `countdown`) jobs onto the queue, runs as a thread of this worker
-  process on this pool rather than as the forked child the other pools use; a
-  job that holds the CPU stalls the host loop and that thread alike until it
-  yields. A job past `RQ_TASK_TIMEOUT` has its
+  (`eta` / `countdown`) jobs onto the queue, runs as a thread of the worker
+  process on every pool; on this one a job that holds the CPU stalls the host loop
+  and that thread alike until it yields. A job past `RQ_TASK_TIMEOUT` has its
   coroutine cancelled on that loop at the budget, its cleanup run there, and fails
   with rq's `JobTimeoutException`. On `prefork` and `solo` each job runs its
   coroutine on a fresh loop of its own. A job past `RQ_TASK_TIMEOUT` there has
@@ -210,11 +209,10 @@ The worker installs the kit's fork guard (an `os.register_at_fork` hook) on
 `os.fork`, `multiprocessing`'s fork context, and a `subprocess` started with a
 `preexec_fn`. A `subprocess` started without one runs no fork hooks and no
 Python before it execs, so nothing applies to it. Every child the guard covers —
-the work-horses, the `rq-scheduler` child that `prefork` and `solo` spawn, and
-any such child other code in the process forks — resets the fork-gate state it
-inherited and shuts down the monitoring writer it inherited (the vendor
-client's background threads do not survive `fork()`), then rebuilds a clean
-client lazily. On the prefork pool on macOS the worker also disables `urllib`
+the work-horses and any such child other code in the process forks — resets
+the fork-gate state it inherited and shuts down the monitoring writer it
+inherited (the vendor client's background threads do not survive `fork()`),
+then rebuilds a clean client lazily. On the prefork pool on macOS the worker also disables `urllib`
 system proxy detection, which deadlocks in forked work-horses during SSL setup.
 Every step logs loudly; telemetry is never silently disabled.
 
@@ -225,20 +223,19 @@ owner thread no longer exists and hangs forever on its first import. So:
 
 - **prefork / solo** hold the gate across the `fork()` instant of every child
   the process forks off an event loop's thread, through the kit's fork guard:
-  each prefork work-horse and every `rq-scheduler` spawn. A child forked
+  each prefork work-horse and any fork other code makes there. A child forked
   outside the window is immune however long its job runs. A job that arrives
   mid-reload waits for the re-import to finish, up to 120s, before forking, and
   reports the worker's progress each second while it waits, so the probe reads
   it alive: that wait is on the work loop's own thread and holds up its next
   pass. A fork from any other thread waits the same way and reports nothing,
-  since the work loop passes or stalls without it. The gevent worker forks no
-  child of its own (it runs rq's scheduler as a thread). Under its patch a
-  thread started with `threading` is a green thread on the OS thread that runs
-  the host's loop, and the kit's guard never makes a fork on a loop's thread
+  since the work loop passes or stalls without it. The solo and gevent workers
+  fork no child of their own. Under gevent's patch a thread started with
+  `threading` is a green thread on the OS thread that runs the host's loop, and the kit's guard never makes a fork on a loop's thread
   wait, since that would block the loop. A native OS thread runs no loop (the
   monitor thread each in-process job starts, gevent's own threadpool), so a
   Python-level fork from one waits out a running re-import, reporting nothing;
-  the monitor thread itself never forks. On that pool the guard otherwise
+  the monitor thread itself never forks. On the gevent pool the guard otherwise
   resets the gate state and evicts the monitoring writer in the children that
   other code forks with a Python-level fork.
 - **solo / gevent** run jobs in-process, with no inherited snapshot to protect
