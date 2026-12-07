@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
-from tai42_kit.settings import require_secret, reset_all_settings
+from tai42_kit.settings import NotConfiguredError, require_secret, reset_all_settings
 
 from tai42_channel_slack.settings import (
     SlackRedisSettings,
@@ -104,7 +104,7 @@ def test_empty_env_secret_is_treated_as_missing(no_slack_env, monkeypatch):
     reset_all_settings()
     settings = SlackSettings()
     assert settings.signing_secret is None
-    with pytest.raises(ValueError, match="CHANNEL_SLACK_SIGNING_SECRET"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_SLACK_SIGNING_SECRET"):
         require_secret(settings.signing_secret, "the slack channel", "CHANNEL_SLACK_SIGNING_SECRET")
 
 

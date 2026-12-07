@@ -21,6 +21,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from tai42_kit.clients.backoff import CONNECT_RETRY_BACKOFF_BASE_SECONDS, CONNECT_RETRY_BACKOFF_CAP_SECONDS
 from tai42_kit.clients.impl import redis as redis_mod
 from tai42_kit.clients.impl import redis_connections as connections_mod
+from tai42_kit.settings import NotConfiguredError
 
 from ._redis_log import MARKER_PASSWORD
 
@@ -73,7 +74,7 @@ def test_no_retry_option_attaches_no_retry() -> None:
 
 
 def test_the_materialiser_validates_the_url_and_the_keys() -> None:
-    with pytest.raises(ValueError, match="REDIS_URL"):
+    with pytest.raises(NotConfiguredError, match="REDIS_URL"):
         redis_mod.redis_from_url_kwargs({"url": None, "env_prefix": "X_"})
     with pytest.raises(ValueError, match="unknown connection kwarg"):
         redis_mod.redis_from_url_kwargs({"url": "redis://h", "bogus": 1})

@@ -72,6 +72,7 @@ from tai42_kit.settings.registry import (
     unbind_respawn_class_env,
 )
 from tai42_kit.settings.require import (
+    NotConfiguredError,
     not_configured_message,
     require,
     require_secret,
@@ -87,6 +88,7 @@ __all__ = [
     "EnvReader",
     "EnvReaderField",
     "KeyMaterial",
+    "NotConfiguredError",
     "ReloadClass",
     "RespawnClassBindings",
     "SettingsClassInfo",

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import SecretStr, ValidationError
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_kit.settings import require_secret, reset_all_settings
+from tai42_kit.settings import NotConfiguredError, require_secret, reset_all_settings
 
 from tai42_channel_whatsapp.settings import (
     WhatsAppRedisSettings,
@@ -132,7 +132,7 @@ def test_empty_env_secret_is_treated_as_missing(no_whatsapp_env, monkeypatch: py
     reset_all_settings()
     settings = WhatsAppSettings()
     assert settings.app_secret is None
-    with pytest.raises(ValueError, match="CHANNEL_WHATSAPP_APP_SECRET"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_WHATSAPP_APP_SECRET"):
         require_secret(settings.app_secret, "WhatsApp channel", "CHANNEL_WHATSAPP_APP_SECRET")
 
 

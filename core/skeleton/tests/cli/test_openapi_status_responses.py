@@ -568,8 +568,8 @@ def test_the_interactions_stream_documents_its_resume_refusals(spec: dict, api_r
 
 
 _STORED_OBJECT_DELETE_DOORS: dict[tuple[str, str], set[int]] = {
-    ("POST", "/api/delete-template"): {400, 401, 409, 500},
-    ("POST", "/api/delete-template-dir"): {400, 401, 404, 409, 500},
+    ("POST", "/api/delete-template"): {400, 401, 409, 500, 501},
+    ("POST", "/api/delete-template-dir"): {400, 401, 404, 409, 500, 501},
     ("DELETE", "/api/storage/resources/{resource_id:path}"): {400, 401, 404, 409, 500, 501},
     ("DELETE", "/api/storage/dirs/{dir_path:path}"): {400, 401, 404, 409, 500, 501},
 }

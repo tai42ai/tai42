@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable
 
 from tai42_contract.storage import Storage
 from tai42_contract.tools import TemplateRef
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
@@ -42,7 +43,8 @@ async def template_fault_lines(provider: Storage | None, refs: Iterable[Template
     De-duplicated by (id, site); each distinct id is checked once, every check in flight at
     once in one task group. A provider failure cancels the checks still in flight and
     propagates: a lone failure as itself, failures that landed together as their
-    ``ExceptionGroup``.
+    ``ExceptionGroup``. A provider whose setting is unset refuses every id the same way: that
+    is one :class:`~tai42_kit.settings.NotConfiguredError`.
     """
     unique = list(dict.fromkeys(refs))
     ids = list(dict.fromkeys(ref.id for ref in unique))
@@ -50,7 +52,7 @@ async def template_fault_lines(provider: Storage | None, refs: Iterable[Template
         async with asyncio.TaskGroup() as group:
             checks = [group.create_task(_id_fault(provider, resource_id)) for resource_id in ids]
     except ExceptionGroup as failed:
-        if len(failed.exceptions) == 1:
+        if len(failed.exceptions) == 1 or all(isinstance(exc, NotConfiguredError) for exc in failed.exceptions):
             raise failed.exceptions[0] from None
         raise
     faults = {resource_id: check.result() for resource_id, check in zip(ids, checks, strict=True)}

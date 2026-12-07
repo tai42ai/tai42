@@ -281,8 +281,8 @@ async def test_combined_transaction_lands_values_and_entry(monkeypatch: pytest.M
 
 async def test_env_accepted_when_all_markers_carry_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     # A marker with a DEFAULT (``!ENV ${VAR:x}``) is not REQUIRED, so required_env is empty —
-    # but the spec still ACCEPTS env (a marker is present). Supplying env for that var must be
-    # accepted and WRITTEN through the accepts_env combined route, not rejected as "no env".
+    # but the spec still ACCEPTS env (a marker is present). Supplying env for that var is
+    # written in one apply with the mcp entry.
     from tai42_kit.plugins import accepts_env, required_env_for_spec
 
     spec = _mcp_spec(env={"PGPASSWORD": "!ENV ${GUARD_PG_PW:x}"})
@@ -292,7 +292,7 @@ async def test_env_accepted_when_all_markers_carry_defaults(monkeypatch: pytest.
     h = Harness()
     h.registry.resolved = make_resolved(spec)
     result = await h.installer().install(spec.ref, env={"GUARD_PG_PW": "supplied"}, secret_keys=["GUARD_PG_PW"])
-    # The supplied value landed via the combined env+manifest route (accepts_env), marked
+    # The supplied value landed via the combined env+manifest route, marked
     # secret, alongside the mcp entry.
     assert h.cm._env["GUARD_PG_PW"] == "supplied"
     assert h.cm._env["TAI_ENV_SECRET_KEYS"] == "GUARD_PG_PW"
@@ -434,19 +434,36 @@ async def test_pre_persist_refusal_leaves_stored_marks_in_their_written_form(mon
     assert h.svc.env_change_calls == 0
 
 
-async def test_non_mcp_spec_with_env_is_a_loud_input_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    # env / secret_keys are meaningless for a spec that declares no install-time env (a
-    # plain tool spec accepts_env == False); supplying either is a loud InstallEnvError
-    # before any state changes.
-    spec = make_spec()  # a plain tool-kind spec, no install-time env
-    h = Harness()
+async def test_env_lands_with_the_install_of_a_spec_that_references_none() -> None:
+    # A plugin reads its own settings from the env, so any install takes env values: they are
+    # stored and marked in the same unit that writes the provides entry.
+    spec = make_spec()  # a plain tool-kind spec: no ``!ENV`` marker, no connector env
+    h = Harness(env={"TAI_ENV_SECRET_KEYS": "OTHER_KEY"})
     h.registry.resolved = make_resolved(spec)
-    with pytest.raises(InstallEnvError, match="declares no install-time env"):
-        await h.installer().install(spec.ref, env={"SOME_VAR": "v"})
-    with pytest.raises(InstallEnvError, match="declares no install-time env"):
-        await h.installer().install(spec.ref, secret_keys=["SOME_VAR"])
-    assert h.cm._env == {}
-    assert h.store.rows == {}
+    result = await h.installer().install(
+        spec.ref, env={"SOME_TOKEN": "s3cret", "SOME_URL": "https://example.com"}, secret_keys=["SOME_TOKEN"]
+    )
+    assert h.cm._env == {
+        "SOME_TOKEN": "s3cret",
+        "SOME_URL": "https://example.com",
+        "TAI_ENV_SECRET_KEYS": "OTHER_KEY,SOME_TOKEN",
+    }
+    assert h.svc.env_change_calls == 0  # one unit with the manifest, no second env write
+    assert h.store.rows[spec.ref].version == "1.0.0"
+    assert "stored env SOME_TOKEN, SOME_URL" in result["notes"]
+    assert "s3cret" not in str(result["notes"])
+
+
+async def test_env_lands_with_the_update_of_a_spec_that_references_none() -> None:
+    old, new = make_spec(version="1.0.0"), make_spec(version="2.0.0")
+    h = Harness()
+    h.registry.resolved = make_resolved(old)
+    await h.installer().install(old.ref)
+    h.registry.resolved = make_resolved(new, version="2.0.0")
+    result = await h.installer().update(old.ref, env={"SOME_TOKEN": "s3cret"}, secret_keys=["SOME_TOKEN"])
+    assert h.cm._env == {"SOME_TOKEN": "s3cret", "TAI_ENV_SECRET_KEYS": "SOME_TOKEN"}
+    assert h.store.rows[old.ref].version == "2.0.0"
+    assert "stored env SOME_TOKEN" in result["notes"]
 
 
 async def test_upgrade_adding_a_required_var_is_refused_without_it(monkeypatch: pytest.MonkeyPatch) -> None:

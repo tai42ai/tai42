@@ -157,13 +157,13 @@ class ManifestComposeError(MarketplaceError):
 
 
 class InstallEnvError(MarketplaceError):
-    """An mcp-server install/update whose required ``!ENV`` markers were not satisfied.
+    """An install/update refused by the combined env+manifest pipeline.
 
     A dangling-marker refusal (each missing var + json-pointer named), another
-    env-boundary refusal (X-band / key-material), or a tool-extension combo the composed
-    manifest turns refused (named by its manifest path), raised by the combined
-    env+manifest pipeline before anything persisted. The caller's own input error, mapped
-    at the boundary to a 400. Names only, never values.
+    env-boundary refusal (X-band / key-material / deployment-owned), or a tool-extension
+    combo the composed manifest turns refused (named by its manifest path), raised before
+    anything persisted. The caller's own input error, mapped at the boundary to a 400.
+    Names only, never values.
     """
 
 

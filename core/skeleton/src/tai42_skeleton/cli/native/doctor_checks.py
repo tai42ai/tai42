@@ -18,6 +18,7 @@ from tai42_kit.db import (
     migration_status,
 )
 from tai42_kit.logging import redact_url_userinfo
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.config.config_mode import config_mode
 from tai42_skeleton.db import SKELETON_COMPONENT, discover_all_migration_chains
@@ -60,8 +61,8 @@ async def _probe_postgres(settings: PostgresConnectionSettings) -> Check:
             await conn.execute("SELECT 1")
     except psycopg.OperationalError as exc:
         return Check("postgres", FAIL, f"cannot connect to {_pg_target(settings)}: {exc}")
-    except ValueError as exc:
-        # The kit's named malformed-connection error — a clean check line, never a
+    except (NotConfiguredError, ValueError) as exc:
+        # The kit's named unset or malformed connection error — a clean check line, never a
         # traceback.
         return Check("postgres", FAIL, str(exc))
     return Check("postgres", OK, f"connected to {_pg_target(settings)}")
@@ -129,9 +130,10 @@ async def _probe_redis() -> Check:
             await cast("Awaitable[bool]", client.ping())
     except (RedisConnectionError, RedisTimeoutError, OSError) as exc:
         return Check("redis", FAIL, f"cannot connect to {target}: {exc}")
-    except ValueError as exc:
+    except (NotConfiguredError, ValueError) as exc:
         # The kit's named not-configured error (an unset CONNECTOR_STORE_REDIS_URL
-        # with no TAI_DEFAULT_REDIS_URL) — a clean check line, never a traceback.
+        # with no TAI_DEFAULT_REDIS_URL) or a malformed URL — a clean check line, never
+        # a traceback.
         return Check("redis", FAIL, str(exc))
     return Check("redis", OK, f"connected to {target}")
 

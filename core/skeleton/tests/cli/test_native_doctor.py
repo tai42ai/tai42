@@ -20,6 +20,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_cli import app as app_module
 from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import AdminIdentityIncompleteError, DatabaseNotConfiguredError
+from tai42_kit.settings import NotConfiguredError
 from tests.marketplace._specs import install_row, make_spec
 
 import tai42_skeleton.app.instance as instance
@@ -175,34 +176,43 @@ def test_probe_postgres_fail_reports_target(monkeypatch: pytest.MonkeyPatch) -> 
     assert "cannot connect to db:5432/tai" in check.detail
 
 
-def _unconfigured():
+_CONNECTION_REFUSALS = pytest.mark.parametrize(
+    "refusal",
+    [NotConfiguredError("the connection is not configured"), ValueError("the connection URL is malformed")],
+    ids=["unset", "malformed"],
+)
+
+
+def _unusable_connection(refusal: Exception):
     @asynccontextmanager
     async def factory(*args: object, **kwargs: object):
-        # The kit's named malformed-connection error, raised at DSN/URL construction.
-        raise ValueError("the connection is not configured")
+        # Raised at DSN/URL construction, before any connect.
+        raise refusal
         yield  # pragma: no cover - unreachable, marks this an async generator
 
     return factory
 
 
-def test_probe_postgres_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The kit's named not-configured error becomes a clean FAIL check line, not a traceback.
-    monkeypatch.setattr(doctor_checks, "client_ctx", _unconfigured())
+@_CONNECTION_REFUSALS
+def test_probe_postgres_clean_on_an_unusable_connection(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> None:
+    # The kit's named connection error becomes a clean FAIL check line, not a traceback.
+    monkeypatch.setattr(doctor_checks, "client_ctx", _unusable_connection(refusal))
     check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
     assert check.status == doctor_checks.FAIL
-    assert "is not configured" in check.detail
+    assert check.detail == str(refusal)
 
 
-def test_probe_redis_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
+@_CONNECTION_REFUSALS
+def test_probe_redis_clean_on_an_unusable_connection(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> None:
     fake_settings = SimpleNamespace(redis=SimpleNamespace(redis_url=None))
     monkeypatch.setattr(
         "tai42_skeleton.connectors.settings.connector_store_settings",
         lambda: fake_settings,
     )
-    monkeypatch.setattr(doctor_checks, "client_ctx", _unconfigured())
+    monkeypatch.setattr(doctor_checks, "client_ctx", _unusable_connection(refusal))
     check = asyncio.run(doctor_checks._probe_redis())
     assert check.status == doctor_checks.FAIL
-    assert "is not configured" in check.detail
+    assert check.detail == str(refusal)
 
 
 def _component_status(component: str, *, pending: int, mismatch: int):

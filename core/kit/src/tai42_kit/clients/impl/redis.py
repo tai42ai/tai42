@@ -58,7 +58,7 @@ from tai42_kit.clients.impl.redis_connections import (
     kit_sync_connection_class,
     run_unretried,
 )
-from tai42_kit.settings import not_configured_message
+from tai42_kit.settings import NotConfiguredError, not_configured_message
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ def _validate_url(kwargs: dict[str, Any]) -> None:
     url = kwargs["url"]
     if not url:
         env_prefix = kwargs.get("env_prefix") or ""
-        raise ValueError(
+        raise NotConfiguredError(
             not_configured_message("the Redis connection", f"{env_prefix}REDIS_URL", "TAI_DEFAULT_REDIS_URL")
         )
     if not isinstance(url, str):

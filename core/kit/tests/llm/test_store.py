@@ -15,6 +15,7 @@ pytest.importorskip("langgraph")
 
 from tai42_kit.llm.store import store as st
 from tai42_kit.llm.store.store_registry import StoreRegistry
+from tai42_kit.settings import NotConfiguredError
 
 from .conftest import client_target, install_fake_named_pool, install_refusing_probe, install_spy_client, redis_retry_of
 
@@ -58,19 +59,19 @@ async def test_postgres_none_conn_string_raises_named_error_without_identity():
     # None + postgres falls back to the base Postgres DSN, which raises a named
     # error naming PG_HOST when its identity is unset (env cleared by the autouse
     # suite fixture).
-    with pytest.raises(ValueError, match="Postgres connection is not configured"):
+    with pytest.raises(NotConfiguredError, match="Postgres connection is not configured"):
         await st.create_store_resource("postgres", None)
 
 
 async def test_redis_none_conn_string_raises_named_error_without_url(monkeypatch):
     # None + redis falls back to the base Redis URL; with none configured the
     # named error fires BEFORE the langgraph import (a fake module without
-    # AsyncRedisStore would fail to import, so reaching the ValueError proves the
+    # AsyncRedisStore would fail to import, so reaching the named error proves the
     # guard runs first).
     fake_mod: Any = types.ModuleType("langgraph.store.redis")
     monkeypatch.setitem(sys.modules, "langgraph.store.redis", fake_mod)
     with pytest.raises(
-        ValueError, match=r"Redis store is not configured: set REDIS_URL \(or TAI_DEFAULT_REDIS_URL\)\."
+        NotConfiguredError, match=r"Redis store is not configured: set REDIS_URL \(or TAI_DEFAULT_REDIS_URL\)\."
     ):
         await st.create_store_resource("redis", None)
 

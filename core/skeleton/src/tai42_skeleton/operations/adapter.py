@@ -24,10 +24,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import Message
 from tai42_contract.errors import OperationError
+from tai42_kit.db import DatabaseNotConfiguredError
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata, RouteAction
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
-from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 
 if TYPE_CHECKING:
     from tai42_skeleton.operations.registry import OperationMetadata
@@ -295,6 +297,9 @@ def _build_handler(
             # any additional error-body fields the operation opted into (e.g. a stable UI
             # ``code``); empty for the common error.
             return JSONResponse({"error": exc.message, **exc.extra}, status_code=exc.status)
+        except (NotConfiguredError, DatabaseNotConfiguredError) as exc:
+            # The text names the env var to set: the deployment lacks the capability until it is.
+            return JSONResponse({"error": str(exc)}, status_code=NotSupportedError.status)
         except _ParseError as parse:
             return JSONResponse(parse.body, status_code=parse.status)
 

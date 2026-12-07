@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from tai42_contract.channels import Correlation
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_telegram.correlation import (
     StoredOption,
@@ -102,11 +103,11 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
     reset_all_settings()
     monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
-    with pytest.raises(ValueError, match="CHANNEL_TELEGRAM_REDIS_URL"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_REDIS_URL"):
         await store.set_correlation("42", _entry(), ttl_seconds=600)
-    with pytest.raises(ValueError, match="CHANNEL_TELEGRAM_REDIS_URL"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_REDIS_URL"):
         await store.get_correlation("42")
-    with pytest.raises(ValueError, match="CHANNEL_TELEGRAM_REDIS_URL"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_TELEGRAM_REDIS_URL"):
         await store.release_correlation("42")
 
 

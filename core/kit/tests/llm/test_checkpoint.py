@@ -20,6 +20,7 @@ from tai42_kit.llm.checkpoint import checkpoint_provider
 from tai42_kit.llm.checkpoint.stores import postgres as postgres_store_mod
 from tai42_kit.llm.checkpoint.stores import redis as redis_store_mod
 from tai42_kit.llm.checkpoint.stores import sqlite as sqlite_store_mod
+from tai42_kit.settings import NotConfiguredError
 
 from .conftest import client_target, install_fake_named_pool, install_refusing_probe, install_spy_client, redis_retry_of
 
@@ -87,18 +88,18 @@ async def test_postgres_none_conn_string_raises_named_error_without_identity():
     # None + postgres falls back to the base Postgres DSN, which raises a named
     # error naming PG_HOST when its identity is unset (env is cleared by the
     # autouse suite fixture).
-    with pytest.raises(ValueError, match="Postgres connection is not configured"):
+    with pytest.raises(NotConfiguredError, match="Postgres connection is not configured"):
         await cp.create_checkpoint_resource("postgres", None)
 
 
 async def test_redis_none_conn_string_raises_named_error_without_url(monkeypatch):
     # None + redis falls back to the base Redis URL; with none configured the
     # named error fires BEFORE the langgraph import (a fake module without
-    # AsyncRedisSaver would fail to import, so reaching the ValueError proves the
+    # AsyncRedisSaver would fail to import, so reaching the named error proves the
     # guard runs first).
     fake_mod: Any = types.ModuleType("langgraph.checkpoint.redis")
     monkeypatch.setitem(sys.modules, "langgraph.checkpoint.redis", fake_mod)
-    with pytest.raises(ValueError, match="LLM_PROVIDER_CHECKPOINT_CONN_STRING") as excinfo:
+    with pytest.raises(NotConfiguredError, match="LLM_PROVIDER_CHECKPOINT_CONN_STRING") as excinfo:
         await cp.create_checkpoint_resource("redis", None)
     message = str(excinfo.value)
     assert message == redis_store_mod.REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE

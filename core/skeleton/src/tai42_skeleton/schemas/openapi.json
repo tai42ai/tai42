@@ -8760,7 +8760,7 @@
         "type": "object"
       },
       "MarketplaceInstall": {
-        "description": "Install a marketplace plugin by ref, optionally pinning a version.\n\n``env`` / ``secret_keys`` are accepted for an install whose spec declares\ninstall-time env (an mcp entry's required ``!ENV`` markers or an oauth connector's\nclient-credential env): these values are written to the env store in the same\ntransaction that writes the provides entry (never deferred), and ``secret_keys``\nmarks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``; an oauth\nconnector's client secret is masked by derivation with no mark needed). Declared on\nthe model so a Studio body carrying them is not silently dropped (pydantic ignores\nunknown fields).\n\n``route_mounts`` remaps a route-carrying item's declared base (``{item_name:\nbase}``); ``accept_public_routes`` acknowledges that the install's public routes\nanswer WITHOUT authentication (required when any public route is declared).",
+        "description": "Install a marketplace plugin by ref, optionally pinning a version.\n\n``env`` carries env values for any plugin: the settings it reads, an mcp entry's\n``!ENV`` markers, or an oauth connector's client-credential env. They are written to\nthe env store in the same transaction that writes the provides entry (never deferred), and ``secret_keys``\nmarks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``; an oauth\nconnector's client secret is masked by derivation with no mark needed). Declared on\nthe model so a Studio body carrying them is not silently dropped (pydantic ignores\nunknown fields).\n\n``route_mounts`` remaps a route-carrying item's declared base (``{item_name:\nbase}``); ``accept_public_routes`` acknowledges that the install's public routes\nanswer WITHOUT authentication (required when any public route is declared).",
         "properties": {
           "accept_public_routes": {
             "default": false,
@@ -8891,7 +8891,7 @@
         "type": "object"
       },
       "MarketplaceUpdate": {
-        "description": "Update an installed plugin to a newer (or named) version.\n\n``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version\nadding a required ``!ENV`` marker or connector-env is loudly refused unless its\nvalue is supplied here. ``route_mounts`` remaps a route-carrying item's base (a\nsurviving item with no override keeps its stored base); ``accept_public_routes``\nacknowledges public routes NOT already approved in the installed version.",
+        "description": "Update an installed plugin to a newer (or named) version.\n\n``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`, for any plugin; a new version\nadding a required ``!ENV`` marker or connector-env is loudly refused unless its\nvalue is supplied here. ``route_mounts`` remaps a route-carrying item's base (a\nsurviving item with no override keeps its stored base); ``accept_public_routes``\nacknowledges public routes NOT already approved in the installed version.",
         "properties": {
           "accept_public_routes": {
             "default": false,
@@ -30235,6 +30235,16 @@
               }
             },
             "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [
@@ -30331,6 +30341,16 @@
               }
             },
             "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [
@@ -32764,7 +32784,7 @@
     },
     "/api/marketplace/install": {
       "post": {
-        "description": "Resolve, pip install, patch the manifest, reload, and record attribution.\n\nNothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any\nfailure (see :meth:`Installer.install`). When the spec declares install-time env\n``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers or connector-env in\nthe same combined transaction. ``route_mounts`` remaps declared route bases;\n``accept_public_routes`` acknowledges public routes. The result's ``routes`` lists\nevery route the install mounted. An install-time env change carrying a recycle-class key\nrolls a worker recycle (the receipt's ``reload.recycle``); when it converged and this worker\nneeds its own restart, it recycles itself after replying.",
+        "description": "Resolve, pip install, patch the manifest, reload, and record attribution.\n\nNothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any\nfailure (see :meth:`Installer.install`). ``env`` / ``secret_keys`` are stored for any\nplugin in the same transaction that writes its manifest entry. ``route_mounts`` remaps\ndeclared route bases;\n``accept_public_routes`` acknowledges public routes. The result's ``routes`` lists\nevery route the install mounted. An install-time env change carrying a recycle-class key\nrolls a worker recycle (the receipt's ``reload.recycle``); when it converged and this worker\nneeds its own restart, it recycles itself after replying.",
         "operationId": "post_api_marketplace_install",
         "requestBody": {
           "content": {
@@ -37300,6 +37320,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [
@@ -44364,6 +44394,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [

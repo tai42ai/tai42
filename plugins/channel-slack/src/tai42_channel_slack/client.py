@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
-from tai42_kit.settings import require, require_secret
+from tai42_kit.settings import NotConfiguredError, require, require_secret
 
 from tai42_channel_slack.settings import slack_settings
 
@@ -40,7 +40,7 @@ def require_for_delivery[T](value: T | None, env_name: str) -> T:
     """
     try:
         return require(value, "the slack channel", env_name)
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelDeliveryError(str(exc)) from exc
 
 
@@ -51,7 +51,7 @@ def require_secret_for_delivery(value: SecretStr | None, env_name: str) -> str:
     """
     try:
         return require_secret(value, "the slack channel", env_name)
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelDeliveryError(str(exc)) from exc
 
 

@@ -36,7 +36,7 @@ from tai42_contract.channels import (
     SendOutcome,
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
-from tai42_kit.settings import require
+from tai42_kit.settings import NotConfiguredError, require
 
 from tai42_channel_slack.blocks import (
     build_flat_option_blocks,
@@ -223,7 +223,7 @@ def _default_recipient(settings: SlackSettings) -> str:
     """``CHANNEL_SLACK_DEFAULT_RECIPIENT``, or :class:`ChannelAddressError` naming it when unset."""
     try:
         return require(settings.default_recipient, "the slack channel", "CHANNEL_SLACK_DEFAULT_RECIPIENT")
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelAddressError(str(exc)) from exc
 
 

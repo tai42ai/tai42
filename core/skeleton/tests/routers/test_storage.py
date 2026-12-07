@@ -19,6 +19,7 @@ from typing import cast
 import pytest
 from starlette.requests import Request
 from tai42_contract.storage import ObjectStat, Storage, assert_not_root
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.storage import _content_disposition
@@ -464,6 +465,34 @@ async def test_upload_provider_valueerror_is_400(install, monkeypatch):
     resp = await router.upload_resource(_body_req(json.dumps({"id": "b.bin", "content_base64": encoded}).encode()))
     assert resp.status_code == 400
     assert "not storable" in _json(resp)["error"]
+
+
+# -- a provider whose setting is unset is a 501 that names the variable ---------
+
+_UNSET = "local storage is not configured: set STORAGE_LOCAL_ROOT_PATH to the storage root directory."
+
+
+@pytest.mark.parametrize(
+    ("door", "request_"),
+    [
+        ("list_resources", lambda: _req()),
+        ("read_resource", lambda: _req(resource_id="a.txt")),
+        ("stat_resource", lambda: _req(resource_id="a.txt")),
+        ("download_resource", lambda: _req(resource_id="a.txt")),
+        ("upload_resource", lambda: _body_req(json.dumps({"id": "a.txt", "content_text": "x"}).encode())),
+        ("delete_resource", lambda: _req(resource_id="a.txt")),
+    ],
+)
+async def test_an_unconfigured_provider_is_501_naming_the_variable(install, monkeypatch, door, request_):
+    fake = install(_FakeStorage())
+
+    async def unset(*_args, **_kwargs):
+        raise NotConfiguredError(_UNSET)
+
+    for call in ("list", "stat", "load_range", "load_bytes", "load_object", "upload", "upload_bytes", "delete"):
+        monkeypatch.setattr(fake, call, unset)
+    resp = await getattr(router, door)(request_())
+    assert (resp.status_code, _json(resp)) == (501, {"error": _UNSET})
 
 
 # -- Content-Disposition filename is a well-formed quoted-string ---------------

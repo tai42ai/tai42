@@ -15,6 +15,7 @@ from tai42_kit.clients.settings import (
     RedisConnectionSettings,
     RedisConnectionSettingsBase,
 )
+from tai42_kit.settings import NotConfiguredError
 
 
 class TestRedisConnectionSettingsBase:
@@ -136,18 +137,18 @@ class TestPostgresConnectionSettings:
     def test_pg_dsn_raises_named_error_without_host(self):
         # A None host at DSN construction names the env var that sets it, rather
         # than a bare TypeError.
-        with pytest.raises(ValueError, match=r"Postgres connection is not configured: set PG_HOST\."):
+        with pytest.raises(NotConfiguredError, match=r"Postgres connection is not configured: set PG_HOST\."):
             _ = PostgresConnectionSettings(pg_password=SecretStr("")).pg_dsn
 
     def test_pg_dsn_raises_named_error_without_password(self):
         # A None password names PG_PASSWORD rather than an AttributeError on
         # None.get_secret_value().
-        with pytest.raises(ValueError, match=r"set PG_PASSWORD\."):
+        with pytest.raises(NotConfiguredError, match=r"set PG_PASSWORD\."):
             _ = PostgresConnectionSettings(pg_host="db").pg_dsn
 
     def test_client_kwargs_raises_named_error_on_none_identity(self):
         # client_kwargs builds the DSN, so the same guard fires through it.
-        with pytest.raises(ValueError, match="Postgres connection is not configured"):
+        with pytest.raises(NotConfiguredError, match="Postgres connection is not configured"):
             PostgresConnectionSettings().client_kwargs()
 
     def test_pg_dsn_named_error_uses_the_class_env_prefix(self):
@@ -155,7 +156,7 @@ class TestPostgresConnectionSettings:
         class StorePgSettings(PostgresConnectionSettings):
             model_config = SettingsConfigDict(env_prefix="PGSTORE_")
 
-        with pytest.raises(ValueError, match=r"set PGSTORE_PG_HOST\."):
+        with pytest.raises(NotConfiguredError, match=r"set PGSTORE_PG_HOST\."):
             _ = StorePgSettings().pg_dsn
 
     def test_dsn_is_built_from_fields(self):

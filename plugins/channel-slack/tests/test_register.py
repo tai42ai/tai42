@@ -10,6 +10,7 @@ import sys
 
 import pytest
 from tai42_contract.channels import Channel
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_slack import SlackChannel
 
@@ -67,7 +68,7 @@ def test_import_registers_the_bot_user_id_boot_guard(stub_app):
 async def test_boot_guard_raises_when_bot_user_id_unset(stub_app, no_slack_env):
     _import_register_module(stub_app)
 
-    with pytest.raises(ValueError, match="CHANNEL_SLACK_BOT_USER_ID"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_SLACK_BOT_USER_ID"):
         await stub_app.lifecycle.startup_hooks[0]()
 
 

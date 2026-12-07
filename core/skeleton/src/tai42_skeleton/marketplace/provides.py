@@ -73,8 +73,7 @@ def env_manifest_pointer(spec: PluginSpec) -> str:
 
     The pointer named in a combined-op orphan report. A spec never mixes mcp-server with
     other kinds and every connector item binds to ``connectors``, so this is a single field
-    in practice; ``manifest`` when the spec has no data item (never on the env-accepting
-    path).
+    in practice; ``manifest`` when the spec has no data item.
     """
     fields: list[str] = []
     for item in spec.provides:

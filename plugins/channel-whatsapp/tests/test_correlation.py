@@ -12,6 +12,7 @@ import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, FormWording, Wording
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
@@ -407,14 +408,14 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         get_cached_flow_form("WABA-1", "hash-abc"),
         get_endpoint_form("int-1"),
     ):
-        with pytest.raises(ValueError, match="CHANNEL_WHATSAPP_REDIS_URL"):
+        with pytest.raises(NotConfiguredError, match="CHANNEL_WHATSAPP_REDIS_URL"):
             await call
 
     async def claim() -> None:
         async with claim_inbound("wamid.ABC"):
             pass
 
-    with pytest.raises(ValueError, match="CHANNEL_WHATSAPP_REDIS_URL"):
+    with pytest.raises(NotConfiguredError, match="CHANNEL_WHATSAPP_REDIS_URL"):
         await claim()
 
 
