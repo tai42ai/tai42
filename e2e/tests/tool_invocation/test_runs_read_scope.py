@@ -11,6 +11,7 @@ past its bound.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -102,18 +103,22 @@ async def test_a_filter_matches_only_what_the_caller_reads_and_the_pages_end_whe
     assert all(row.get("principal") == sharee.principal for row in named_self), named_self
 
     scope = await listed(sharee.account)
-    walked: list[dict[str, Any]] = []
+    assert len(scope) > 1, scope
+    pages: list[list[dict[str, Any]]] = []
     query: dict[str, str | int] = {"page_size": 1}
     for _ in range(len(scope)):
         page = await sharee.account.get(f"/api/runs?{urlencode(query)}")
-        walked.extend(page["items"])
+        pages.append(page["items"])
         if page["next_cursor"] is None:
             break
         query["cursor"] = page["next_cursor"]
     else:
-        raise AssertionError(f"one-row pages of a {len(scope)}-row scope never ended: {walked}")
-    assert len(walked) == len(scope), (walked, scope)
-    assert run_ids(walked) == run_ids(scope), (walked, scope)
+        raise AssertionError(f"one-row pages of a {len(scope)}-row scope never ended: {pages}")
+    assert len(pages) > 1, pages
+    assert all(len(items) <= 1 for items in pages), pages
+    walked = [row for items in pages for row in items]
+    assert len({json.dumps(row, sort_keys=True) for row in walked}) == len(walked), walked
+    assert walked == scope, (walked, scope)
 
 
 async def test_the_export_carries_the_lists_scope_and_reduction(
