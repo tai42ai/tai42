@@ -44491,7 +44491,7 @@
     },
     "/api/schedules": {
       "get": {
-        "description": "List the installed backend's schedules as ``ScheduleListRow`` dumps; 501 when no scheduling backend is present.\n\nThe backend tool's output is validated as ``list[ScheduleListRow]``; any other shape is a 500 naming\nthe first violation.",
+        "description": "List the installed backend's schedules as ``ScheduleListRow`` dumps; 501 when no scheduling backend is present.\n\nThe backend tool's output is validated as ``list[ScheduleListRow]``; any other shape is a 500 naming\neach violation.",
         "operationId": "get_api_schedules",
         "responses": {
           "200": {

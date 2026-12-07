@@ -22,7 +22,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
+from pydantic import ValidationError
 from tai42_contract.access_control.models import AccessPolicy, RoleDefinition
+from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError
@@ -32,6 +34,7 @@ from tai42_skeleton.access_control import management, policy_version
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
 from tai42_skeleton.versioning.restore_checks import register_configuration_reader
@@ -177,8 +180,15 @@ def hold_role_condition_files(
 
 
 def _role_configuration(record: DocumentRecord, body: dict[str, Any]) -> tuple[str, list[TemplateRef]]:
-    """A restored role as a configuration: its name as a refusal prints it, and the files its ``condition`` names."""
-    return f"role {record.name}", condition_template_refs(body.get("condition"))
+    """A restored role as a configuration: its name as a refusal prints it, and the files its ``condition`` names.
+
+    A ``condition`` that is no templated text raises ``ValueError`` naming each refusal, quoting no value.
+    """
+    try:
+        refs = condition_template_refs(body.get("condition"))
+    except ValidationError as exc:
+        raise ValueError(refusals_text(TemplatedText, exc)) from exc
+    return f"role {record.name}", refs
 
 
 register_configuration_reader(_KIND, _role_configuration)

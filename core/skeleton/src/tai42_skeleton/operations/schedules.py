@@ -95,6 +95,7 @@ from tai42_kit.utils.schedule_subject import (
     platform_schedule_write,
 )
 
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -187,7 +188,7 @@ async def list_schedules() -> list[dict[str, Any]]:
     """List the installed backend's schedules as ``ScheduleListRow`` dumps; 501 when no scheduling backend is present.
 
     The backend tool's output is validated as ``list[ScheduleListRow]``; any other shape is a 500 naming
-    the first violation.
+    each violation.
     """
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
@@ -213,16 +214,9 @@ async def list_schedules() -> list[dict[str, Any]]:
     except ValidationError as exc:
         raise OperationFailedError(
             f"the scheduling backend's {SCHEDULE_LIST_TOOL} returned rows that are not ScheduleListRow: "
-            f"{_first_error(exc)}"
+            f"{refusals_text(list[ScheduleListRow], exc)}"
         ) from exc
     return [row.model_dump(mode="json") for row in rows]
-
-
-def _first_error(exc: ValidationError) -> str:
-    """The first violation of a validation error as ``<location>: <message>``, value-free."""
-    first = exc.errors()[0]
-    location = ".".join(str(part) for part in first["loc"])
-    return f"{location}: {first['msg']}"
 
 
 async def export_schedules_raw() -> list[ScheduleRecord]:
@@ -236,7 +230,7 @@ async def export_schedules_raw() -> list[ScheduleRecord]:
     while the marker tools ARE present propagates its ``UnknownToolError`` unchanged, so
     the referee gates the rename loudly rather than treating an unreadable target set as
     "no holders"; every other failure wraps as the discipline in ``list_schedules``, and an export
-    that is not ``list[ScheduleRecord]`` is an ``OperationFailedError`` naming the first violation.
+    that is not ``list[ScheduleRecord]`` is an ``OperationFailedError`` naming each violation.
     """
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
@@ -263,7 +257,7 @@ async def export_schedules_raw() -> list[ScheduleRecord]:
     except ValidationError as exc:
         raise OperationFailedError(
             f"the scheduling backend's {SCHEDULE_EXPORT_TOOL} returned records that are not ScheduleRecord: "
-            f"{_first_error(exc)}"
+            f"{refusals_text(list[ScheduleRecord], exc)}"
         ) from exc
 
 

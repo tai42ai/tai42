@@ -15,7 +15,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.states.errors import SchemaValidationError, TemplateValidationError
 from tai42_contract.states.models import (
     StateTemplateDeclarations,
@@ -211,19 +210,18 @@ def _check_program_paths(programs: dict[str, StateTemplateJq], fragment: dict[st
 async def validate_template_document(doc: Any) -> StateTemplateDocument:
     """The checks of a state-template document that read the document alone, whatever its fragment.
 
-    The document must carry ``kind == "state-template"`` and parse as a
-    :class:`~tai42_contract.states.models.StateTemplateDocument`; each parameter and declarations
+    The document must carry ``kind == "state-template"``; each parameter and declarations
     schema is a valid value schema, program names and params are jq identifiers, every inline jq
     body compiles, and the reconcile programs compile. Raises
-    :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation.
+    :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation. The
+    document reaching here was parsed as a
+    :class:`~tai42_contract.states.models.StateTemplateDocument` at its door, so a parse error is a
+    fault of a stored document and propagates as pydantic's ``ValidationError``.
     """
     _require_type(doc, dict, where="template document")
     if doc.get("kind") != TEMPLATE_KIND:
         raise TemplateValidationError(f"template kind must be {TEMPLATE_KIND!r}, got {doc.get('kind')!r}")
-    try:
-        typed = StateTemplateDocument.model_validate(doc)
-    except ValidationError as exc:
-        raise TemplateValidationError(str(exc)) from exc
+    typed = StateTemplateDocument.model_validate(doc)
     for pname, param in typed.parameters.items():
         _check_value_schema(param.schema_, where=f"parameter {pname!r} schema")
     if typed.declarations is not None:

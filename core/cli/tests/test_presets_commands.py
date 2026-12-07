@@ -166,12 +166,11 @@ def test_presets_create_rejects_flat_combo_list(monkeypatch: pytest.MonkeyPatch)
         ["presets", "create", "greet", "--base-tool", "echo", "--description", "d", "--extensions", '["chain"]'],
     )
     assert result.exit_code != 0
-    assert "non-empty JSON array" in result.output
+    assert "an extension combo is a non-empty list of extension elements" in result.output
 
 
 def test_presets_create_rejects_empty_inner_combo(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An empty inner combo ``[[]]`` names no extension -> parse_extension_combos
-    rejects it via the ``not combo`` sub-condition (distinct from the not-a-list one)."""
+    """An empty inner combo ``[[]]`` names no extension: the contract's combo rule refuses it."""
 
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never reached
         return data_response({})
@@ -182,7 +181,7 @@ def test_presets_create_rejects_empty_inner_combo(monkeypatch: pytest.MonkeyPatc
         ["presets", "create", "greet", "--base-tool", "echo", "--description", "d", "--extensions", "[[]]"],
     )
     assert result.exit_code != 0
-    assert "non-empty JSON array" in result.output
+    assert "an extension combo must not be empty; a combo names at least one extension" in result.output
 
 
 def test_presets_create_rejects_non_list_extensions(monkeypatch: pytest.MonkeyPatch) -> None:

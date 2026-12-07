@@ -21,6 +21,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
+from tai42_skeleton.presets.definition import PresetDefinitionError, require_preset_description
 from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.tools.template_slots import annotated_template_ids
 
@@ -147,9 +148,10 @@ def _inline_preset_references(
             raise ReferenceShapeError(
                 _at(site, f"{place} is not a valid preset spec: {refusals_text(PresetSpec, exc)}")
             ) from exc
-        # An inline preset's description is the docstring of the tool it binds, read by the model.
-        if not preset.description.strip():
-            raise ReferenceShapeError(_at(site, f"{place} description must not be empty"))
+        try:
+            require_preset_description(preset.description)
+        except PresetDefinitionError as exc:
+            raise ReferenceShapeError(_at(site, f"{place}: {exc}")) from exc
         refs.append(RegistryReference(f"{place} base_tool", preset.base_tool, "tool", site))
         inline.append((place, preset))
     return refs

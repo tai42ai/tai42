@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
-from tai42_contract.hooks import HookParams
+from tai42_contract.hooks import HookParams, TopicVerifierBinding
 from tai42_contract.states.errors import StatesError
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
@@ -157,13 +157,13 @@ async def _restore_topic_verifiers(
             report.details["skipped_existing"] += 1
             continue
         try:
-            # Validates the binding shape on write: a bad entry is a per-topic rejection.
-            await manager.set_topic_verifier(topic, binding)
+            TopicVerifierBinding.model_validate(binding)
         except ValidationError as exc:
-            report.errors.append(f"topic verifier {topic!r}: {exc}")
+            report.errors.append(f"topic verifier {topic!r}: {refusals_text(TopicVerifierBinding, exc)}")
             report.skipped += 1
             unlocked_topics.add(topic)
             continue
+        await manager.set_topic_verifier(topic, binding)
         if topic in existing_verifiers:
             report.updated += 1
         else:

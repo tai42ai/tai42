@@ -148,6 +148,37 @@ def test_preset_body_round_trips_author_bound_config():
     assert again.extensions == [combo]
 
 
+_MALFORMED_PRESET_COMBOS: list[tuple[object, str]] = [
+    ([[]], "Value error, an extension combo must not be empty; a combo names at least one extension"),
+    ([["batch"], []], "Value error, an extension combo must not be empty; a combo names at least one extension"),
+    (
+        [["chain", {"name": "x", "config": {"k": 1}, "junk": 1}]],
+        "Value error, extension element 'x' has unexpected keys: ['junk']",
+    ),
+    ([[5]], "Value error, an extension element is a non-empty extension name or a {'name', 'config'} mapping"),
+]
+
+
+@pytest.mark.parametrize(("extensions", "message"), _MALFORMED_PRESET_COMBOS)
+def test_preset_body_refuses_a_malformed_combo_at_the_combo(extensions: object, message: str):
+    from tai42_contract.presets import PresetBody
+
+    with pytest.raises(pydantic.ValidationError) as caught:
+        PresetBody.model_validate({"base_tool": "b", "description": "d", "extensions": extensions})
+    errors = caught.value.errors()
+    assert len(errors) == 1
+    assert errors[0]["type"] == "value_error"
+    assert errors[0]["loc"][:1] == ("extensions",)
+    assert errors[0]["msg"] == message
+
+
+def test_preset_body_accepts_no_extensions_and_a_named_combo():
+    from tai42_contract.presets import PresetBody
+
+    assert PresetBody(base_tool="b", description="d", extensions=[]).extensions == []
+    assert PresetBody(base_tool="b", description="d", extensions=[["chain"]]).extensions == [["chain"]]
+
+
 def test_preset_body_defaults():
     from tai42_contract.presets import PresetBody
 

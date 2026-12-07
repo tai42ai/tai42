@@ -10,9 +10,9 @@ validators, and the public predicate/query signatures are the contract.
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ConnectorRef
@@ -201,9 +201,29 @@ def normalize_extension_element(member: object) -> ExtensionElement:
     raise ValueError(_EXTENSION_ELEMENT_SHAPE)
 
 
-def _normalize_combo_member(key: str, member: object) -> ExtensionElement:
+_EXTENSION_COMBO_SHAPE = "an extension combo is a non-empty list of extension elements"
+
+
+def normalize_extension_combo(combo: object) -> list[ExtensionElement]:
+    """Validate one extension combo and return its elements in canonical form, raising ``ValueError`` when malformed.
+
+    A combo is a non-empty list of extension elements; an element's refusal is
+    :func:`normalize_extension_element`'s own.
+    """
+    if not isinstance(combo, list):
+        raise ValueError(_EXTENSION_COMBO_SHAPE)  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    if not combo:
+        raise ValueError("an extension combo must not be empty; a combo names at least one extension")
+    return [normalize_extension_element(element) for element in cast("list[object]", combo)]
+
+
+ExtensionCombo = Annotated[list[ExtensionElement], BeforeValidator(normalize_extension_combo)]
+"""One extension combo as a model field: the raw value is judged by :func:`normalize_extension_combo`."""
+
+
+def _normalize_combo(key: str, combo: object) -> list[ExtensionElement]:
     try:
-        return normalize_extension_element(member)
+        return normalize_extension_combo(combo)
     except ValueError as exc:
         raise ValueError(f"extensions[{key!r}]: {exc}") from exc
 
@@ -263,16 +283,9 @@ class ExtensionsConfigMixin(BaseModel):
             all_element = all(isinstance(member, (str, dict)) for member in entries)
             all_list = all(isinstance(member, list) for member in entries)
             if all_element:
-                result[key] = [[_normalize_combo_member(key, member) for member in entries]]
+                result[key] = [_normalize_combo(key, entries)]
             elif all_list:
-                normalized: list[list[ExtensionElement]] = []
-                for combo in cast("list[list[object]]", entries):
-                    if not combo:
-                        raise ValueError(
-                            f"extensions[{key!r}] combo must not be empty; a combo names at least one extension"
-                        )
-                    normalized.append([_normalize_combo_member(key, member) for member in combo])
-                result[key] = normalized
+                result[key] = [_normalize_combo(key, combo) for combo in entries]
             else:
                 raise ValueError(
                     f"extensions[{key!r}] must be a flat combo of extension elements or a list of combos, "
@@ -500,6 +513,7 @@ __all__ = [
     "AgentsConfig",
     "ApiToolsConfig",
     "BaseConfig",
+    "ExtensionCombo",
     "ExtensionElement",
     "ExtensionsConfigMixin",
     "MCPConfig",
@@ -507,5 +521,6 @@ __all__ = [
     "Manifest",
     "TaiMCPConfig",
     "ToolsConfig",
+    "normalize_extension_combo",
     "normalize_extension_element",
 ]

@@ -1,7 +1,7 @@
 """The preset body model — the typed JSONB ``body`` a preset stores under ``kind="preset"``.
 
 The store is the generic versioned-document store. This is the SHAPE only. The concrete view that validates
-and reshapes it (and enforces the sentinel/empty-combo rules documented on
+and reshapes it (and applies the carry-forward sentinel documented on
 :meth:`~tai42_contract.presets.PresetStore.save_version`) lives in the skeleton,
 mirroring the AC-policy view — a contract holds models, never logic.
 """
@@ -12,7 +12,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
-from tai42_contract.manifest import ExtensionElement
+from tai42_contract.manifest import ExtensionCombo
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
@@ -65,7 +65,7 @@ class PresetBody(BaseModel):
     each combo element an extension name or a ``{"name", "config"}`` mapping
     binding author config (e.g. an ``ask_external`` verifier) — fed unconverted
     to the structured runtime-attach API at register (an empty outer list means
-    no extensions; an empty INNER combo is rejected by the validating view).
+    no extensions; an empty INNER combo is rejected by the model).
     ``output_schema`` is an optional author-set OUTPUT JSON Schema (an object
     schema): on an AGENT base it is baked into the run tool's ``response_format``
     so the agent FORCES a structured output matching it; on a plain tool it is
@@ -118,7 +118,7 @@ class PresetBody(BaseModel):
             "stored in the clear, so a credential must never be written as a default."
         ),
     )
-    extensions: list[list[ExtensionElement]] = Field(default_factory=list[list[ExtensionElement]])
+    extensions: list[ExtensionCombo] = Field(default_factory=list[ExtensionCombo])
     output_schema: TemplatedText | dict[str, Any] | None = None
     input_schema: TemplatedText | dict[str, Any] | None = None
     input_map: PresetInputMap = None

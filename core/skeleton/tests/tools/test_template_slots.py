@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -93,10 +94,12 @@ def test_a_tool_with_no_python_function_answers_none() -> None:
 
 def test_a_value_the_annotation_refuses_is_a_value_free_error() -> None:
     async def body() -> None:
-        prefix = "system_prompt is not a valid value for tool 'tools_agent': "
-        with pytest.raises(ValueError, match=f"^{prefix}") as caught:
+        refusal = (
+            "system_prompt is not a valid value for tool 'tools_agent': "
+            "Input should be a valid dictionary or instance of TemplatedText"
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
             await annotated_template_ids("tools_agent", {"system_prompt": 5})
-        assert "5" not in str(caught.value).removeprefix(prefix)
 
     run_in_app_context(_MANIFEST, body)
 

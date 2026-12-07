@@ -309,8 +309,8 @@ def test_post_empty_inner_combo_400_both_shapes(cfg):
 
 
 _EMPTY_COMBO = (
-    "invalid extensions for tool 'shout': extensions: Value error, extensions['shout'] combo must not be empty; "
-    "a combo names at least one extension"
+    "invalid extensions for tool 'shout': extensions: Value error, extensions['shout']: "
+    "an extension combo must not be empty; a combo names at least one extension"
 )
 
 

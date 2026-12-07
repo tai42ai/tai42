@@ -1,6 +1,6 @@
 """Structural body readers that raise the byte-stable 400 before any store write.
 
-They reject malformed nested combo / schema / map / state-binding payloads.
+They reject malformed schema / map / state-binding payloads; the extension readers settle the field's presence.
 """
 
 from __future__ import annotations
@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import TypeAdapter
-from tai42_contract.manifest import ExtensionElement, normalize_extension_element
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
@@ -16,56 +15,27 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.adapter import validate_body
 
 
-def read_element(element: Any) -> ExtensionElement:
-    """One combo element, structurally validated by the contract's normalizer; a malformed one is a loud 400.
+def read_create_extensions(present: bool, value: Any) -> Any:
+    """Create's extension combos, as sent; the preset body model judges their shape.
 
-    Registration of the name is checked later against the live registry.
-    """
-    try:
-        return normalize_extension_element(element)
-    except ValueError as exc:
-        raise BadRequestError(str(exc)) from exc
-
-
-def read_combos(extensions: Any) -> list[list[ExtensionElement]]:
-    """A list of extension combos, each a non-empty list of combo elements.
-
-    The empty INNER combo (``[[]]`` or any ``[]`` member) is rejected — mirrors the view's rule so
-    a create/edit is guarded before any store write.
-    """
-    result: list[list[ExtensionElement]] = []
-    for combo in extensions:
-        if not isinstance(combo, list) or not combo:
-            raise BadRequestError("each extension combo must be a non-empty list of extension elements")
-        result.append([read_element(element) for element in combo])
-    return result
-
-
-def read_create_extensions(present: bool, value: Any) -> list[list[ExtensionElement]]:
-    """Create's extension combos.
-
-    An absent field means no extensions, an explicit ``extensions: []`` is REJECTED (nothing to
-    clear on create), and an empty inner combo is rejected.
+    An absent field means no extensions; an explicit ``extensions: []`` is REJECTED (nothing to
+    clear on create).
     """
     if not present:
         return []
-    if not isinstance(value, list):
-        raise BadRequestError("'extensions' must be a list of combos")
     if value == []:
         raise BadRequestError("explicit empty 'extensions' is rejected; omit the field for no extensions")
-    return read_combos(value)
+    return value
 
 
-def read_edit_extensions(present: bool, value: Any) -> list[list[ExtensionElement]] | None:
-    """Save-version's extension combos under the carry-forward sentinel.
+def read_edit_extensions(present: bool, value: Any) -> Any:
+    """Save-version's extension combos under the carry-forward sentinel, as sent; the preset body model judges them.
 
-    Absent or ``null`` carries forward (``None``); ``[]`` clears; an empty inner combo is rejected.
+    Absent or ``null`` carries forward (``None``); ``[]`` clears.
     """
     if not present or value is None:
         return None
-    if not isinstance(value, list):
-        raise BadRequestError("'extensions' must be a list of combos")
-    return read_combos(value)
+    return value
 
 
 def _read_schema_body(field: str, value: Any) -> TemplatedText | dict[str, Any] | None:

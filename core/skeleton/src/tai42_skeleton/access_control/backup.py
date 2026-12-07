@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, Final
 
+from pydantic import ValidationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.template import TemplatedText
@@ -23,6 +24,7 @@ from tai42_skeleton.access_control import api_key_lifecycle, management, policy_
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report
+from tai42_skeleton.model_refusals import refusals_text
 
 # The policy a principal with no policy row exports, and the body a restored principal
 # gets when its archive entry carries none. Copied with ``dict(...)`` at each use.
@@ -220,8 +222,13 @@ async def _restore_token(token: dict[str, Any], report: BackupSectionReport) -> 
             assert isinstance(owner_user_id, str)  # noqa: S101 — narrowed by the guard above
             stored_condition = token.get("condition")
             # Parse the stored templated-text document back through the contract so a
-            # malformed one raises here, never restores as a silently dropped condition.
-            condition = TemplatedText.model_validate(stored_condition) if stored_condition is not None else None
+            # malformed one is refused here, never restored as a silently dropped condition.
+            try:
+                condition = TemplatedText.model_validate(stored_condition) if stored_condition is not None else None
+            except ValidationError as exc:
+                report.errors.append(f"token {user_id!r}: {refusals_text(TemplatedText, exc)}")
+                report.skipped += 1
+                return
             api_key, _committed_body, _fingerprint = await api_key_lifecycle.add_user_api_key(
                 user_id,
                 description,

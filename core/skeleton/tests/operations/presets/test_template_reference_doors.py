@@ -412,10 +412,12 @@ def test_the_reader_answers_nothing_for_an_unserved_name(versioning_pg, store, m
 def test_the_reader_raises_a_value_free_error_and_extractor_faults(versioning_pg, store) -> None:
     async def body() -> None:
         tools = instance.app.tools
-        prefix = "system_prompt is not a valid value for tool 'tools_agent': "
-        with pytest.raises(ValueError, match=f"^{prefix}") as caught:
+        refusal = (
+            "system_prompt is not a valid value for tool 'tools_agent': "
+            "Input should be a valid dictionary or instance of TemplatedText"
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
             await tools.kwargs_template_refs("tools_agent", {"system_prompt": 5})
-        assert "5" not in str(caught.value).removeprefix(prefix)
         with pytest.raises(
             ExtractorFaultError, match=r"^template_refs extractor of base tool 'jq_keyerror_tool' raised KeyError$"
         ):

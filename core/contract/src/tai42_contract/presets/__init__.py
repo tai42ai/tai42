@@ -83,8 +83,7 @@ class PresetStore(Protocol):
         land in the persisted :class:`PresetBody`. ``tags`` labels version 1 in the
         SAME create commit (``None`` leaves it untagged); a caller that must tag the
         first version does so atomically, never through a separate follow-up write.
-        Raise :class:`ValueError` on a blank ``description``,
-        :class:`PresetExistsError` on a duplicate name,
+        Raise :class:`PresetExistsError` on a duplicate name,
         :class:`PresetNameConflictError` if the name collides with a base tool.
         """
         ...
@@ -122,12 +121,8 @@ class PresetStore(Protocol):
         ``None`` = clear, an explicit value = wins.
         ``description`` is editable per
         version: ``None`` = carry the active description forward, an explicit
-        non-empty string = set it. The RESULTING description — explicit or carried
-        — is validated non-empty (raising :class:`ValueError`, surfaced as a 400),
-        so an explicit ``""`` is rejected. An empty INNER combo
-        (``[[]]`` or any ``[]`` member of ``extensions``) is REJECTED. The new body
-        never DROPS a field. Raise :class:`PresetNotFoundError` if the preset is
-        absent.
+        string = set it. The new body never DROPS a field. Raise
+        :class:`PresetNotFoundError` if the preset is absent.
         """
         ...
 

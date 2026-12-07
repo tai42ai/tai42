@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from tai42_contract.states.errors import (
     DeclarationInUseError,
     NonAdditiveRedeclareError,
@@ -34,6 +34,7 @@ from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.schema import is_narrowing, validate_schema
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
 
 # What a malformed or refused row raises: the state store's own error family plus the shape errors
 # a hand-edited payload produces.
-_ROW_ERRORS = (StatesError, KeyError, TypeError, ValueError, ValidationError)
+_ROW_ERRORS = (StatesError, KeyError, TypeError, ValueError)
 
 type _AttachmentKey = tuple[str, str]
 
@@ -94,13 +95,21 @@ async def restore_configuration(service: StatesService, payload: dict[str, Any],
     _tally(report, rows, refused, existed)
 
 
+def _validated_row[M: BaseModel](model: type[M], row: dict[str, Any]) -> M:
+    """``row`` validated as ``model``; a refused row raises ``ValueError`` naming each refusal, quoting no value."""
+    try:
+        return model.model_validate(row)
+    except ValidationError as exc:
+        raise ValueError(refusals_text(model, exc)) from exc
+
+
 async def _check_templates(payload: dict[str, Any], rows: _Rows, refused: _Refusals) -> None:
     for entry in payload.get("templates") or []:
         name = entry.get("name") if isinstance(entry, dict) else None
         try:
             if not isinstance(entry, dict):
                 raise TypeError(f"template row must be an object, got {type(entry).__name__}")
-            doc = StateTemplateDocument.model_validate(entry)
+            doc = _validated_row(StateTemplateDocument, entry)
             await assert_templates_recorded(state_template_template_refs(doc), TemplateValidationError)
             await validate_template_document(entry)
             if isinstance(doc.schema_, dict):
@@ -120,7 +129,7 @@ async def _check_declarations(service: StatesService, payload: dict[str, Any], r
             effective = entry.get("effective_schema")
             if not isinstance(effective, dict):
                 raise TypeError("the declaration row carries no effective_schema object")
-            decl = StateDeclaration.model_validate({k: v for k, v in entry.items() if k != "effective_schema"})
+            decl = _validated_row(StateDeclaration, {k: v for k, v in entry.items() if k != "effective_schema"})
             validate_schema(effective)
             if isinstance(decl.schema_, dict):
                 validate_schema(decl.schema_)

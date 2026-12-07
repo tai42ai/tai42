@@ -16,7 +16,13 @@ from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.presets import definition
-from tai42_skeleton.presets.definition import PresetDefinitionError, check_preset_body, output_schema_body_error
+from tai42_skeleton.presets.definition import (
+    PresetDefinitionError,
+    check_preset_body,
+    check_restored_preset_body,
+    output_schema_body_error,
+    require_preset_description,
+)
 from tai42_skeleton.tools import state_binding as state_binding_module
 
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
@@ -65,6 +71,44 @@ async def test_a_name_outside_the_tool_name_alphabet_is_refused() -> None:
         await check_preset_body(
             _body(), name="bad/name", check_binding=state_binding_module.validate_and_attach_binding
         )
+
+
+_BLANK_DESCRIPTION = "a preset description must not be empty"
+
+
+@pytest.mark.parametrize("description", ["", "  "])
+async def test_a_blank_description_is_refused_before_the_binding_is_checked(monkeypatch, description) -> None:
+    calls = _patch_seams(monkeypatch)
+    with pytest.raises(PresetDefinitionError) as caught:
+        await check_preset_body(
+            _body(description=description, state_binding=_BINDING.model_dump()),
+            name="p",
+            check_binding=state_binding_module.validate_and_attach_binding,
+        )
+    assert str(caught.value) == _BLANK_DESCRIPTION
+    assert calls == {"attach": [], "validate": [], "restore": []}
+
+
+async def test_a_draft_that_omitted_its_description_skips_the_description_rule() -> None:
+    await check_preset_body(
+        _body(description=""),
+        name="p",
+        check_binding=state_binding_module.validate_binding,
+        description_given=False,
+    )
+
+
+async def test_the_restore_refuses_a_blank_description() -> None:
+    with pytest.raises(PresetDefinitionError) as caught:
+        await check_restored_preset_body(_body(description=""), name="p")
+    assert str(caught.value) == _BLANK_DESCRIPTION
+
+
+def test_the_description_rule_refuses_a_blank_and_passes_a_described_value() -> None:
+    with pytest.raises(PresetDefinitionError) as caught:
+        require_preset_description("  ")
+    assert str(caught.value) == _BLANK_DESCRIPTION
+    assert require_preset_description("d") is None
 
 
 async def test_a_non_object_output_schema_is_refused_with_the_door_text() -> None:

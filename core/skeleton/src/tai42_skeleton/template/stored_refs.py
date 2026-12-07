@@ -21,6 +21,7 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_kit.settings import registered_settings, settings_field_env_value
 
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.template.stored_names import stored_ids_named
 
 
@@ -113,7 +114,8 @@ def setting_template_refs(setting: TemplatedSetting) -> list[TemplateRef]:
     try:
         text = TemplatedText.model_validate_json(setting.raw)
     except ValidationError as exc:
-        raise ValueError(f"setting {setting.env_var} is not a templated text: {exc}") from exc
+        refusals = refusals_text(TemplatedText, exc)
+        raise ValueError(f"setting {setting.env_var} is not a templated text: {refusals}") from exc
     return _ref(text, setting.site)
 
 

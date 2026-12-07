@@ -341,6 +341,12 @@ def test_create_unknown_base_400(versioning_pg, emit):
     asyncio.run(run())
 
 
+_EMPTY_COMBO_400 = (
+    "invalid preset body: extensions.0: Value error, an extension combo must not be empty; "
+    "a combo names at least one extension"
+)
+
+
 def test_create_explicit_empty_extensions_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -348,10 +354,33 @@ def test_create_explicit_empty_extensions_400(versioning_pg, emit):
                 json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[]))
             )
             assert resp.status_code == 400
+            assert response_error(resp) == "explicit empty 'extensions' is rejected; omit the field for no extensions"
             resp = await router.create_preset(
                 json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[[]]))
             )
             assert resp.status_code == 400
+            assert response_error(resp) == _EMPTY_COMBO_400
+            assert "input_value=" not in response_error(resp)
+            resp = await router.create_preset(
+                json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions="nope"))
+            )
+            assert resp.status_code == 400
+            assert response_error(resp) == "invalid preset body: extensions: Input should be a valid list"
+
+    asyncio.run(run())
+
+
+def test_save_version_empty_combo_400(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body("x")))
+            assert resp.status_code == 200, response_error(resp)
+            resp = await router.save_version(
+                json_request("POST", "/api/presets/x/versions", name="x", body={"extensions": [[]]})
+            )
+            assert resp.status_code == 400
+            assert response_error(resp) == _EMPTY_COMBO_400
+            assert "input_value=" not in response_error(resp)
 
     asyncio.run(run())
 
@@ -925,8 +954,7 @@ def test_save_version_explicit_empty_description_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="original")
-            # An explicit empty description is rejected — the resulting description is
-            # validated non-empty on every save.
+            # An explicit empty description is rejected by the body rule at the write.
             resp = await router.save_version(
                 json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": ""})
             )
@@ -1036,14 +1064,14 @@ def test_create_missing_description_400_nothing_written(versioning_pg, emit):
 def test_create_blank_or_whitespace_description_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            # An explicit empty description is refused at the HTTP edge (non-empty
-            # string required); a whitespace-only one passes the edge but fails the
-            # op's non-empty gate. Both are a 400 that writes nothing.
+            # An empty and a whitespace-only description are each refused by the body rule:
+            # a 400 carrying its text that writes nothing.
             for bad in ("", "   "):
                 resp = await router.create_preset(
                     json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", description=bad))
                 )
                 assert resp.status_code == 400, repr(bad)
+                assert response_error(resp) == "a preset description must not be empty", repr(bad)
             assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
@@ -2533,8 +2561,7 @@ def test_validate_version_empty_description_invalid(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"}, description="original")
-            # An explicit empty description is an invalid version draft (mirrors the
-            # store view's non-empty gate).
+            # An explicit empty description is an invalid version draft (the body rule's verdict).
             data = response_data(await _validate({"name": "ver", "description": ""}))
             assert data["valid"] is False
             assert "description must not be empty" in data["error"]
@@ -3162,7 +3189,7 @@ def test_a_document_rule_refusal_answers_its_own_text_never_the_binding_prefix(
     from tai42_skeleton.operations.presets import authoring
     from tai42_skeleton.presets.definition import PresetDefinitionError
 
-    async def _refuse(body, *, name, check_binding) -> None:
+    async def _refuse(body, *, name, check_binding, description_given=True) -> None:
         raise PresetDefinitionError("probe body refusal")
 
     monkeypatch.setattr(authoring, "check_preset_body", _refuse)

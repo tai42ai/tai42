@@ -170,26 +170,13 @@ async def test_rename_name_conflict_raises_before_store_write(store):
     assert ("preset", "src") in store.docs
 
 
-# -- extension validation ----------------------------------------------------
-
-
-async def test_create_rejects_empty_inner_combo(view):
-    with pytest.raises(ValueError, match="empty combo"):
-        await view.create_preset(_spec(), extensions=[["chain"], []], ownership=DEPLOYMENT_PRESET)
-    with pytest.raises(ValueError, match="empty combo"):
-        await view.create_preset(_spec(), extensions=[[]], ownership=DEPLOYMENT_PRESET)
+# -- extensions --------------------------------------------------------------
 
 
 async def test_create_allows_empty_outer_extensions(view):
     # Empty OUTER list is valid on create (no extensions).
     rec = await view.create_preset(_spec(), extensions=[], ownership=DEPLOYMENT_PRESET)
     assert rec.active_version == 1
-
-
-async def test_save_version_rejects_empty_inner_combo(view):
-    await view.create_preset(_spec(), extensions=[["chain"]], ownership=DEPLOYMENT_PRESET)
-    with pytest.raises(ValueError, match="empty combo"):
-        await view.save_version("p", extensions=[["batch"], []])
 
 
 # -- carry-forward matrix ----------------------------------------------------
@@ -274,23 +261,6 @@ async def test_save_version_explicit_non_empty_description_sets_it(view):
     assert (await view.get_active_body("p")).description == "edited"
 
 
-async def test_save_version_rejects_explicit_empty_description(view):
-    await _seed(view)
-    # An explicit "" is not a carry-forward; the resulting description is validated
-    # non-empty and the store view rejects it.
-    with pytest.raises(ValueError, match="description must not be empty"):
-        await view.save_version("p", description="")
-
-
-async def test_create_rejects_empty_description(view):
-    with pytest.raises(ValueError, match="description must not be empty"):
-        await view.create_preset(
-            PresetSpec(name="p", description=" ", base_tool="weather", fixed_kwargs={"a": 1}),
-            extensions=[],
-            ownership=DEPLOYMENT_PRESET,
-        )
-
-
 async def test_rollback_restores_older_description(view):
     await view.create_preset(
         PresetSpec(name="p", description="v1 desc", base_tool="weather", fixed_kwargs={"a": 1}),
@@ -352,19 +322,12 @@ async def test_save_version_output_schema_explicit_none_clears(view):
 
 def test_stored_body_parses_a_described_body():
     raw = {"base_tool": "weather", "description": "d", "fixed_kwargs": {"a": 1}, "extensions": []}
-    assert stored_preset_body("p", raw).description == "d"
-
-
-@pytest.mark.parametrize("description", ["", "  "])
-def test_stored_body_rejects_a_blank_description(description):
-    raw = {"base_tool": "weather", "description": description, "fixed_kwargs": {}, "extensions": []}
-    with pytest.raises(ValueError, match="stored preset 'p' has an empty description"):
-        stored_preset_body("p", raw)
+    assert stored_preset_body(raw).description == "d"
 
 
 def test_stored_body_rejects_a_missing_description():
     with pytest.raises(ValueError, match="description"):
-        stored_preset_body("p", {"base_tool": "weather", "fixed_kwargs": {}, "extensions": []})
+        stored_preset_body({"base_tool": "weather", "fixed_kwargs": {}, "extensions": []})
 
 
 async def test_a_created_preset_carries_its_ownership_record_on_every_record_read(view) -> None:

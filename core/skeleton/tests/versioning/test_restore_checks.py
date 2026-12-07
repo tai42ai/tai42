@@ -28,6 +28,7 @@ from tai42_skeleton.versioning.restore_checks import (
 )
 
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 
 _KIND = "probe-doc"
@@ -137,9 +138,7 @@ async def test_a_row_that_is_no_document_record_is_refused_unchecked(pg, seen) -
         "versions": [_version(1, 1, 1, {"n": 1}), _version(2, 2, 1, {"n": 1})],
     }
     report = await import_versioned_documents(payload)
-    assert len(report.errors) == 1
-    assert report.errors[0].startswith("probe-doc 'doc-a': ")
-    assert "ownership" in report.errors[0]
+    assert report.errors == ["probe-doc 'doc-a': ownership: Input should be a valid dictionary"]
     assert (report.created, report.skipped) == (1, 1)
     assert seen == [("doc-b", {"n": 1})]
     assert [v["document_id"] for v in pg.versions] == [2]
@@ -201,6 +200,61 @@ async def test_an_existing_document_under_overwrite_is_checked(pg, seen) -> None
     assert report.errors == ["probe-doc 'doc-a': the body is refused"]
     assert report.updated == 0
     assert report.skipped == 1
+
+
+async def test_a_preset_row_the_body_model_refuses_is_refused_naming_the_rule(pg) -> None:
+    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
+
+    body = {"base_tool": "b", "description": "d", "extensions": [["chain"], []]}
+    document = _document(1, "p", kind="preset") | {"ownership": DEPLOYMENT_PRESET_FIELDS}
+    payload = {"documents": [document], "versions": [_version(1, 1, 1, body)]}
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == [
+        "preset 'p': extensions.1: Value error, an extension combo must not be empty; "
+        "a combo names at least one extension"
+    ]
+    assert pg.documents == []
+
+
+async def test_a_preset_row_with_a_blank_description_is_refused_by_the_body_rule(pg) -> None:
+    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
+
+    document = _document(1, "p", kind="preset") | {"ownership": DEPLOYMENT_PRESET_FIELDS}
+    payload = {"documents": [document], "versions": [_version(1, 1, 1, {"base_tool": "b", "description": ""})]}
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["preset 'p': a preset description must not be empty"]
+    assert pg.documents == []
+
+
+async def test_a_preset_row_whose_ownership_record_the_model_refuses_is_refused_naming_the_rule(pg) -> None:
+    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
+
+    ownership = DEPLOYMENT_PRESET_FIELDS | {"visibility": "sneaky-value"}
+    document = _document(1, "p", kind="preset") | {"ownership": ownership}
+    payload = {"documents": [document], "versions": [_version(1, 1, 1, {"base_tool": "b", "description": "d"})]}
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["preset 'p': visibility: Input should be 'private' or 'shared'"]
+    assert pg.documents == []
+
+
+async def test_a_role_row_whose_condition_is_no_templated_text_is_refused_naming_the_rule(pg) -> None:
+    import tai42_skeleton.access_control.roles  # noqa: F401 — registers the role kind's reader on import
+
+    payload = {
+        "documents": [_document(1, "r", kind="role")],
+        "versions": [_version(1, 1, 1, {"condition": {"content": 1}})],
+    }
+
+    report = await import_versioned_documents(payload)
+
+    assert report.errors == ["role 'r': content: Input should be a valid string"]
+    assert pg.documents == []
 
 
 def test_presets_register_their_restore_check() -> None:

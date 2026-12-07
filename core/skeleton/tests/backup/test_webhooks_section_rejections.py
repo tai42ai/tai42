@@ -107,6 +107,19 @@ async def test_a_hook_and_a_link_record_breaking_their_models_are_reported_namin
         assert "errors.pydantic.dev" not in error
 
 
+async def test_a_topic_verifier_breaking_its_model_is_reported_naming_the_rule_never_the_binding(store) -> None:
+    doc = {
+        "hooks": [],
+        "trigger_links": [],
+        "topic_verifiers": {"t": {"verifier": "", "config": {"secret_env": "S3CR3T_ENV"}}},
+        "tombstones": [],
+    }
+    report = await webhooks_section._import_webhooks(doc)
+    assert report.errors == ["topic verifier 't': verifier: String should have at least 1 character"]
+    assert report.skipped == 1
+    assert await store.manager.get_topic_verifier("t") is None
+
+
 async def test_import_with_access_control_off_rejects_a_keyed_row_per_record_and_restores_a_keyless_one(
     store,
 ) -> None:

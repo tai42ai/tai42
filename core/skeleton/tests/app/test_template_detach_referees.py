@@ -35,7 +35,7 @@ def _patch_preset_store(monkeypatch, versions_by_name: dict[str, list[tuple[int,
 
     async def list_version_bodies() -> dict[str, list[tuple[int, object]]]:
         return {
-            name: [(version, stored_preset_body(name, body)) for version, body in versions]
+            name: [(version, stored_preset_body(body)) for version, body in versions]
             for name, versions in versions_by_name.items()
         }
 

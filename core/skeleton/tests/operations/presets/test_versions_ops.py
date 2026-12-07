@@ -36,28 +36,6 @@ def test_save_version_schema_error_400(versioning_pg) -> None:
     asyncio.run(run())
 
 
-def test_save_version_store_value_error_400(versioning_pg, monkeypatch) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            await _create("s", fixed_kwargs={"units": "v"})
-
-            async def boom(self, *a, **k):
-                raise ValueError("bad version payload")
-
-            monkeypatch.setattr(type(instance.app.presets.store), "save_version", boom)
-            with pytest.raises(preset_ops.BadRequestError, match="bad version payload"):
-                await preset_ops.save_version(
-                    name="s",
-                    fixed_kwargs={"units": "z"},
-                    extensions=None,
-                    output_schema=None,
-                    output_schema_provided=False,
-                    description=None,
-                )
-
-    asyncio.run(run())
-
-
 def test_save_version_store_not_found_404(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -252,5 +230,76 @@ def test_rollback_rejected_by_write_validator_400(versioning_pg) -> None:
             with pytest.raises(preset_ops.BadRequestError) as exc_info:
                 await preset_ops.rollback_preset(name="w", version=1)
             assert exc_info.value.message == "rollback rejected"
+
+    asyncio.run(run())
+
+
+def test_save_version_refuses_an_empty_combo_by_the_body_rule(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("s", fixed_kwargs={"units": "v"})
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.save_version(
+                    name="s",
+                    fixed_kwargs=None,
+                    extensions=[["exta"], []],
+                    output_schema=None,
+                    output_schema_provided=False,
+                    description=None,
+                )
+            assert caught.value.message == (
+                "invalid preset body: extensions.1: Value error, an extension combo must not be empty; "
+                "a combo names at least one extension"
+            )
+            assert "input_value=" not in caught.value.message
+
+    asyncio.run(run())
+
+
+def test_save_version_refuses_an_explicit_blank_description_by_the_body_rule(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("s", fixed_kwargs={"units": "v"})
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.save_version(
+                    name="s",
+                    fixed_kwargs=None,
+                    extensions=None,
+                    output_schema=None,
+                    output_schema_provided=False,
+                    description="",
+                )
+            assert caught.value.message == "a preset description must not be empty"
+            assert (await instance.app.presets.store.get_preset("s")).active_version == 1
+
+    asyncio.run(run())
+
+
+def test_rollback_refuses_a_stored_version_with_a_blank_description_by_the_body_rule(
+    versioning_pg, monkeypatch
+) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("r", fixed_kwargs={"units": "v"})
+            await preset_ops.save_version(
+                name="r",
+                fixed_kwargs={"units": "w"},
+                extensions=None,
+                output_schema=None,
+                output_schema_provided=False,
+                description=None,
+            )
+
+            real_get_version = instance.app.presets.store.get_version
+
+            async def blank(self, name, version):
+                row = await real_get_version(name, version)
+                return SimpleNamespace(body={**row.body, "description": ""})
+
+            monkeypatch.setattr(type(instance.app.presets.store), "get_version", blank)
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.rollback_preset(name="r", version=1)
+            assert caught.value.message == "a preset description must not be empty"
+            assert (await instance.app.presets.store.get_preset("r")).active_version == 2
 
     asyncio.run(run())

@@ -76,6 +76,13 @@ def is_valid_preset_name(name: str) -> bool:
     return _PRESET_NAME_RE.fullmatch(name) is not None
 
 
+def preset_name_refusal(name: str) -> str | None:
+    """The preset-name law's refusal text, or None when ``name`` is a valid preset name."""
+    if is_valid_preset_name(name):
+        return None
+    return f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}"
+
+
 def output_schema_extension_clash(
     extensions: Sequence[Sequence[ExtensionElement]], declares_output_schema: Callable[[ExtensionElement], bool]
 ) -> str | None:
@@ -306,8 +313,9 @@ class PresetManager:
         door passes the just-created record's ``active_version`` (defaults to ``1`` —
         the version a fresh create always mints).
         """
-        if not is_valid_preset_name(name):
-            raise ValueError(f"invalid preset name {name!r}: must match {_PRESET_NAME_RE.pattern}")
+        name_refusal = preset_name_refusal(name)
+        if name_refusal is not None:
+            raise ValueError(name_refusal)
         async with self._locks[name]:
             await self._register(
                 name,

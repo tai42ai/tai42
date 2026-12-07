@@ -176,8 +176,9 @@ async def test_list_refuses_rows_that_are_not_schedule_list_rows():
                 await schedules_ops.list_schedules()
         finally:
             _backend().list_rows_override = None
-    assert caught.value.message.startswith(
-        "the scheduling backend's backend_list_schedules returned rows that are not ScheduleListRow: 0.kwargs"
+    assert caught.value.message == (
+        "the scheduling backend's backend_list_schedules returned rows that are not ScheduleListRow: "
+        "0: Extra inputs are not permitted"
     )
 
 

@@ -23,7 +23,7 @@ from tai42_skeleton.operations.projection import project_operations
 # DELETE op (the adapter's DELETE rule) so the projection oracle sees it.
 from tai42_skeleton.routers import presets as _presets_router  # noqa: F401
 
-from .conftest import _create, _manifest
+from .conftest import _create, _manifest, preset_stored
 
 # -- destructive projection --------------------------------------------------
 
@@ -293,5 +293,63 @@ def test_create_write_validator_exception_propagates(versioning_pg) -> None:
             # A validator exception surfaces loudly — never swallowed, never a pass.
             with pytest.raises(RuntimeError, match="validator kaput"):
                 await _create("w", fixed_kwargs={"units": "v"})
+
+    asyncio.run(run())
+
+
+# -- create: the preset body's combo rule, on every door -------------------
+
+_EMPTY_COMBO = (
+    "invalid preset body: extensions.0: Value error, an extension combo must not be empty; "
+    "a combo names at least one extension"
+)
+
+
+def test_create_refuses_an_empty_combo_before_any_write(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            deleted: list[str] = []
+
+            async def delete_meta(self, name: str) -> None:
+                deleted.append(name)
+
+            monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await _create("p", extensions=[[]])
+            assert caught.value.message == _EMPTY_COMBO
+            assert deleted == []
+            assert not await preset_stored("p")
+
+    asyncio.run(run())
+
+
+def test_create_refuses_a_malformed_combo_element_by_the_body_rule(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await _create("p", extensions=[[5]])
+            assert caught.value.message == (
+                "invalid preset body: extensions.0: Value error, an extension element is a non-empty "
+                "extension name or a {'name', 'config'} mapping"
+            )
+            assert "input_value=" not in caught.value.message
+
+    asyncio.run(run())
+
+
+def test_create_refuses_a_blank_description_by_the_body_rule_before_any_write(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            deleted: list[str] = []
+
+            async def delete_meta(self, name: str) -> None:
+                deleted.append(name)
+
+            monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await _create("p", description="  ")
+            assert caught.value.message == "a preset description must not be empty"
+            assert deleted == []
+            assert not await preset_stored("p")
 
     asyncio.run(run())

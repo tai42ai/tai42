@@ -257,15 +257,18 @@ async def _check_body_at_door(body: PresetBody, *, name: str) -> None:
             raise BadRequestError(str(exc)) from exc
 
 
-async def _dry_run_body_error(body: PresetBody, *, name: str) -> str | None:
+async def _dry_run_body_error(body: PresetBody, *, name: str, description_given: bool) -> str | None:
     """The document check's dry-run verdict over ``body``: the same rules, the binding validated but never attached.
 
-    A document rule's refusal is its own message; a binding refusal (or any other ``ValueError``)
-    is ``invalid state_binding: …``; ``None`` when the body passes. Any other failure (an unbound
-    or failing states store) is not a verdict on the draft and propagates.
+    ``description_given`` is whether the draft gave its ``description``. A document rule's refusal
+    is its own message; a binding refusal (or any other ``ValueError``) is ``invalid state_binding: …``;
+    ``None`` when the body passes. Any other failure (an unbound or failing states store) is not a
+    verdict on the draft and propagates.
     """
     try:
-        await check_preset_body(body, name=name, check_binding=state_binding.validate_binding)
+        await check_preset_body(
+            body, name=name, check_binding=state_binding.validate_binding, description_given=description_given
+        )
     except PresetDefinitionError as exc:
         return str(exc)
     except ValueError as exc:

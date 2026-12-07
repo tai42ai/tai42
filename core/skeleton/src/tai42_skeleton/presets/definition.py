@@ -1,10 +1,10 @@
 """The preset document's save rules: the checks whose verdict depends on the preset body alone.
 
 Every preset write door and the versioned-document restore run :func:`check_preset_body`. It
-judges the document (its name, its schemas, its state binding) against the stores a restore
-fills before it (templates, states), never against the live process registries (tools, agents,
-extensions, the presets' per-base registries): those rules stay at the doors, and a restored
-preset whose base the live registry cannot bind is quarantined by the preset rehydrate.
+judges the document (its description, its name, its schemas, its state binding) against the
+stores a restore fills before it (templates, states), never against the live process registries
+(tools, agents, extensions, the presets' per-base registries): those rules stay at the doors, and
+a restored preset whose base the live registry cannot bind is quarantined by the preset rehydrate.
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
-from tai42_contract.presets import PresetBody
+from pydantic import ValidationError
+from tai42_contract.presets import PresetBody, PresetOwnership
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
@@ -21,7 +21,8 @@ from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.utils.data.json_schema_util import InvalidJsonSchemaError, check_json_schema
 from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schema_body
 
-from tai42_skeleton.presets.manager import branch_input_schema_error, is_valid_preset_name
+from tai42_skeleton.model_refusals import refusals_text
+from tai42_skeleton.presets.manager import branch_input_schema_error, preset_name_refusal
 from tai42_skeleton.presets.maps import PresetMapError, resolve_preset_maps
 from tai42_skeleton.presets.store import stored_preset_body, stored_preset_ownership
 from tai42_skeleton.storage.references import assert_templates_recorded
@@ -37,6 +38,12 @@ _PRESET_KIND = "preset"
 
 class PresetDefinitionError(ValueError):
     """A preset body the document rules refuse; the message is the refusal a door answers with."""
+
+
+def require_preset_description(description: str) -> None:
+    """The preset description is the bound tool's LLM-facing docstring: it must not be blank."""
+    if not description.strip():
+        raise PresetDefinitionError("a preset description must not be empty")
 
 
 async def output_schema_body_error(output_schema: TemplatedText | dict[str, Any] | None) -> str | None:
@@ -83,17 +90,28 @@ async def preset_maps_body_error(
     return None
 
 
-async def check_preset_body(body: PresetBody, *, name: str, check_binding: BindingCheck) -> None:
+async def check_preset_body(
+    body: PresetBody, *, name: str, check_binding: BindingCheck, description_given: bool = True
+) -> None:
     """Run the preset document's save rules over ``body`` stored under ``name``, as the writer.
 
-    In order: the name law, the output-schema body rules, the input-schema resolution, the map
-    rules, whether the extensions can present the input schema, then the state binding when the
-    body carries one, through ``check_binding``: the save's (validated, its templates attached)
-    or the dry run's (validated only). Each body a field names by stored file is rendered, the
-    writer's use of it. The document rules raise :class:`PresetDefinitionError`; the binding's
-    own errors propagate as the binding validation raises them, for the caller to classify by type.
+    In order: the non-empty description, the name law, the output-schema body rules, the
+    input-schema resolution, the map rules, whether the extensions can present the input schema,
+    then the state binding when the body carries one, through ``check_binding``: the save's
+    (validated, its templates attached) or the dry run's (validated only). Each body a field
+    names by stored file is rendered, the writer's use of it. The document rules raise
+    :class:`PresetDefinitionError`; the binding's own errors propagate as the binding validation
+    raises them, for the caller to classify by type. ``description_given=False`` is the
+    create-mode dry run's statement that the draft omitted ``description``: the description rule
+    is then left to the create door.
     """
-    await _check_body(body, name=name, check_binding=check_binding, rendered=lambda _value: True)
+    await _check_body(
+        body,
+        name=name,
+        check_binding=check_binding,
+        rendered=lambda _value: True,
+        description_given=description_given,
+    )
 
 
 async def check_restored_preset_body(body: PresetBody, *, name: str) -> None:
@@ -121,6 +139,7 @@ async def check_restored_preset_body(body: PresetBody, *, name: str) -> None:
         name=name,
         check_binding=state_binding.validate_restored_binding,
         rendered=lambda value: not _stored_ids(value),
+        description_given=True,
     )
 
 
@@ -129,11 +148,28 @@ def _stored_ids(value: Any) -> list[str]:
 
 
 async def _check_body(
-    body: PresetBody, *, name: str, check_binding: BindingCheck, rendered: Callable[[Any], bool]
+    body: PresetBody,
+    *,
+    name: str,
+    check_binding: BindingCheck,
+    rendered: Callable[[Any], bool],
+    description_given: bool,
 ) -> None:
     """The document rules in order; a field ``rendered`` refuses is left to its use."""
-    if not is_valid_preset_name(name):
-        raise PresetDefinitionError(f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}")
+    if description_given:
+        require_preset_description(body.description)
+    name_refusal = preset_name_refusal(name)
+    if name_refusal is not None:
+        raise PresetDefinitionError(name_refusal)
+    await _check_field_bodies(body, name=name, rendered=rendered)
+    if isinstance(body.state_binding, StateBinding):
+        from tai42_skeleton.app import instance
+
+        await check_binding(instance.app, body.state_binding)
+
+
+async def _check_field_bodies(body: PresetBody, *, name: str, rendered: Callable[[Any], bool]) -> None:
+    """The schema and map rules over the fields' bodies; a field ``rendered`` refuses is left to its use."""
     if rendered(body.output_schema):
         schema_error = await output_schema_body_error(body.output_schema)
         if schema_error is not None:
@@ -155,16 +191,23 @@ async def _check_body(
         branch_error = await branch_input_schema_error(name, body.extensions, body.input_schema)
         if branch_error is not None:
             raise PresetDefinitionError(branch_error)
-    if isinstance(body.state_binding, StateBinding):
-        from tai42_skeleton.app import instance
-
-        await check_binding(instance.app, body.state_binding)
 
 
 async def _restore_check(record: DocumentRecord, body: dict[str, Any]) -> None:
-    """The preset kind's restore check: the row's ownership record, then :func:`check_restored_preset_body`."""
-    stored_preset_ownership(record)
-    await check_restored_preset_body(stored_preset_body(record.name, body), name=record.name)
+    """The preset kind's restore check: the row's body, its ownership record, then :func:`check_restored_preset_body`.
+
+    A body or an ownership record the model refuses raises ``ValueError`` naming each refusal,
+    quoting no value.
+    """
+    try:
+        preset = stored_preset_body(body)
+    except ValidationError as exc:
+        raise ValueError(refusals_text(PresetBody, exc)) from exc
+    try:
+        stored_preset_ownership(record)
+    except ValidationError as exc:
+        raise ValueError(refusals_text(PresetOwnership, exc)) from exc
+    await check_restored_preset_body(preset, name=record.name)
 
 
 register_restore_check(_PRESET_KIND, _restore_check)
@@ -176,4 +219,5 @@ __all__ = [
     "check_restored_preset_body",
     "output_schema_body_error",
     "preset_maps_body_error",
+    "require_preset_description",
 ]

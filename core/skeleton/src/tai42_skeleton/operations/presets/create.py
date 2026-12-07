@@ -11,7 +11,6 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap, PresetSeed
@@ -35,6 +34,7 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     operation,
 )
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
@@ -62,7 +62,7 @@ from tai42_skeleton.operations.reference_graph import (
 )
 from tai42_skeleton.operations.response_models.presets import PresetCreateResult
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.presets.manager import is_valid_preset_name
+from tai42_skeleton.presets.manager import preset_name_refusal
 from tai42_skeleton.presets.store import stored_preset_ownership
 
 logger = logging.getLogger(__name__)
@@ -86,8 +86,9 @@ async def _check_create_name(name: str, mgr: Any) -> None:
     # A preset name is a live tool name + a ``{name}`` route segment, so it must be
     # tool-name-safe (a slash-bearing name would never match the routes; an
     # over-long one collides after client-tool truncation).
-    if not is_valid_preset_name(name):
-        raise BadRequestError(f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}")
+    name_refusal = preset_name_refusal(name)
+    if name_refusal is not None:
+        raise BadRequestError(name_refusal)
     if mgr.is_quarantined(name):
         raise ConflictError(f"a quarantined preset {name!r} exists — delete the quarantined record first")
     if await mgr.name_conflicts(name):
@@ -323,11 +324,6 @@ async def _create_preset_core(
     by the acting principal (:func:`requested_preset_ownership`), the seed applier passes
     :func:`seeded_preset_ownership`.
     """
-    # The description is the bound tool's LLM-facing docstring — required non-empty on
-    # every create path, so no path produces an empty-docstring preset tool.
-    if not description.strip():
-        raise BadRequestError("a preset description must not be empty")
-
     mgr = instance.app.preset_manager
     # Ordered name pre-checks (name safety + the collision cascade) and the base rule.
     await _check_create_name(name, mgr)
@@ -340,16 +336,20 @@ async def _create_preset_core(
     if authoring_error is not None:
         raise BadRequestError(authoring_error)
 
-    body = PresetBody(
-        base_tool=base_tool,
-        description=description,
-        fixed_kwargs=fixed_kwargs,
-        extensions=extensions,
-        output_schema=output_schema,
-        input_schema=input_schema,
-        input_map=input_map,
-        output_map=output_map,
-        state_binding=state_binding,
+    body = validate_body(
+        PresetBody,
+        {
+            "base_tool": base_tool,
+            "description": description,
+            "fixed_kwargs": fixed_kwargs,
+            "extensions": extensions,
+            "output_schema": output_schema,
+            "input_schema": input_schema,
+            "input_map": input_map,
+            "output_map": output_map,
+            "state_binding": state_binding,
+        },
+        "preset body",
     )
     # Validate-before-commit: reject an unknown/illegal extension combo and a body that cannot
     # bake, BEFORE any store write, so a bad create is a 400 that never persists a row.

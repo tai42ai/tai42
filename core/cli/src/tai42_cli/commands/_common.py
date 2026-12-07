@@ -23,7 +23,7 @@ from typing import Annotated, Any
 from urllib.parse import quote
 
 import typer
-from tai42_contract.manifest import ExtensionElement, normalize_extension_element
+from tai42_contract.manifest import ExtensionElement, normalize_extension_combo
 
 from tai42_cli.commands._route_columns import ROUTE_TABLE_SHAPES
 from tai42_cli.context import AppContext
@@ -122,51 +122,31 @@ def parse_json_value(value: str, *, param_hint: str) -> Any:
         raise typer.BadParameter(f"must be valid JSON: {exc}", param_hint=param_hint) from exc
 
 
-def parse_extension_element(element: Any, *, param_hint: str) -> ExtensionElement:
-    """One combo element in the lossless extension-combo syntax, structurally validated by the contract.
-
-    It is a non-empty extension NAME (a bare JSON string), or a
-    ``{"name": <non-empty str>, "config": <object>}`` object binding author config to it with no
-    other keys — the ``ExtensionElement`` the ``/api/tools/{name}/extensions`` and ``/api/presets``
-    doors accept, so a combo authored on the CLI round-trips losslessly to the wire. Anything else
-    raises a usage error.
-    """
-    try:
-        return normalize_extension_element(element)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc), param_hint=param_hint) from exc
-
-
 def parse_extension_combo(value: str, *, param_hint: str) -> list[ExtensionElement]:
-    """Parse ONE extension combo — a JSON array of combo elements (see :func:`parse_extension_element`).
+    """Parse ONE extension combo as the contract reads it, raising a usage error naming its refusal.
 
-    An empty combo is rejected: a combo names at least one extension.
+    A combo authored on the CLI is the ``ExtensionElement`` list the ``/api/tools/{name}/extensions``
+    and ``/api/presets`` doors accept, so it round-trips losslessly to the wire.
     """
-    parsed = parse_json_value(value, param_hint=param_hint)
-    if not isinstance(parsed, list) or not parsed:
-        raise typer.BadParameter("a combo must be a non-empty JSON array of extension elements", param_hint=param_hint)
-    return [parse_extension_element(element, param_hint=param_hint) for element in parsed]
+    return _normalized_combo(parse_json_value(value, param_hint=param_hint), param_hint=param_hint)
 
 
 def parse_extension_combos(value: str, *, param_hint: str) -> list[list[ExtensionElement]]:
-    """Parse a full extension spec — a JSON array of combos of combo elements.
+    """Parse a full extension spec — a JSON array of combos, each as the contract reads it.
 
-    Each combo is itself a non-empty array of combo elements (see
-    :func:`parse_extension_element`). An empty top-level array is legal (it clears the
-    tool's/preset's extensions); an empty inner combo is rejected, mirroring the doors' own
-    shape rule.
+    An empty top-level array is legal (it clears the tool's/preset's extensions).
     """
     parsed = parse_json_value(value, param_hint=param_hint)
     if not isinstance(parsed, list):
         raise typer.BadParameter("must be a JSON array of extension combos", param_hint=param_hint)
-    result: list[list[ExtensionElement]] = []
-    for combo in parsed:
-        if not isinstance(combo, list) or not combo:
-            raise typer.BadParameter(
-                "each combo must be a non-empty JSON array of extension elements", param_hint=param_hint
-            )
-        result.append([parse_extension_element(element, param_hint=param_hint) for element in combo])
-    return result
+    return [_normalized_combo(combo, param_hint=param_hint) for combo in parsed]
+
+
+def _normalized_combo(combo: object, *, param_hint: str) -> list[ExtensionElement]:
+    try:
+        return normalize_extension_combo(combo)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint=param_hint) from exc
 
 
 def _apply_kw_pairs(result: dict[str, Any], kw: Sequence[str] | None, *, param_hint: str) -> None:

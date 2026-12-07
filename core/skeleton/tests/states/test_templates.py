@@ -8,6 +8,7 @@ import re
 
 import pytest
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 from tai42_contract.states.errors import AttachConflictError, SchemaValidationError, TemplateValidationError
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data.json_schema_util import evaluated_subschemas
@@ -49,7 +50,7 @@ async def test_wrong_kind_refused() -> None:
 
 
 async def test_bad_name_refused() -> None:
-    with pytest.raises(TemplateValidationError, match="template name"):
+    with pytest.raises(ValidationError, match="template name"):
         await validate_template(_doc(name="Not A Name"))
 
 
@@ -57,7 +58,7 @@ async def test_bad_name_refused() -> None:
 async def test_template_name_slug_forbids_edge_and_double_hyphens(name: str) -> None:
     # The slug rule keeps the qualified ``tjq_<template>__<jq>`` handle unambiguous: a
     # leading/trailing/consecutive hyphen is refused.
-    with pytest.raises(TemplateValidationError, match="template name"):
+    with pytest.raises(ValidationError, match="template name"):
         await validate_template(_doc(name=name))
 
 
@@ -69,7 +70,7 @@ async def test_template_name_accepts_a_single_internal_hyphen() -> None:
 async def test_unknown_key_refused_plainly(key: str) -> None:
     # Any key outside the platform set is refused, naming what a state-template document
     # holds (template_jq/reconcile are IN the set; a consumer's own key like ``loop`` is not).
-    with pytest.raises(TemplateValidationError, match=f"{key}\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match=f"{key}\n  Extra inputs are not permitted"):
         await validate_template(_doc(**{key: {}}))
 
 
@@ -636,9 +637,9 @@ async def test_program_bad_name_or_param_refused() -> None:
 
 
 async def test_bad_or_missing_purpose_refused() -> None:
-    with pytest.raises(TemplateValidationError, match="purpose"):
+    with pytest.raises(ValidationError, match="purpose"):
         await validate_template(_planner_doc(template_jq={"v": {"jq": {"content": "."}}}))
-    with pytest.raises(TemplateValidationError, match="purpose"):
+    with pytest.raises(ValidationError, match="purpose"):
         await validate_template(_planner_doc(template_jq={"v": {"purpose": "verdict", "jq": {"content": "."}}}))
 
 
@@ -646,11 +647,11 @@ async def test_purpose_specific_keys_refused() -> None:
     # An ``input`` program may not declare ``reads``/``writes``; ``params`` is admitted on
     # BOTH purposes (an update's ``params`` names its ``$input`` keys). A key outside a
     # purpose's set is refused.
-    with pytest.raises(TemplateValidationError, match="declares no reads or writes"):
+    with pytest.raises(ValidationError, match="declares no reads or writes"):
         await validate_template(
             _planner_doc(template_jq={"v": {"purpose": "input", "writes": [["ledger"]], "jq": {"content": "."}}})
         )
-    with pytest.raises(TemplateValidationError, match="reads_x\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match="reads_x\n  Extra inputs are not permitted"):
         await validate_template(
             _planner_doc(template_jq={"u": {"purpose": "update", "reads_x": [["a"]], "jq": {"content": "[]"}}})
         )
@@ -773,7 +774,7 @@ async def test_reconcile_parses_three_jq_programs() -> None:
 
 
 async def test_reconcile_missing_a_program_is_refused() -> None:
-    with pytest.raises(TemplateValidationError, match=r"reconcile\.close\n  Field required"):
+    with pytest.raises(ValidationError, match=r"reconcile\.close\n  Field required"):
         await validate_template(_planner_doc(reconcile={"orphans": {"content": "."}, "resolutions": {"content": "."}}))
 
 
@@ -841,11 +842,11 @@ async def test_reconcile_by_id_is_accepted_and_round_trips() -> None:
 
 async def test_program_body_with_a_stray_key_is_refused() -> None:
     # A stray key inside the nested templated-text value is refused by the value type.
-    with pytest.raises(TemplateValidationError, match=r"template_jq\.v\.jq\.extra\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match=r"template_jq\.v\.jq\.extra\n  Extra inputs are not permitted"):
         await validate_template(
             _planner_doc(template_jq={"v": {"purpose": "input", "jq": {"content": ".", "extra": 1}}})
         )
-    with pytest.raises(TemplateValidationError, match=r"reconcile\.orphans\.extra\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match=r"reconcile\.orphans\.extra\n  Extra inputs are not permitted"):
         await validate_template(
             _planner_doc(
                 reconcile={

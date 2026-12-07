@@ -26,6 +26,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._broadcast import fleet_fanout
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
@@ -78,22 +79,26 @@ def _effective_version_body(
     Omitted → carry the active value; an explicit value — including a clearing
     ``[]`` or ``None`` — wins. The store applies the same rule on write; this mirrors it for
     pre-write validation, so the map pairing rule and the dry-run bake judge the body that
-    will bind. ``description`` is editable per version under the None-carry sentinel; the
-    resulting value is validated non-empty in the store view (this mirror only feeds the
-    dry run).
+    will bind. The composed body is validated by the model, its refusal the mapped 400.
+    ``description`` is editable per version under the None-carry sentinel; the resulting
+    value is checked by the body rule at the write.
     """
-    return PresetBody(
-        base_tool=active.base_tool,
-        description=active.description if description is None else description,
-        fixed_kwargs=active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
-        extensions=active.extensions if extensions is None else extensions,
-        output_schema=active.output_schema if not output_schema_provided else output_schema,
-        input_schema=active.input_schema if isinstance(input_schema, CarryForward) else input_schema,
-        input_map=active.input_map if isinstance(input_map, CarryForward) else input_map,
-        output_map=active.output_map if isinstance(output_map, CarryForward) else output_map,
-        # A version edit never changes the binding, so the write validator judges the active one —
-        # the same body create's validator sees, never a binding-less stand-in.
-        state_binding=active.state_binding,
+    return validate_body(
+        PresetBody,
+        {
+            "base_tool": active.base_tool,
+            "description": active.description if description is None else description,
+            "fixed_kwargs": active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
+            "extensions": active.extensions if extensions is None else extensions,
+            "output_schema": active.output_schema if not output_schema_provided else output_schema,
+            "input_schema": active.input_schema if isinstance(input_schema, CarryForward) else input_schema,
+            "input_map": active.input_map if isinstance(input_map, CarryForward) else input_map,
+            "output_map": active.output_map if isinstance(output_map, CarryForward) else output_map,
+            # A version edit never changes the binding, so the write validator judges the active one —
+            # the same body create's validator sees, never a binding-less stand-in.
+            "state_binding": active.state_binding,
+        },
+        "preset body",
     )
 
 
@@ -237,8 +242,6 @@ async def _save_version_core(
                 state_binding=state_binding,
                 tags=tags,
             )
-    except ValueError as exc:
-        raise BadRequestError(str(exc)) from exc
     except PresetNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} not found") from exc
 
@@ -350,7 +353,7 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
         target = await store.get_version(name, version)
     except PresetVersionNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} has no version {version}") from exc
-    target_body = stored_preset_body(name, target.body)
+    target_body = stored_preset_body(target.body)
     await assert_references_resolve(body_head_references(target_body))
     await _assert_body_binds(target_body, name=name)
     write_validator_error = await _write_validator_error(target_body)

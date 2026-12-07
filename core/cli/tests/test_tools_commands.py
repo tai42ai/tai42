@@ -271,7 +271,7 @@ def test_tools_apply_rejects_empty_combo(monkeypatch: pytest.MonkeyPatch) -> Non
 
     result = run_cli(monkeypatch, handler, ["tools", "apply", "my_tool", "--combo", "[]"])
     assert result.exit_code != 0
-    assert "non-empty" in result.output
+    assert "an extension combo must not be empty; a combo names at least one extension" in result.output
 
 
 def test_tools_apply_rejects_empty_string_element(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -374,7 +374,7 @@ def test_tools_extensions_add_rejects_non_array_combo(monkeypatch: pytest.Monkey
 
     result = run_cli(monkeypatch, handler, ["tools", "extensions-add", "my_tool", "--combo", '"chain"'])
     assert result.exit_code != 0
-    assert "non-empty JSON array" in result.output
+    assert "an extension combo is a non-empty list of extension elements" in result.output
 
 
 def test_tools_extensions_remove_surfaces_absent_combo_404(monkeypatch: pytest.MonkeyPatch) -> None:

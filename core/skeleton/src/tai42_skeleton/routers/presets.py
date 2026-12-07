@@ -119,8 +119,8 @@ register_door(API_PRESETS_DOOR)
 
 def _require_str(body: dict[str, Any], field: str) -> str:
     value = body.get(field)
-    if not isinstance(value, str) or not value:
-        raise BadRequestError(f"body must contain a non-empty string {field!r}")
+    if not isinstance(value, str):
+        raise BadRequestError(f"body must contain a string {field!r}")
     return value
 
 
@@ -195,8 +195,8 @@ async def _extract_save_version(request: Request) -> dict[str, Any]:
     output_map_provided = "output_map" in body
     output_map = read_output_map(body.get("output_map")) if output_map_provided else None
     # ``description`` follows the None-carry sentinel: absent → carry forward (``None``);
-    # present → set it (the resulting value is validated non-empty in the store view, so
-    # an explicit ``""`` is rejected there). It must be a string when present.
+    # present → set it (the body rule refuses a blank result at the write). It must be a
+    # string when present.
     description = None
     if "description" in body:
         description = body["description"]

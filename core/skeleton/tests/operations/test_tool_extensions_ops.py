@@ -186,8 +186,8 @@ def test_an_empty_combo_added_is_refused_naming_the_rule_never_the_dump(live_sto
         with pytest.raises(BadRequestError) as caught:
             await ops.modify_tool_extension_combos("echo", add=[[]])
         assert str(caught.value) == (
-            "invalid extensions for tool 'echo': extensions: Value error, extensions['echo'] combo must not be empty; "
-            "a combo names at least one extension"
+            "invalid extensions for tool 'echo': extensions: Value error, extensions['echo']: "
+            "an extension combo must not be empty; a combo names at least one extension"
         )
         assert "input_value=" not in str(caught.value)
         assert "errors.pydantic.dev" not in str(caught.value)

@@ -376,6 +376,17 @@ async def test_import_ownerless_token_is_a_loud_per_token_error(
     assert "k1" not in provider.identities
 
 
+async def test_import_token_whose_condition_is_no_templated_text_is_a_per_token_error_naming_the_rule(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"tokens": [_token("k1") | {"condition": {"content": 1}}]}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert report.created == 0
+    assert report.skipped == 1
+    assert report.errors == ["token 'k1': content: Input should be a valid string"]
+    assert "k1" not in provider.identities
+
+
 async def test_import_token_carrying_a_disabled_claim_is_a_loud_per_token_error(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:

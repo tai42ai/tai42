@@ -24,6 +24,7 @@ from typing import Any, Literal
 
 from psycopg import AsyncCursor
 from psycopg.rows import TupleRow
+from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
 from tai42_contract.tools import TemplateRef
@@ -33,6 +34,7 @@ from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connectio
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone_per_configuration
 from tai42_skeleton.tools.state_binding import is_binding_refusal
 from tai42_skeleton.versioning.restore_checks import configuration_reader, restore_check
@@ -114,6 +116,9 @@ async def _check_document(document: dict[str, Any], bodies: dict[tuple[Any, Any]
         return _Checked(refusal=f"its active version {document['active_version']} is not in the backup")
     try:
         record = DocumentRecord.model_validate(document)
+    except ValidationError as exc:
+        return _Checked(refusal=refusals_text(DocumentRecord, exc))
+    try:
         if check is not None:
             await check(record, body)
         return _Checked(configuration=None if reader is None else reader(record, body))

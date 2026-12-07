@@ -62,10 +62,8 @@ from tai42_skeleton.operations.presets.read import get_version as get_version
 from tai42_skeleton.operations.presets.read import list_presets as list_presets
 from tai42_skeleton.operations.presets.read import list_versions as list_versions
 from tai42_skeleton.operations.presets.read import preset_referees as preset_referees
-from tai42_skeleton.operations.presets.readers import read_combos as read_combos
 from tai42_skeleton.operations.presets.readers import read_create_extensions as read_create_extensions
 from tai42_skeleton.operations.presets.readers import read_edit_extensions as read_edit_extensions
-from tai42_skeleton.operations.presets.readers import read_element as read_element
 from tai42_skeleton.operations.presets.readers import read_input_map as read_input_map
 from tai42_skeleton.operations.presets.readers import read_input_schema as read_input_schema
 from tai42_skeleton.operations.presets.readers import read_output_map as read_output_map
@@ -102,10 +100,8 @@ __all__ = [
     "list_versions",
     "preset_referees",
     "preset_registration",
-    "read_combos",
     "read_create_extensions",
     "read_edit_extensions",
-    "read_element",
     "read_input_map",
     "read_input_schema",
     "read_output_map",

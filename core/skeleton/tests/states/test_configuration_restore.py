@@ -164,6 +164,26 @@ async def test_a_declaration_row_without_its_effective_schema_is_refused_with_it
     assert set(_rows(fresh).templates) == {"frag-by-id"}
 
 
+async def test_a_template_row_breaking_its_model_is_refused_naming_the_rule(gated: StatesService) -> None:
+    payload = await _source(gated)
+    payload["templates"][0] = {**payload["templates"][0], "views": {"secret": "s3cr3t"}}
+    _fresh()
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors[0] == "template 'frag-by-id': Extra inputs are not permitted"
+    assert all("s3cr3t" not in error and "input_value=" not in error for error in report.errors)
+
+
+async def test_a_declaration_row_breaking_its_model_is_refused_naming_the_rule(gated: StatesService) -> None:
+    payload = await _source(gated)
+    payload["declarations"][0] = {**payload["declarations"][0], "subject_kinds": "s3cr3t"}
+    _fresh()
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+    assert report.errors[0] == "declaration 'alerts': subject_kinds: Input should be a valid list"
+    assert all("s3cr3t" not in error and "input_value=" not in error for error in report.errors)
+
+
 async def test_a_payload_state_missing_a_target_attachment_is_refused_and_the_rest_lands(
     gated: StatesService,
 ) -> None:

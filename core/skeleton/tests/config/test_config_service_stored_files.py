@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -249,6 +250,20 @@ async def test_a_save_setting_a_value_that_is_no_templated_text_is_refused_namin
 
     with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a templated text: "):
         await service.apply_env_change({PROMPT_ENV: _MALFORMED})
+
+    assert store.env_writes == []
+    assert admin.calls == 0
+
+
+async def test_a_save_setting_a_malformed_templated_text_is_refused_naming_the_rule_never_the_value(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, admin, _bus = _service(store)
+
+    refusal = f"setting {PROMPT_ENV} is not a templated text: content: Input should be a valid string"
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+        await service.apply_env_change({PROMPT_ENV: '{"content": 7, "kwargs": {"token": "s3cr3t"}}'})
 
     assert store.env_writes == []
     assert admin.calls == 0

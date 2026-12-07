@@ -817,7 +817,6 @@ _OWNED_ROW = {"enabled": True, "owner": "deployment", "visibility": "private", "
 async def test_list_rows_carrying_kwargs_are_a_structured_500(install) -> None:
     row = {
         "name": "n",
-        "tool": "send",
         "cadence": {"kind": "interval", "every": 5},
         "paused": False,
         **_OWNED_ROW,
@@ -828,7 +827,7 @@ async def test_list_rows_carrying_kwargs_are_a_structured_500(install) -> None:
         await schedules_ops.list_schedules()
     assert caught.value.message == (
         "the scheduling backend's backend_list_schedules returned rows that are not ScheduleListRow: "
-        "0.kwargs: Extra inputs are not permitted"
+        "0.tool: Field required; 0: Extra inputs are not permitted"
     )
 
 
@@ -847,6 +846,8 @@ async def test_an_export_that_is_not_schedule_records_is_a_structured_500(instal
     install(_FakeTools(_MARKERS | {"backend_export_schedules"}, run_result=[legacy]))
     with pytest.raises(OperationFailedError) as caught:
         await schedules_ops.export_schedules_raw()
-    assert caught.value.message.startswith(
+    assert caught.value.message == (
         "the scheduling backend's backend_export_schedules returned records that are not ScheduleRecord: "
+        "0.tool: Field required; 0.cadence: Field required; 0.ownership: Field required; "
+        "0: Extra inputs are not permitted"
     )

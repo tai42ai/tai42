@@ -18,6 +18,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _resolved_signature
@@ -91,14 +92,6 @@ def _stored_ids(value: Any, path: str) -> Iterator[tuple[str, str]]:
             yield from _stored_ids(item, f"{path}.{key}")
 
 
-def _error_text(exc: ValidationError) -> str:
-    parts = []
-    for error in exc.errors(include_url=False, include_input=False):
-        loc = ".".join(str(part) for part in error["loc"])
-        parts.append(f"{loc}: {error['msg']}" if loc else error["msg"])
-    return "; ".join(parts)
-
-
 async def annotated_template_ids(tool: str, kwargs: Mapping[str, Any]) -> list[tuple[str, str]]:
     """``(path, id)`` of every stored id a ``TemplatedText`` in ``kwargs`` names, in field then document order.
 
@@ -115,7 +108,9 @@ async def annotated_template_ids(tool: str, kwargs: Mapping[str, Any]) -> list[t
         try:
             value = TypeAdapter(annotation).validate_python(kwargs[name])
         except ValidationError as exc:
-            raise ValueError(f"{name} is not a valid value for tool {tool!r}: {_error_text(exc)}") from exc
+            raise ValueError(
+                f"{name} is not a valid value for tool {tool!r}: {refusals_text(annotation, exc)}"
+            ) from exc
         ids.extend(_stored_ids(value, name))
     return ids
 

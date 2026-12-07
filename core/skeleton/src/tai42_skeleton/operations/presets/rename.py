@@ -6,7 +6,6 @@ import logging
 import sys
 from typing import Any, NoReturn
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets.errors import (
     PresetExistsError,
@@ -30,7 +29,7 @@ from tai42_skeleton.operations.presets.ownership import preset_owner_write
 from tai42_skeleton.operations.presets.read import require_preset
 from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.operations.response_models.presets import PresetRenameResult
-from tai42_skeleton.presets.manager import is_valid_preset_name
+from tai42_skeleton.presets.manager import preset_name_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -210,8 +209,9 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # quarantine/existence/tier check, so an invalid new name is a 400 no matter the
     # current preset's state (a missing or quarantined or fenced preset still yields
     # 400, never 404/409/403).
-    if not is_valid_preset_name(new_name):
-        raise BadRequestError(f"invalid preset name {new_name!r}: must match {PRESET_NAME_PATTERN}")
+    name_refusal = preset_name_refusal(new_name)
+    if name_refusal is not None:
+        raise BadRequestError(name_refusal)
     # A no-op rename is a caller error, surfaced loudly — never a silent 200.
     if new_name == name:
         raise BadRequestError("new name must differ from the current name")

@@ -7,7 +7,7 @@ import re
 from typing import Any, cast
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from tai42_contract.manifest import (
     AgentsConfig,
@@ -16,6 +16,7 @@ from tai42_contract.manifest import (
     MCPConfig,
     TaiMCPConfig,
     ToolsConfig,
+    normalize_extension_combo,
     normalize_extension_element,
 )
 
@@ -142,6 +143,49 @@ def test_normalize_extension_element_refuses_a_malformed_member(member: object, 
     with pytest.raises(ValueError, match=re.escape(message)) as caught:
         normalize_extension_element(member)
     assert str(caught.value) == message
+
+
+_COMBO_SHAPE = "an extension combo is a non-empty list of extension elements"
+_COMBO_EMPTY = "an extension combo must not be empty; a combo names at least one extension"
+_ELEMENT_SHAPE = "an extension element is a non-empty extension name or a {'name', 'config'} mapping"
+
+_MALFORMED_COMBOS: list[tuple[object, str]] = [
+    ("chain", _COMBO_SHAPE),
+    (5, _COMBO_SHAPE),
+    ([], _COMBO_EMPTY),
+    ([5], _ELEMENT_SHAPE),
+    ([{"name": ""}], "an extension element must have a non-empty string 'name'"),
+    ([{"name": "x", "junk": 1}], "extension element 'x' must carry a 'config' mapping"),
+    ([{"name": "x", "config": {}, "junk": 1}], "extension element 'x' has unexpected keys: ['junk']"),
+]
+
+
+def test_normalize_extension_combo_returns_the_normalized_elements():
+    combo: list[object] = ["chain", {"name": "x", "config": {"k": 1}}]
+    assert normalize_extension_combo(combo) == combo
+
+
+@pytest.mark.parametrize(("combo", "message"), _MALFORMED_COMBOS)
+def test_normalize_extension_combo_refuses_a_malformed_combo(combo: object, message: str):
+    with pytest.raises(ValueError, match=re.escape(message)) as caught:
+        normalize_extension_combo(combo)
+    assert str(caught.value) == message
+
+
+@pytest.mark.parametrize(("combo", "message"), _MALFORMED_COMBOS)
+def test_extension_combo_type_refuses_a_malformed_combo_as_a_value_error(combo: object, message: str):
+    from tai42_contract.manifest import ExtensionCombo
+
+    with pytest.raises(ValidationError) as caught:
+        TypeAdapter(ExtensionCombo).validate_python(combo)
+    errors = caught.value.errors()
+    assert [(error["type"], error["msg"]) for error in errors] == [("value_error", f"Value error, {message}")]
+
+
+def test_extension_combo_type_passes_a_well_formed_combo():
+    from tai42_contract.manifest import ExtensionCombo
+
+    assert TypeAdapter(ExtensionCombo).validate_python(["chain"]) == ["chain"]
 
 
 def test_extensions_independent_of_include():
