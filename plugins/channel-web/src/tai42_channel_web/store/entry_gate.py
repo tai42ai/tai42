@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from tai42_kit.clients.impl.redis import scan_iter
+from tai42_kit.conversations.pending_reply import seconds_until
 
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.connection import _as_str, _now_iso, _redis
@@ -61,7 +61,7 @@ def _glob_escape(segment: str) -> str:
 
 def _entry_code_ttl(expires_at: datetime) -> int:
     """Whole seconds until ``expires_at``, refusing a past deadline — an already-dead code is never minted."""
-    seconds = math.ceil((expires_at.astimezone(UTC) - datetime.now(UTC)).total_seconds())
+    seconds = seconds_until(expires_at)
     if seconds <= 0:
         raise ValueError(f"entry code expires_at {expires_at.isoformat()} is not in the future")
     return seconds

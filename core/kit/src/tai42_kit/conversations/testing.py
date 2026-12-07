@@ -3,9 +3,9 @@
 ``StubChannels`` records what a channel registers and plays the shared inbound-answer ladder with
 the outcome a test sets. ``StubConversations`` records what a door bridges and applies the
 delivery-receipt seam's contract to the records a test seeds. ``CorrelationStoreRedis`` keeps a
-channel's correlation keys in memory and runs the reply window's advance and the inbound-delivery
-scripts in Python; ``run_inbound_delivery_script`` is the inbound-delivery scripts' Python form for
-any other in-memory Redis.
+channel's correlation keys in memory and runs the reply window's advance, the pending reply's
+withdrawal and the inbound-delivery scripts in Python; ``run_inbound_delivery_script`` is the
+inbound-delivery scripts' Python form for any other in-memory Redis.
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ from typing import Any
 from tai42_contract.channels import InboundAnswerOutcome, InboundAnswerResult
 from tai42_contract.conversations.receipts import DeliveryReceipt
 
-from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
+from tai42_kit.conversations.inbound_claim import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
+from tai42_kit.conversations.pending_reply import _RELEASE_PENDING_REPLY_FOR_LUA
 from tai42_kit.conversations.reply_window import _ADVANCE_REPLY_WINDOW_LUA
 
 __all__ = ["CorrelationStoreRedis", "StubChannels", "StubConversations", "run_inbound_delivery_script"]
@@ -202,9 +203,8 @@ class CorrelationStoreRedis:
     expiry, in epoch milliseconds, the reply window's advance set. Each write and script run is
     appended to ``events``, which a test may share with another fake to assert the order across
     both. ``eval`` runs the Python form of a script in ``scripts``, which holds the reply window's
-    advance and the inbound-delivery scripts; a subclass adds its own store's scripts
-    (:meth:`release_if_interaction` is the form of a script that releases a pending ask), and any
-    other script is refused.
+    advance, the pending reply's withdrawal (:meth:`release_if_interaction`) and the inbound-delivery
+    scripts; a subclass adds its own store's scripts, and any other script is refused.
     """
 
     def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
@@ -213,7 +213,10 @@ class CorrelationStoreRedis:
         self.ttls: dict[str, int] = {}
         self.pxat: dict[str, int] = {}
         self.events = events if events is not None else []
-        self.scripts: dict[str, Callable[..., Any]] = {_ADVANCE_REPLY_WINDOW_LUA: self._advance_reply_window}
+        self.scripts: dict[str, Callable[..., Any]] = {
+            _ADVANCE_REPLY_WINDOW_LUA: self._advance_reply_window,
+            _RELEASE_PENDING_REPLY_FOR_LUA: self.release_if_interaction,
+        }
         for script in (_CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA):
             self.scripts[script] = self._inbound_delivery(script)
 

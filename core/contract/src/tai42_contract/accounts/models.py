@@ -68,7 +68,11 @@ class FormField(BaseModel):
 
 
 class FormMethod(BaseModel):
-    """A credentials form: the renderer draws the fields and POSTs them as JSON to submit_path."""
+    """A credentials form: the renderer draws the fields and POSTs them as JSON to submit_path.
+
+    A successful submit answers with a :class:`LoginSession` as its ``data``: the raw
+    session token the renderer signs in with, and the user it belongs to.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -151,6 +155,15 @@ class LoginAttachment(BaseModel):
     attached: bool
     invite_token: str | None = None
     login_path: str | None = None
+
+
+class LoginSession(BaseModel):
+    """A successful login: the raw session token, shown to its holder once, and the user it signs in."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    user_id: str
 
 
 class SessionRevocation(BaseModel):

@@ -66,6 +66,14 @@ sets a key in one service's environment. `StackConfig.stored_env` seeds the stor
 write, a profile, a backup import) must stay out of `env`, and the test writes it
 itself.
 
+A test of what surrounds the model can run the agents profile on recorded model calls:
+`fresh_stack(build_agents_stack, resource_kwargs={"llm_base_url": llm_stub.base_url},
+env_overrides={"MODEL_REPLAY_MODE": "replay", "MODEL_REPLAY_DIR": ...})`. `record` answers
+a call from its file in the directory, and makes and records one that has none; `replay`
+makes no live call and fails a run whose call has no recording, naming the file it wrote
+the request to. `tests/agents/test_model_call_replay.py` boots both modes over one
+directory.
+
 ## 2b. Respect the variant dimensions
 
 A stack is rendered through a plugin-variant triple (`TAI_E2E_BACKEND` /

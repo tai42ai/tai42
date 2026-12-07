@@ -19,6 +19,7 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.setup_gate import ensure_setup_token
 from tai42_skeleton.access_control.startup import (
     check_accounts_providers_configured,
+    check_accounts_providers_need_access_control,
     check_always_public_routes,
     check_fenced_routes_resolvable,
     check_raw_path_routes_resolvable,
@@ -418,7 +419,7 @@ def _install_connector_log_redaction() -> None:
 def build_app() -> TaiMCP:
     """Build (once) the process app singleton.
 
-    Construction is deferred out of import time, mirroring ``cli.metrics.create_app``. The
+    Construction is deferred out of import time, mirroring ``cli.metrics_exporter.create_app``. The
     access-control handlers read the gate's setting as each epoch builds, never at this build,
     so the stored env the boot env bridge applies decides whether they run.
 
@@ -505,6 +506,9 @@ def build_app() -> TaiMCP:
         # A registered accounts provider left out of the resolution chain would mint
         # sessions that never authenticate — refuse to boot instead.
         app.lifecycle.on_startup(_when_access_control_enabled(check_accounts_providers_configured))
+        # Unconditional: a registered accounts provider with access control off is never
+        # instantiated, so its routes would serve a broken door — refuse to boot instead.
+        app.lifecycle.on_startup(check_accounts_providers_need_access_control)
         # The Studio-plugin registry is a config-derived catalog built at startup
         # AND rebuilt on reload (both with ``raise_on_error``, so a listed package
         # missing its ``studio/`` dist fails the boot/op loudly), so a reload that

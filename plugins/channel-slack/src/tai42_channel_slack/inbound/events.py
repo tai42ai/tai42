@@ -32,7 +32,7 @@ from tai42_contract.interactions import (
     IngestedMedia,
     MediaOrigin,
 )
-from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
 from tai42_kit.net import open_media_stream
 from tai42_kit.net.media_faults import (

@@ -3,6 +3,9 @@ and the error-notice / unhandled-type dispatch fallbacks."""
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
@@ -50,6 +53,7 @@ async def test_inbound_unknown_type_records_marker_before_type_drop(
     assert result.status_code == 200
     assert _CONTACT_KEY in fake_redis.store  # marker written before the type drop
     assert stub_app.conversations.accept_calls == []  # unmodelled type dropped
+    assert fake_redis.store[_SEEN_KEY] == "done"  # handled: a redelivery is skipped
 
 
 async def test_inbound_interactive_tap_records_known_contact_marker(
@@ -239,6 +243,40 @@ async def test_duplicate_unsupported_delivery_sends_no_second_reply(
     await handler(signed_request(_params_envelope(message)))
 
     assert len(stub_app.conversations.rejected_calls) == 1
+
+
+async def test_two_overlapping_deliveries_of_one_unsupported_message_send_one_reply(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    # Meta may redeliver a webhook while the first delivery is still sending its notice: the
+    # wamid is claimed before any side effect, so the overlapping copy sends nothing.
+    message = {
+        "id": _WAMID,
+        "from": WA_ID,
+        "type": "unsupported",
+        "errors": [{"code": 131051, "title": "Unsupported message type"}],
+    }
+    gate = asyncio.Event()
+    sent: list[dict[str, Any]] = []
+
+    async def slow_notice(**kwargs: Any) -> None:
+        sent.append(kwargs)
+        await gate.wait()
+
+    monkeypatch.setattr(stub_app.conversations, "notify_inbound_rejected", slow_notice)
+
+    async def open_gate() -> None:
+        for _ in range(50):
+            await asyncio.sleep(0)
+        gate.set()
+
+    await asyncio.gather(
+        handler(signed_request(_params_envelope(message))),
+        handler(signed_request(_params_envelope(message))),
+        open_gate(),
+    )
+
+    assert len(sent) == 1
 
 
 async def test_unhandled_message_type_logged_at_info_naming_the_type(

@@ -4,12 +4,14 @@
 through :attr:`~tai42_contract.backend.dispatch.TaskDoor.task_opts`. :data:`SCHEDULE_OPTS` are the
 schedule branch's own arguments. Each becomes a keyword argument of the branch tool, so a
 dispatch's kwargs carry them beside the tool's arguments until :func:`split_task_options` takes
-them out.
+them out; :func:`read_task_timing` then reads the timing options into the typed values every
+door receives.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any
 
 from tai42_contract.backend.scheduling import SCHEDULE_CADENCE_KEY, SCHEDULE_NAME_KEY
@@ -59,3 +61,41 @@ def take_callback(options: dict[str, Any], kwargs: dict[str, Any]) -> CallbackSc
     callback = raw if isinstance(raw, CallbackSchema) else CallbackSchema.model_validate(raw)
     carry_forwarded_fire(callback, kwargs)
     return callback
+
+
+def read_task_timing(options: dict[str, Any]) -> dict[str, Any]:
+    """Return the split ``options`` with the timing options read into the values every door receives.
+
+    ``eta`` becomes an aware :class:`~datetime.datetime` (an ISO text without an offset is read
+    as UTC); ``countdown`` and ``expires`` become seconds as a ``float``. Given both, ``eta`` wins
+    and ``countdown`` is dropped. A value that does not read raises ``ValueError`` naming the
+    option. Every other option passes through unchanged.
+    """
+    timed = dict(options)
+    if "eta" in timed:
+        timed.pop("countdown", None)
+        timed["eta"] = _read_eta(timed["eta"])
+    for name in ("countdown", "expires"):
+        if name in timed:
+            timed[name] = _read_seconds(name, timed[name])
+    return timed
+
+
+def _read_eta(value: Any) -> datetime:
+    """Read ``value`` as an ISO-format datetime, aware; one without an offset is UTC."""
+    if isinstance(value, datetime):
+        moment = value
+    else:
+        try:
+            moment = datetime.fromisoformat(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"task option 'eta' must be an ISO-format datetime, got {value!r}") from exc
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _read_seconds(name: str, value: Any) -> float:
+    """Read ``value`` as a number of seconds."""
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"task option {name!r} must be a number of seconds, got {value!r}") from exc

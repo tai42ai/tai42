@@ -17,7 +17,7 @@ from tai42_contract.backend import IntervalCadence, ScheduleRecord
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
 
-from tai42_backend_rq import inspection, job_status, schedule_store, task_door, tasks
+from tai42_backend_rq import inspection, schedule_store, task_door, tasks
 from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
 
 from .conftest import SCHEDULE_OWNERSHIP
@@ -66,14 +66,13 @@ def test_the_client_kwargs_are_the_connection_settings_read_as_bytes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("module", "lease", "client_cls"),
-    [(job_status, job_status.async_redis, RedisClient), (inspection, inspection._sync_redis, SyncRedisClient)],
+    ("lease", "client_cls"), [(inspection._async_redis, RedisClient), (inspection._sync_redis, SyncRedisClient)]
 )
 async def test_the_inspection_leases_with_the_full_settings(
-    monkeypatch: pytest.MonkeyPatch, module: Any, lease: Callable[[], Any], client_cls: type
+    monkeypatch: pytest.MonkeyPatch, lease: Callable[[], Any], client_cls: type
 ) -> None:
     seen: list[tuple[Any, dict[str, Any]]] = []
-    monkeypatch.setattr(module, "client_ctx", _recording_lease(seen))
+    monkeypatch.setattr(inspection, "client_ctx", _recording_lease(seen))
 
     with pytest.raises(_LeasedError):
         async with lease():
@@ -84,12 +83,12 @@ async def test_the_inspection_leases_with_the_full_settings(
 
 async def test_the_callback_job_leases_with_the_full_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[Any, dict[str, Any]]] = []
-    monkeypatch.setattr(job_status, "client_ctx", _recording_lease(seen))
+    monkeypatch.setattr(tasks, "client_ctx", _recording_lease(seen))
 
     with pytest.raises(_LeasedError):
         await tasks.callback_job("job-1", CallbackSchema(tool="next_tool"))
 
-    assert seen == [(RedisClient, _EXPECTED)]
+    assert seen == [(SyncRedisClient, _EXPECTED)]
 
 
 async def test_the_task_door_leases_with_the_full_settings(monkeypatch: pytest.MonkeyPatch) -> None:

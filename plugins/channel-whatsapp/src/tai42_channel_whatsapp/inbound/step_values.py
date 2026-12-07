@@ -13,7 +13,7 @@ from typing import Any
 
 from tai42_kit.interactions import evaluate_visible_when
 
-from tai42_channel_whatsapp.correlation import EndpointForm
+from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm
 from tai42_channel_whatsapp.flows_choices import chips_single_pick
 from tai42_channel_whatsapp.flows_components import component_names, split_range_values
 from tai42_channel_whatsapp.flows_endpoint import RESERVED_REACTION_KEYS

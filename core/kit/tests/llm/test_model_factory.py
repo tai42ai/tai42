@@ -29,6 +29,9 @@ from tai42_kit.llm.classifier import (
     NoulQuestion,
     ScoreQuestion,
 )
+from tai42_kit.llm.replay import ModelCallNotRecordedError, ReplayChatModelMixin, ReplayEmbeddingsMixin
+
+from ._model_replay import files, read_json, set_replay
 
 # (provider, fake module name, class attribute the branch imports)
 _LLM_PROVIDERS = [
@@ -268,6 +271,42 @@ def test_build_llm_openai_branch_builds_real_chatopenai():
     assert isinstance(built, ChatOpenAI)
 
 
+def _assert_replays(built: Any, vendor: type, mixin: type, hooks: tuple[str, ...]) -> None:
+    assert isinstance(built, vendor)
+    assert type(built) is not vendor
+    assert [getattr(type(built), hook) for hook in hooks] == [getattr(mixin, hook) for hook in hooks]
+
+
+_CHAT_HOOKS = ("_generate", "_agenerate", "_stream", "_astream")
+_EMBEDDING_HOOKS = ("embed_documents", "aembed_documents", "embed_query", "aembed_query")
+
+
+@pytest.mark.parametrize(("provider", "module_name", "class_name"), _LLM_PROVIDERS)
+def test_build_llm_in_a_replay_mode_answers_from_recordings(monkeypatch, tmp_path, provider, module_name, class_name):
+    captured = _install_fake_backend(monkeypatch, module_name, class_name)
+    set_replay(monkeypatch, "record", tmp_path)
+    built = models._build_llm(provider, model="m", temperature=0.5)
+    _assert_replays(built, getattr(sys.modules[module_name], class_name), ReplayChatModelMixin, _CHAT_HOOKS)
+    assert captured == {"model": "m", "temperature": 0.5}
+
+
+def test_build_llm_huggingface_in_a_replay_mode_answers_from_recordings(monkeypatch, tmp_path):
+    _install_fake_huggingface(monkeypatch)
+    set_replay(monkeypatch, "record", tmp_path)
+    built: Any = models._build_llm("huggingface", model="org/m", max_tokens=8)
+    vendor = sys.modules["langchain_huggingface"].ChatHuggingFace
+    _assert_replays(built, vendor, ReplayChatModelMixin, _CHAT_HOOKS)
+    assert built.max_tokens == 8
+
+
+def test_build_llm_openai_in_a_replay_mode_answers_from_recordings(monkeypatch, tmp_path):
+    from langchain_openai import ChatOpenAI
+
+    set_replay(monkeypatch, "record", tmp_path)
+    built = models._build_llm("openai", model="gpt-4o", api_key="sk-test")
+    _assert_replays(built, ChatOpenAI, ReplayChatModelMixin, _CHAT_HOOKS)
+
+
 def test_build_llm_unsupported_provider_raises():
     with pytest.raises(ValueError, match="Unsupported chat model provider"):
         models._build_llm("nope")
@@ -360,7 +399,16 @@ def test_get_embedding_unwraps_secretstr_api_key(monkeypatch):
     assert not isinstance(captured["api_key"], SecretStr)
 
 
-def _fake_sentence_transformer_init(self, model_name_or_path: str | None = None, *, token: str | None = None) -> None:
+def _fake_sentence_transformer_init(
+    self,
+    model_name_or_path: str | None = None,
+    *,
+    token: str | None = None,
+    truncate_dim: int | None = None,
+    backend: str = "torch",
+    processor_kwargs: dict | None = None,
+    model_kwargs: dict | None = None,
+) -> None:
     """Stands in for ``SentenceTransformer.__init__``: its signature is what the kit reads."""
 
 
@@ -379,6 +427,120 @@ def test_build_embedding_openai_branch_builds_real():
 
     built = embedding._build_embedding("openai", model="text-embedding-3-small", api_key="sk-test")
     assert isinstance(built, OpenAIEmbeddings)
+
+
+@pytest.mark.parametrize(("provider", "module_name", "class_name"), _EMBEDDING_PROVIDERS)
+def test_build_embedding_in_a_replay_mode_answers_from_recordings(
+    monkeypatch, tmp_path, provider, module_name, class_name
+):
+    loader = types.SimpleNamespace(__init__=_fake_sentence_transformer_init)
+    _set_module_attr(monkeypatch, "sentence_transformers", "SentenceTransformer", loader)
+    _install_fake_backend(monkeypatch, module_name, class_name)
+    set_replay(monkeypatch, "record", tmp_path)
+    built = embedding._build_embedding(provider, model="e")
+    _assert_replays(built, getattr(sys.modules[module_name], class_name), ReplayEmbeddingsMixin, _EMBEDDING_HOOKS)
+
+
+def test_build_embedding_openai_in_a_replay_mode_answers_from_recordings(monkeypatch, tmp_path):
+    from langchain_openai import OpenAIEmbeddings
+
+    set_replay(monkeypatch, "record", tmp_path)
+    built = embedding._build_embedding("openai", model="text-embedding-3-small", api_key="sk-test")
+    _assert_replays(built, OpenAIEmbeddings, ReplayEmbeddingsMixin, _EMBEDDING_HOOKS)
+
+
+_OPENAI_SHAPE = {"check_embedding_ctx_length": True, "embedding_ctx_length": 8191, "tiktoken_enabled": True}
+
+
+@pytest.mark.parametrize(
+    ("settings", "recorded"),
+    [
+        ({"dimensions": 256}, {"dimensions": 256}),
+        ({"embedding_ctx_length": 16}, {"embedding_ctx_length": 16}),
+        ({"check_embedding_ctx_length": False}, {"check_embedding_ctx_length": False}),
+        ({"tiktoken_enabled": False}, {"tiktoken_enabled": False}),
+        ({"tiktoken_model_name": "other"}, {"tiktoken_model_name": "other"}),
+        ({"allowed_special": "all"}, {"allowed_special": "all"}),
+        ({"allowed_special": {"<b>", "<a>"}}, {"allowed_special": ["<a>", "<b>"]}),
+        ({"extra_body": {"input_type": "query"}}, {"model_kwargs.extra_body": {"input_type": "query"}}),
+        ({"max_retries": 1, "extra_headers": {"x-key": "secret"}}, {}),
+    ],
+)
+def test_an_openai_embedding_recording_names_what_shapes_the_vectors(monkeypatch, tmp_path, settings, recorded):
+    set_replay(monkeypatch, "replay", tmp_path)
+    built = embedding._build_embedding("openai", model="text-embedding-3-small", api_key="sk-test", **settings)
+    with pytest.raises(ModelCallNotRecordedError):
+        built.embed_query("a")
+    (path,) = files(tmp_path)
+    assert read_json(path)["settings"] == _OPENAI_SHAPE | recorded
+
+
+def test_an_ollama_embedding_recording_names_the_vector_size_and_context(monkeypatch, tmp_path):
+    class _Vendor(BaseModel):
+        model: str
+        dimensions: int | None = None
+        num_ctx: int | None = None
+        num_gpu: int | None = None
+
+    _set_module_attr(monkeypatch, "langchain_ollama", "OllamaEmbeddings", _Vendor)
+    set_replay(monkeypatch, "replay", tmp_path)
+    built = embedding._build_embedding("ollama", model="m", dimensions=64, num_ctx=512, num_gpu=1)
+    with pytest.raises(ModelCallNotRecordedError):
+        built.embed_query("a")
+    (path,) = files(tmp_path)
+    assert read_json(path)["settings"] == {"dimensions": 64, "num_ctx": 512}
+
+
+def test_a_google_embedding_recording_names_the_vector_size_and_task(monkeypatch, tmp_path):
+    pytest.importorskip("langchain_google_genai")
+    set_replay(monkeypatch, "replay", tmp_path)
+    shape = {"output_dimensionality": 256, "task_type": "CLUSTERING"}
+    built = embedding._build_embedding("google", model="e", google_api_key="k", **shape)
+    with pytest.raises(ModelCallNotRecordedError):
+        built.embed_query("a")
+    (path,) = files(tmp_path)
+    assert read_json(path)["settings"] == shape
+
+
+def test_a_huggingface_embedding_recording_names_its_encoding_and_never_the_token(monkeypatch, tmp_path):
+    loader = types.SimpleNamespace(__init__=_fake_sentence_transformer_init)
+    _set_module_attr(monkeypatch, "sentence_transformers", "SentenceTransformer", loader)
+
+    class _Vendor(BaseModel):
+        model: str
+        model_kwargs: dict = {}
+        encode_kwargs: dict = {}
+        query_encode_kwargs: dict = {}
+        multi_process: bool = False
+
+    _set_module_attr(monkeypatch, "langchain_huggingface", "HuggingFaceEmbeddings", _Vendor)
+    set_replay(monkeypatch, "replay", tmp_path)
+    built = embedding._build_embedding(
+        "huggingface",
+        model="org/m",
+        api_key="secret",
+        truncate_dim=64,
+        encode_kwargs={"normalize_embeddings": True},
+        multi_process=True,
+        model_kwargs={
+            "backend": "onnx",
+            "processor_kwargs": {"model_max_length": 16, "token": "secret"},
+            "model_kwargs": {"file_name": "small.onnx", "token": "secret"},
+        },
+    )
+    with pytest.raises(ModelCallNotRecordedError):
+        built.embed_query("a")
+    (path,) = files(tmp_path)
+    assert read_json(path)["settings"] == {
+        "encode_kwargs": {"normalize_embeddings": True},
+        "query_encode_kwargs": {},
+        "multi_process": True,
+        "model_kwargs.truncate_dim": 64,
+        "model_kwargs.backend": "onnx",
+        "model_kwargs.processor_kwargs.model_max_length": 16,
+        "model_kwargs.model_kwargs.file_name": "small.onnx",
+    }
+    assert "secret" not in path.read_text(encoding="utf-8")
 
 
 def test_build_embedding_unsupported_provider_raises():
@@ -491,6 +653,7 @@ def _install_fake_typesafe(monkeypatch, module_name, class_name):
     class _FakeTypeSafeClassifier(Runnable):
         def __init__(self, **kwargs):
             state["ctor_kwargs"] = kwargs
+            self.model = kwargs.get("model", "jev-latest")
 
         def invoke(self, payload, config=None, **_):
             state["request"] = payload

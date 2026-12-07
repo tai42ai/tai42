@@ -345,13 +345,10 @@ class FakeRedisLock:
 
 
 class FakeRedis(CorrelationStoreRedis):
-    """The correlation store's Redis, running the store's pending-release script too, with its locks."""
+    """The correlation store's Redis, with its locks."""
 
     def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
-        from tai42_channel_whatsapp.correlation import _RELEASE_PENDING_FOR_LUA
-
         super().__init__(events)
-        self.scripts[_RELEASE_PENDING_FOR_LUA] = self.release_if_interaction
         self.lock_mutexes: dict[str, asyncio.Lock] = {}
         self.locks: list[FakeRedisLock] = []
         # Set by a test to make every lock release answer as an expired lock does.
@@ -1029,6 +1026,6 @@ def form_delivery(schema: dict[str, Any], **overrides: Any) -> Any:
 
 async def cache_form(token: str, form: Any) -> None:
     """Cache ``form`` under ``token`` for five minutes."""
-    from tai42_channel_whatsapp.correlation import cache_endpoint_form
+    from tai42_channel_whatsapp.endpoint_form_sidecar import cache_endpoint_form
 
     await cache_endpoint_form(token, form, datetime.now(UTC) + timedelta(minutes=5))

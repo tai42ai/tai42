@@ -8,15 +8,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
-from tai42_channel_whatsapp.correlation import (
-    EndpointForm,
-    PendingQuestionExistsError,
-    cache_endpoint_form,
-    get_endpoint_form,
-    reserve_pending,
-)
+from tai42_channel_whatsapp.correlation import reserve_pending
+from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, cache_endpoint_form, get_endpoint_form
 
 from .conftest import (
     _FORM_SCHEMA,
@@ -60,7 +56,7 @@ async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
     await channel.deliver(form_delivery(_FORM_SCHEMA, interaction_id="int-A"))
     assert _held_by(fake_redis) == "int-A"
     # While A holds the pair, a second form to the same person is refused.
-    with pytest.raises(PendingQuestionExistsError):
+    with pytest.raises(PendingReplyExistsError):
         await channel.deliver(form_delivery(_FORM_SCHEMA, interaction_id="int-B"))
 
     await channel.settle(

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-cli"
-version = "23.1.1"
+version = "24.0.0"
 description = "Command-line client for operating a tai42 server over its HTTP API."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -26,7 +26,7 @@ dependencies = [
     # The pure interface contract — combo-element and channel/interaction models the
     # remote commands round-trip to the wire.
     # The contract floor is rewritten by scripts/range_sync.py at release.
-    "tai42-contract>=31.3,<32",
+    "tai42-contract>=31.4,<32",
     "typer>=0.27.2",
     # Imported directly (TyperGroup plumbing, click.shell_completion).
     "click>=8.3",
@@ -47,8 +47,8 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/cli/CHANGELOG.md"
 [project.entry-points.console_scripts]
 # `tai` is the documented command. `tai42` is an alias so a deployment that
 # already has an unrelated `tai` on PATH still has an unambiguous entry point.
-tai = "tai42_cli.app:app"
-tai42 = "tai42_cli.app:app"
+tai = "tai42_cli.main:main"
+tai42 = "tai42_cli.main:main"
 # Release API-diff gate, runnable in any repo laid out like this workspace. Its
 # dependencies (griffe, pyyaml) ride the `api-gate` extra, never the runtime deps.
 tai42-api-gate = "tai42_cli.api_gate:main"

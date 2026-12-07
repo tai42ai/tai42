@@ -302,6 +302,12 @@ payload (shipped as data and executed in-session) imports it.
 `SandboxUnavailableError` on every door. The session image is operator-configured and MUST
 be a digest reference (a bare tag is rejected at run start).
 
+### Model call replay
+
+`claude_code` calls its vendor from inside the session, so its model calls cannot be recorded
+or replayed. With `MODEL_REPLAY_MODE` set to `record` or `replay`, a run fails at its start
+with `ModelReplayUnsupportedError`.
+
 ### Configuration (`TAI_AGENTS_CLAUDE_*`)
 
 | Variable | Default | Effect |

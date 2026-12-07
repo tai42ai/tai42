@@ -32,7 +32,14 @@ def _tool_run(fake: FakeLangfuse) -> None:
         trace_name="run",
         input='{"q": 1}',
         output="hello",
-        metadata={"attributes.tai42.metadata": '{"team": "blue"}', "resourceAttributes.service.name": "svc"},
+        metadata={
+            "attributes.tai42.span.kind": "CHAIN",
+            "attributes.tai42.metadata": '{"stage": "entry"}',
+            "resourceAttributes.service.name": "tai42",
+            "scope.name": "tai42",
+            "scope.attributes.x": "y",
+            "team": "blue",
+        },
     )
     fake.add(
         id="tool",
@@ -73,11 +80,11 @@ async def test_get_trace_maps_every_observation(fake, reader):
     assert trace.input == {"q": 1}
     assert trace.output == "hello"
     assert trace.metadata == {"team": "blue"}
-    assert trace.metadata == trace.observations[0].metadata
     assert trace.total_cost == 0.25
     assert [o.id for o in trace.observations] == ["t1-root", "tool", "llm"]
     root, tool, llm = trace.observations
     assert root.parent_id is None
+    assert root.metadata == {"stage": "entry"}
     assert root.kind is SpanKind.CHAIN
     assert tool.kind is SpanKind.TOOL
     assert tool.input == {"a": 1}
@@ -87,6 +94,20 @@ async def test_get_trace_maps_every_observation(fake, reader):
     assert llm.status_message == "boom"
     assert llm.model == "m-1"
     assert (llm.input_tokens, llm.output_tokens, llm.total_tokens) == (3, 4, 7)
+
+
+async def test_a_root_without_attribution_metadata_gives_a_trace_without_metadata(fake, reader):
+    fake.run(
+        "t1",
+        T0,
+        metadata={
+            "attributes.tai42.metadata": '{"stage": "entry"}',
+            "resourceAttributes.service.name": "tai42",
+            "scope.name": "tai42",
+        },
+    )
+    trace = await reader.get_trace("t1")
+    assert trace.metadata is None
 
 
 async def test_get_trace_reads_long_producer_metadata_whole(fake, reader):

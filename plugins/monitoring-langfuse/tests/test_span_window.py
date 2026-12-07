@@ -158,31 +158,8 @@ async def test_filter_clauses_ride_the_filter_json(fake, reader):
         {"column": "totalCost", "operator": ">=", "value": 0.1, "type": "number"},
         {"column": "totalTokens", "operator": "<=", "value": 9, "type": "number"},
         {"column": "latency", "operator": ">=", "value": 1.0, "type": "number"},
+        {"column": "metadata", "type": "stringObject", "key": "team", "operator": "=", "value": "blue"},
     ]
-
-
-async def test_a_metadata_filter_matches_the_producer_metadata(fake, reader):
-    _steps(fake)
-    fake.add(
-        id="other-k",
-        trace_id="t1",
-        type="TOOL",
-        start=T0 + timedelta(seconds=9),
-        metadata={"attributes.tai42.metadata": '{"k": "w", "n": 3}', "k": "v" * 300},
-    )
-    fake.add(
-        id="numbered",
-        trace_id="t1",
-        type="TOOL",
-        start=T0 + timedelta(seconds=10),
-        metadata={"attributes.tai42.metadata": '{"k": "w", "n": 3}'},
-    )
-    by_key = await reader.list_spans_in_window(T0, T1, filter_=MonitoringFilter(metadata={"k": "v" * 300}))
-    assert [i.id for i in by_key] == ["tool"]
-    by_role = MonitoringFilter(metadata={"tai42.step_role": "tool-call"})
-    assert [i.id for i in await reader.list_spans_in_window(T0, T1, filter_=by_role)] == ["tool"]
-    by_number = MonitoringFilter(metadata={"k": "w", "n": "3"})
-    assert [i.id for i in await reader.list_spans_in_window(T0, T1, filter_=by_number)] == ["numbered", "other-k"]
 
 
 async def test_a_name_filter_selects_by_the_observation_name(fake, reader):

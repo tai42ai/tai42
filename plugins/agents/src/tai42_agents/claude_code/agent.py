@@ -40,6 +40,8 @@ from tai42_contract.sandbox import SandboxSession
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
 from tai42_kit.interactions.park_index import superstep_id as park_superstep_id
+from tai42_kit.llm.replay import ModelReplayUnsupportedError
+from tai42_kit.llm.settings import model_replay_settings
 from tai42_kit.monitoring import resolve_trace_context
 
 from tai42_agents._internal.park import (
@@ -309,6 +311,11 @@ class ClaudeCodeAgent(Agent):
         options_snapshot: dict[str, Any],
         terminal_key: str | None = None,
     ) -> AsyncGenerator[StreamEvent]:
+        if model_replay_settings().mode != "off":
+            raise ModelReplayUnsupportedError(
+                "the claude_code agent calls its vendor directly; it cannot record or replay model calls — "
+                "run it with MODEL_REPLAY_MODE=off"
+            )
         threaded = thread_id is not None
         workspace_key = workspace_key_for(AGENT_NAME, thread_id) if threaded else str(uuid4())
 

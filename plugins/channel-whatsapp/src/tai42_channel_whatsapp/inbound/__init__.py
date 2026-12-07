@@ -10,7 +10,7 @@ platform api key):
   validated fail-closed BEFORE the body is parsed. A missing configured app
   secret is a loud misconfiguration (logged 500), never a skipped check.
 
-Meta's signature scheme carries no timestamp, so the ``wamid`` dedupe is the
+Meta's signature scheme carries no timestamp, so the ``wamid`` claim is the
 replay guard. A reply matching a pending question is forwarded as ``{"answer":
 <value>}`` — the text verbatim (outer whitespace stripped) for a text reply, the
 resolved option for an interactive tap, or the schema-coerced dict for a

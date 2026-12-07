@@ -43,7 +43,6 @@ from celery import signals
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
 from tai42_kit.backend import (
-    DRAIN_MARGIN_SECONDS,
     BackendDispatchSettings,
     ManagedBackend,
     derived_queue,
@@ -441,21 +440,12 @@ class CeleryBackend(ManagedBackend):
 
     @property
     def dispatch_settings(self) -> BackendDispatchSettings:
-        """The ``CELERY_`` env group.
+        """The ``CELERY_`` env group, read live.
 
-        Its ``manifest_key`` is the env var the re-forked pool children read the live manifest from.
+        Its ``task_timeout`` sizes the base's drain budget; its ``manifest_key`` is the env var the
+        re-forked pool children read the live manifest from.
         """
         return celery_settings()
-
-    @property
-    def drain_timeout(self) -> float:
-        """The base's drain budget, sized to THIS deployment's Celery task budget.
-
-        Read live rather than frozen at import, so a settings epoch flip that
-        widens ``CELERY_TASK_TIMEOUT`` widens the drain with it instead of leaving
-        a warm shutdown abandoning tasks it should have waited for.
-        """
-        return float(celery_settings().task_timeout) + DRAIN_MARGIN_SECONDS
 
 
 # Plain call (not decorator) so ``CeleryBackend`` keeps its plain class type.

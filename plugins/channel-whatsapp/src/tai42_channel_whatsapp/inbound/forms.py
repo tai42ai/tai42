@@ -34,10 +34,10 @@ from tai42_channel_whatsapp.client import send_message, send_outcome
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     bump_rejections,
-    get_cached_flow_form,
     peek_pending,
     release_pending,
 )
+from tai42_channel_whatsapp.flow_form_sidecar import get_cached_flow_form
 from tai42_channel_whatsapp.flows_choices import chips_single_pick
 from tai42_channel_whatsapp.flows_components import split_range_values
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer

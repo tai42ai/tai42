@@ -41,7 +41,7 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import InboundRejectionReason
-from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_channel_telegram.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME

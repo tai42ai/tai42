@@ -12,7 +12,7 @@ from typing import Literal
 
 from redis.exceptions import WatchError
 from tai42_contract.channels import SettlementEnd
-from tai42_kit.conversations.correlation_record import remaining_lifetime_seconds
+from tai42_kit.conversations.pending_reply import seconds_until
 
 from tai42_channel_web.store.connection import _redis
 from tai42_channel_web.store.questions import (
@@ -78,7 +78,7 @@ async def restore_question(interaction_id: str, record: QuestionRecord) -> Quest
     forward claimed it). An interaction id is minted once, so any other record standing under it is a
     corrupt store and raises.
     """
-    seconds_left = remaining_lifetime_seconds(record.timeout_at)
+    seconds_left = seconds_until(record.timeout_at)
     if seconds_left <= 0:
         return "lapsed"
     async with _redis() as redis, redis.pipeline(transaction=False) as pipe:

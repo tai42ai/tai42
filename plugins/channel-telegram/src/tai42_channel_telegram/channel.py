@@ -85,7 +85,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
 from tai42_contract.interactions.models import MediaItem
-from tai42_kit.conversations.correlation_record import correlation_lifetime_seconds
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError, reply_lifetime_seconds
 from tai42_kit.settings import require, require_secret
 
 from tai42_channel_telegram.client import call_method, send_chat_action
@@ -343,31 +343,29 @@ class TelegramChannel:
         # update's chat to resolve exactly this ask and never another chat's same-id ask.
         # The response's ``result.chat.id`` is that chat's authoritative numeric id — an
         # ``@username`` recipient never leaks into the key, so the reader's numeric-id key
-        # matches.
+        # matches. The reservation's lifetime is measured AFTER the send, so the key expires at
+        # the deadline; a budget spent mid-send, or an anchor already held, is refused.
         try:
-            # Measured AFTER the send so the key expires at the deadline, not deadline + send
-            # duration; a budget spent mid-send is refused here.
-            ttl_seconds = correlation_lifetime_seconds(delivery.timeout_at)
-            reserved = await telegram_correlation_store.set_correlation(
-                scoped_correlation_key(str(chat_id), str(message_id)), entry, ttl_seconds=ttl_seconds
-            )
+            await telegram_correlation_store.reserve(scoped_correlation_key(str(chat_id), str(message_id)), entry)
+        except PendingReplyExistsError as exc:
+            raise ChannelDeliveryError(
+                f"question {delivery.interaction_id} was sent (message_id={message_id}) but its anchor is "
+                f"already held by another pending ask; the reply cannot be routed"
+            ) from exc
         except Exception as exc:
             raise ChannelDeliveryError(
                 f"question {delivery.interaction_id} was sent (message_id={message_id}) but its "
                 f"correlation could not be stored; the reply cannot be routed"
             ) from exc
-        if not reserved:
-            raise ChannelDeliveryError(
-                f"question {delivery.interaction_id} was sent (message_id={message_id}) but its anchor is "
-                f"already held by another pending ask; the reply cannot be routed"
-            )
 
         if records:
             # Keep the option records so an inbound callback_query maps its wire token back
             # to the exact option text. A store failure is loud: the keyboard's taps could
             # never be routed (a typed reply would still resolve via the correlation).
             try:
-                await set_options(str(chat_id), str(message_id), records, ttl_seconds=ttl_seconds)
+                await set_options(
+                    str(chat_id), str(message_id), records, ttl_seconds=reply_lifetime_seconds(delivery.timeout_at)
+                )
             except Exception as exc:
                 raise ChannelDeliveryError(
                     f"question {delivery.interaction_id} was sent (message_id={message_id}) but its "

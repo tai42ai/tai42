@@ -1,8 +1,8 @@
 """The run read surface: ``get_trace`` and ``get_observation``.
 
 A run is a trace: the observations sharing a trace id. Its root (the one observation marked
-``isRootObservation``) carries the run's start, tags, input, output and metadata; its cost is the sum of every
-observation's.
+``isRootObservation``) carries the run's start, attribution tags and metadata, input and output; its cost is
+the sum of every observation's.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from tai42_monitoring_langfuse.observation_query import (
     observation_kind,
     producer_metadata,
     token_counts,
+    trace_metadata,
 )
 
 
@@ -32,7 +33,10 @@ class TraceQuery(ObservationQuery):
     """Serves the run read surface from the Langfuse observations list."""
 
     async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Every observation of ``trace_id``; zero rows raise ``TraceNotFoundError``, any other failure propagates."""
+        """Every observation of ``trace_id``, with the root's attribution ``tags`` and ``metadata``.
+
+        Zero rows raise ``TraceNotFoundError``; any other failure propagates.
+        """
         client = await self._active_client()
         rows = await self._walk_all(
             client, fields=FULL_FIELDS, clauses=[string_clause("traceId", trace_id)], expand_metadata=True
@@ -46,6 +50,7 @@ class TraceQuery(ObservationQuery):
             [self._map_observation(row) for row in rows],
             root.id if root is not None else None,
             tags=(root.tags or []) if root is not None else [],
+            metadata=trace_metadata(root.metadata) if root is not None else None,
             total_cost=sum(costs) if costs else None,
         )
 

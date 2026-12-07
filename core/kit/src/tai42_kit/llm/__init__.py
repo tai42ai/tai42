@@ -19,10 +19,13 @@ from tai42_kit.llm.models import (
     system_prompt_cache_mark,
 )
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler, declared_chain_payload
+from tai42_kit.llm.replay import ModelCallNotRecordedError, ModelReplayFormatError
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.llm.store.store_registry import store_registry
 
 __all__ = [
+    "ModelCallNotRecordedError",
+    "ModelReplayFormatError",
     "MonitoringCallbackHandler",
     "ToolNameTooLongError",
     "bind_run_trace",

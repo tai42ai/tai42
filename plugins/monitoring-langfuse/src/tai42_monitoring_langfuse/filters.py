@@ -50,15 +50,22 @@ def _number_clauses(column: str, low: float | None, high: float | None) -> list[
     return clauses
 
 
+def _metadata_clauses(metadata: dict[str, str]) -> list[Clause]:
+    return [
+        {"column": "metadata", "type": "stringObject", "key": k, "operator": "=", "value": v}
+        for k, v in sorted(metadata.items())
+    ]
+
+
 def _tags_clause(column: str, operator: str, tags: list[str]) -> Clause:
     return {"column": column, "operator": operator, "value": tags, "type": "arrayOptions"}
 
 
 def span_clauses(filter_: MonitoringFilter | None) -> list[Clause]:
-    """The observation-level clauses of a span-window read; its ``metadata`` entries are matched on the decoded rows.
+    """The observation-level clauses of a span-window read.
 
-    Langfuse matches a metadata clause on one stored attribute, and the producer metadata's keys live inside the one
-    ``tai42.metadata`` attribute.
+    Its ``metadata`` entries match the run's attribution metadata, which the server spreads onto each observation's
+    metadata at top level.
     """
     if filter_ is None:
         return []
@@ -80,4 +87,5 @@ def span_clauses(filter_: MonitoringFilter | None) -> list[Clause]:
     clauses += _number_clauses("totalCost", filter_.min_cost, filter_.max_cost)
     clauses += _number_clauses("totalTokens", filter_.min_tokens, filter_.max_tokens)
     clauses += _number_clauses("latency", filter_.min_latency, filter_.max_latency)
+    clauses += _metadata_clauses(filter_.metadata)
     return clauses

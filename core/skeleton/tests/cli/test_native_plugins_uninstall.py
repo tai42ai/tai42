@@ -177,4 +177,6 @@ def test_an_offline_uninstall_whose_config_provider_is_absent_exits_non_zero_nam
 def test_the_offline_uninstall_handler_is_registered_at_cli_load() -> None:
     from tai42_cli.commands import plugins as plugins_cmd
 
-    assert plugins_cmd._offline_uninstall is plugins_uninstall.uninstall
+    from tai42_skeleton.cli import local
+
+    assert plugins_cmd._offline_uninstall is local._uninstall_on_host

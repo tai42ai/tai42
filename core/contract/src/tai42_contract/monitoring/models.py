@@ -286,7 +286,10 @@ class SpanWindowItem(BaseModel):
     """One tool execution returned by ``list_spans_in_window``.
 
     The "smallest span" unit (one tool run). ``tags`` come from the
-    parent trace. ``input`` / ``output`` / ``metadata`` are nullable.
+    parent trace. ``input`` / ``output`` are nullable. ``metadata`` is the
+    record's producer metadata, the same value ``MonitoringObservation.metadata``
+    holds for it (the decoded producer object plus the promoted keys); ``None``
+    when it carries none.
     ``tags_available`` is ``False`` when the parent trace's tags could not be
     fetched — distinct from an empty ``tags`` meaning the span is genuinely
     untagged; a reader shows 'unavailable', never 'untagged'.
@@ -379,6 +382,14 @@ class MonitoringTrace(BaseModel):
     """A complete trace: its top-level attributes plus every observation.
 
     The neutral return of ``MonitoringReader.get_trace`` (the only body door).
+    ``tags`` and ``metadata`` are the run's attribution as its root record
+    carries it: ``tags`` the attribution tags, ``metadata`` the ``metadata``
+    given to ``MonitoringWriter.trace_attributes`` (``RunAttribution.metadata``)
+    merged across the frames in scope (inner wins a key), without
+    ``RUN_VERSION_METADATA_KEY``. ``metadata`` is the field
+    ``MonitoringFilter.metadata`` matches on; ``None`` when the root carries
+    none. A record's producer metadata is never here: it is
+    ``MonitoringObservation.metadata``.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -388,6 +399,7 @@ class MonitoringTrace(BaseModel):
     tags: list[str] = Field(default_factory=list)
     input: Any = None
     output: Any = None
+    # The run's attribution metadata, never a record's producer metadata.
     metadata: dict[str, Any] | None = None
     total_cost: float | None = None
     observations: list[MonitoringObservation] = Field(default_factory=list[MonitoringObservation])
@@ -420,6 +432,10 @@ class OrderBy(BaseModel):
     direction: Literal["asc", "desc"] = "desc"
 
 
+# The ``OrderBy.field`` values ``list_spans_in_window`` sorts on.
+SPAN_WINDOW_SORT_FIELDS: frozenset[str] = frozenset({"start", "end", "duration", "name", "id"})
+
+
 class RunAttribution(BaseModel):
     """The generic identity a run's trace is tagged with at the shared chokepoint.
 
@@ -447,7 +463,8 @@ class MonitoringFilter(BaseModel):
     """Vendor-neutral filter set for ``list_spans_in_window``.
 
     Every field is optional; an unset field is not filtered on. Each ``metadata``
-    entry is one equality match on the neutral ``metadata`` field. The min/max
+    entry is one equality match on the run's attribution metadata
+    (``MonitoringTrace.metadata``), never on a record's producer metadata. The min/max
     bounds are inclusive ranges over cost / token / latency totals; an inverted
     range (``min`` greater than ``max``) is rejected at construction. A backend
     that does not serve a requested clause raises ``MonitoringReadNotServedError`` —

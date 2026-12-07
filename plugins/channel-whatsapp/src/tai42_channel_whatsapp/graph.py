@@ -15,6 +15,7 @@ import httpx
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.net.transient_http import is_transient_status, retry_after_seconds
 
 from tai42_channel_whatsapp.settings import require_delivery_secret, whatsapp_settings
 
@@ -115,16 +116,13 @@ def _error_detail(response: httpx.Response, payload: Any) -> str:
     return " ".join(tokens)[:500]
 
 
-def _retry_after_seconds(response: httpx.Response) -> float | None:
-    """The ``Retry-After`` header as seconds, or ``None`` when absent or in HTTP-date form.
+def _retry_after(response: httpx.Response) -> float | None:
+    """The seconds Meta's ``Retry-After`` asks for, or ``None`` when it is absent or unreadable.
 
-    For the HTTP-date form the backoff stands in for it.
+    An unreadable value leaves the wait to the caller's backoff.
     """
-    raw = response.headers.get("Retry-After")
-    if raw is None:
-        return None
     try:
-        return float(raw)
+        return retry_after_seconds(response.headers.get("Retry-After"))
     except ValueError:
         return None
 
@@ -135,13 +133,13 @@ def _retry_policy(response: httpx.Response, payload: Any) -> tuple[bool, float |
     A ``Retry-After`` header is honored on every transient rejection, not only the
     429.
 
-    Transient: any 5xx, an HTTP 429, or a Meta rate-limit ``error.code`` whatever
-    the status. Everything else — a recipient outside the allowed list (131030),
+    Transient: a transient HTTP status (408, 429, any 5xx), or a Meta rate-limit
+    ``error.code`` whatever the status. Everything else — a recipient outside the allowed list (131030),
     a send past the 24-hour window (131047), an expired token (190), any other
     4xx, an unreadable body — is a hard rejection a fresh attempt cannot fix.
     """
     error = payload.get("error", {}) if isinstance(payload, dict) else {}
     code = error.get("code") if isinstance(error, dict) else None
-    if response.status_code == 429 or response.status_code >= 500 or code in _RATE_LIMIT_CODES:
-        return True, _retry_after_seconds(response)
+    if is_transient_status(response.status_code) or code in _RATE_LIMIT_CODES:
+        return True, _retry_after(response)
     return False, None

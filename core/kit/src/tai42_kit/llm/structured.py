@@ -31,6 +31,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.utils.json_schema import dereference_refs
 from pydantic import BaseModel
 
+from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.models import (
     native_representability_reason_for_provider,
     shape_native_schema,
@@ -177,7 +178,4 @@ def plan_structured_output(llm: BaseChatModel, provider: str, response_format: A
         if nonrepresentable_reason is not None:
             native_reason += f": {nonrepresentable_reason}"
     reasons = [native_reason, "and it refuses forced tool choice"]
-    model_label = (
-        getattr(llm, "model_name", None) or getattr(llm, "model", None) or getattr(llm, "model_id", "") or "model"
-    )
-    raise StructuredOutputUnsupportedError(model=model_label, provider=provider, reasons=reasons)
+    raise StructuredOutputUnsupportedError(model=model_label(llm), provider=provider, reasons=reasons)

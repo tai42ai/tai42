@@ -10,7 +10,7 @@ from typing import Any
 import fakeredis
 import pytest
 
-from tai42_kit.conversations.inbound_delivery import (
+from tai42_kit.conversations.inbound_claim import (
     DeliveryClaim,
     DeliveryInFlightError,
     DeliveryLeaseLapsedError,

@@ -112,8 +112,8 @@ async def _route_words(
     malformed tap, a tap against a text ask): the words are then bridged and the ask is left
     untouched. With nothing pending the words are bridged. The bridged turn carries the
     message-level ``context`` params merged with the words' own; both paths carry the quoted
-    message's ``wamid``. One-pending is enforced on reserve and the ``wamid`` dedupe guards a
-    redelivery, so the peek-then-resolve needs no destructive claim.
+    message's ``wamid``. One-pending is enforced on reserve and the ``wamid`` claim guards a
+    redelivery, so the peek-then-resolve needs no destructive claim of the ask.
     """
     params = merged_params(context.params, words.params)
     pending = await peek_pending(phone_number_id, wa_id)

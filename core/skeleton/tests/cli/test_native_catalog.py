@@ -18,6 +18,7 @@ from tai42_cli import app as app_module
 from tai42_contract.plugins import PluginItemKind
 
 from tai42_skeleton.cli.native import catalog
+from tai42_skeleton.marketplace import client as marketplace_client
 from tai42_skeleton.marketplace.errors import RegistryResponseError, RegistryUnreachableError
 
 # The kinds a catalog entry may declare — the contract's plugin-item vocabulary.
@@ -57,7 +58,7 @@ class _FakeClient:
 
 
 def _patch_client(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> None:
-    monkeypatch.setattr(catalog, "RegistryClient", lambda *a, **k: _FakeClient(**kwargs))
+    monkeypatch.setattr(marketplace_client, "RegistryClient", lambda *a, **k: _FakeClient(**kwargs))
 
 
 def test_valid_kinds_track_the_contract() -> None:

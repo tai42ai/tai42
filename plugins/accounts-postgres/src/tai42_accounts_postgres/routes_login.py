@@ -1,12 +1,12 @@
 """Public login routes — the ``/api/login/*`` namespace.
 
 Handlers take no settings argument: they reach the injected services through
-``service.provider_settings()``. Success bodies are ``{"data": {"token": raw,
-"user_id": ...}}``. Login failure is uniform: unknown email and wrong password
-both return a generic 401 and run a real argon2 verify so timing does not
-enumerate users. Every route declares ``pre_auth=True``: a credential presented on a
-login route is never verified, so a stale one cannot lock a caller out of logging in.
-Also registers the AC-required boot guard.
+``service.provider_settings()``. A success body is the contract's
+:class:`~tai42_contract.accounts.LoginSession` under ``data``. Login failure is
+uniform: unknown email and wrong password both return a generic 401 and run a real
+argon2 verify so timing does not enumerate users. Every route declares
+``pre_auth=True``: a credential presented on a login route is never verified, so a
+stale one cannot lock a caller out of logging in.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tai42_contract.accounts import LoginSession
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
@@ -36,7 +37,7 @@ from tai42_accounts_postgres.hashing import (
     verify_password,
 )
 from tai42_accounts_postgres.rate_limit import RateLimitedError, RateLimiter
-from tai42_accounts_postgres.route_json import json_error, parse_json_body
+from tai42_accounts_postgres.route_wire import error_response, parse_body
 from tai42_accounts_postgres.settings import accounts_settings
 
 #: The plugin's public door: the pre-auth password login and invite acceptance.
@@ -61,13 +62,6 @@ _MOUNT_BASE = tai42_app.http.mount_base()
 def submit_path(relative: str) -> str:
     """The absolute submit path for a login form under the resolved login mount."""
     return f"{_MOUNT_BASE}{relative}"
-
-
-class SessionResponse(BaseModel):
-    """The one-time login result: a raw session token and the user's id."""
-
-    token: str
-    user_id: str
 
 
 class PasswordLoginBody(BaseModel):
@@ -99,7 +93,7 @@ def _limiter() -> RateLimiter:
 
 
 def _session_response(raw_token: str, user_id: str) -> JSONResponse:
-    return JSONResponse({"data": {"token": raw_token, "user_id": user_id}})
+    return JSONResponse({"data": LoginSession(token=raw_token, user_id=user_id).model_dump()})
 
 
 def _throttled_response(exc: RateLimitedError) -> JSONResponse:
@@ -119,12 +113,6 @@ def _hash_capacity_response() -> JSONResponse:
     )
 
 
-def _password_too_short(password: str) -> str | None:
-    if len(password) < service.PASSWORD_MIN_LENGTH:
-        return f"Password must be at least {service.PASSWORD_MIN_LENGTH} characters"
-    return None
-
-
 @tai42_app.http.custom_route(
     "/password",
     door=PUBLIC_PLUGIN_DOOR.name,
@@ -132,7 +120,7 @@ def _password_too_short(password: str) -> str | None:
     summary="Log in with email and password",
     tags=["login"],
     request_model=PasswordLoginBody,
-    response_model=SessionResponse,
+    response_model=LoginSession,
     pre_auth=True,
 )
 async def login_password(request: Request) -> Response:
@@ -142,7 +130,7 @@ async def login_password(request: Request) -> Response:
     invite), a disabled account, and a wrong password all return the same generic
     401 and all run a real argon2 verify so timing is uniform.
     """
-    body, error = await parse_json_body(request, PasswordLoginBody)
+    body, error = await parse_body(request, PasswordLoginBody)
     if error is not None:
         return error
     if body is None:
@@ -168,7 +156,7 @@ async def login_password(request: Request) -> Response:
             await _limiter().record_failure(email, ip)
         except RateLimitedError as exc:
             return _throttled_response(exc)
-        return json_error("Invalid credentials", 401)
+        return error_response("Invalid credentials", 401)
 
     if user is None:
         raise AssertionError
@@ -184,7 +172,7 @@ async def login_password(request: Request) -> Response:
     summary="Accept an invite and set a password",
     tags=["login"],
     request_model=InviteAcceptBody,
-    response_model=SessionResponse,
+    response_model=LoginSession,
     pre_auth=True,
 )
 async def login_invite_accept(request: Request) -> Response:
@@ -193,20 +181,20 @@ async def login_invite_accept(request: Request) -> Response:
     The invite is consumed atomically (single-use, TTL enforced in the UPDATE); a
     miss returns a generic 400 with the detailed cause server-logged first.
     """
-    body, error = await parse_json_body(request, InviteAcceptBody)
+    body, error = await parse_body(request, InviteAcceptBody)
     if error is not None:
         return error
     if body is None:
         raise AssertionError
 
     ip = _client_bucket(request)
-    too_short = _password_too_short(body.password)
+    too_short = service.password_too_short(body.password)
     if too_short is not None:
-        return json_error(too_short, 422)
+        return error_response(too_short, 422)
     if body.password != body.password_confirm:
-        return json_error("Passwords do not match", 422)
+        return error_response("Passwords do not match", 422)
 
-    user_id = await service.invites_store().consume(service.token_hash(body.invite_token), _now())
+    user_id = await service.invites_store().consume(service.invite_token_hash(body.invite_token), _now())
     if user_id is None:
         logger.warning("accounts: invite consume miss (unknown/expired/consumed) from ip=%s", ip)
         # A replayed or guessed invite is a security signal — throttle per IP.
@@ -214,23 +202,9 @@ async def login_invite_accept(request: Request) -> Response:
             await _limiter().record_failure(None, ip)
         except RateLimitedError as exc:
             return _throttled_response(exc)
-        return json_error("Invalid or expired invite", 400)
+        return error_response("Invalid or expired invite", 400)
 
     password_hash = await hash_password_async(body.password)
     await service.users_store().set_password_hash(user_id, password_hash)
     raw = await service.mint_session(user_id)
     return _session_response(raw, user_id)
-
-
-@tai42_app.lifecycle.on_startup
-def _assert_accounts_provider_instantiated() -> None:
-    """Fail boot loudly if the accounts routes are mounted but the provider was never instantiated.
-
-    Access control is disabled and the settings holder is empty.
-    """
-    if not service.provider_settings_populated():
-        raise RuntimeError(
-            "tai42-accounts-postgres routes are mounted but its provider was never instantiated — "
-            "the accounts kind requires ACCESS_CONTROL_ENABLE=true and 'accounts-postgres' present "
-            "in ACCESS_CONTROL_AUTH_PROVIDERS"
-        )

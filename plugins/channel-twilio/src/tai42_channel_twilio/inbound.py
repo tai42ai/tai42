@@ -12,7 +12,7 @@ before any byte of the body is trusted. Two correctness rules:
   (``parse_qsl`` over the raw body); collapsing to a dict drops duplicate keys
   and breaks the signature.
 
-Twilio's scheme carries no timestamp, so the ``MessageSid`` dedupe is the replay
+Twilio's scheme carries no timestamp, so the ``MessageSid`` claim is the replay
 guard. A reply matching a pending question is forwarded as ``{"answer": <Body
 verbatim, outer whitespace stripped>}``; on a correlation miss the message enters
 the conversation bridge instead. A message with no body and no media is never an
@@ -40,7 +40,7 @@ from tai42_contract.interactions import (
     MediaOrigin,
 )
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
-from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
 from tai42_kit.net import open_media_stream
 from tai42_kit.net.media_faults import (
@@ -336,7 +336,7 @@ async def _accept_inbound(form: dict[str, str], message_sid: str, *, reply_to_me
     The provider attests the From number, so it is both the conversation identity and
     the party the turn cap holds accountable. Each MMS media item is fetched from Twilio
     and ingested into the platform's served store; a transient fetch/read fault RAISES so
-    Twilio redelivers (the ``MessageSid`` stays unmarked), a permanent one notifies the
+    Twilio redelivers (the ``MessageSid`` claim is released), a permanent one notifies the
     participant once and acks.
     """
     our_identity = form.get("To", "")
@@ -392,7 +392,7 @@ async def _accept_media_item(
     ``MediaUrl{index}`` 307s to a foreign CDN; the fetch carries HTTP Basic auth on the
     first hop only — the kit drops it on the cross-origin redirect, and the vendor URL is
     pre-signed. A transient fetch/read fault propagates (Twilio redelivers, the
-    ``MessageSid`` stays unmarked); a permanent one (a gone media, an over-cap or
+    ``MessageSid`` claim is released); a permanent one (a gone media, an over-cap or
     disallowed body, no store) notifies the participant once and, when a caption rides this
     item, still bridges the caption as a text turn so it is never lost.
     """

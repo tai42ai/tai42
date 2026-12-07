@@ -10,16 +10,13 @@ loads no MCP and runs no handler.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import click
 import typer
-from tai42_contract.app import tai42_app
-from tai42_kit.doors import declared_doors
 
-from tai42_skeleton.app.mount_map import ROUTE_CARRYING_KINDS
-from tai42_skeleton.cli.native.host_boot import run_host_command
-from tai42_skeleton.marketplace.installed_specs import LocatedSpec, UnlocatablePackages, unlocatable_fact
+if TYPE_CHECKING:
+    from tai42_skeleton.marketplace.installed_specs import LocatedSpec, UnlocatablePackages
 
 
 def _installed_specs() -> tuple[list[LocatedSpec], list[UnlocatablePackages]]:
@@ -34,6 +31,8 @@ def _installed_specs() -> tuple[list[LocatedSpec], list[UnlocatablePackages]]:
 
 
 def _unlocatable_refusal(items: list[UnlocatablePackages]) -> str:
+    from tai42_skeleton.marketplace.installed_specs import unlocatable_fact
+
     return "\n".join(
         f"{unlocatable_fact(item)}, so the doors it declares cannot be read without importing it; "
         "install it with a path-based editable mode."
@@ -42,6 +41,8 @@ def _unlocatable_refusal(items: list[UnlocatablePackages]) -> str:
 
 
 def _route_carrying_modules(specs: list[LocatedSpec]) -> list[str]:
+    from tai42_skeleton.app.mount_map import ROUTE_CARRYING_KINDS
+
     # A route-carrying kind is a module-payload kind, which the item model requires a module of.
     return [
         item.module
@@ -70,6 +71,9 @@ async def _declare_every_door(modules: list[str]) -> None:
 
 
 async def _export() -> str:
+    from tai42_contract.app import tai42_app
+    from tai42_kit.doors import declared_doors
+
     from tai42_skeleton.app import instance
     from tai42_skeleton.operations.response_models.doors import DoorListing
 
@@ -90,6 +94,8 @@ def export(
 
     Example: ``tai doors export --out doors.json``
     """
+    from tai42_skeleton.cli.native.host_boot import run_host_command
+
     document = run_host_command(_export())
     if out is None:
         typer.echo(document)

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
-from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_slack.correlation import (
     claim_delivery,
@@ -118,9 +120,10 @@ async def test_store_correlation_writes_record_and_positive_ttl(fake_redis):
 
     await store_correlation("11.22", _CALLBACK, "int-9", timeout_at)
 
-    record = json.loads(fake_redis.store["channel:slack:corr:11.22"])
-    assert record["callback_url"] == _CALLBACK
-    assert record["interaction_id"] == "int-9"  # interaction id now stored (additive)
+    record = Correlation.model_validate_json(fake_redis.store["channel:slack:corr:11.22"])
+    assert record.callback_url == _CALLBACK
+    assert record.interaction_id == "int-9"
+    assert record.ttl_deadline == timeout_at
     ttl = fake_redis.ttls["channel:slack:corr:11.22"]
     assert ttl is not None
     assert 0 < ttl <= 120
@@ -139,20 +142,9 @@ async def test_store_correlation_carries_on_mismatch_and_wording(fake_redis):
         wording=wording,
     )
 
-    record = json.loads(fake_redis.store["channel:slack:corr:11.22"])
-    assert record["on_mismatch"] == "bridge"
-    assert record["wording"] == {"lines": {"reply": "Reply below."}}
-
-
-async def test_store_correlation_refused_reservation_raises_and_keeps_the_held_record(fake_redis):
-    await store_correlation("11.22", _CALLBACK, "int-1", _deadline())
-
-    with pytest.raises(ChannelDeliveryError, match="already held"):
-        await store_correlation("11.22", _CALLBACK, "int-2", _deadline())
-
-    held = await slack_thread_correlation_store.get_correlation("11.22")
-    assert held is not None
-    assert held.interaction_id == "int-1"
+    record = Correlation.model_validate_json(fake_redis.store["channel:slack:corr:11.22"])
+    assert record.on_mismatch == AnswerMismatchPolicy.BRIDGE
+    assert record.wording == wording
 
 
 async def test_store_correlation_expired_budget_raises_and_writes_nothing(fake_redis):
@@ -160,6 +152,17 @@ async def test_store_correlation_expired_budget_raises_and_writes_nothing(fake_r
         await store_correlation("11.22", _CALLBACK, "int-9", datetime.now(UTC) - timedelta(seconds=1))
 
     assert fake_redis.store == {}
+
+
+async def test_store_correlation_refuses_a_ts_already_held(fake_redis):
+    await store_correlation("11.22", _CALLBACK, "int-9", _deadline())
+
+    with pytest.raises(PendingReplyExistsError):
+        await store_correlation("11.22", _CALLBACK, "int-10", _deadline())
+
+    held = await slack_thread_correlation_store.get_correlation("11.22")
+    assert held is not None
+    assert held.interaction_id == "int-9"
 
 
 # -- the form store (form:<interaction_id>) as the contract port -----------------
@@ -268,6 +271,17 @@ async def test_store_form_record_expired_budget_raises_and_writes_nothing(fake_r
     assert fake_redis.store == {}
 
 
+async def test_store_form_record_refuses_an_interaction_already_held(fake_redis):
+    await store_form_record("int-9", _CALLBACK, _SCHEMA, "first", _deadline())
+
+    with pytest.raises(PendingReplyExistsError):
+        await store_form_record("int-9", _CALLBACK, _SCHEMA, "second", _deadline())
+
+    record = await get_form_record("int-9")
+    assert record is not None
+    assert record["question"] == "first"
+
+
 async def test_get_form_record_round_trips_and_misses(fake_redis):
     await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", datetime.now(UTC) + timedelta(seconds=60))
 
@@ -309,12 +323,16 @@ async def test_a_failed_event_releases_its_claim_for_the_retry(fake_redis):
     assert await claim_delivery("Ev1") is not None
 
 
-async def test_missing_redis_url_raises_on_every_store_function(monkeypatch: pytest.MonkeyPatch):
+async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):
+    # Every record reaches Redis through the kit client, which refuses an unset URL and names the
+    # channel's own setting.
+    from tai42_kit.clients import client_ctx
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("CHANNEL_SLACK_REDIS_URL")
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
+    monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
     for call in (
         slack_thread_correlation_store.set_correlation("11.22", _corr(), ttl_seconds=60),
@@ -337,11 +355,21 @@ async def test_specific_redis_url_configures_the_store(fake_redis):
     assert await slack_thread_correlation_store.get_correlation("nope") is None
 
 
-async def test_default_namespace_redis_url_configures_the_store(fake_redis, monkeypatch: pytest.MonkeyPatch):
+async def test_default_namespace_redis_url_configures_the_store(fake_redis, stub_app, monkeypatch: pytest.MonkeyPatch):
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("CHANNEL_SLACK_REDIS_URL")
     monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://shared:6379/0")
     reset_all_settings()
+    urls: list[str] = []
+    stub_ctx = stub_app.clients.client_ctx
 
+    def recording_ctx(client_cls: type, settings: Any = None, **kwargs: Any) -> Any:
+        urls.append(settings.client_kwargs()["url"])
+        return stub_ctx(client_cls, settings, **kwargs)
+
+    monkeypatch.setattr(stub_app.clients, "client_ctx", recording_ctx)
+
+    # The resolved setting falls back to the default namespace.
     assert await slack_thread_correlation_store.get_correlation("nope") is None
+    assert urls == ["redis://shared:6379/0"]

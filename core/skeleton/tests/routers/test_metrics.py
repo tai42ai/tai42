@@ -186,12 +186,12 @@ def test_assert_multiproc_value_class_raises_under_mutex(monkeypatch: pytest.Mon
         prom_mod.assert_multiproc_value_class()
 
 
-@pytest.mark.parametrize("module", ["tai42_skeleton.cli.mcp_app", "tai42_skeleton.cli.backend"])
+@pytest.mark.parametrize("module", ["tai42_skeleton.cli.mcp_app", "tai42_skeleton.cli.backend_runtime"])
 def test_writer_cli_import_does_not_preload_prometheus(module: str) -> None:
     """Each WRITER entry point must publish ``PROMETHEUS_MULTIPROC_DIR`` before
     anything imports ``prometheus_client`` (which freezes its value backend). That
     the module import itself pulls in NO ``prometheus_client`` proves the env-set
-    inside ``run_mcp_app`` / ``main`` runs first — the import happens only later,
+    inside ``run_mcp_app`` / ``launch_backend`` runs first — the import happens only later,
     from inside those functions, after the env is set."""
     probe = (
         f"import sys; import {module}; "
@@ -243,7 +243,7 @@ def test_counter_from_spawned_process_is_visible_to_scrape(monkeypatch: pytest.M
 
 
 def test_backend_main_activates_multiproc_before_prometheus_import_in_clean_env() -> None:
-    """``cli/backend.py::main`` must call ``activate_multiproc_env()`` BEFORE the
+    """``cli/backend_runtime.py::launch_backend`` must call ``activate_multiproc_env()`` BEFORE the
     statement that imports ``routers.prometheus`` (which pulls in
     ``prometheus_client`` and freezes its value backend). That is a statement-order
     contract inside one function, invisible to a same-process test because conftest
@@ -251,9 +251,9 @@ def test_backend_main_activates_multiproc_before_prometheus_import_in_clean_env(
 
     Drive ``main`` in a FRESH interpreter with ``PROMETHEUS_MULTIPROC_DIR`` UNSET:
     if activation runs first, the child freezes the mmap value class and the
-    in-``main`` ``assert_multiproc_value_class`` passes (exit 0); if the prometheus
+    in-``launch_backend`` ``assert_multiproc_value_class`` passes (exit 0); if the prometheus
     import runs first, it freezes the in-process mutex and that assert raises
-    (non-zero exit). ``run_backend`` and the event loop are stubbed so ``main`` runs
+    (non-zero exit). ``run_backend`` and the event loop are stubbed so ``launch_backend`` runs
     its activate→import→assert prelude without building or serving the app. This is
     the test that catches a writer whose import order would silently lose every tool
     counter to the mutex backend."""
@@ -262,14 +262,15 @@ def test_backend_main_activates_multiproc_before_prometheus_import_in_clean_env(
         import asyncio
 
         import tai42_skeleton.cli.backend as backend
+        import tai42_skeleton.cli.backend_runtime as backend_runtime
         from click.testing import CliRunner
 
         async def _noop():
             return None
 
-        # Stop main before it builds or serves; only its activate+import+assert
+        # Stop launch_backend before it builds or serves; only its activate+import+assert
         # prelude must run.
-        backend.run_backend = lambda args: _noop()
+        backend_runtime.run_backend = lambda args: _noop()
         try:
             import uvloop
 
@@ -297,10 +298,10 @@ def test_backend_main_activates_multiproc_before_prometheus_import_in_clean_env(
 
 
 def test_backend_main_creates_multiproc_dir(tmp_path) -> None:
-    """``cli/backend.py::main`` must ensure the shared multiproc dir EXISTS before this
+    """``cli/backend_runtime.py::launch_backend`` must ensure the shared multiproc dir EXISTS before this
     writer opens its per-process counter files in it. The backend worker is a top-level
-    process that cannot rely on the mcp_app master having created the dir, so ``main``
-    calls ``init_prometheus_multiproc_dir()`` itself. Drive ``main`` in a FRESH
+    process that cannot rely on the mcp_app master having created the dir, so
+    ``launch_backend`` calls ``init_prometheus_multiproc_dir()`` itself. Drive ``main`` in a FRESH
     interpreter with the env var unset and ``TMPDIR`` redirected into ``tmp_path`` (so the
     coded-default dir lands under tmp): after the activate→init prelude the dir must
     exist. ``run_backend`` and the loop are stubbed so only the prelude runs."""
@@ -310,13 +311,14 @@ def test_backend_main_creates_multiproc_dir(tmp_path) -> None:
         import os
 
         import tai42_skeleton.cli.backend as backend
+        import tai42_skeleton.cli.backend_runtime as backend_runtime
         from click.testing import CliRunner
 
         async def _noop():
             return None
 
-        # Stop main before it builds or serves; only its activate+init+assert prelude runs.
-        backend.run_backend = lambda args: _noop()
+        # Stop launch_backend before it builds or serves; only its activate+init+assert prelude runs.
+        backend_runtime.run_backend = lambda args: _noop()
         try:
             import uvloop
 

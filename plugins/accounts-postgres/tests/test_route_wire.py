@@ -1,4 +1,4 @@
-"""The routes' shared JSON body parse and error reply."""
+"""The routes' JSON wire: the body parse and the error envelope."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.types import Message
 
-from tai42_accounts_postgres.route_json import json_error, parse_json_body
+from tai42_accounts_postgres.route_wire import error_response, parse_body
 
 
 class _Body(BaseModel):
@@ -22,20 +22,20 @@ def _request(body: bytes) -> Request:
     return Request({"type": "http", "method": "POST", "headers": []}, receive)
 
 
-def test_json_error_carries_the_message_and_status() -> None:
-    reply = json_error("nope", 409)
+def test_error_response_carries_the_message_and_status() -> None:
+    reply = error_response("nope", 409)
     assert reply.status_code == 409
     assert json.loads(bytes(reply.body)) == {"error": "nope"}
 
 
 async def test_a_valid_body_parses_to_the_model() -> None:
-    body, error = await parse_json_body(_request(b'{"name": "alice"}'), _Body)
+    body, error = await parse_body(_request(b'{"name": "alice"}'), _Body)
     assert body == _Body(name="alice")
     assert error is None
 
 
 async def test_a_body_that_is_not_json_answers_400() -> None:
-    body, error = await parse_json_body(_request(b"{not json"), _Body)
+    body, error = await parse_body(_request(b"{not json"), _Body)
     assert body is None
     assert error is not None
     assert error.status_code == 400
@@ -43,7 +43,7 @@ async def test_a_body_that_is_not_json_answers_400() -> None:
 
 
 async def test_a_body_that_does_not_validate_answers_422() -> None:
-    body, error = await parse_json_body(_request(b'{"name": 7}'), _Body)
+    body, error = await parse_body(_request(b'{"name": 7}'), _Body)
     assert body is None
     assert error is not None
     assert error.status_code == 422

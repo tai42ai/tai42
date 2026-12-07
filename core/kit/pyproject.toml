@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-kit"
-version = "23.0.2"
+version = "24.1.0"
 description = "Generic leaf helpers, settings primitives, pooled clients, and LLM/AI factories for the TAI ecosystem."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -27,7 +27,7 @@ dependencies = [
     # Tracks the contract 5.x major (unified park protocol); this floor is what
     # a published kit must carry so downstream resolvers see a contract-5 kit.
     # The contract floor is rewritten by scripts/range_sync.py at release.
-    "tai42-contract>=31.3,<32",
+    "tai42-contract>=31.4,<32",
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.0",
@@ -85,8 +85,8 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/kit/CHANGELOG.md"
 # proven on 0.5.2 (tests/llm/test_checkpoint_saver_pin.py). postgres/sqlite
 # backends stay separate extras below.
 llm = [
-    "langchain>=1.2,<2",
-    "langchain-core>=1.2,<2",
+    "langchain>=1.3.16,<2",
+    "langchain-core>=1.6,<2",
     "langchain-openai>=1.6.7",
     "langgraph>=1.2.12,<2",
     "langgraph-checkpoint>=4.2.0",

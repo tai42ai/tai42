@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from celery.exceptions import TimeoutError as CeleryTimeoutError
@@ -10,7 +13,10 @@ from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
 from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_celery.core import task_door
+from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.task_door import CeleryTaskDoor
+
+from .conftest import stub_app_instance
 
 
 class _FakeAsyncResult:
@@ -124,3 +130,38 @@ async def test_wait_raises_the_tasks_own_exception() -> None:
     result: Any = _FakeAsyncResult(exc=ValueError("boom"))
     with pytest.raises(ValueError, match="boom"):
         await CeleryTaskDoor().wait(result, 5)
+
+
+class _SentMessages:
+    """Records the task messages Celery sends, in place of the broker."""
+
+    def __init__(self) -> None:
+        self.messages: list[Any] = []
+
+    def send(self, producer: Any, name: str, message: Any, **options: Any) -> None:
+        self.messages.append(message)
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> _SentMessages:
+    recorder = _SentMessages()
+    monkeypatch.setattr(celery_app, "producer_or_acquire", lambda producer=None: nullcontext(MagicMock()))
+    monkeypatch.setattr(celery_app.amqp, "send_task_message", recorder.send)
+    monkeypatch.setattr(celery_app.backend, "on_task_call", lambda producer, task_id: None)
+    return recorder
+
+
+def sample_tool(text: str) -> str:
+    """Echo ``text``."""
+    return text
+
+
+async def test_an_expires_given_as_text_seconds_sends_an_expiry_that_many_seconds_away(sent: _SentMessages) -> None:
+    _kind, async_task = stub_app_instance.extensions.registered["async_task"]
+    before = datetime.now(UTC)
+
+    await async_task(sample_tool, "sample_tool", "doc")(text="hi", expires="90")
+
+    [message] = sent.messages
+    expiry = datetime.fromisoformat(message.headers["expires"])
+    assert timedelta(seconds=89) <= expiry - before <= timedelta(seconds=91)

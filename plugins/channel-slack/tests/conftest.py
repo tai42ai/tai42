@@ -39,7 +39,7 @@ from tai42_contract.interactions.models import (
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import ClientsByClass
-from tai42_kit.conversations.correlation_record import encode_correlation_record
+from tai42_kit.conversations.pending_reply import encode_correlation_record
 from tai42_kit.conversations.testing import StubChannels, StubConversations, run_inbound_delivery_script
 from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings

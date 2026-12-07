@@ -4,7 +4,7 @@ Serves THIS process's exposition — the body :func:`render_metrics` produces,
 which auto-selects multiproc-merge vs in-process rendering from the frozen
 ``prometheus_client`` value backend (never by sniffing the environment). A
 ``tai serve`` worker renders the merged multiproc db (the same bytes the dedicated
-metrics server in :mod:`tai42_skeleton.cli.metrics` serves off its own port); an
+metrics server in :mod:`tai42_skeleton.cli.metrics_exporter` serves off its own port); an
 embedded in-process app (no ``PROMETHEUS_MULTIPROC_DIR``) renders its own default
 registry. The registration lives in its own router module, not in
 :mod:`tai42_skeleton.routers.prometheus`, because that module is imported early by

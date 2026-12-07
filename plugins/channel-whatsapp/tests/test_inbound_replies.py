@@ -333,7 +333,7 @@ async def test_bridge_overflow_propagates_and_does_not_dedupe(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A retryable/infrastructure failure from accept() (not a LookupError) propagates
-    # as a 5xx so Meta redelivers; the wamid is NOT marked seen.
+    # as a 5xx so Meta redelivers; the wamid's claim is released.
     stub_app.conversations.accept_error = RuntimeError("per-thread FIFO is full")
 
     with pytest.raises(RuntimeError, match="FIFO is full"):
@@ -449,7 +449,7 @@ async def test_tap_with_no_pending_bridges_title(handler, stub_app, fake_redis: 
     assert _SEEN_KEY in fake_redis.store
 
 
-async def test_malformed_tap_id_is_non_answer_marks_seen_no_5xx(
+async def test_malformed_tap_id_is_non_answer_keeps_the_claim_no_5xx(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # An id with no "{interaction}:{index}" shape is a non-answer: restore + bridge
@@ -465,7 +465,7 @@ async def test_malformed_tap_id_is_non_answer_marks_seen_no_5xx(
     assert _SEEN_KEY in fake_redis.store
 
 
-async def test_out_of_range_tap_index_is_non_answer_marks_seen(
+async def test_out_of_range_tap_index_is_non_answer_keeps_the_claim(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # An in-shape id whose index is past the ask's options is a non-answer, not a

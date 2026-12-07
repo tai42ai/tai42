@@ -48,6 +48,7 @@ import httpx
 from tai42_kit.net import url_guard
 from tai42_kit.net.fetch_url import guarded_fetch_client, unwrap_guard_error
 from tai42_kit.net.request_body import RequestBodyTooLargeError
+from tai42_kit.net.transient_http import is_transient_status
 from tai42_kit.net.url_guard import UrlGuardError
 
 #: Default ports per scheme, so an implicit and an explicit default port compare equal
@@ -85,7 +86,7 @@ class MediaFetchError(Exception):
         self.status_code = status_code
         self.cause_class = cause_class
         if transient is None:
-            transient = status_code is None or status_code >= 500 or status_code in (408, 429)
+            transient = status_code is None or is_transient_status(status_code)
         self.transient = transient
         if status_code is not None:
             detail = f"status {status_code}"

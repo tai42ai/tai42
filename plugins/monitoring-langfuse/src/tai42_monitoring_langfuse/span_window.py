@@ -14,7 +14,7 @@ from tai42_contract.monitoring import (
     SpanWindowItem,
 )
 from tai42_kit.monitoring.decode import decode_payload
-from tai42_kit.monitoring.metadata_filter import metadata_matches
+from tai42_kit.monitoring.span_window import sort_span_window
 
 from tai42_monitoring_langfuse.filters import environment_clause, span_clauses, string_clause, window_clauses
 from tai42_monitoring_langfuse.observation_query import (
@@ -23,7 +23,6 @@ from tai42_monitoring_langfuse.observation_query import (
     observation_kind,
     producer_metadata,
 )
-from tai42_monitoring_langfuse.sorting import _sort_window_items
 
 # The Langfuse observation types a step can be; generations, embeddings and events never are.
 _STEP_TYPES = ("AGENT", "CHAIN", "RETRIEVER", "SPAN", "TOOL")
@@ -57,15 +56,17 @@ class SpanWindowQuery(ObservationQuery):
             clauses.append(string_clause("traceId", run))
         clauses += span_clauses(filter_)
         rows = await self._walk_all(client, fields=_WINDOW_FIELDS, clauses=clauses, expand_metadata=True)
-        wanted = filter_.metadata if filter_ is not None else {}
-        items = [self._to_window_item(row, producer_metadata(row.metadata, row.id)) for row in rows]
-        steps = [item for item in items if self._is_step(item) and metadata_matches(item.metadata, wanted)]
-        return _sort_window_items(steps, order_by)
+        items: list[SpanWindowItem] = []
+        for row in rows:
+            metadata = producer_metadata(row.metadata, row.id)
+            if self._is_step(metadata):
+                items.append(self._to_window_item(row, metadata))
+        return sort_span_window(items, order_by)
 
     @staticmethod
-    def _is_step(item: SpanWindowItem) -> bool:
+    def _is_step(metadata: dict[str, Any] | None) -> bool:
         """Whether a step-typed observation is a step: its producer metadata carries no non-step role."""
-        return (item.metadata or {}).get(STEP_ROLE_METADATA_KEY) not in NON_STEP_ROLES
+        return (metadata or {}).get(STEP_ROLE_METADATA_KEY) not in NON_STEP_ROLES
 
     @staticmethod
     def _to_window_item(row: ObservationRow, metadata: dict[str, Any] | None) -> SpanWindowItem:

@@ -51,7 +51,6 @@ from tai42_contract.backend.scheduling import (
 )
 
 from tai42_kit.backend.base import (
-    DEFAULT_DRAIN_TIMEOUT_SECONDS,
     DEFAULT_READY_TIMEOUT_SECONDS,
     DRAIN_MARGIN_SECONDS,
     ManagedBackend,
@@ -82,6 +81,7 @@ from tai42_kit.backend.task_options import (
     BACKEND_TASK_OPTS,
     CALLBACK_OPTION,
     SCHEDULE_OPTS,
+    read_task_timing,
     split_task_options,
     take_callback,
 )
@@ -101,7 +101,6 @@ __all__ = [
     "BACKEND_TOOLS",
     "BACKEND_TOOL_TAG",
     "CALLBACK_OPTION",
-    "DEFAULT_DRAIN_TIMEOUT_SECONDS",
     "DEFAULT_READY_TIMEOUT_SECONDS",
     "DRAIN_MARGIN_SECONDS",
     "INSPECTION_TOOLS",
@@ -157,6 +156,7 @@ __all__ = [
     "prepare_backend_kwargs",
     "queue_label_option",
     "read_stored_ownership",
+    "read_task_timing",
     "register_inspection_tools",
     "register_schedule_tools",
     "register_task_branches",

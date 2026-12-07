@@ -7380,7 +7380,7 @@
       },
       "FormMethod": {
         "additionalProperties": false,
-        "description": "A credentials form: the renderer draws the fields and POSTs them as JSON to submit_path.",
+        "description": "A credentials form: the renderer draws the fields and POSTs them as JSON to submit_path.\n\nA successful submit answers with a :class:`LoginSession` as its ``data``: the raw\nsession token the renderer signs in with, and the user it belongs to.",
         "properties": {
           "fields": {
             "items": {
@@ -25579,7 +25579,7 @@
   "info": {
     "description": "The operator HTTP surface served under /api/*. The platform's core routes. Plugin routes are published by each plugin.",
     "title": "tai42-skeleton API",
-    "version": "46.0.0"
+    "version": "47.0.1"
   },
   "openapi": "3.1.0",
   "paths": {

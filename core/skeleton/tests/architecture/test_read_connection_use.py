@@ -23,7 +23,7 @@ _EXCEPTIONS = {
     ("runs/store.py", "_cursor"),
     # The liveness probes prove the ordinary connection path as it is.
     ("routers/health.py", "_ping_postgres"),
-    ("cli/native/doctor.py", "_probe_postgres"),
+    ("cli/native/doctor_checks.py", "_probe_postgres"),
 }
 
 _SQL = re.compile(r"^\s*(SELECT|WITH|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE|LOCK|MERGE|COPY|SET|DO)\b", re.I)

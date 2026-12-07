@@ -5,6 +5,7 @@ facet doors) needs a live store and is exercised on the real stack by the states
 from __future__ import annotations
 
 import pytest
+from tai42_kit.backup.payload import BackupPayloadVersionError
 
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states.backup import export_states, import_states, register_states_backup_section
@@ -33,12 +34,12 @@ async def test_import_refuses_when_feature_off(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.parametrize("version", [0, "1", None, -1])
 async def test_import_refuses_invalid_version(version) -> None:
-    with pytest.raises(ValueError, match="no valid version"):
+    with pytest.raises(BackupPayloadVersionError, match="no valid version"):
         await import_states({"version": version})
 
 
 async def test_import_refuses_newer_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(ValueError, match="newer than this build"):
+    with pytest.raises(BackupPayloadVersionError, match="newer than this build"):
         await import_states({"version": 99})
 
 

@@ -1,6 +1,6 @@
 """The arq task door: a dispatched tool queued as a ``tool_execution`` job.
 
-The task options map onto arq's enqueue API: ``eta`` (ISO datetime) onto ``_defer_until``,
+The task options map onto arq's enqueue API: ``eta`` (a datetime) onto ``_defer_until``,
 ``countdown`` (seconds) onto ``_defer_by``, ``expires`` (seconds) onto ``_expires``, and ``queue``
 (a label) onto ``<ARQ_QUEUE_NAME>.<label>``. A callback rides as the job's ``callback_kwargs``;
 ``tool_execution`` chains a ``callback_job`` from it once the tool succeeds.
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from arq.jobs import Job
@@ -55,12 +54,12 @@ class ArqTaskDoor:
         """
         queue_name = derived_queue(arq_settings().queue_name, options.get("queue"))
         enqueue_opts: dict[str, Any] = {}
-        if eta := options.get("eta"):
-            enqueue_opts["_defer_until"] = datetime.fromisoformat(eta)
+        if (eta := options.get("eta")) is not None:
+            enqueue_opts["_defer_until"] = eta
         elif countdown := options.get("countdown"):
             enqueue_opts["_defer_by"] = countdown
         if (expires := options.get("expires")) is not None:
-            enqueue_opts["_expires"] = int(float(expires))
+            enqueue_opts["_expires"] = expires
         job_kwargs = kwargs if callback is None else {**kwargs, CALLBACK_OPTION: callback}
 
         async with pool.arq_connection() as arq_redis:

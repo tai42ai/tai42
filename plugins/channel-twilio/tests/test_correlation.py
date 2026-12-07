@@ -14,10 +14,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, Wording
-from tai42_kit.conversations.inbound_delivery import DeliveryInFlightError
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_twilio.correlation import (
-    PendingQuestionExistsError,
     claim_delivery,
     correlation_key,
     release_pending,
@@ -153,7 +153,7 @@ async def test_double_reserve_rejected(fake_redis: FakeRedis):
         _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
     )
 
-    with pytest.raises(PendingQuestionExistsError, match="already pending"):
+    with pytest.raises(PendingReplyExistsError, match="already pending"):
         await reserve_pending(
             _TWILIO,
             _HUMAN,
@@ -219,24 +219,19 @@ async def test_a_failed_sid_releases_its_claim_for_the_redelivery(fake_redis: Fa
     assert await claim_delivery("SM123") is not None
 
 
-async def test_missing_redis_url_raises_on_every_store_function(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch):
+async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):
+    # The plugin's store reaches Redis through the kit client, which refuses an unset URL and names
+    # the channel's own setting.
+    from tai42_kit.clients import client_ctx
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.delenv("CHANNEL_TWILIO_REDIS_URL")
+    monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
+    monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
-    for call in (
-        twilio_correlation_store.set_correlation(_KEY, _entry(), ttl_seconds=300),
-        twilio_correlation_store.get_correlation(_KEY),
-        twilio_correlation_store.release_correlation(_KEY),
-        reserve_pending(
-            _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-        ),
-        release_pending(_TWILIO, _HUMAN),
-        claim_delivery("SM123"),
-    ):
-        with pytest.raises(ValueError, match="CHANNEL_TWILIO_REDIS_URL"):
-            await call
+    with pytest.raises(ValueError, match="CHANNEL_TWILIO_REDIS_URL"):
+        await twilio_correlation_store.get_correlation(_KEY)
 
 
 async def test_release_pending_for_drops_the_pair_only_for_its_own_ask(fake_redis: FakeRedis):

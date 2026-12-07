@@ -18,9 +18,10 @@ from tai42_contract.interactions.models import (
     Wording,
 )
 from tai42_kit.clients.testing import queued_response
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_twilio.channel import TwilioChannel
-from tai42_channel_twilio.correlation import PendingQuestionExistsError, correlation_key
+from tai42_channel_twilio.correlation import correlation_key
 
 from .conftest import FakeHttpx, FakeRedis, make_delivery
 
@@ -369,7 +370,7 @@ async def test_second_concurrent_question_rejected_loudly(fake_redis: FakeRedis,
     fake_httpx.responses.append(_accepted())
     await TwilioChannel().deliver(make_delivery())
 
-    with pytest.raises(PendingQuestionExistsError) as excinfo:
+    with pytest.raises(PendingReplyExistsError) as excinfo:
         await TwilioChannel().deliver(make_delivery(interaction_id="int-2"))
 
     assert isinstance(excinfo.value, ChannelDeliveryError)
@@ -785,7 +786,7 @@ async def test_settle_frees_the_pair_so_a_second_ask_is_accepted(
     channel = TwilioChannel()
     fake_httpx.responses.append(_accepted())
     await channel.deliver(make_delivery(interaction_id="int-A", recipient="+15550000003"))
-    with pytest.raises(PendingQuestionExistsError):
+    with pytest.raises(PendingReplyExistsError):
         await channel.deliver(make_delivery(interaction_id="int-B", recipient="+15550000003"))
 
     await channel.settle(

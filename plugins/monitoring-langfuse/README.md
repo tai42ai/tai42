@@ -104,10 +104,12 @@ The platform attributes a run's trace with generic identity dimensions at its
 shared chokepoints: a **user** (`user_id`), a **session** (`session_id`), route
 `tags`, and free-form `metadata` (plus a preset's `preset:`/`preset-v:` tags and
 a root `version` when a registered preset is dispatched). This writer forwards
-them as `user.id` / `session.id` / `tai42.run.version` / `tai42.trace.tags`
-attributes, which the collector maps onto Langfuse's native `user_id` /
-`session_id` / `version` / `tags` trace dimensions, so a run is filterable and groupable in
-Langfuse by exactly those dimensions.
+them as `user.id` / `session.id` / `tai42.run.version` / `tai42.trace.tags` /
+`tai42.trace.metadata` attributes, which the collector maps onto Langfuse's native
+`user_id` / `session_id` / `version` / `tags` / `metadata` trace dimensions, so a
+run is filterable and groupable in Langfuse by exactly those dimensions. Langfuse
+copies the trace `metadata` onto each observation's metadata, which is where a
+step-window filter's `metadata` and `get_trace` read it.
 
 Because that identity lands in your Langfuse project, it is **your** data to
 govern. Two operator responsibilities:
@@ -145,9 +147,16 @@ govern. Two operator responsibilities:
   other failure — another status, the retries spent, a transport error or
   timeout, an answer that does not decode — raises `MonitoringError` naming the
   request, chained from its cause. A run is one trace with one root
-  observation: the run's start, input, output and metadata are its root's.
+  observation: the run's start, input and output are its root's.
   `get_trace` returns the trace or raises `TraceNotFoundError`, and a failed read (e.g. a timeout) raises
-  `MonitoringError` — it is never mapped to "not found". `get_observation` reads one
+  `MonitoringError` — it is never mapped to "not found". The trace's `metadata` is
+  the run's attribution metadata as its root observation carries it — never
+  Langfuse's `attributes.*` / `resourceAttributes.*` / `scope.*` groups, never a
+  record's producer metadata. Langfuse returns it as it stores it:
+  - a value goes through Langfuse's JSON-first parse, so a numeric-looking string
+    reads back as a number and a nested object as dotted keys;
+  - a value over 200 characters is cut by Langfuse.
+  `get_observation` reads one
   observation (`TraceNotFoundError` when the trace is absent,
   `ObservationNotFoundError` when the trace holds no such observation); an
   observation's `metadata` is the producer metadata the writer recorded (the
@@ -155,13 +164,13 @@ govern. Two operator responsibilities:
   `tai42.timing`), read whole however long. Each observation's `kind` maps the
   Langfuse type: `GENERATION` / `EMBEDDING` → `LLM`, `TOOL` / `RETRIEVER` →
   `TOOL`, `EVENT` → `EVENT`, every other type → `CHAIN`; its token counts come
-  from the usage keys `input` / `output` / `total`.
+  from the usage keys `input` / `output` / `total`. `list_spans_in_window` items
+  carry the producer metadata the same way observations do.
 - **Step window**: `list_spans_in_window` selects one item per step by the
   producers' `tai42.step_role` marker (a `grouping`, `sub_step` or `internal`
   record is never an item) and by type (generations, embeddings and events never are).
-  An item's `metadata` is its producer metadata, and a filter's `metadata`
-  entries match it on the decoded records, since Langfuse matches a metadata
-  clause on one stored attribute and the producer keys share one.
+  An item's `metadata` is its producer metadata; a filter's `metadata` entries
+  match the run's attribution metadata Langfuse copies onto each observation.
 - **Metrics**: the run count and run latency are read over the runs' roots,
   cost and tokens over every observation, merged on the time bucket; the model
   dimension reads every observation.

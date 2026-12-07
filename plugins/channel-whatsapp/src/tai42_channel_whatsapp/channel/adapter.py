@@ -30,12 +30,12 @@ from tai42_channel_whatsapp.channel.send_order import await_previous_delivery
 from tai42_channel_whatsapp.channel.template_params import parse_template_parameters
 from tai42_channel_whatsapp.client import SentMessage, mark_read_typing, send_message, send_outcome
 from tai42_channel_whatsapp.correlation import (
-    drop_endpoint_form,
     release_pending,
     release_pending_for,
     reserve_pending,
 )
 from tai42_channel_whatsapp.correlation import reply_window as pair_reply_window
+from tai42_channel_whatsapp.endpoint_form_sidecar import drop_endpoint_form
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.settings import require_delivery_setting, whatsapp_settings
 

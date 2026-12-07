@@ -12,7 +12,7 @@ import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations.receipts import DeliveryReceipt
 
-from tai42_kit.conversations.inbound_delivery import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
+from tai42_kit.conversations.inbound_claim import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
 from tai42_kit.conversations.reply_window import _ADVANCE_REPLY_WINDOW_LUA
 from tai42_kit.conversations.testing import (
     CorrelationStoreRedis,

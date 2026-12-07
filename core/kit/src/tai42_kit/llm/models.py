@@ -27,6 +27,8 @@ from tai42_contract.agent import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm._carry import carried, declared_names, parameters, refuse, refuse_twice, set_client_option
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
+from tai42_kit.llm.model_label import model_label
+from tai42_kit.llm.replay import replay_chat_model_class
 from tai42_kit.utils.data.json_schema_util import (
     adapt_native_schema,
     count_optional_properties,
@@ -91,33 +93,35 @@ def _build_llm(provider: str, **kwargs) -> BaseChatModel:
         case "anthropic":
             from langchain_anthropic import ChatAnthropic  # pyright: ignore[reportMissingImports]
 
-            return ChatAnthropic(**carried("anthropic", kwargs, ChatAnthropic, _anthropic_call_parameters))
+            return replay_chat_model_class(ChatAnthropic)(
+                **carried("anthropic", kwargs, ChatAnthropic, _anthropic_call_parameters)
+            )
 
         case "mistral":
             from langchain_mistralai import ChatMistralAI  # pyright: ignore[reportMissingImports]
 
             # The chat model declares ``max_concurrent_requests`` but never reads it.
-            return ChatMistralAI(
+            return replay_chat_model_class(ChatMistralAI)(
                 **carried("mistral", kwargs, ChatMistralAI, None, unsent=frozenset({"max_concurrent_requests"}))
             )
 
         case "openai":
             from langchain_openai import ChatOpenAI
 
-            return ChatOpenAI(**carried("openai", kwargs, ChatOpenAI, _openai_call_parameters))
+            return replay_chat_model_class(ChatOpenAI)(**carried("openai", kwargs, ChatOpenAI, _openai_call_parameters))
 
         case "google":
             from langchain_google_genai import ChatGoogleGenerativeAI  # pyright: ignore[reportMissingImports]
 
             # The chat model declares ``model_kwargs`` but never sends it.
-            return ChatGoogleGenerativeAI(
+            return replay_chat_model_class(ChatGoogleGenerativeAI)(
                 **carried("google", kwargs, ChatGoogleGenerativeAI, frozenset(), unsent=frozenset({"model_kwargs"}))
             )
 
         case "xai":
             from langchain_xai import ChatXAI  # pyright: ignore[reportMissingImports]
 
-            return ChatXAI(**carried("xai", kwargs, ChatXAI, _openai_call_parameters))
+            return replay_chat_model_class(ChatXAI)(**carried("xai", kwargs, ChatXAI, _openai_call_parameters))
 
         case "ollama":
             return _build_ollama_chat(**kwargs)
@@ -197,7 +201,7 @@ def _build_ollama_chat(**kwargs: Any) -> BaseChatModel:
 
     renamed = _renamed("ollama", kwargs, _OLLAMA_NAMES)
     _ollama_client_options("ollama", renamed)
-    return ChatOllama(**carried("ollama", renamed, ChatOllama, frozenset()))
+    return replay_chat_model_class(ChatOllama)(**carried("ollama", renamed, ChatOllama, frozenset()))
 
 
 # The containers whose entries reach Ollama's HTTP clients: shared, then per client.
@@ -288,16 +292,11 @@ def _build_huggingface_chat(
     if timeout is not None:
         endpoint_kwargs["timeout"] = timeout
     endpoint = HuggingFaceEndpoint(**endpoint_kwargs, temperature=None, top_p=None, typical_p=None)
-    chat = ChatHuggingFace(llm=endpoint, model_kwargs=forwarded, **chat_kwargs)
+    chat = replay_chat_model_class(ChatHuggingFace)(llm=endpoint, model_kwargs=forwarded, **chat_kwargs)
     # The chat model copies the endpoint's length default (``max_new_tokens``) when it has none of
     # its own; only a configured ``max_tokens`` is sent.
     chat.max_tokens = max_tokens
     return chat
-
-
-def _model_label(llm: BaseChatModel) -> str:
-    """The model id/name a provider exposes, for a loud error naming the model."""
-    return getattr(llm, "model_name", None) or getattr(llm, "model", None) or getattr(llm, "model_id", "") or "model"
 
 
 def _validate_reasoning_effort(llm: BaseChatModel, effort: Any) -> None:
@@ -314,7 +313,7 @@ def _validate_reasoning_effort(llm: BaseChatModel, effort: Any) -> None:
     levels = profile.get("reasoning_effort_levels")
     if isinstance(levels, list) and levels and effort not in levels:
         raise ValueError(
-            f"reasoning_effort {effort!r} is not a declared level for model {_model_label(llm)!r}; "
+            f"reasoning_effort {effort!r} is not a declared level for model {model_label(llm)!r}; "
             f"declared levels: {levels}"
         )
 

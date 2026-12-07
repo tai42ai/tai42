@@ -147,14 +147,13 @@ class FakeHttpx:
 
 
 class FakeRedis(CorrelationStoreRedis):
-    """The correlation store's Redis, running the store's first-receipt and pending-release scripts too."""
+    """The correlation store's Redis, running the store's first-receipt script too."""
 
     def __init__(self, events: list[tuple[str, str]] | None = None) -> None:
-        from tai42_channel_twilio.correlation import _FIRST_RECEIVED_LUA, _RELEASE_PENDING_FOR_LUA
+        from tai42_channel_twilio.correlation import _FIRST_RECEIVED_LUA
 
         super().__init__(events)
         self.scripts[_FIRST_RECEIVED_LUA] = self._first_received
-        self.scripts[_RELEASE_PENDING_FOR_LUA] = self.release_if_interaction
 
     def _first_received(self, numkeys: int, *keys_and_args: Any) -> str:
         """The store's first-receipt record: ``SET NX EX`` the receipt time, then return what is stored."""

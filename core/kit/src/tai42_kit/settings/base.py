@@ -77,8 +77,8 @@ class TaiBaseSettings(BaseSettings):
     tai_env_file: ClassVar[str | Path | None] = DEFAULT_ENV_FILE
 
     # Group-level reload disposition, read with inheriting ``getattr`` semantics
-    # so a subclass inherits its base's declaration. Kit ships only the ``hot``
-    # default; core-owned classes declare ``recycle``/``excluded`` downstream.
+    # so a subclass inherits its base's declaration. A group is ``hot`` unless it
+    # declares ``recycle`` or ``excluded``.
     reload_class: ClassVar[ReloadClass] = "hot"
 
     # When True, every env name under this group's ``env_prefix`` must name a

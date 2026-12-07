@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from tai42_contract.channels import SettlementEnd, is_settlement_end
-from tai42_kit.conversations.correlation_record import correlation_lifetime_seconds
+from tai42_kit.conversations.pending_reply import reply_lifetime_seconds
 
 from tai42_channel_web.store.connection import _as_str, _redis
 
@@ -86,7 +86,7 @@ def _decode_record(raw: str | bytes) -> QuestionRecord:
 
 async def reserve_question(interaction_id: str, record: QuestionRecord) -> None:
     """Store the pending-question record with a TTL of the remaining answer budget."""
-    ttl = correlation_lifetime_seconds(record.timeout_at)
+    ttl = reply_lifetime_seconds(record.timeout_at)
     async with _redis() as redis:
         await redis.set(_question_key(interaction_id), _encode_record(record), ex=ttl)
 

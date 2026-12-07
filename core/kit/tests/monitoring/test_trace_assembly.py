@@ -26,11 +26,11 @@ def _observation(id_: str, seconds: int, parent_id: str | None = None) -> Monito
 
 def test_the_trace_carries_its_roots_fields_and_its_observations_in_start_then_id_order():
     observations = [_observation("c", 2, "r"), _observation("b", 1, "r"), _observation("r", 1)]
-    trace = assemble_trace("t", observations, "r", tags=["x"], total_cost=0.5)
+    trace = assemble_trace("t", observations, "r", tags=["x"], metadata={"channel": "sms"}, total_cost=0.5)
     assert [o.id for o in trace.observations] == ["b", "r", "c"]
     assert trace.timestamp == T0 + timedelta(seconds=1)
-    assert (trace.input, trace.output, trace.metadata) == ({"in": "r"}, {"out": "r"}, {"of": "r"})
-    assert (trace.id, trace.tags, trace.total_cost) == ("t", ["x"], 0.5)
+    assert (trace.input, trace.output) == ({"in": "r"}, {"out": "r"})
+    assert (trace.id, trace.tags, trace.metadata, trace.total_cost) == ("t", ["x"], {"channel": "sms"}, 0.5)
 
 
 def test_a_trace_without_its_root_starts_at_its_earliest_observation_and_carries_no_root_fields():

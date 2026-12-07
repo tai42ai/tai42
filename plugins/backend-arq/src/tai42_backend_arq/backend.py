@@ -15,7 +15,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import CONSUMING_RUNTIME, BackendRuntime
 from tai42_kit.backend import DRAIN_MARGIN_SECONDS, ManagedBackend
 
-from tai42_backend_arq.settings import arq_settings
+from tai42_backend_arq.settings import ArqSettings, arq_settings
 from tai42_backend_arq.worker import ArqWorkerRuntime
 
 
@@ -24,6 +24,11 @@ class ArqBackend(ManagedBackend):
 
     label = "arq"
     runtimes: ClassVar[Mapping[str, type[BackendRuntime]]] = {CONSUMING_RUNTIME: ArqWorkerRuntime}
+
+    @property
+    def dispatch_settings(self) -> ArqSettings:
+        """The ``ARQ_`` env group, read live."""
+        return arq_settings()
 
     @property
     def drain_timeout(self) -> float:

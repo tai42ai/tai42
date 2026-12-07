@@ -38,6 +38,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel
+from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.models import native_structured_output_kwargs
 from tai42_kit.llm.runtime import validate_structured_output
 from tai42_kit.llm.structured import StructuredOutputPlan, StructuredOutputUnsupportedError, plan_structured_output
@@ -169,11 +170,6 @@ def _tool_payload(result: Any, raw: AIMessage | None, tool_schema: Any) -> Any:
     return parsed
 
 
-def _model_label(llm: BaseChatModel) -> str:
-    """The model id/name a provider exposes, for a loud error naming the model."""
-    return getattr(llm, "model_name", None) or getattr(llm, "model", None) or getattr(llm, "model_id", "") or "model"
-
-
 async def ainvoke_structured(
     llm: BaseChatModel,
     plan: StructuredOutputPlan,
@@ -201,7 +197,7 @@ async def ainvoke_structured(
     """
     if plan.mode == "tool" and isinstance(plan.tool_schema, dict) and "oneOf" in plan.tool_schema:
         raise StructuredOutputUnsupportedError(
-            model=_model_label(llm),
+            model=model_label(llm),
             provider=plan.provider,
             reasons=[
                 f"response_format {plan.name!r} is a oneOf/anyOf of objects; the single-call door binds one "

@@ -11,6 +11,7 @@ other ``.env`` it finds still loads.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import sys
@@ -21,9 +22,15 @@ import pytest
 from click.testing import CliRunner
 
 import tai42_skeleton.cli.backend as backend
-import tai42_skeleton.cli.mcp_app as mcp_app
+import tai42_skeleton.cli.backend_runtime as backend_runtime
 import tai42_skeleton.cli.metrics as metrics
+import tai42_skeleton.cli.metrics_exporter as metrics_exporter
+import tai42_skeleton.cli.serve as serve
 from tai42_skeleton.config.deployment_env import capture_deployment_env, deployment_env_keys, reset_deployment_env
+
+# The ``tai42_skeleton.config`` package exports the ``config_mode`` function under the
+# submodule's own name, so the submodule is looked up by its dotted name.
+config_mode_module = importlib.import_module("tai42_skeleton.config.config_mode")
 
 _STORED_KEY = "TAI_BOOT_DOTENV_PROBE_STORED"
 _LOCAL_KEY = "TAI_BOOT_DOTENV_PROBE_LOCAL"
@@ -34,10 +41,10 @@ async def _noop() -> None:
 
 
 def _run_serve_main(monkeypatch: pytest.MonkeyPatch) -> BaseException | None:
-    monkeypatch.setattr(mcp_app, "cli", lambda: None)
-    monkeypatch.setattr(mcp_app, "config_mode", lambda: "file")
+    monkeypatch.setattr(serve, "cli", lambda: None)
+    monkeypatch.setattr(config_mode_module, "config_mode", lambda: "file")
     try:
-        mcp_app.main()
+        serve.main()
     except Exception as exc:
         return exc
     return None
@@ -46,16 +53,16 @@ def _run_serve_main(monkeypatch: pytest.MonkeyPatch) -> BaseException | None:
 def _run_backend_main(monkeypatch: pytest.MonkeyPatch) -> BaseException | None:
     import uvloop
 
-    monkeypatch.setattr(backend, "config_mode", lambda: "file")
-    monkeypatch.setattr(backend, "run_backend", lambda args: _noop())
+    monkeypatch.setattr(backend_runtime, "config_mode", lambda: "file")
+    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop())
     monkeypatch.setattr(uvloop, "run", lambda coro: coro.close())
     return CliRunner().invoke(backend.main, ["worker"]).exception
 
 
 def _run_metrics_main(monkeypatch: pytest.MonkeyPatch) -> BaseException | None:
-    monkeypatch.setattr(metrics, "config_mode", lambda: "file")
-    monkeypatch.setattr(metrics, "create_app", lambda: object())
-    monkeypatch.setattr(metrics.uvicorn, "run", lambda app, **kw: None)
+    monkeypatch.setattr(metrics_exporter, "config_mode", lambda: "file")
+    monkeypatch.setattr(metrics_exporter, "create_app", lambda: object())
+    monkeypatch.setattr(metrics_exporter.uvicorn, "run", lambda app, **kw: None)
     return CliRunner().invoke(metrics.main, []).exception
 
 

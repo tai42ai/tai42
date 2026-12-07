@@ -31,7 +31,12 @@ from tai42_contract.monitoring import (
     TraceNotFoundError,
 )
 
-from tai42_kit.monitoring.decode import decode_payload, decode_producer_metadata
+from tai42_kit.monitoring.decode import (
+    decode_payload,
+    decode_producer_metadata,
+    decode_trace_metadata,
+    decode_trace_tags,
+)
 from tai42_kit.monitoring.otel import attributes as attr
 from tai42_kit.monitoring.trace_assembly import assemble_trace
 
@@ -97,14 +102,24 @@ class InMemoryOtelReader:
         return sorted(spans, key=lambda s: s.start_time or 0)
 
     async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Every observation of ``trace_id``; ``TraceNotFoundError`` when absent.
+        """Every observation of ``trace_id``, with its root's attribution tags and metadata.
 
-        Its root is the earliest observation whose parent is not in the trace.
+        Its root is the earliest observation whose parent is not in the trace; ``TraceNotFoundError`` when absent.
         """
-        observations = [span_to_observation(s) for s in self._trace_spans(trace_id)]
+        spans = self._trace_spans(trace_id)
+        observations = [span_to_observation(s) for s in spans]
         ids = {o.id for o in observations}
-        root = next((o for o in observations if o.parent_id not in ids), None)
-        return assemble_trace(trace_id, observations, root.id if root is not None else None)
+        root_index = next((i for i, o in enumerate(observations) if o.parent_id not in ids), None)
+        if root_index is None:
+            return assemble_trace(trace_id, observations, None)
+        root_attributes = spans[root_index].attributes or {}
+        return assemble_trace(
+            trace_id,
+            observations,
+            observations[root_index].id,
+            tags=decode_trace_tags(root_attributes),
+            metadata=decode_trace_metadata(root_attributes),
+        )
 
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
         """One observation; ``TraceNotFoundError`` / ``ObservationNotFoundError`` when absent."""

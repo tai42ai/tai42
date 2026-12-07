@@ -12,7 +12,7 @@ from __future__ import annotations
 # stay importable BEFORE ``tai42_app.bind()`` (tests and tooling import it cold),
 # and the ``on_startup`` decorator touches the bound handle at import. The arming
 # import lives in the manifest-loaded router modules, which the host only imports
-# post-bind — the same reason routes_login's own on_startup hook is safe.
+# post-bind.
 from tai42_accounts_postgres.provider import PostgresAccountsProvider
 
 __all__ = [

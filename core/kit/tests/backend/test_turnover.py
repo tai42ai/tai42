@@ -145,20 +145,13 @@ async def test_a_failing_turnover_fails_the_op(wired: FakeThreadWorker, app: Fak
         await _handler(app)(_applied("reload_tool", FleetOpEffect.registry))
 
 
-async def test_a_backend_with_no_dispatch_settings_is_refused_at_turnover(app: FakeApp) -> None:
+def test_a_backend_without_dispatch_settings_cannot_be_instantiated() -> None:
     class _NoSettingsBackend(ManagedBackend):
         label = "no-settings"
         runtimes: ClassVar[_Runtimes] = {"worker": FakeThreadWorker}
 
-    task = asyncio.create_task(_NoSettingsBackend().launch(["worker"]))
-    app.lifecycle.mark_ready()
-    runtime = await running_runtime(FakeThreadWorker)
-
-    with pytest.raises(NotImplementedError, match="_NoSettingsBackend declares a runtime requiring pool turnover"):
-        await _handler(app)(_applied("reload_mcp", FleetOpEffect.registry))
-
-    runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    with pytest.raises(TypeError, match="dispatch_settings"):
+        _NoSettingsBackend()  # pyright: ignore[reportAbstractUsage]
 
 
 # -- budget -------------------------------------------------------------------

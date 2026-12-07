@@ -3043,7 +3043,7 @@
     "PERSON_KIND": "person",
     "THREAD_KIND": "thread"
   },
-  "contract_version": "31.3.0",
+  "contract_version": "31.4.0",
   "documents": {
     "AccessPolicy": {
       "description": "Schema for data stored at 'ac:policy:{user_id}'. Represents WHAT the user can do (permissions & logic).",
