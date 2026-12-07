@@ -16,6 +16,7 @@ import fakeredis
 import pytest
 from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app.bus import (
     LocalApplyResult,
@@ -30,7 +31,6 @@ from tai42_skeleton.app.bus.models import _OP_PAYLOAD_KEY
 from tai42_skeleton.app.bus.ops import ReloadConfig, ReloadMcp
 
 from ..._fakes.kit_redis import KitFakeRedis
-from ..._waits import WAIT_TIMEOUT_S, poll_until
 from ..._worker_bus import another_skeleton_major
 from .conftest import _noop_op, _spawn_subscriber, _start, _stop, make_bus, record_client_opens, record_pubsubs
 
@@ -213,7 +213,7 @@ async def test_fork_from_an_unclaimed_member_poisons_the_identity(wire_bus_clien
 
 async def test_reconnect_after_transport_drop(wire_bus_client: None, server: fakeredis.FakeServer) -> None:
     publisher = make_bus()
-    worker = make_bus(heartbeat_ttl=5.0)
+    worker = make_bus()
     reconnects: list[str] = []
 
     async def apply(op: dict, *, deadline: float) -> None:
@@ -233,7 +233,7 @@ async def test_reconnect_after_transport_drop(wire_bus_client: None, server: fak
         server.connected = True
         await poll_until(lambda: len(reconnects) >= 2)
 
-        # The claim survived the blip (heartbeat_ttl 5s), so the identity is unchanged.
+        # The claim survived the blip (its TTL outlasts the test), so the identity is unchanged.
         assert worker.identity.name == name
         census_names = {row.name for row in await publisher.census()}
         assert worker.identity.name in census_names
@@ -245,13 +245,18 @@ async def test_reconnect_after_transport_drop(wire_bus_client: None, server: fak
         await _stop(task)
 
 
+def _logged(caplog: pytest.LogCaptureFixture, text: str) -> int:
+    """How many captured records hold ``text``."""
+    return sum(text in record.getMessage() for record in caplog.records)
+
+
 async def _row_of(publisher: WorkerBus, name: str) -> Any:
     return {r.name: r for r in await publisher.census()}.get(name)
 
 
 @pytest.mark.parametrize("begun_while", ["connected", "disconnected"])
 async def test_a_life_that_began_leaving_still_reads_recycling_after_a_reconnect(
-    wire_bus_client: None, server: fakeredis.FakeServer, begun_while: str
+    wire_bus_client: None, server: fakeredis.FakeServer, begun_while: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The row is the published form of the life's leaving: a reconnect's fresh presence and its
     # resync keep it ``recycling``, with the declared drain, whether the leaving began while the
@@ -271,15 +276,17 @@ async def test_a_life_that_began_leaving_still_reads_recycling_after_a_reconnect
             assert worker.stop_began("SIGTERM received") is True
             await worker.leaving_announced()
             assert (await _row_of(publisher, name)).state == WorkerState.recycling
+        caplog.set_level(logging.INFO, logger="tai42_skeleton.app.bus.subscribe")
+        live_before = _logged(caplog, "subscription live as")
         server.connected = False
-        await asyncio.sleep(0.15)
+        await poll_until(lambda: _logged(caplog, "subscription transport error") >= 1)
         if begun_while == "disconnected":
             assert worker.stop_began("SIGTERM received") is True
             await worker.leaving_announced()
         server.connected = True
         await poll_until(lambda: len(readies) >= 2)
-        # The reconnect's resync has written its last state.
-        await asyncio.sleep(0.1)
+        # The reconnect's resync has written its last state once the subscription is live again.
+        await poll_until(lambda: _logged(caplog, "subscription live as") > live_before)
 
         row = await _row_of(publisher, name)
         assert (row.state, row.drain_seconds) == (WorkerState.recycling, 630.0)
@@ -299,7 +306,7 @@ async def test_a_reconnect_the_retry_hides_is_followed_by_the_resync(
     # while it was disconnected is never delivered, so the resync runs again.
     pubsubs = record_pubsubs(monkeypatch)
     publisher = make_bus(apply_timeout=_REPLY_WINDOW)
-    worker = make_bus(heartbeat_ttl=5.0)
+    worker = make_bus()
     readies: list[str] = []
     applied: list[dict] = []
     gap_op = {"op": "reload_mcp"}
@@ -357,7 +364,7 @@ async def test_reconnect_after_wrapped_disconnect(wire_pooled_bus_client: None, 
     # treat that wrapped type as transient exactly like the raw ``ConnectionError`` —
     # re-verify the claim, re-register presence, re-fire ready — never let it kill the task.
     publisher = make_bus()
-    worker = make_bus(heartbeat_ttl=5.0)
+    worker = make_bus()
     reconnects: list[str] = []
 
     async def apply(op: dict, *, deadline: float) -> None:
@@ -395,7 +402,7 @@ async def test_heartbeat_death_forces_reconnect(
     # healthy. Supervised, its death tears the subscription down so the outer reconnect
     # loop re-subscribes, re-verifies the claim, and RESTARTS the heartbeat.
     publisher = make_bus()
-    worker = make_bus(heartbeat_ttl=5.0)
+    worker = make_bus()
     readies: list[str] = []
     heartbeats = {"n": 0}
     beat_threads: list[threading.Thread] = []
@@ -734,7 +741,7 @@ async def test_subscription_uses_a_fresh_epoch_immune_connection(
     task = _start(bus, apply, on_ready)
     try:
         await asyncio.wait_for(ready.wait(), timeout=WAIT_TIMEOUT_S)
-        await asyncio.sleep(0.05)
+        await poll_until(lambda: len(fresh_flags) >= 2)
         # A bare subscribe opens two connections — the subscription's (pub/sub, claim and
         # loop-side presence writes) and its heartbeat thread's — and both must be fresh.
         assert fresh_flags == [True, True], f"a bus connection was not fresh=True: {fresh_flags}"

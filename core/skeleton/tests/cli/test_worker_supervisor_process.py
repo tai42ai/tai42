@@ -26,8 +26,7 @@ import time
 from pathlib import Path
 
 import pytest
-
-from .._waits import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals (SIGSEGV/SIGSTOP) drive the workers")
 
@@ -144,7 +143,7 @@ def test_worker_deaths_are_logged_with_reason_and_status(tmp_path: Path) -> None
         # process group id cannot have been reused, and the group holds only its workers.
         proc.terminate()
         try:
-            proc.wait(timeout=30)
+            proc.wait(timeout=WAIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)

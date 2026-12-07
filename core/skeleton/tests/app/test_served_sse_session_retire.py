@@ -42,9 +42,9 @@ from ._served_app import (
 from ._served_reload_drive import (
     DRAIN_BUDGET_S,
     drain_budget,
+    in_flight_settled_at,
     reload_drive_door_url,
     reload_from_outside_any_session,
-    settled_in_flight,
 )
 
 pytestmark = [pytest.mark.usefixtures(served_process.__name__, drain_budget.__name__), IGNORE_UNCLOSED_SSE_READER]
@@ -208,7 +208,7 @@ async def test_a_session_call_in_flight_is_drained_before_its_session_ends(
             boot = current_epoch()
             held = asyncio.create_task(sse.session.call_tool("held_call", {}))
             await state.held_started.wait()
-            assert await settled_in_flight() == 1, "the session's call is not counted against the drain"
+            assert await in_flight_settled_at(1) == 1, "the session's call is not counted against the drain"
             reload = asyncio.create_task(reload_from_outside_any_session())
             await _swapped_from(boot)
             await asyncio.sleep(DRAIN_BUDGET_S / 4)

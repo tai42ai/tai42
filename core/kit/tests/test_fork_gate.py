@@ -17,14 +17,15 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from tai42_kit import fork_gate as fork_gate_module
 from tai42_kit.fork_gate import ForkGate, fork_gate
 from tai42_kit.fork_guard import ForkGuard
-
-from ._waits import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # Budget for an event that must NOT fire (short: proves non-progress cheaply).
 _STAYS_CLEAR = 0.2
@@ -32,10 +33,9 @@ _STAYS_CLEAR = 0.2
 _TINY = 0.05
 # Poll interval where no event exists to wait on.
 _POLL = 0.005
-# A budget an abortable acquire must beat by a wide margin: a cancellation that unwinds
-# promptly finishes in milliseconds, one that waits out its budget takes _SLOW_BUDGET.
-_SLOW_BUDGET = 30.0
-_PROMPT = 3.0
+# A budget past every wait the test makes and under the per-test timeout: a step that waits it
+# out fails the test's ``WAIT_TIMEOUT_S`` bound, one that unwinds at once does not.
+_SLOW_BUDGET = 1.5 * WAIT_TIMEOUT_S
 
 
 @pytest.fixture
@@ -299,24 +299,39 @@ def test_a_job_span_waiting_on_the_engine_loop_s_thread_ticks_until_the_rebuild_
     assert all(at <= entered_at[0] for at in ticks)
 
 
+class _WaitNotedCondition(threading.Condition):
+    """A condition that notes, in ``waited``, each wait made on it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waited = threading.Event()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.waited.set()
+        return super().wait(timeout)
+
+
 def test_a_job_span_waiting_on_another_thread_reports_no_pass_of_the_engine_loop(
     gate: ForkGate, joined: list[threading.Thread]
 ):
-    ticks: list[None] = []
+    ticked = threading.Event()
     entered = threading.Event()
+    gate._cond = condition = _WaitNotedCondition()
     release = _hold_rebuild(gate, joined)
+    condition.waited.clear()
 
     def job() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             entered.set()
 
-    with gate.engine_loop(tick=lambda: ticks.append(None), tick_every=_TINY):
+    with gate.engine_loop(tick=ticked.set, tick_every=_TINY):
         _spawn(joined, job)
-        time.sleep(0.3)
+        assert condition.waited.wait(WAIT_TIMEOUT_S)
+        assert not ticked.wait(_STAYS_CLEAR)
         release.set()
         assert entered.wait(WAIT_TIMEOUT_S)
 
-    assert ticks == []
+    assert not ticked.is_set()
 
 
 def test_a_job_span_with_no_engine_loop_running_reports_nothing(gate: ForkGate, joined: list[threading.Thread]):
@@ -346,17 +361,27 @@ def test_an_uncontended_job_span_never_ticks(gate: ForkGate):
 
 
 def test_a_job_span_that_overruns_its_wait_still_ticks_meanwhile(
-    gate: ForkGate, joined: list[threading.Thread], caplog: pytest.LogCaptureFixture
+    gate: ForkGate,
+    joined: list[threading.Thread],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     ticks: list[None] = []
     release = _hold_rebuild(gate, joined)
+    # The gate reads its deadline on a clock only the ticks move, one tick period each.
+    clock = [0.0]
+    monkeypatch.setattr(fork_gate_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def tick() -> None:
+        ticks.append(None)
+        clock[0] += _TINY
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        with gate.engine_loop(tick=lambda: ticks.append(None), tick_every=_TINY), gate.job_span(timeout=0.3):
+        with gate.engine_loop(tick=tick, tick_every=_TINY), gate.job_span(timeout=0.3):
             assert gate.live_spans == 1
         assert "could not enter within 0.3s" in caplog.text
 
-    assert len(ticks) >= 3
+    assert len(ticks) == round(0.3 / _TINY)
     release.set()
 
 
@@ -442,14 +467,14 @@ def test_a_job_span_is_reentrant_on_its_own_thread(gate: ForkGate, joined: list[
     with gate.job_span(timeout=WAIT_TIMEOUT_S):
 
         def rebuild() -> None:
-            with gate.exclusive(timeout=WAIT_TIMEOUT_S):
+            with gate.exclusive(timeout=_SLOW_BUDGET):
                 rebuilt.set()
 
         _spawn(joined, rebuild)
         assert _poll_until(lambda: gate.blocked, WAIT_TIMEOUT_S)
         started = time.monotonic()
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
-            assert time.monotonic() - started < _STAYS_CLEAR
+            assert time.monotonic() - started < WAIT_TIMEOUT_S
             assert gate.live_spans == 1
         assert gate.live_spans == 1
         assert not rebuilt.wait(_STAYS_CLEAR)
@@ -746,7 +771,7 @@ async def test_a_cancel_during_the_acquire_unwinds_promptly_not_at_the_budget(
     with pytest.raises(asyncio.CancelledError):
         await task
     elapsed = time.monotonic() - started
-    assert elapsed < _PROMPT, f"cancel during acquire took {elapsed:.1f}s — it waited out the budget"
+    assert elapsed < WAIT_TIMEOUT_S, f"cancel during acquire took {elapsed:.1f}s — it waited out the budget"
 
     # No hold was ever taken, and nothing is left registered.
     assert gate._owner is None
@@ -778,7 +803,7 @@ async def test_a_cancel_during_the_body_releases_promptly(gate: ForkGate):
     with pytest.raises(asyncio.CancelledError):
         await task
     elapsed = time.monotonic() - started
-    assert elapsed < _PROMPT, f"cancel during the body took {elapsed:.1f}s"
+    assert elapsed < WAIT_TIMEOUT_S, f"cancel during the body took {elapsed:.1f}s"
 
     assert gate._owner is None
     assert not gate.blocked
@@ -967,7 +992,7 @@ def _assert_forks_without_waiting(gate: ForkGate, caplog: pytest.LogCaptureFixtu
     """Fork under a guard whose wait would take ``_SLOW_BUDGET``; the fork must not wait at all."""
     started = time.monotonic()
     code, _ = _fork_reporting(gate, lambda: b"")
-    assert time.monotonic() - started < _PROMPT
+    assert time.monotonic() - started < WAIT_TIMEOUT_S
     assert code == 0
     assert "could not enter" not in caplog.text
 
@@ -1068,10 +1093,10 @@ async def test_a_fork_on_the_loop_thread_never_blocks_the_rebuild_body_running_o
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_guard"):
         holding = asyncio.create_task(rebuild())
         took = await asyncio.create_task(fork(), context=contextvars.Context())
-        await asyncio.wait_for(body_resumed.wait(), _PROMPT)
+        await asyncio.wait_for(body_resumed.wait(), WAIT_TIMEOUT_S)
         await holding
 
-    assert took < _PROMPT
+    assert took < WAIT_TIMEOUT_S
     assert "event loop's thread while a module re-import holds the gate" in caplog.text
     assert gate.live_spans == 0
     assert gate._fork_hooks.fork_spans == {}
@@ -1100,7 +1125,7 @@ async def test_a_fork_on_the_loop_thread_behind_a_pending_rebuild_enters_its_spa
         started = time.monotonic()
         gate._fork_hooks.before()
         try:
-            assert time.monotonic() - started < _PROMPT
+            assert time.monotonic() - started < WAIT_TIMEOUT_S
             assert gate.live_spans == 2
         finally:
             gate._fork_hooks.after_in_parent()
@@ -1191,7 +1216,7 @@ def test_a_job_span_nests_in_a_worker_thread_that_carries_the_jobs_context(
 
     with gate.job_span(timeout=WAIT_TIMEOUT_S):
         rebuilt = _pend_rebuild(gate, joined)
-        assert asyncio.run(asyncio.to_thread(_time_a_nested_job_span, gate)) < _PROMPT
+        assert asyncio.run(asyncio.to_thread(_time_a_nested_job_span, gate)) < WAIT_TIMEOUT_S
         assert not rebuilt.is_set()
     assert rebuilt.wait(WAIT_TIMEOUT_S)
     assert gate.live_spans == 0
@@ -1205,7 +1230,7 @@ def test_a_job_span_nests_in_a_fresh_context_taken_inside_the_job(gate: ForkGate
     with gate.job_span(timeout=WAIT_TIMEOUT_S):
         rebuilt = _pend_rebuild(gate, joined)
         with ThreadPoolExecutor(max_workers=1) as executor:
-            assert executor.submit(gate.fresh_context().run, _time_a_nested_job_span, gate).result() < _PROMPT
+            assert executor.submit(gate.fresh_context().run, _time_a_nested_job_span, gate).result() < WAIT_TIMEOUT_S
         assert not rebuilt.is_set()
     assert rebuilt.wait(WAIT_TIMEOUT_S)
     assert gate.live_spans == 0
@@ -1412,9 +1437,9 @@ async def test_an_async_job_span_cancelled_while_it_waits_leaves_no_span(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert time.monotonic() - started < _PROMPT
+    assert time.monotonic() - started < WAIT_TIMEOUT_S
     assert gate.live_spans == 0
-    await asyncio.to_thread(waiter.join, _PROMPT)
+    await asyncio.to_thread(waiter.join, WAIT_TIMEOUT_S)
     assert not waiter.is_alive()
     release.set()
 
@@ -1450,8 +1475,8 @@ async def test_spans_inside_an_async_job_span_nest(gate: ForkGate, joined: list[
         started = time.monotonic()
         async with gate.job_span_async(timeout=_SLOW_BUDGET):
             assert gate.live_spans == 1
-        assert time.monotonic() - started < _PROMPT
-        assert await asyncio.to_thread(_time_a_nested_job_span, gate) < _PROMPT
+        assert time.monotonic() - started < WAIT_TIMEOUT_S
+        assert await asyncio.to_thread(_time_a_nested_job_span, gate) < WAIT_TIMEOUT_S
         assert not rebuilt.is_set()
     assert await asyncio.to_thread(rebuilt.wait, WAIT_TIMEOUT_S)
     assert gate.live_spans == 0
@@ -1469,7 +1494,7 @@ def test_a_rebuild_started_inside_a_job_span_does_not_wait_on_that_span(
         started = time.monotonic()
         with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"), gate.exclusive(timeout=_SLOW_BUDGET):
             assert gate.blocked
-        assert time.monotonic() - started < _PROMPT
+        assert time.monotonic() - started < WAIT_TIMEOUT_S
     assert not caplog.records
 
 
@@ -1486,7 +1511,7 @@ async def test_a_rebuild_a_coroutine_job_hands_to_a_worker_thread_does_not_wait_
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
-            assert await asyncio.to_thread(rebuild) < _PROMPT
+            assert await asyncio.to_thread(rebuild) < WAIT_TIMEOUT_S
     assert not caplog.records
 
 
@@ -1499,7 +1524,7 @@ async def test_an_async_rebuild_started_inside_an_async_job_span_does_not_wait_o
             started = time.monotonic()
             async with gate.exclusive_async(timeout=_SLOW_BUDGET):
                 assert gate.blocked
-            assert time.monotonic() - started < _PROMPT
+            assert time.monotonic() - started < WAIT_TIMEOUT_S
     assert not caplog.records
 
 
@@ -1584,7 +1609,7 @@ async def test_a_parked_span_does_not_hold_a_rebuild(gate: ForkGate, caplog: pyt
         await parked.wait()
         started = time.monotonic()
         async with gate.exclusive_async(timeout=_SLOW_BUDGET):
-            assert time.monotonic() - started < _PROMPT
+            assert time.monotonic() - started < WAIT_TIMEOUT_S
             assert gate.live_spans == 0
         lock.release()
         await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -1708,7 +1733,7 @@ async def test_two_waits_of_one_job_park_its_span_once(gate: ForkGate, joined: l
         second.release()
         started = time.monotonic()
         await asyncio.wait_for(waits[1], WAIT_TIMEOUT_S)
-        assert time.monotonic() - started < _PROMPT
+        assert time.monotonic() - started < WAIT_TIMEOUT_S
         assert not rebuilt.is_set()
         assert gate.live_spans == 1
     assert await asyncio.to_thread(rebuilt.wait, WAIT_TIMEOUT_S)
@@ -1728,7 +1753,7 @@ async def test_a_job_that_ends_while_a_task_of_it_waits_parked_leaves_no_span(ga
     assert gate.live_spans == 0
     started = time.monotonic()
     async with gate.exclusive_async(timeout=_SLOW_BUDGET):
-        assert time.monotonic() - started < _PROMPT
+        assert time.monotonic() - started < WAIT_TIMEOUT_S
 
 
 async def test_a_park_outside_any_job_span_parks_nothing(gate: ForkGate, joined: list[threading.Thread]):
@@ -1759,7 +1784,7 @@ async def test_a_park_in_a_held_rebuilds_body_parks_nothing(gate: ForkGate, capl
             started = time.monotonic()
             async with gate.parked_span(timeout=_SLOW_BUDGET):
                 assert gate.live_spans == 1
-            assert time.monotonic() - started < _PROMPT
+            assert time.monotonic() - started < WAIT_TIMEOUT_S
     assert not caplog.records
 
 
@@ -1867,7 +1892,7 @@ async def test_a_coroutine_job_queued_behind_another_jobs_rebuild_does_not_hold_
                     await asyncio.sleep(_STAYS_CLEAR)
                 started = time.monotonic()
                 async with gate.exclusive_async(timeout=_SLOW_BUDGET):
-                    assert time.monotonic() - started < _PROMPT
+                    assert time.monotonic() - started < WAIT_TIMEOUT_S
                     order.append(name)
             finally:
                 serial.release()

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import signal
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import cast
 
@@ -20,7 +21,9 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import run_host_process
+from tai42_kit.sandbox.exec_deadline import DeadlineVerdict
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
 from .children import (
@@ -28,15 +31,16 @@ from .children import (
     EXITING_STDIN_HOLDER,
     PENDING_WRITE_FAILED,
     PIPE_HOLDER,
-    PROMPT_SECONDS,
     STDIN_CLOSED,
     STDIN_CUT,
     STDIN_HOLDER,
+    deadline_stop_ran,
     exec_handle,
     group_becomes,
     holding_descendant,
     open_the_loops_own_fds,
     recorded_killpg,
+    running_program,
     spawn,
 )
 
@@ -44,37 +48,56 @@ from .children import (
 OUTPUT_UNBOUNDED = 1 << 40
 
 
+async def _read_chunks_into(
+    output: AsyncIterator[SandboxStreamChunk | SandboxStreamExit], read: list[SandboxStreamChunk]
+) -> None:
+    """Append each chunk ``output`` yields to ``read``, until it raises; an exit fails the test."""
+    async for item in output:
+        assert isinstance(item, SandboxStreamChunk)
+        read.append(item)
+
+
 async def test_an_exec_past_its_deadline_is_killed_and_times_out() -> None:
     process = await spawn("sh", "-c", "printf ab; exec sleep 30")
+    # The child runs the sleep only once its output is written.
+    await poll_until(lambda: running_program(process._transport.get_pid()) == "sleep")
     handle = exec_handle(process, timeout_seconds=0.3)
-    output = handle.output
-    assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"ab")
+    read: list[SandboxStreamChunk] = []
     with pytest.raises(SandboxExecTimeoutError) as excinfo:
-        await anext(output)
+        await _read_chunks_into(handle.output, read)
+    # Read before the deadline, or still in the pipe when it passed, the output is counted.
+    assert read in ([SandboxStreamChunk(stream="stdout", data=b"ab")], [])
     assert (excinfo.value.stdout_len, excinfo.value.stderr_len) == (2, 0)
     assert not hasattr(excinfo.value, "__notes__")
     assert process.returncode == -signal.SIGKILL
 
 
-async def test_an_exec_first_read_past_its_deadline_times_out_at_once_and_its_group_is_killed() -> None:
-    process = await spawn("sh", "-c", "sleep 120 & wait")
+async def test_an_exec_first_read_past_its_deadline_times_out_at_once_and_its_group_is_killed(tmp_path: Path) -> None:
+    fifo = tmp_path / "output"
+    os.mkfifo(fifo)
+    # The exec writes output only once the test writes into the FIFO it reads.
+    process = await spawn("sh", "-c", f"cat {fifo}")
     handle = exec_handle(process, timeout_seconds=1.0)
     pgid = process._transport.get_pid()
     # The exec runs past its deadline before its output is first read.
-    await asyncio.sleep(1.5)
-    loop = asyncio.get_running_loop()
-    read_at = loop.time()
+    await deadline_stop_ran(handle)
+    reading = asyncio.ensure_future(anext(handle.output))
+    await asyncio.sleep(0)
+    # Output given once the read waits: a deadline started at the first read would let the read take it.
+    writer = os.open(fifo, os.O_RDWR)
+    os.write(writer, b"late\n")
+    os.close(writer)
     with pytest.raises(SandboxExecTimeoutError):
-        await anext(handle.output)
-    assert loop.time() - read_at < 0.5, "the deadline started at the first read, not at the exec's start"
+        await reading
     assert await group_becomes(pgid, set())
 
 
 async def test_an_exec_nobody_reads_is_killed_at_its_deadline_and_takes_no_write_after_it() -> None:
     process = await spawn("sh", "-c", "printf ab; cat > /dev/null", stdin=True)
+    await poll_until(lambda: process.stdout_len == 2)
     handle = exec_handle(process, timeout_seconds=0.3)
     # Nothing reads the output: the deadline alone ends the exec.
-    await asyncio.sleep(1.0)
+    assert await deadline_stop_ran(handle) == DeadlineVerdict(ran_past=True)
     assert process.returncode == -signal.SIGKILL
     with pytest.raises(SandboxError, match="cannot write"):
         await handle.write_stdin(b"past the deadline\n")
@@ -86,8 +109,8 @@ async def test_an_exec_nobody_reads_is_killed_at_its_deadline_and_takes_no_write
 async def test_a_write_racing_the_deadline_kill_raises_once_the_kill_is_done() -> None:
     process = await spawn("sh", "-c", "exec cat > /dev/null", stdin=True)
     handle = exec_handle(process, timeout_seconds=0.2)
-    await asyncio.sleep(0.2)
-    # The deadline has passed: the write waits out the deadline's kill, then finds stdin gone.
+    await asyncio.wait_for(handle._deadline_stop.started.wait(), WAIT_TIMEOUT_S)
+    # The deadline's kill has started: the write waits it out, then finds stdin gone.
     with pytest.raises(SandboxError, match="cannot write"):
         await handle.write_stdin(b"at the deadline\n")
     assert process.returncode == -signal.SIGKILL
@@ -105,7 +128,7 @@ async def test_a_deadline_kill_nobody_reads_that_fails_is_logged_and_noted_on_th
     handle = exec_handle(process, timeout_seconds=0.1)
     try:
         with caplog.at_level(logging.ERROR, logger="tai42_kit"):
-            await asyncio.sleep(0.3)
+            await deadline_stop_ran(handle)
         assert [record.getMessage() for record in caplog.records] == ["the deadline kill of a sandbox exec failed"]
         with pytest.raises(SandboxExecTimeoutError) as excinfo:
             await anext(handle.output)
@@ -124,9 +147,10 @@ async def test_a_callers_kill_before_the_deadline_ends_the_deadline_timer() -> N
 
 async def test_an_exec_that_ended_within_its_deadline_gives_its_output_and_exit_however_late_it_is_read() -> None:
     process = await spawn("sh", "-c", "printf done; printf err >&2; exit 3")
+    await poll_until(lambda: not process.running)
     handle = exec_handle(process, timeout_seconds=0.5)
-    # The exec ends in milliseconds; its output is first read well after its deadline.
-    await asyncio.sleep(1.0)
+    # The exec has ended; its output is first read after its deadline.
+    assert await deadline_stop_ran(handle) == DeadlineVerdict(ran_past=False)
     items = await drain(handle.output)
     chunks = cast("list[SandboxStreamChunk]", items[:-1])
     assert sorted((chunk.stream, chunk.data) for chunk in chunks) == [("stderr", b"err"), ("stdout", b"done")]
@@ -140,32 +164,34 @@ _PAST_THE_BUFFER = 160 * 1024
 
 async def test_an_exec_that_ended_within_its_deadline_gives_output_past_its_buffer_however_late_it_is_read() -> None:
     process = await spawn("head", "-c", str(_PAST_THE_BUFFER), "/dev/zero")
+    await poll_until(lambda: not process.running)
     handle = exec_handle(process, timeout_seconds=0.5)
-    # The exec ends in milliseconds, part of its output still in its pipe; it is first read well
-    # after its deadline.
-    await asyncio.sleep(1.0)
+    # The exec has ended, part of its output still in its pipe; it is first read after its deadline.
+    assert await deadline_stop_ran(handle) == DeadlineVerdict(ran_past=False)
     items = await drain(handle.output)
     chunks = cast("list[SandboxStreamChunk]", items[:-1])
     assert sum(len(chunk.data) for chunk in chunks) == _PAST_THE_BUFFER
     assert items[-1] == SandboxStreamExit(exit_code=0)
 
 
-async def test_an_exec_past_its_deadline_times_out_counting_the_output_its_pipes_held_unread() -> None:
+async def test_an_exec_past_its_deadline_times_out_counting_the_output_its_pipes_held_unread(
+    tmp_path: Path,
+) -> None:
     # Once the buffer stops reading, the command writes a little more to each pipe: those bytes
     # stay unread in the pipes until the deadline's kill closes them.
+    written = tmp_path / "written"
     process = await spawn(
         "sh",
         "-c",
-        f"head -c {_PAST_THE_BUFFER} /dev/zero; read line; printf ab; printf cde >&2; exec sleep 30",
+        f"head -c {_PAST_THE_BUFFER} /dev/zero; read line; printf ab; printf cde >&2; touch {written}; exec sleep 30",
         stdin=True,
     )
-    handle = exec_handle(process, timeout_seconds=1.0)
-    async with asyncio.timeout(PROMPT_SECONDS):
-        while not process._protocol._reading_paused:
-            await asyncio.sleep(0.01)
-    await handle.write_stdin(b"go\n")
+    await poll_until(lambda: process._protocol._reading_paused)
+    await process.write(b"go\n")
+    await poll_until(written.exists)
+    handle = exec_handle(process, timeout_seconds=0.3)
     # Nothing reads the output: the deadline alone kills the exec.
-    await asyncio.sleep(1.5)
+    assert await deadline_stop_ran(handle) == DeadlineVerdict(ran_past=True)
     with pytest.raises(SandboxExecTimeoutError) as excinfo:
         await anext(handle.output)
     assert (excinfo.value.stdout_len, excinfo.value.stderr_len) == (_PAST_THE_BUFFER + 2, 3)
@@ -174,7 +200,7 @@ async def test_an_exec_past_its_deadline_times_out_counting_the_output_its_pipes
 async def test_an_exec_that_closed_its_output_but_runs_on_is_killed_at_its_deadline() -> None:
     process = await spawn("sh", "-c", "exec >/dev/null 2>&1; exec sleep 30")
     handle = exec_handle(process, timeout_seconds=0.3)
-    await asyncio.sleep(0.8)
+    assert await deadline_stop_ran(handle) == DeadlineVerdict(ran_past=True)
     assert process.returncode == -signal.SIGKILL
     with pytest.raises(SandboxExecTimeoutError):
         await anext(handle.output)
@@ -182,12 +208,13 @@ async def test_an_exec_that_closed_its_output_but_runs_on_is_killed_at_its_deadl
 
 async def test_a_killed_exec_past_its_deadline_ends_with_one_exit_and_no_timeout() -> None:
     process = await spawn("sh", "-c", "printf ab; exec sleep 30")
+    await poll_until(lambda: process.stdout_len == 2)
     handle = exec_handle(process, timeout_seconds=0.2)
     output = handle.output
     # The deadline passes after the first read, before the kill.
     assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"ab")
-    await asyncio.sleep(0.4)
-    async with asyncio.timeout(PROMPT_SECONDS):
+    await deadline_stop_ran(handle)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await handle.kill()
         rest = [item async for item in output]
     assert rest == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
@@ -213,7 +240,7 @@ async def test_a_deadline_kill_a_callers_kill_overtakes_ends_with_the_exit_not_a
     output = handle.output
     assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"ab")
     rest = asyncio.ensure_future(drain(output))
-    async with asyncio.timeout(PROMPT_SECONDS):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await deadline_kill_started.wait()
         await handle.kill()
         callers_kill_returned.set()
@@ -233,7 +260,7 @@ async def test_the_handle_streams_stdin_through_to_its_exit() -> None:
 async def test_a_run_returns_the_output_and_exit_code() -> None:
     process = await spawn("sh", "-c", "printf out; printf err >&2; exit 3")
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=3, stdout="out", stderr="err")
 
@@ -241,7 +268,7 @@ async def test_a_run_returns_the_output_and_exit_code() -> None:
 async def test_a_run_feeds_its_stdin_and_then_closes_it() -> None:
     process = await spawn("cat", stdin=True)
     result = await run_host_process(
-        process, stdin=b"piped-in", timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=b"piped-in", timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="piped-in", stderr="")
 
@@ -252,29 +279,25 @@ async def test_a_run_echoes_a_stdin_larger_than_the_pipes_and_the_output_buffer(
     data = b"x" * 4_000_000
     process = await spawn("cat", stdin=True)
     result = await run_host_process(
-        process, stdin=data, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=data, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout=data.decode(), stderr="")
 
 
-async def test_a_run_past_its_output_bound_is_killed_there_its_output_kept_to_the_bound(tmp_path: Path) -> None:
-    late = tmp_path / "late"
-    process = await spawn("sh", "-c", f"head -c 300000 /dev/zero; sleep 5; : > {late}")
-    started = asyncio.get_running_loop().time()
+async def test_a_run_past_its_output_bound_is_killed_there_its_output_kept_to_the_bound() -> None:
+    # The run goes on past its output until killed: a result that waited for its end would come as its timeout.
+    process = await spawn("sh", "-c", "head -c 300000 /dev/zero; sleep 120")
     result = await run_host_process(process, stdin=None, timeout_seconds=30, output_max_bytes=1000)
-    assert asyncio.get_running_loop().time() - started < 5
     assert len(result.stdout.encode()) == 1000
     assert result.output_truncated
     # The kill may land before the writer gave all it would: every byte it gave past the bound is counted.
     assert 0 < result.output_bytes_dropped <= 300_000 - 1000
     assert result.exit_code == -signal.SIGKILL
-    await asyncio.sleep(5.5)
-    assert not late.exists()
 
 
 async def test_a_run_within_its_output_bound_is_not_truncated() -> None:
     process = await spawn("sh", "-c", "printf 12345")
-    result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=5)
+    result = await run_host_process(process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=5)
     assert result == ExecResult(exit_code=0, stdout="12345", stderr="")
 
 
@@ -303,20 +326,17 @@ async def test_a_run_past_its_timeout_closes_a_stdin_a_descendant_holds_with_its
             await run_host_process(
                 process, stdin=b"y" * 1_000_000, timeout_seconds=0.3, output_max_bytes=OUTPUT_UNBOUNDED
             )
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + PROMPT_SECONDS
-        while set(os.listdir("/proc/self/fd")) != open_fds:
-            assert loop.time() < deadline, "the timed-out run left a pipe of its exec open"
-            await asyncio.sleep(0.05)
+        # A pipe of its exec the timed-out run left open never closes.
+        await poll_until(lambda: set(os.listdir("/proc/self/fd")) == open_fds)
 
 
 async def test_a_handle_kill_fails_a_stdin_write_pending_on_a_descendant_and_every_later_one() -> None:
     async with holding_descendant(STDIN_HOLDER) as (process, _holder_pid):
-        handle = exec_handle(process, timeout_seconds=PROMPT_SECONDS * 4)
+        handle = exec_handle(process, timeout_seconds=WAIT_TIMEOUT_S * 4)
         writing = asyncio.ensure_future(handle.write_stdin(b"x" * 1_000_000))
         await asyncio.sleep(0.2)
         assert not writing.done()
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await handle.kill()
             with pytest.raises(SandboxError, match=PENDING_WRITE_FAILED):
                 await writing
@@ -329,7 +349,7 @@ async def test_a_run_whose_command_exits_with_its_input_unwritten_on_a_stdin_a_d
         # More input than the pipe holds, which the descendant holds and never reads.
         with pytest.raises(SandboxError, match=STDIN_CUT):
             await run_host_process(
-                process, stdin=b"y" * 1_000_000, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+                process, stdin=b"y" * 1_000_000, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
             )
 
 
@@ -339,16 +359,16 @@ async def test_a_run_whose_command_exits_with_its_input_written_on_a_stdin_a_des
 ) -> None:
     async with holding_descendant(EXITING_STDIN_HOLDER) as (process, _holder_pid):
         result = await run_host_process(
-            process, stdin=stdin, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+            process, stdin=stdin, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
         )
         assert result == ExecResult(exit_code=0, stdout="", stderr="")
 
 
 async def test_a_handle_whose_command_exits_fails_a_stdin_write_pending_on_a_descendant_and_every_later_one() -> None:
     async with holding_descendant(EXITING_STDIN_HOLDER) as (process, _holder_pid):
-        handle = exec_handle(process, timeout_seconds=PROMPT_SECONDS * 4)
+        handle = exec_handle(process, timeout_seconds=WAIT_TIMEOUT_S * 4)
         writing = asyncio.ensure_future(handle.write_stdin(b"x" * 1_000_000))
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             with pytest.raises(SandboxError, match=STDIN_CUT):
                 await drain(handle.output)
             with pytest.raises(SandboxError, match=PENDING_WRITE_FAILED):
@@ -359,9 +379,9 @@ async def test_a_handle_whose_command_exits_fails_a_stdin_write_pending_on_a_des
 
 async def test_a_handle_killed_after_its_command_cut_its_stdin_still_raises_the_cut() -> None:
     async with holding_descendant(EXITING_STDIN_HOLDER) as (process, _holder_pid):
-        handle = exec_handle(process, timeout_seconds=PROMPT_SECONDS * 4)
+        handle = exec_handle(process, timeout_seconds=WAIT_TIMEOUT_S * 4)
         writing = asyncio.ensure_future(handle.write_stdin(b"x" * 1_000_000))
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             # The pending write fails at the command's exit, the point the cut is recorded.
             with pytest.raises(SandboxError, match=PENDING_WRITE_FAILED):
                 await writing
@@ -372,9 +392,9 @@ async def test_a_handle_killed_after_its_command_cut_its_stdin_still_raises_the_
 
 async def test_a_handle_whose_command_exits_with_written_input_still_buffered_on_a_descendant_raises_the_cut() -> None:
     async with holding_descendant(EXITING_STDIN_HOLDER) as (process, _holder_pid):
-        handle = exec_handle(process, timeout_seconds=PROMPT_SECONDS * 4)
+        handle = exec_handle(process, timeout_seconds=WAIT_TIMEOUT_S * 4)
         stdin = cast("asyncio.WriteTransport", process._transport.get_pipe_transport(0))
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             # Chunks smaller than the transport buffers before a write waits, until the stdin
             # channel is full and the transport holds the rest: the close waits on that rest.
             while not stdin.get_write_buffer_size():
@@ -388,8 +408,8 @@ async def test_a_handle_whose_command_exits_with_written_input_still_buffered_on
 
 async def test_a_handle_whose_command_exits_with_its_input_written_on_a_descendant_ends_with_its_exit() -> None:
     async with holding_descendant(EXITING_STDIN_HOLDER) as (process, _holder_pid):
-        handle = exec_handle(process, timeout_seconds=PROMPT_SECONDS * 4)
-        async with asyncio.timeout(PROMPT_SECONDS):
+        handle = exec_handle(process, timeout_seconds=WAIT_TIMEOUT_S * 4)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await handle.write_stdin(b"x" * 10)
             assert await drain(handle.output) == [SandboxStreamExit(exit_code=0)]
 
@@ -414,7 +434,7 @@ async def test_a_run_whose_command_closes_its_stdin_stops_the_feed_and_returns_i
     # input is not fed, and the run ends with the command's own end.
     process = await spawn("sh", "-c", "exec 0<&-; printf done", stdin=True)
     result = await run_host_process(
-        process, stdin=b"x" * 4_000_000, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=b"x" * 4_000_000, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="done", stderr="")
 
@@ -424,7 +444,7 @@ async def test_a_run_whose_command_exits_without_reading_its_stdin_returns_its_r
     for _ in range(20):
         process = await spawn("sh", "-c", "echo hi", stdin=True)
         result = await run_host_process(
-            process, stdin=b"input", timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+            process, stdin=b"input", timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
         )
         assert result == ExecResult(exit_code=0, stdout="hi\n", stderr="")
 
@@ -432,7 +452,7 @@ async def test_a_run_whose_command_exits_without_reading_its_stdin_returns_its_r
 async def test_a_run_whose_command_reads_part_of_a_large_stdin_returns_its_result() -> None:
     process = await spawn("head", "-c", "1", stdin=True)
     result = await run_host_process(
-        process, stdin=b"y" * 2_000_000, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=b"y" * 2_000_000, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="y", stderr="")
 
@@ -441,16 +461,17 @@ async def test_a_run_whose_stdin_cannot_be_written_kills_the_process_and_raises(
     # A process spawned without a stdin pipe has no stdin the command could have closed.
     process = await spawn("sleep", "30")
     with pytest.raises(SandboxError, match=r"^sandbox exec stdin is closed or the exec has exited; cannot write$"):
-        await run_host_process(process, stdin=b"x", timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED)
+        await run_host_process(process, stdin=b"x", timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED)
     assert process.returncode == -signal.SIGKILL
 
 
 async def test_a_cancelled_run_kills_the_process() -> None:
     process = await spawn("sleep", "30")
     run = asyncio.ensure_future(
-        run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED)
+        run_host_process(process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED)
     )
-    await asyncio.sleep(0.1)
+    # One loop turn runs the call to its first wait, past which a cancel kills the process.
+    await asyncio.sleep(0)
     run.cancel()
     with pytest.raises(asyncio.CancelledError):
         await run
@@ -463,7 +484,7 @@ async def test_a_completed_run_releases_its_group_so_a_later_kill_sends_nothing(
     process = await spawn(*DETACHED_SURVIVOR)
     pid = process._transport.get_pid()
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     survivor_pid = int(result.stdout)
     try:
@@ -480,7 +501,7 @@ async def test_an_exec_whose_output_a_descendant_holds_at_its_deadline_times_out
     async with holding_descendant(PIPE_HOLDER) as (process, _holder_pid):
         handle = exec_handle(process, timeout_seconds=0.3)
         with pytest.raises(SandboxExecTimeoutError) as excinfo:
-            await asyncio.wait_for(drain(handle.output), PROMPT_SECONDS)
+            await asyncio.wait_for(drain(handle.output), WAIT_TIMEOUT_S)
     assert excinfo.value.__notes__ == [OUTPUT_HELD_NOTE]
 
 
@@ -494,7 +515,7 @@ async def test_a_run_whose_command_left_a_process_in_its_group_times_out_with_it
     with pytest.raises(SandboxExecTimeoutError) as excinfo:
         await asyncio.wait_for(
             run_host_process(process, stdin=None, timeout_seconds=0.5, output_max_bytes=OUTPUT_UNBOUNDED),
-            PROMPT_SECONDS,
+            WAIT_TIMEOUT_S,
         )
     assert not hasattr(excinfo.value, "__notes__")
     assert excinfo.value.stdout_len > 0
@@ -508,7 +529,7 @@ async def test_an_exec_whose_command_left_a_process_in_its_group_times_out_with_
     assert isinstance(first, SandboxStreamChunk)
     left_pid = int(first.data)
     with pytest.raises(SandboxExecTimeoutError) as excinfo:
-        await asyncio.wait_for(anext(output), PROMPT_SECONDS)
+        await asyncio.wait_for(anext(output), WAIT_TIMEOUT_S)
     assert not hasattr(excinfo.value, "__notes__")
     assert await process_is_gone(left_pid)
 
@@ -518,6 +539,6 @@ async def test_a_run_whose_output_a_descendant_holds_at_its_timeout_notes_the_ho
         with pytest.raises(SandboxExecTimeoutError) as excinfo:
             await asyncio.wait_for(
                 run_host_process(process, stdin=None, timeout_seconds=0.3, output_max_bytes=OUTPUT_UNBOUNDED),
-                PROMPT_SECONDS,
+                WAIT_TIMEOUT_S,
             )
     assert excinfo.value.__notes__ == [OUTPUT_HELD_NOTE]

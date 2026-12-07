@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import AskAnswer, InteractionResponse
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.interactions import InteractionStore, ask
@@ -26,7 +27,6 @@ from tai42_skeleton.tools.turn_budget import _PARKED_QUESTION_ATTR, turn_budget
 
 from .._deployment_settings import set_public_base_url
 from .._interactions_store import await_add_event, configure_interactions_store
-from .._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)

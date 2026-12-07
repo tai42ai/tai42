@@ -10,9 +10,9 @@ import asyncio
 from pathlib import Path
 
 from tai42_kit.sandbox.exec_status_scripts import end_with_argv_status, record_argv_status
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 _EXEC_ID = "steps"
-_SCRIPT_TIMEOUT = 10
 
 
 async def _run_step(step: str, *, status: int) -> tuple[int, bytes]:
@@ -20,7 +20,7 @@ async def _run_step(step: str, *, status: int) -> tuple[int, bytes]:
     proc = await asyncio.create_subprocess_exec(
         "sh", "-c", f"exec 4>&2; r={status}; {step}", _EXEC_ID, stderr=asyncio.subprocess.PIPE
     )
-    _, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
+    _, stderr = await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)
     assert proc.returncode is not None
     return proc.returncode, stderr
 

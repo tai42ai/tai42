@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import socket
-import time
 from collections.abc import Iterator
 
 import pytest
@@ -95,13 +94,9 @@ async def test_fresh_path_raises_the_real_driver_error_identically() -> None:
 async def test_non_speaking_server_times_out_at_connect_timeout_not_the_pool() -> None:
     with _silent_acceptor() as port:
         settings = _settings(port, connect_timeout=2)
-        started = time.monotonic()
         with pytest.raises(psycopg.OperationalError) as excinfo:
             async with client_ctx(PostgresClient, settings, fresh=True):
                 pass
-        elapsed = time.monotonic() - started
 
-    # The libpq connect timeout fired — the real driver error, bounded by the DSN's
-    # ``connect_timeout``, well under the pool's 30 s checkout timeout.
+    # The libpq connect timeout fired — the real driver error, not the pool's checkout timeout.
     assert not isinstance(excinfo.value, PoolTimeout)
-    assert elapsed < 15

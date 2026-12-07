@@ -19,8 +19,7 @@ pytest.importorskip("psycopg")
 pytest.importorskip("psycopg_pool")
 
 from tai42_kit.clients.impl import postgres as pg_mod
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 _DSN = "postgresql://u@h/db"
 

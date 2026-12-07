@@ -9,6 +9,7 @@ import asyncio
 import pytest
 from tai42_contract.conversations import ChannelConversationRoute, OverlapPolicy, ReplyTo, ReplyToStatus
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -28,7 +29,6 @@ from .conftest import (
     _wire,
     _wire_tool,
 )
-from .virtual_time import in_virtual_time
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"

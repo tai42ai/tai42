@@ -18,6 +18,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox.models import PreparedEnvironment
 from tai42_contract.sessions import AgentTemplate, SessionInput
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.operations.sessions import close_session, open_session, rewind_session, stop_session
@@ -25,7 +26,6 @@ from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.running_holders import held_here
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import SESSIONS_DOOR, SentReplies, SessionWorld, bridge_call_ended, holding_the_bridge_call
 
 pytestmark = pytest.mark.integration

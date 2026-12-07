@@ -11,13 +11,13 @@ import logging
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.manifest.errors import McpListingUnavailableError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 from tai42_skeleton.app.lifecycle import mcp_probe as mcp_probe_module
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
-from ..._waits import WAIT_TIMEOUT_S, poll_until_blocking
 from ...connectors.credential_path import bind_as_serving, job_loop, on_loop, owner_loop
 from ..conftest import record_reload_gate_at_apply
 from ._doubles import _cfg, _failed_row
@@ -372,7 +372,7 @@ def test_an_older_reprobe_failure_leaves_the_newer_starts_record_and_that_start_
         _next_generation(m)
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        reprobe.result(5)
+        reprobe.result(WAIT_TIMEOUT_S)
         assert m._failed_mcps["svc"]["category"] == "starting"
         poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     assert m._mcp_bound_tools["svc"] == {"svc_t"}

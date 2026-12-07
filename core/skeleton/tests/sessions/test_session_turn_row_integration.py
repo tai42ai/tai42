@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import BackgroundFinishedEvent, TurnUsage, UsageEvent, WorkFinished
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.operations.sessions import get_session
 from tai42_skeleton.runs.models import RunIndexFilter, RunRow, RunScope
@@ -23,7 +24,6 @@ from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SessionWorld,

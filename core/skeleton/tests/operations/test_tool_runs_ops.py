@@ -23,6 +23,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, RunTer
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext, StateSubject, SubjectCandidates
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions import visit as visit_module
@@ -40,7 +41,6 @@ from .._fakes.access_control_gate import set_access_control
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
-from .._waits import WAIT_TIMEOUT_S
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 

@@ -15,8 +15,7 @@ from tai42_kit.backend.fork_safety_testing import (
     started_daemon_thread,
     unshared_compute_pool,
 )
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 def test_unshared_compute_pool_shares_nothing_in_the_block_alone() -> None:

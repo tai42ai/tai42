@@ -20,12 +20,12 @@ from tai42_kit.backend import fork_safety
 from tai42_kit.compute import compute_pool, share_compute_pool, stop_compute_pool
 from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.testing import (
-    REPORT_BOUND_SECONDS,
     one_compute_worker,
     read_report,
     report_to,
     wait_exit,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_backend_rq import worker_pools
@@ -87,7 +87,7 @@ def _fork_guarded_worker(horse_read: int, horse_write: int) -> object:  # pragma
     worker = worker_pools.CustomRQWorker([Queue("q", connection=conn)], connection=conn, report_progress=_no_report)
     worker.guard_forks()
     try:
-        asyncio.run(compute_pool().run(os.getpid, timeout=REPORT_BOUND_SECONDS))
+        asyncio.run(compute_pool().run(os.getpid, timeout=WAIT_TIMEOUT_S))
         worker.fork_work_horse(SimpleNamespace(id="j"), "queue")
         os.close(horse_write)
         horse = worker.horse_pid

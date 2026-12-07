@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox import apply as apply_mod
@@ -16,7 +17,6 @@ from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls, spawn_tracked
 from tai42_skeleton.states.outbox.drain import current_applying_save
 
-from ..._waits import WAIT_TIMEOUT_S
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
 from .conftest import OutboxBed, execute, set_states_env
 
@@ -126,12 +126,18 @@ async def test_the_heartbeat_extends_the_lease_while_the_call_runs(
     probe.gate = asyncio.Event()
     row = await _calls_row(bed, ("echo", {}))
     runner = asyncio.create_task(run_calls(bed.svc, row))
-    while not probe.applied:
-        await asyncio.sleep(0.02)
-    first = (await execute("SELECT lease_until FROM state_outbox WHERE id = %s", (row,)))[0][0]
-    await asyncio.sleep(0.5)
-    second = (await execute("SELECT lease_until FROM state_outbox WHERE id = %s", (row,)))[0][0]
-    assert second > first
+    await poll_until(lambda: bool(probe.applied))
+
+    async def lease_until() -> Any:
+        return (await execute("SELECT lease_until FROM state_outbox WHERE id = %s", (row,)))[0][0]
+
+    first = await lease_until()
+
+    async def extended() -> bool:
+        return await lease_until() > first
+
+    # The call is held at its gate: only the heartbeat moves the lease.
+    await poll_until(extended)
     probe.gate.set()
     await runner
     assert await bed.status(row) is None

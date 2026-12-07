@@ -34,6 +34,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._process_app import bind_app_with_empty_manifest
 
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -71,7 +72,6 @@ from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
 from .._real_pg_opt_in import require_real_pg
-from .._waits import WAIT_TIMEOUT_S
 from ..operations.sessions._kinds import kind_item
 from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession
 from ._scripted_kind import ScriptedKind

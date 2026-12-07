@@ -18,13 +18,12 @@ import pytest
 
 from tai42_kit.process_testing import kill_process
 from tai42_kit.sandbox.open_file_scan import OPEN_FILE_SCAN
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .proc_stat import stat_flags, stat_start_time, wait_asleep
 from .process_namespace import PROCESS_NAMESPACE_MARKS
 
 pytestmark = [*PROCESS_NAMESPACE_MARKS, pytest.mark.usefixtures("ls_command")]
-
-_SCRIPT_TIMEOUT = 10
 
 # A ``VISIT`` that writes, for each process holding the file ``$want`` links to, its pid, its
 # process-group id, its session id and whether its table was read, then goes on.
@@ -103,7 +102,7 @@ def _scan(script: str) -> subprocess.CompletedProcess[str]:
         ["sh", "-c", OPEN_FILE_SCAN + script],
         capture_output=True,
         text=True,
-        timeout=_SCRIPT_TIMEOUT,
+        timeout=WAIT_TIMEOUT_S,
         check=False,
     )
 
@@ -166,7 +165,7 @@ def test_a_read_after_the_uid_of_a_process_that_ends_reads_its_own_file_under_ba
         '[ "$line" = known ] || s=$((s + 1)); done; wait; done; echo "$s"'
     )
     result = subprocess.run(
-        [bash, "-c", OPEN_FILE_SCAN + script], capture_output=True, text=True, timeout=_SCRIPT_TIMEOUT, check=False
+        [bash, "-c", OPEN_FILE_SCAN + script], capture_output=True, text=True, timeout=WAIT_TIMEOUT_S, check=False
     )
     assert (result.returncode, result.stdout, result.stderr) == (0, "0\n", "")
 

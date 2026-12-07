@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.plugins import PluginSpec
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.backend.settings  # noqa: F401  — declares BACKEND_MANIFEST_KEY
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult
@@ -36,7 +37,6 @@ from tai42_skeleton.marketplace.installer import Installer
 
 from .._fakes.bus import FakeBus
 from .._fakes.session_advisory_keys import SessionAdvisoryKeys
-from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ..config.fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 from ._installer_fakes import FakePip, FakeRegistry, FakeStore

@@ -29,6 +29,7 @@ from tai42_contract.interactions import (
     MediaItem,
     SuspendedInteraction,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError, ask
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -43,7 +44,6 @@ from .._fakes.addressing_channels import DeliverOnlyChannel
 from .._fakes.hooks_manager import RecordingHooksManager
 from .._http_responses import response_data
 from .._interactions_store import await_add_event, configure_interactions_store
-from .._waits import WAIT_TIMEOUT_S
 from ..interactions._continuation_support import bind_no_identity
 from ..routers.interactions._harness import make_request
 
@@ -270,9 +270,7 @@ async def test_delivery_runs_after_persist(wired, register_channel):
     register_channel("probe", ProbingChannel())
     task = asyncio.create_task(ask("q", channel="probe", timeout=WAIT_TIMEOUT_S))
     _iid, _gid = await await_add_event(wired.fake, wired.store)
-    deadline = asyncio.get_event_loop().time() + 2.0
-    while "delivery" not in seen and asyncio.get_event_loop().time() < deadline:
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: "delivery" in seen)
 
     assert seen["state"] is not None  # persisted BEFORE deliver
     resp = await router.callback(

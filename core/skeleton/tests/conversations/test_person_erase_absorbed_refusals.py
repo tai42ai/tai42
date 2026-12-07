@@ -14,6 +14,7 @@ import re
 
 import pytest
 from tai42_contract.errors import UnavailableError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
@@ -22,7 +23,6 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
 
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     fail_person_state_erase_once,
     pause_call,

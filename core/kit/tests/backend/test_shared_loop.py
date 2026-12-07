@@ -11,7 +11,6 @@ import contextvars
 import inspect
 import logging
 import threading
-import time
 from collections.abc import Coroutine, Iterator
 from typing import Any
 
@@ -19,8 +18,7 @@ import pytest
 
 from tai42_kit.backend import SharedLoop
 from tai42_kit.backend.testing import sleep_then
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 _MARK: contextvars.ContextVar[str | None] = contextvars.ContextVar("_MARK", default=None)
 
@@ -41,7 +39,7 @@ def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
 
 def _on(loop: asyncio.AbstractEventLoop, coroutine: Coroutine[Any, Any, Any]) -> Any:
     """Run ``coroutine`` on the host's ``loop`` itself, not as a job; return its result."""
-    return asyncio.run_coroutine_threadsafe(coroutine, loop).result(5)
+    return asyncio.run_coroutine_threadsafe(coroutine, loop).result(WAIT_TIMEOUT_S)
 
 
 def test_the_shared_loop_runs_the_coroutine_on_the_host_s_loop_and_returns_its_result(
@@ -62,21 +60,28 @@ def test_the_shared_loop_raises_the_coroutine_s_exception(host_loop: asyncio.Abs
 
 
 def test_jobs_at_once_overlap_on_the_shared_loop(host_loop: asyncio.AbstractEventLoop) -> None:
+    """Each job passes its meeting point only while the other job is in flight on the loop."""
     loops = SharedLoop(host_loop)
     outcomes: dict[int, object] = {}
+    both_in_flight = asyncio.Barrier(2)
+
+    async def _meets_the_other(n: int) -> int:
+        await asyncio.wait_for(both_in_flight.wait(), WAIT_TIMEOUT_S)
+        return n
 
     def _job(n: int) -> None:
-        outcomes[n] = loops.run(sleep_then(0.3, n))
+        try:
+            outcomes[n] = loops.run(_meets_the_other(n))
+        except TimeoutError as exc:
+            outcomes[n] = exc
 
-    started = time.monotonic()
     jobs = [threading.Thread(target=_job, args=(n,)) for n in range(2)]
     for job in jobs:
         job.start()
     for job in jobs:
         job.join(WAIT_TIMEOUT_S)
 
-    assert outcomes == {0: 0, 1: 1}
-    assert time.monotonic() - started < 0.55, "the two jobs ran one after the other"
+    assert outcomes == {0: 0, 1: 1}, "the two jobs ran one after the other"
 
 
 def test_the_coroutine_runs_in_the_context_of_the_job_that_handed_it(host_loop: asyncio.AbstractEventLoop) -> None:

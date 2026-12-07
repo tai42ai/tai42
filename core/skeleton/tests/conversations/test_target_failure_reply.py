@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     RunTerminalFailed,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
@@ -30,7 +31,6 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     FakeChannel,
     FakeManager,

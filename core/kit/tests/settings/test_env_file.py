@@ -31,8 +31,7 @@ from tai42_kit.settings import (
 )
 from tai42_kit.settings import default_namespace as default_namespace_module
 from tai42_kit.settings import env_file as env_file_module
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)

@@ -13,6 +13,7 @@ import pytest
 from tai42_contract.ownership import OwnerUnboundError, RecordDisabledError, RecordOutOfReachError
 from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import bind_internal_identity
@@ -36,7 +37,6 @@ from .._fakes.stored_file_ownership import (
     install_stored_file_ownership,
 )
 from .._http_requests import json_request, path_params_request
-from .._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture

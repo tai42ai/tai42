@@ -6,24 +6,30 @@ import asyncio
 import logging
 import operator
 import os
+import re
 import socket
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
 from tai42_kit.compute import ComputePool, ComputePoolClient, ComputePoolUnavailableError, pool_wire
 from tai42_kit.compute.pool_wire import PoolServer
 from tai42_kit.compute.wire_sockets import wire_sockets
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .descriptor_limit import at_descriptor_limit
+from .held_job import a_job_holding_its_worker
 
-_NO_RESULT = (
-    r"^the process holding the compute pool gave no result for time\.sleep: "
-    r"it ended, or it could not take or serve the job$"
-)
+
+def _no_result_for(job: str) -> str:
+    """The message of a job ``job`` the process holding the pool gave no result for, as a pattern."""
+    return (
+        rf"^the process holding the compute pool gave no result for {re.escape(job)}: "
+        r"it ended, or it could not take or serve the job$"
+    )
 
 
 @dataclass
@@ -65,14 +71,14 @@ async def test_a_job_after_the_client_closed_raises_that_the_pool_is_gone(served
         await served.client.run(operator.add, 1, 1)
 
 
-async def test_a_job_in_flight_when_serving_is_cancelled_raises_that_it_got_no_result(served: _Served) -> None:
-    job = asyncio.ensure_future(served.client.run(time.sleep, 30))
-    await asyncio.sleep(0.5)
+async def test_a_job_in_flight_when_serving_is_cancelled_raises_that_it_got_no_result(
+    served: _Served, tmp_path: Path
+) -> None:
+    async with a_job_holding_its_worker(served.client.run, tmp_path) as job:
+        served.serving.cancel()
 
-    served.serving.cancel()
-
-    with pytest.raises(ComputePoolUnavailableError, match=_NO_RESULT):
-        await asyncio.wait_for(job, WAIT_TIMEOUT_S)
+        with pytest.raises(ComputePoolUnavailableError, match=_no_result_for("subprocess.call")):
+            await asyncio.wait_for(job, WAIT_TIMEOUT_S)
 
 
 async def test_a_client_that_ran_a_job_records_no_end_of_its_server(served: _Served) -> None:
@@ -82,14 +88,13 @@ async def test_a_client_that_ran_a_job_records_no_end_of_its_server(served: _Ser
 
 
 async def test_a_job_whose_socket_the_server_closes_with_no_reply_raises_and_records_no_end_of_its_server(
-    served: _Served,
+    served: _Served, tmp_path: Path
 ) -> None:
-    job = asyncio.ensure_future(served.client.run(time.sleep, 30))
-    await asyncio.sleep(0.5)
-    served.serving.cancel()
+    async with a_job_holding_its_worker(served.client.run, tmp_path) as job:
+        served.serving.cancel()
 
-    with pytest.raises(ComputePoolUnavailableError, match=_NO_RESULT) as raised:
-        await asyncio.wait_for(job, WAIT_TIMEOUT_S)
+        with pytest.raises(ComputePoolUnavailableError, match=_no_result_for("subprocess.call")) as raised:
+            await asyncio.wait_for(job, WAIT_TIMEOUT_S)
 
     assert not isinstance(raised.value, pool_wire.JobNotSentError)
     assert served.client.server_ended is False
@@ -112,7 +117,7 @@ async def test_a_job_whose_end_the_servers_receive_lost_raises_and_the_server_lo
 
     with (
         caplog.at_level(logging.ERROR, logger=pool_wire.__name__),
-        pytest.raises(ComputePoolUnavailableError, match=_NO_RESULT) as raised,
+        pytest.raises(ComputePoolUnavailableError, match=_no_result_for("time.sleep")) as raised,
     ):
         await asyncio.wait_for(served.client.run(time.sleep, 30, timeout=30), WAIT_TIMEOUT_S)
     later = await asyncio.wait_for(served.client.run(operator.add, 20, 22, timeout=30), WAIT_TIMEOUT_S)

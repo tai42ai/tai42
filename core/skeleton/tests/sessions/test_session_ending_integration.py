@@ -13,6 +13,7 @@ import pytest
 from tai42_contract.agent_kinds import SessionRuntime, ShutdownResult, TurnRuntime
 from tai42_contract.sessions import AgentTemplateBody
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session, move_session_version, stop_session
@@ -22,7 +23,6 @@ from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import LeaseLostError, SessionWrite
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     SessionWorld,
     commands_taken_and_done,
@@ -247,8 +247,7 @@ async def test_an_input_turn_ending_past_its_deadline_leaves_the_shutdown_to_the
     notifications_on_the_real_redis(monkeypatch)
     session_id = await world.opened()
     await world.turn_held(session_id, "first")
-    await _expire_in(session_id, 0.2)
-    await asyncio.sleep(0.4)
+    await _expire_in(session_id, -1)
     calls = _shutdown_failing_first(world, "boom")
     world.kind.hold_turn.set()
     await world.until_event(session_id, "turn.ended")

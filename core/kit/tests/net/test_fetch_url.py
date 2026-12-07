@@ -22,6 +22,7 @@ from tai42_kit.net import fetch_url, url_guard
 from tai42_kit.net.fetch_url import _HTTPCORE_TO_HTTPX, PinningTransport, _PinningBackend, unwrap_guard_error
 from tai42_kit.net.testing import configured_reply_server
 from tai42_kit.net.url_guard import UrlGuardError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from .conftest import enable_url_guard, record_async_clients
@@ -104,9 +105,8 @@ async def test_concurrent_held_fetches_past_httpxs_default_pool_size_never_wait_
 ) -> None:
     """The shared client caps no total connection count, so no fetch waits for another to finish.
 
-    The server answers no request until every fetch holds an open request, or until a bound shorter
-    than httpx's timeouts passes; a capped pool keeps the fetch past the cap waiting for a free
-    connection, so fewer requests are ever held at once than there are fetches.
+    The server answers no request until every fetch holds an open request; a capped pool keeps the
+    fetch past the cap waiting for a free connection that never comes, so the fetches fail.
     """
     if guard_on:
         enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
@@ -126,7 +126,7 @@ async def test_concurrent_held_fetches_past_httpxs_default_pool_size_never_wait_
         if held == concurrent:
             all_held.set()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(all_held.wait(), timeout=3)
+            await asyncio.wait_for(all_held.wait(), timeout=WAIT_TIMEOUT_S)
         held -= 1
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\n\r\nok")
         await writer.drain()

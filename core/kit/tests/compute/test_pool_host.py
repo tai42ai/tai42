@@ -24,8 +24,9 @@ import pytest
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
 
 from tai42_kit.process_testing import kill_process_group, process_group_alive
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from ..backend.preludes import PROCESS_BOUND_SECONDS, RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
+from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
 
 PRELUDES = [*RESHAPING_PRELUDES, "prelude_without_poll:remove_poll"]
 
@@ -97,8 +98,9 @@ class Owner:
         return json.loads(self.stdout.strip().splitlines()[-1])
 
 
-def _group_ends_within(group: int, seconds: float) -> bool:
-    deadline = time.monotonic() + seconds
+def _group_ends_within(group: int) -> bool:
+    """Whether every process of ``group`` ends within ``WAIT_TIMEOUT_S``."""
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while time.monotonic() < deadline:
         if not process_group_alive(group):
             return True
@@ -123,13 +125,11 @@ def owner() -> Iterator[Callable[[str, str], Owner]]:
         )
         groups.append(process.pid)
         try:
-            stdout, stderr = process.communicate(timeout=PROCESS_BOUND_SECONDS)
+            stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             stdout, stderr = process.communicate()
-            pytest.fail(
-                f"the owner under {prelude} did not finish within {PROCESS_BOUND_SECONDS} s:\n{stdout}\n{stderr}"
-            )
+            pytest.fail(f"the owner under {prelude} did not finish within {WAIT_TIMEOUT_S} s:\n{stdout}\n{stderr}")
         return Owner(process.returncode, stdout, stderr, process.pid)
 
     yield run
@@ -215,7 +215,7 @@ def test_the_owner_leaves_through_the_interpreter_and_its_host_ends_with_it(
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"result": 2}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner's host or its workers outlived it"
+    assert _group_ends_within(done.group), "the owner's host or its workers outlived it"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -436,7 +436,7 @@ def test_a_child_forked_by_another_thread_while_the_host_starts_keeps_a_killed_h
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "host_ended": True, "next_job": True}, done.stderr
     assert "compute pool host replaced after it ended" in done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 # An owner script part: ``fork_a_paused_child()`` forks at most one child, from any thread, which
@@ -538,7 +538,7 @@ def test_a_child_forked_by_another_thread_while_a_job_is_sent_leaves_a_killed_ho
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "lost": "ComputePoolUnavailableError", "at_once": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -589,7 +589,7 @@ def test_a_child_forked_by_another_thread_while_a_job_waits_for_its_outcome_leav
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "worker_ran": True, "worker_stopped": True, "child_lives": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -637,7 +637,7 @@ def test_a_child_forked_by_another_thread_as_the_host_is_published_reaches_that_
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "child_reaches_the_host": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -801,7 +801,7 @@ def test_a_killed_owner_leaves_neither_its_host_nor_its_workers(
 
     assert done.returncode == -signal.SIGKILL, done.stderr
     assert done.seen() == {"host_apart": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the killed owner's host or its workers kept running"
+    assert _group_ends_within(done.group), "the killed owner's host or its workers kept running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)

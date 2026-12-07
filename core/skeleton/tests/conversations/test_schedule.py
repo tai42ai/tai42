@@ -12,6 +12,7 @@ from tai42_contract.conversations import (
     DeliveryReceipt,
 )
 from tai42_contract.tools import get_run_delivery_id, tool_call_frame
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -23,7 +24,6 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     BlockingTool,
     EchoTool,
@@ -45,7 +45,6 @@ from .conftest import (
     serve_tool,
 )
 from .fake_record_redis import FakeRecordRedis
-from .virtual_time import in_virtual_time
 
 _PROBE: contextvars.ContextVar[str] = contextvars.ContextVar("turn_probe", default="default")
 

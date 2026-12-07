@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.presets import PresetBody
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch
@@ -18,7 +19,6 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService
 
 from .._fakes.bus import FakeBus
-from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import disable_bus
 from .._writer_exit_edge import admit_change
 from .fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
@@ -180,7 +180,7 @@ class CountingSpanStore(LoggingStore):
                     if self.hold_next_exit:
                         self.hold_next_exit = False
                         self.exiting.set()
-                        if not self.release_exit.wait(30):
+                        if not self.release_exit.wait(WAIT_TIMEOUT_S):
                             raise TimeoutError("the test never released the span's exit")
         finally:
             self.exited.release()

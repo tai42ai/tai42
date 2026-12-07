@@ -19,6 +19,7 @@ from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
 from tai42_kit.backend.schedule_fire import SCHEDULE_DOOR
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app.instance import build_app
@@ -37,7 +38,6 @@ from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.projected_tools import projected_operation_tools
-from .._waits import WAIT_TIMEOUT_S
 from ..connectors.conftest import install, make_form_stdio_descriptor
 from .conftest import SESSIONS_DOOR, SessionWorld, failing_after_its_write, notifications_on_the_real_redis
 
@@ -352,7 +352,7 @@ async def test_a_wake_that_brings_deltas_alone_reads_no_log_and_no_record(
     input_id = (await world.events_named(session_id, "turn.started"))[0].data["input_id"]
     counted = _Counted(monkeypatch)
     reading = asyncio.create_task(tools.session_wait(session_id, input_id))
-    await asyncio.sleep(0.2)
+    await poll_until(lambda: counted.wakes >= 1)  # the read waits on the turn's stream
     world.kind.hold_turn.set()
     ended = await asyncio.wait_for(reading, WAIT_TIMEOUT_S)
     assert ended["message"] == "echo: stream"

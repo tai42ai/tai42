@@ -22,6 +22,7 @@ from tai42_contract.agent_kinds import (
     TurnUsage,
     UsageEvent,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import fork_session, get_session
@@ -34,7 +35,6 @@ from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.streams import wake_holder
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SessionWorld,

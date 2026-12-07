@@ -17,6 +17,7 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
@@ -38,7 +39,6 @@ from tai42_skeleton.conversations.turn import reply_window as reply_window_modul
 from tai42_skeleton.manifest import Manifest
 
 from .._fakes.access_control_gate import set_access_control
-from .._waits import poll_until
 from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,

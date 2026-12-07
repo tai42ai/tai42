@@ -335,6 +335,6 @@ def test_redact_urls_in_text_leaves_non_url_text_untouched():
 def test_redact_urls_in_text_scans_an_adversarial_scheme_run_linearly():
     # A long run of scheme-valid characters never followed by "://" must not backtrack quadratically.
     text = "a" * 200_000
-    started = time.perf_counter()
+    started = time.process_time()
     assert redact_urls_in_text(text) == text
-    assert time.perf_counter() - started < 2.0
+    assert time.process_time() - started < 2.0

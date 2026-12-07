@@ -13,6 +13,7 @@ from collections.abc import Iterator
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TemplateRef
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.storage import references as references_module
@@ -25,7 +26,6 @@ from tai42_skeleton.storage.references import (
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture

@@ -15,13 +15,13 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
 
-from ..._waits import WAIT_TIMEOUT_S
 from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
 

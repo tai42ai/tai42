@@ -14,6 +14,7 @@ import logging
 from typing import Any, cast
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # ``bus_settings`` is imported for its registration side effect — the apply's recycle
 # classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
@@ -25,7 +26,6 @@ from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, Prof
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, apply_response, profile_apply_response
 
 from .._fakes.bus import FakeBus
-from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ._write_lock_world import CountingSpanStore, LoggingStore, WriteLockWorld, m_server_manifest, write_doors
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, RecordingBus, _orchestrate_spy, _service

@@ -16,12 +16,12 @@ from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.lifecycle import state
 from tai42_skeleton.app.reload_gate import ReloadGate
 
-from .._waits import WAIT_TIMEOUT_S
 from ..connectors.credential_path import job_loop
 
 _REQUEST_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("request_scope", default="<none>")

@@ -22,6 +22,7 @@ from tai42_contract.app import tai42_app
 from tai42_kit.backend.job_run import dispatched_job
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
@@ -32,7 +33,6 @@ from tai42_skeleton.app.epoch_retire import retire_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 
 from .._coroutine_running import turn_the_loop
-from .._waits import WAIT_TIMEOUT_S
 from ._boot_generation import epoch_state_reset, install_boot
 from ._drain_report import DRAIN_ERROR
 

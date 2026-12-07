@@ -19,6 +19,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer
 from tai42_contract.states import StateContext
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions.ask.prepared import AskDraft
@@ -34,7 +35,6 @@ from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from tai42_skeleton.sessions.store import sessions_read
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     SessionWorld,
     asks_stored,

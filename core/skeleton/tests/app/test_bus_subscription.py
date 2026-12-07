@@ -38,6 +38,7 @@ from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.storage import ObjectStat, Storage
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.app.bus as bus_package
 from tai42_skeleton.app.bus import (
@@ -80,7 +81,6 @@ from .._fakes.kit_redis import KitFakeRedis
 from .._fakes.listing import keys_under
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
-from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ._lifecycle_without_server import LifecycleWithoutServer
 
@@ -621,13 +621,6 @@ async def test_a_failed_resource_teardown_still_drops_the_serving_generation_and
     assert raised.group_contains(OSError, match="pool close failed")
 
 
-# The bound on the boot ``app_context`` runs before the worker serves. The boot is CPU-bound (it
-# imports every plugin, projects the operations and lists the tools) with no wait of its own, so
-# coverage tracing triples it and a loaded host stretches it many times over; the bound only
-# stops a hung boot from holding the run.
-_BOOT_BOUND_S = 60.0
-
-
 @pytest.mark.usefixtures("app_context_requiring_the_boot_read")
 async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_cuts_the_stop_short(
     monkeypatch: pytest.MonkeyPatch, fake_bus_server: fakeredis.FakeServer, caplog: pytest.LogCaptureFixture
@@ -669,7 +662,7 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
     main_task = asyncio.create_task(serve_until_stopped())
     serving_waiter = asyncio.create_task(serving.wait())
     try:
-        async with asyncio.timeout(_BOOT_BOUND_S):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await asyncio.wait({serving_waiter, main_task}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         serving_waiter.cancel()

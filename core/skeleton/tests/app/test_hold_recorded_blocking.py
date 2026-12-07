@@ -9,12 +9,11 @@ from collections.abc import Coroutine
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.admission import Admission
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded_blocking
-
-from .._waits import WAIT_TIMEOUT_S
 
 
 class _Span:

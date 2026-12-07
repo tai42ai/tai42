@@ -26,6 +26,7 @@ from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.clients.impl.redis import KitAsyncRedis
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState
@@ -36,7 +37,6 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.client_ctx import client_ctx_on_server
 from ..._fakes.kit_redis import KitFakeRedis
-from ..._waits import WAIT_TIMEOUT_S, poll_until
 
 
 @pytest.fixture
@@ -79,11 +79,12 @@ def wire_pooled_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.Fa
 
 
 def make_settings(namespace: str = "tai", **over: float) -> BusSettings:
+    """Bus settings whose heartbeat TTL, unless ``over`` names one, outlasts any test: no host's stall lapses a life."""
     return BusSettings(
         redis=BusRedisSettings(redis_url="redis://fake"),
         namespace=namespace,
         apply_timeout=over.get("apply_timeout", 0.3),
-        heartbeat_ttl=over.get("heartbeat_ttl", 0.5),
+        heartbeat_ttl=over.get("heartbeat_ttl", WAIT_TIMEOUT_S),
     )
 
 
@@ -233,8 +234,9 @@ async def _noop_op(_op: dict, *, deadline: float) -> None:
 
 
 class _FramePubsub:
-    """A pubsub that yields a fixed queue of pre-built reply frames, then None — so
-    the collect gates can be driven with crafted (name, generation, op_id) frames."""
+    """A pubsub that yields a fixed queue of pre-built reply frames, then, as a quiet
+    subscription does, waits out each poll's ``timeout`` and gives None — so the collect
+    gates can be driven with crafted (name, generation, op_id) frames."""
 
     def __init__(self, frames: list) -> None:
         self._frames = list(frames)
@@ -242,6 +244,7 @@ class _FramePubsub:
     async def get_message(self, ignore_subscribe_messages: bool = True, timeout: float = 0.0) -> dict | None:
         if self._frames:
             return {"data": json.dumps(self._frames.pop(0))}
+        await asyncio.sleep(timeout)
         return None
 
 

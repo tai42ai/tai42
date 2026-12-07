@@ -7,8 +7,7 @@ import asyncio
 import pytest
 
 from tai42_kit.sandbox import read_while_feeding
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 class _Pipe:

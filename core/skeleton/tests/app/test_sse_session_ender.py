@@ -26,11 +26,11 @@ from starlette.applications import Starlette
 from starlette.datastructures import State
 from starlette.routing import Mount
 from starlette.types import Receive, Scope, Send
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
 from tai42_skeleton.app.transport_stream import bind_sse_session_ender, transport_session_ender
 
-from .._waits import WAIT_TIMEOUT_S
 from ._served_app import IGNORE_UNCLOSED_SSE_READER
 
 pytestmark = IGNORE_UNCLOSED_SSE_READER

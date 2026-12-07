@@ -37,6 +37,7 @@ from tai42_kit.interactions.park_index import (
     entry_ttl_seconds,
     superstep_id,
 )
+from tai42_kit.time_testing import in_virtual_time
 
 from .conftest import REDELIVERY_HORIZON_SECONDS
 
@@ -207,6 +208,7 @@ async def test_closing_a_lease_never_swallows_a_cancel_of_the_closing_task(make_
     assert not await fake_redis.exists(index.lease_key(THREAD, step))
 
 
+@in_virtual_time
 async def test_closing_a_lease_after_a_handled_cancel_returns_normally(make_index: Any, fake_redis: Any) -> None:
     """A close run while handling a cancel already delivered stops the heartbeat and releases without raising."""
     index = make_index("probe:park")
@@ -285,6 +287,7 @@ async def test_finalize_refuses_an_unknown_resolution_and_an_unstorable_value(ma
         assert await lease.holds()
 
 
+@in_virtual_time
 async def test_a_finalize_under_a_handed_lease_consumes_it(
     make_index: Any, fake_redis: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -312,6 +315,7 @@ async def test_a_finalize_under_a_handed_lease_consumes_it(
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
+@in_virtual_time
 async def test_the_heartbeat_renews_and_detects_a_stolen_lease(
     make_index: Any, fake_redis: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -332,6 +336,7 @@ async def test_the_heartbeat_renews_and_detects_a_stolen_lease(
     assert await fake_redis.get(key) == "thief"
 
 
+@in_virtual_time
 async def test_a_heartbeat_that_cannot_reach_redis_marks_the_lease_lost(
     make_index: Any, fake_redis: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

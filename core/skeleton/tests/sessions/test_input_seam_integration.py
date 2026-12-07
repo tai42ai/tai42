@@ -15,6 +15,7 @@ import pytest
 from tai42_contract.agent_kinds import FinalMessage, MessageFinalEvent
 from tai42_contract.app import tai42_app
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.operations.sessions import input_seam
@@ -26,7 +27,6 @@ from tai42_skeleton.sessions.inputs import insert_input
 from tai42_skeleton.sessions.queue import take_hold
 from tai42_skeleton.sessions.writes import fenced_write, session_write
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import SessionWorld, a_statement_waits_on_a_row_lock, failing_after_its_write
 
 pytestmark = pytest.mark.integration

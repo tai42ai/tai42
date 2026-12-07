@@ -8,6 +8,7 @@ import asyncio
 
 import pytest
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -22,7 +23,6 @@ from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 
 from .._fakes.ownership_check import admit_every_use
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     FakeChannel,
     FakeManager,
@@ -34,7 +34,6 @@ from .conftest import (
     hold_thread_turn,
 )
 from .fake_record_redis import FakeRecordRedis
-from .virtual_time import in_virtual_time
 
 
 @pytest.fixture

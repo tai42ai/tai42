@@ -13,15 +13,13 @@ import operator
 import os
 import signal
 import threading
-import time
 
 import pytest
 
 from tai42_kit.compute import ComputePool, ComputePoolClient, compute_pool, stop_compute_pool
 from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.wire_sockets import wire_sockets
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 _FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
 
@@ -75,10 +73,7 @@ def test_after_a_stop_the_next_call_starts_a_fresh_pool() -> None:
 def test_a_pool_whose_workers_died_is_replaced_on_the_next_call(caplog: pytest.LogCaptureFixture) -> None:
     broken = _own_pool()
     os.kill(asyncio.run(broken.run(os.getpid)), signal.SIGKILL)
-    deadline = time.monotonic() + 10
-    while not broken.broken:
-        assert time.monotonic() < deadline, "the library never reported the pool broken"
-        time.sleep(0.05)
+    poll_until_blocking(lambda: broken.broken)
 
     with caplog.at_level(logging.WARNING, logger="tai42_kit.compute.process_pool"):
         replacement = compute_pool()

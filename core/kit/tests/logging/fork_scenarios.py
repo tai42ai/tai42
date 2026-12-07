@@ -52,6 +52,7 @@ from typing import TextIO
 from tai42_kit.logging import fork_safety
 from tai42_kit.logging.fork_report_text import _headline
 from tai42_kit.logging.fork_safety import install_logging_fork_safety
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # The line the writer thread is inside when the door forks: far larger than any pipe's buffer,
 # so the writer blocks in ``write(2)`` holding its stream's buffer lock until the pipe is drained.
@@ -60,9 +61,6 @@ _PAYLOAD = "W" * (1 << 20)
 _CHILD_LINE = "child line"
 # The line the finalising child prints to ``sys.stderr``.
 _CHILD_PRINT = "child print"
-# Budget for the writer to fill the pipe, for the child to exit, and for the writer to finish once
-# the pipe drains (generous: each takes milliseconds).
-_BUDGET = 10.0
 # Poll interval for the conditions with no event to wait on.
 _POLL = 0.001
 # One report: its headline, the indented line of each failure, and the newline that ends it; a
@@ -162,7 +160,7 @@ def _start_the_writer(log: logging.Logger, stream: TextIO) -> threading.Thread:
     """Start a thread logging ``_PAYLOAD`` and return once it is blocked inside ``stream``'s write."""
     writer = threading.Thread(target=log.warning, args=(_PAYLOAD,), daemon=True)
     writer.start()
-    deadline = time.monotonic() + _BUDGET
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while True:
         _, writable, _ = select.select([], [stream.fileno()], [], 0)
         if not writable and writer.is_alive():
@@ -207,7 +205,7 @@ class _Drain:
 
 def _exit_code_within_budget(child: _Child) -> int | None:
     """The child's exit code, or ``None`` for a child still alive at the budget, which is killed and reaped."""
-    deadline = time.monotonic() + _BUDGET
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while time.monotonic() < deadline:
         exit_code = child.exit_code()
         if exit_code is not None:
@@ -241,7 +239,7 @@ def _fork_while_a_writer_holds_the_lock(
     writer = _start_the_writer(log, stream)
     child = door(log)
     exit_code = _exit_code_within_budget(child)
-    writer.join(_BUDGET)
+    writer.join(WAIT_TIMEOUT_S)
     # The child's short writes are atomic, but may land between two writes of the payload.
     data = drain.stop().decode(stream.encoding)
     child_line, child_print = f"{_CHILD_LINE}\n", f"{_CHILD_PRINT}\n"

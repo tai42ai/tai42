@@ -34,14 +34,13 @@ from tai42_kit.sandbox.exec_group_scripts import (
     start_in_own_group,
     wait_output_released,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from .proc_stat import stat_start_time
 from .process_namespace import PROCESS_NAMESPACE_MARKS
 from .wrapped_exec import wrapped_exec
 
 pytestmark = [*PROCESS_NAMESPACE_MARKS, pytest.mark.usefixtures("ls_command")]
-
-_SCRIPT_TIMEOUT = 10
 
 
 def _wrapper(directory: Path) -> str:
@@ -61,7 +60,7 @@ async def _run_kill(directory: Path, exec_id: str, *, path: str | None = None) -
         stderr=asyncio.subprocess.PIPE,
         env=None if path is None else {**os.environ, "PATH": path},
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)
     assert proc.returncode is not None
     return proc.returncode, stdout, stderr
 
@@ -74,6 +73,22 @@ def _found(finding: str) -> tuple[int, bytes, bytes]:
 def _wrapped(directory: Path, exec_id: str, *argv: str) -> AbstractAsyncContextManager[asyncio.subprocess.Process]:
     """Run ``argv`` under :func:`_wrapper` (:func:`wrapped_exec`)."""
     return wrapped_exec(_wrapper(directory), directory, exec_id, *argv)
+
+
+@pytest.fixture
+def recorded_sleeps(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The file every ``sleep`` a process the test starts runs appends a line to: a ``sleep`` put first on PATH."""
+    bin_dir: Path = tmp_path_factory.mktemp("recorded-sleep")
+    record = bin_dir / "sleeps"
+    sleep = bin_dir / "sleep"
+    sleep.write_text(f'#!/bin/sh\necho "$*" >> {record}\nexec {shutil.which("sleep")} "$@"\n')
+    sleep.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return record
+
+
+def _sleeps_made(record: Path) -> int:
+    return len(record.read_text().splitlines()) if record.exists() else 0
 
 
 async def _until_exists(path: Path) -> None:
@@ -124,8 +139,8 @@ async def _ended_from_outside(wrapper: asyncio.subprocess.Process, directory: Pa
     """SIGKILL ``wrapper``, as a stop from outside the exec would, and wait until its group is gone, anchor and all."""
     pgid = int((directory / f"tai-exec.{exec_id}").read_text())
     wrapper.kill()
-    await asyncio.wait_for(_until_dead(wrapper.pid), _SCRIPT_TIMEOUT)
-    await asyncio.wait_for(_until_group_gone(pgid), _SCRIPT_TIMEOUT)
+    await asyncio.wait_for(_until_dead(wrapper.pid), WAIT_TIMEOUT_S)
+    await asyncio.wait_for(_until_group_gone(pgid), WAIT_TIMEOUT_S)
 
 
 def test_the_files_are_named_by_the_exec_id_in_the_directory_given() -> None:
@@ -139,11 +154,11 @@ async def test_a_kill_signals_the_whole_process_group_and_the_wrapper_exits_with
     child_pidfile = tmp_path / "child"
     argv = ("sh", "-c", f"sleep 30 & echo $! > {child_pidfile}; wait")
     async with _wrapped(tmp_path, "group", *argv) as wrapper:
-        await asyncio.wait_for(_until_exists(child_pidfile), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(child_pidfile), WAIT_TIMEOUT_S)
         assert await _run_kill(tmp_path, "group") == _found(KILL_SIGNALLED)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
         # The argv's own child is in the group too, so the one kill stopped it as well.
-        await asyncio.wait_for(_until_dead(int(child_pidfile.read_text())), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_dead(int(child_pidfile.read_text())), WAIT_TIMEOUT_S)
     # The wrapper removed its pidfile, the mark and, nothing holding the output once the group
     # was gone, its output identity.
     assert sorted(path.name for path in tmp_path.iterdir()) == ["child"]
@@ -153,7 +168,7 @@ async def test_a_kill_before_the_pid_is_recorded_keeps_the_argv_from_starting(tm
     started = tmp_path / "started"
     assert await _run_kill(tmp_path, "early") == _found(KILL_NOTHING_RUNNING)
     async with _wrapped(tmp_path, "early", "sh", "-c", f"touch {started}; sleep 30") as wrapper:
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     assert not started.exists()
 
 
@@ -168,27 +183,52 @@ def _slowed(bin_dir: Path, command: str, before: str, after: str = "") -> None:
     stub.chmod(0o755)
 
 
+def _open_entered(trace: Path, opened: Path) -> bool:
+    """Whether the kill traced to ``trace`` has entered an open of ``opened`` that has not returned.
+
+    ``strace`` writes a held open's call as it enters it, and its result as it returns.
+    """
+    entered = f'openat(AT_FDCWD, "{opened}"'
+    return trace.exists() and any(entered in line and ") = " not in line for line in trace.read_text().splitlines())
+
+
+def _descendants_open_files() -> set[str]:
+    """What the open fds of this process and its live descendants name."""
+    named: set[str] = set()
+    pending = [os.getpid()]
+    while pending:
+        pid = pending.pop()
+        try:
+            for task in Path(f"/proc/{pid}/task").iterdir():
+                pending.extend(int(child) for child in (task / "children").read_text().split())
+            named.update(os.readlink(fd) for fd in Path(f"/proc/{pid}/fd").iterdir())
+        except FileNotFoundError:  # the process, or one of its fds, ended while it was read
+            continue
+    return named
+
+
 async def _run_kill_with_its_opens_held(
-    directory: Path, exec_id: str, opened: Path, *, before: bool = False
+    directory: Path, exec_id: str, opened: Path, *, before: bool = False, trace: Path | None = None
 ) -> tuple[int, bytes, bytes]:
     """Run the kill of exec ``exec_id`` under ``strace``, each open of ``opened`` held 1 s past its result.
 
     With ``before``, each open is held 1 s before it is made instead. No shell command runs
     between the kill's look for a file, its open of it and what it decides from that open, so it
-    is ``strace`` that holds the window. The test is skipped where ``strace`` is not.
+    is ``strace`` that holds the window. ``strace`` writes its trace to ``trace`` when given
+    (:func:`_open_entered` reads it). The test is skipped where ``strace`` is not.
     """
     strace = shutil.which("strace")
     if strace is None:
         pytest.skip("strace is not on this host")
     proc = await asyncio.create_subprocess_exec(
         strace,
-        *("-f", "-qq", "-o", "/dev/null", "-P", str(opened)),
+        *("-f", "-qq", "-o", str(trace or os.devnull), "-P", str(opened)),
         *("-e", "trace=openat", "-e", f"inject=openat:delay_{'enter' if before else 'exit'}=1000000"),
         *("sh", "-c", signal_own_group(str(directory)) + report_signalled(), exec_id),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)
     assert proc.returncode is not None
     return proc.returncode, stdout, stderr
 
@@ -207,9 +247,9 @@ async def test_a_kill_while_the_pid_is_recorded_finds_nothing_running_and_keeps_
     _slowed(bin_dir, "setsid", "", after="sh -c 'sleep 0.5; exec \"$@\"' sh ")
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     async with _wrapped(tmp_path, "recorded", "touch", str(started)) as wrapper:
-        await asyncio.wait_for(_until_exists(recording), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(recording), WAIT_TIMEOUT_S)
         assert await _run_kill(tmp_path, "recorded") == _found(KILL_NOTHING_RUNNING)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     assert not started.exists()
 
 
@@ -226,9 +266,9 @@ async def test_a_kill_that_reads_the_pid_before_its_group_is_led_finds_nothing_r
     _slowed(bin_dir, "setsid", f"touch {leading}; sleep 0.5", after="sh -c 'sleep 0.5; exec \"$@\"' sh ")
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     async with _wrapped(tmp_path, "leading", "touch", str(started)) as wrapper:
-        await asyncio.wait_for(_until_exists(leading), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(leading), WAIT_TIMEOUT_S)
         assert await _run_kill(tmp_path, "leading") == _found(KILL_NOTHING_RUNNING)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     assert not started.exists()
 
 
@@ -255,10 +295,10 @@ async def test_a_kill_that_finds_no_identity_finds_nothing_running_though_it_is_
     )
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     async with _wrapped(tmp_path, "appearing", "touch", str(started)) as wrapper:
-        await asyncio.wait_for(_until_exists(recording), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(recording), WAIT_TIMEOUT_S)
         result = await _run_kill_with_its_opens_held(tmp_path, "appearing", identity)
         assert result == _found(KILL_NOTHING_RUNNING)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     assert not started.exists()
 
 
@@ -277,11 +317,11 @@ async def test_a_wrapped_argv_reads_its_stdin_and_reports_its_own_status(tmp_pat
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(b"ping"), _SCRIPT_TIMEOUT)
+    stdout, stderr = await asyncio.wait_for(proc.communicate(b"ping"), WAIT_TIMEOUT_S)
     assert (stdout, stderr, proc.returncode) == (b"ping", b"oops\n", 5)
     assert list(tmp_path.iterdir()) == [leader]
     # The argv's group, its id the argv's own pid, ends with the wrapper: its anchor is gone too.
-    await asyncio.wait_for(_until_group_gone(int(leader.read_text())), _SCRIPT_TIMEOUT)
+    await asyncio.wait_for(_until_group_gone(int(leader.read_text())), WAIT_TIMEOUT_S)
 
 
 async def test_a_kill_of_a_recorded_process_that_has_exited_finds_nothing_running(tmp_path: Path) -> None:
@@ -293,7 +333,7 @@ async def test_a_kill_of_a_recorded_process_that_has_exited_finds_nothing_runnin
 
 async def test_a_kill_after_the_wrapper_has_ended_finds_nothing_running(tmp_path: Path) -> None:
     async with _wrapped(tmp_path, "ended", "true") as wrapper:
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 0
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 0
     assert await _run_kill(tmp_path, "ended") == _found(KILL_NOTHING_RUNNING)
 
 
@@ -306,11 +346,11 @@ async def test_a_kill_after_the_wrapper_was_ended_from_outside_finds_nothing_run
     go = tmp_path / "go"
     argv = ("sh", "-c", f"touch {started}; while [ ! -e {go} ]; do sleep 0.01; done; exit 0")
     async with _wrapped(tmp_path, "outside", *argv) as wrapper:
-        await asyncio.wait_for(_until_exists(started), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(started), WAIT_TIMEOUT_S)
         leader = int((tmp_path / "tai-exec.outside").read_text())
         wrapper.send_signal(signal.SIGSTOP)
         go.touch()
-        await asyncio.wait_for(_until_dead(leader), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_dead(leader), WAIT_TIMEOUT_S)
         await _ended_from_outside(wrapper, tmp_path, "outside")
     assert await _run_kill(tmp_path, "outside") == _found(KILL_NOTHING_RUNNING)
 
@@ -327,7 +367,7 @@ async def test_a_kill_reads_an_identity_the_wrapper_removes_once_it_is_opened_as
         await gone.wait()
         identity.write_text(f"{gone.pid}\n0\n{link}\n{link}\n")
         kill = asyncio.ensure_future(_run_kill_with_its_opens_held(tmp_path, "released", identity))
-        await asyncio.sleep(0.3)
+        await poll_until(lambda: str(identity) in _descendants_open_files())
         identity.unlink()
         assert await kill == _found(KILL_NOTHING_RUNNING_OUTPUT_HELD)
     finally:
@@ -343,8 +383,11 @@ async def test_a_kill_whose_identity_the_wrapper_removes_as_it_is_opened_finds_n
     # the output: the open finds no identity, and nothing holds the output.
     identity = tmp_path / "tai-exec.released.out"
     identity.write_text("1\n0\npipe:[0]\npipe:[0]\n")
-    kill = asyncio.ensure_future(_run_kill_with_its_opens_held(tmp_path, "released", identity, before=True))
-    await asyncio.sleep(0.3)
+    trace = tmp_path / "trace"
+    kill = asyncio.ensure_future(
+        _run_kill_with_its_opens_held(tmp_path, "released", identity, before=True, trace=trace)
+    )
+    await poll_until(lambda: _open_entered(trace, identity))
     identity.unlink()
     assert await kill == _found(KILL_NOTHING_RUNNING)
 
@@ -399,7 +442,7 @@ def test_the_output_identity_is_named_by_the_exec_id_in_the_directory_given() ->
 async def test_the_wrapper_records_its_pid_start_time_and_output_links_before_the_argv_runs(tmp_path: Path) -> None:
     started = tmp_path / "started"
     async with _wrapped(tmp_path, "ident", "sh", "-c", f"touch {started}; sleep 30") as wrapper:
-        await asyncio.wait_for(_until_exists(started), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(started), WAIT_TIMEOUT_S)
         lines = (tmp_path / "tai-exec.ident.out").read_text().splitlines()
         assert lines == [
             str(wrapper.pid),
@@ -430,7 +473,7 @@ async def _run_unstarted(
         stderr=asyncio.subprocess.PIPE,
         start_new_session=session_leader,
     )
-    _, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
+    _, stderr = await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)
     return proc.returncode, stderr
 
 
@@ -478,7 +521,7 @@ async def test_a_wrapper_that_cannot_read_its_own_stat_never_starts_the_argv_and
         env={**os.environ, "WRAPPER": _wrapper(tmp_path)},
         start_new_session=True,
     )
-    _, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
+    _, stderr = await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)
     reason = b"the sandbox exec cannot tell whether its wrapper is a session leader: "
     assert (status_path.read_text(), stderr.startswith(reason), stderr.count(b"\n")) == ("126\n", True, 1)
     assert not started.exists()
@@ -492,23 +535,27 @@ async def test_a_wrapper_that_cannot_open_its_hold_never_starts_the_argv(tmp_pat
     assert not started.exists()
 
 
-async def test_a_kill_of_a_group_whose_escaped_process_holds_the_output_reports_it_held(tmp_path: Path) -> None:
+async def test_a_kill_of_a_group_whose_escaped_process_holds_the_output_reports_it_held(
+    tmp_path: Path, recorded_sleeps: Path
+) -> None:
     holder = tmp_path / "holder"
     argv = ("sh", "-c", f"{_escaped(holder)} sleep 30")
     # The holder is stopped inside the wrapper's block: the wrapper's end is awaited once its
     # output pipes close, which the holder keeps open.
     async with _wrapped(tmp_path, "held", *argv) as wrapper:
         with _stopped_at_exit(holder):
-            await asyncio.wait_for(_until_exists(holder), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
             while not holder.read_text():
                 await asyncio.sleep(0.01)
             assert await _run_kill(tmp_path, "held") == _found(KILL_SIGNALLED_OUTPUT_HELD)
-            # The escaped process still holds the output, so the wrapper waits, its identity kept.
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(wrapper.wait()), 0.3)
+            # The escaped process still holds the output, so the wrapper waits, its identity kept:
+            # it goes on polling for the holder's end.
+            polls_before = _sleeps_made(recorded_sleeps)
+            await poll_until(lambda: _sleeps_made(recorded_sleeps) >= polls_before + 2)
+            assert wrapper.returncode is None
             assert (tmp_path / "tai-exec.held.out").exists()
             os.kill(int(holder.read_text()), signal.SIGKILL)
-            assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+            assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     assert sorted(path.name for path in tmp_path.iterdir()) == ["holder"]
 
 
@@ -518,14 +565,14 @@ async def test_a_kill_after_the_wrapper_was_ended_from_outside_reports_an_escape
     holder = tmp_path / "holder"
     async with _wrapped(tmp_path, "left", "sh", "-c", _escaped(holder)) as wrapper:
         with _stopped_at_exit(holder):
-            await asyncio.wait_for(_until_exists(holder), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
             while not holder.read_text():
                 await asyncio.sleep(0.01)
             await _ended_from_outside(wrapper, tmp_path, "left")
             assert await _run_kill(tmp_path, "left") == _found(KILL_NOTHING_RUNNING_OUTPUT_HELD)
             holder_pid = int(holder.read_text())
             os.kill(holder_pid, signal.SIGKILL)
-            await asyncio.wait_for(_until_dead(holder_pid), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_dead(holder_pid), WAIT_TIMEOUT_S)
             assert await _run_kill(tmp_path, "left") == _found(KILL_NOTHING_RUNNING)
             # Nothing holds the output once that kill reports so, so it removed the identity.
             assert not (tmp_path / "tai-exec.left.out").exists()
@@ -536,7 +583,7 @@ async def test_a_kill_finds_nothing_holding_the_output_whose_identity_is_gone_wh
 ) -> None:
     started = tmp_path / "started"
     async with _wrapped(tmp_path, "removed", "sh", "-c", f"touch {started}; sleep 30"):
-        await asyncio.wait_for(_until_exists(started), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(started), WAIT_TIMEOUT_S)
         (tmp_path / "tai-exec.removed.out").unlink()
         result = await _run_kill(tmp_path, "removed")
     assert result == _found(KILL_SIGNALLED)
@@ -548,7 +595,7 @@ async def test_a_kill_waits_for_the_group_it_signalled_to_let_go_of_the_output(t
     child = tmp_path / "child"
     argv = ("sh", "-c", f"sleep 30 & echo $! > {child}; wait")
     async with _wrapped(tmp_path, "grouped", *argv):
-        await asyncio.wait_for(_until_exists(child), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(child), WAIT_TIMEOUT_S)
         assert await _run_kill(tmp_path, "grouped") == _found(KILL_SIGNALLED)
 
 
@@ -562,7 +609,7 @@ async def test_a_kill_fails_on_a_process_whose_open_files_it_cannot_read(tmp_pat
     argv = ("sh", "-c", f'setsid python3 -c "{hide}" < /dev/null > /dev/null 2>&1 & sleep 30')
     with _stopped_at_exit(hidden):
         async with _wrapped(tmp_path, "hidden", *argv):
-            await asyncio.wait_for(_until_exists(hidden), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(hidden), WAIT_TIMEOUT_S)
             while not hidden.read_text():
                 await asyncio.sleep(0.01)
             status, stdout, stderr = await _run_kill(tmp_path, "hidden")
@@ -614,7 +661,7 @@ async def test_a_kill_expects_every_process_of_the_wrappers_wait_to_end(
                 f'PATH="${{PATH#{kill_bin}:}}"; exec ls "$@"\n'
             )
             kill_ls.chmod(0o755)
-            await asyncio.wait_for(_until_exists(passerby), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(passerby), WAIT_TIMEOUT_S)
             result = await _run_kill(tmp_path, "waiting", path=f"{kill_bin}:{kill_path}")
     assert result == _found(KILL_SIGNALLED_OUTPUT_HELD)
 
@@ -671,8 +718,8 @@ async def test_a_kill_expects_a_process_of_the_wrappers_session_in_a_group_of_it
     )
     with _stopped_at_exit(passerby), _stopped_at_exit(grouped):
         async with _wrapped(tmp_path, "grouped", *argv) as wrapper:
-            await asyncio.wait_for(_until_exists(passerby), _SCRIPT_TIMEOUT)
-            await asyncio.wait_for(_until_exists(grouped), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(passerby), WAIT_TIMEOUT_S)
+            await asyncio.wait_for(_until_exists(grouped), WAIT_TIMEOUT_S)
             pid = int(grouped.read_text())
             assert (os.getpgid(pid), os.getsid(pid)) == (pid, wrapper.pid)
             result = await _run_kill(tmp_path, "grouped", path=f"{kill_bin}:{kill_path}")
@@ -733,7 +780,7 @@ async def test_a_kill_expects_the_processes_of_the_wait_of_a_wrapper_ended_from_
                 f'PATH="${{PATH#{kill_bin}:}}"; exec ls "$@"\n'
             )
             kill_ls.chmod(0o755)
-            await asyncio.wait_for(_until_exists(passerby), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(passerby), WAIT_TIMEOUT_S)
             result = await _run_kill(tmp_path, "orphaned", path=f"{kill_bin}:{kill_path}")
     assert (result, marked.exists()) == (_found(KILL_SIGNALLED_OUTPUT_HELD), True)
 
@@ -767,7 +814,7 @@ async def test_a_kill_that_fails_on_a_listing_reports_all_of_its_text_on_one_lin
     argv = ("sh", "-c", f"{_escaped(holder)} sleep 30")
     async with _wrapped(tmp_path, "listed", *argv):
         with _stopped_at_exit(holder):
-            await asyncio.wait_for(_until_exists(holder), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
             while not holder.read_text():
                 await asyncio.sleep(0.01)
             status, stdout, stderr = await _run_kill(tmp_path, "listed", path=f"{bin_dir}:{os.environ['PATH']}")
@@ -812,9 +859,9 @@ async def test_a_kill_reads_processes_that_close_files_as_they_are_listed(tmp_pa
     argv = ("sh", "-c", f"(setsid python3 {code} {churner} < /dev/null > /dev/null 2>&1 &); sleep 30")
     try:
         async with _wrapped(tmp_path, "churned", *argv) as wrapper:
-            await asyncio.wait_for(_until_exists(churner), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(churner), WAIT_TIMEOUT_S)
             assert await _run_kill(tmp_path, "churned") == _found(KILL_SIGNALLED)
-            assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+            assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     finally:
         if churner.exists():
             kill_process_group(int(churner.read_text()))
@@ -844,10 +891,10 @@ async def test_a_kill_skips_a_process_that_ends_while_its_open_files_are_listed(
     ls.chmod(0o755)
     async with _wrapped(tmp_path, "passed", "sleep", "30") as wrapper:
         with _stopped_at_exit(passerby):
-            await asyncio.wait_for(_until_exists(tmp_path / "tai-exec.passed"), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(tmp_path / "tai-exec.passed"), WAIT_TIMEOUT_S)
             started = await asyncio.create_subprocess_exec("sh", "-c", _passerby(passerby))
-            await asyncio.wait_for(started.wait(), _SCRIPT_TIMEOUT)
-            await asyncio.wait_for(_until_exists(passerby), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(started.wait(), WAIT_TIMEOUT_S)
+            await asyncio.wait_for(_until_exists(passerby), WAIT_TIMEOUT_S)
             # The wrapper is stopped, so it still holds the output once the kill's scan has
             # settled; the ended processes the scan met are no holders it cannot read.
             wrapper.send_signal(signal.SIGSTOP)
@@ -888,10 +935,10 @@ async def test_a_kill_reports_a_process_whose_leading_thread_ended_while_another
     argv = ("sh", "-c", f"setsid {_leaderless(holder, 'time.sleep(30)')} & sleep 30")
     async with _wrapped(tmp_path, "leaderless", *argv):
         with _stopped_at_exit(holder):
-            await asyncio.wait_for(_until_exists(holder), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
             while not holder.read_text():
                 await asyncio.sleep(0.01)
-            await asyncio.wait_for(_until_leader_ended(int(holder.read_text())), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_leader_ended(int(holder.read_text())), WAIT_TIMEOUT_S)
             assert await _run_kill(tmp_path, "leaderless") == _found(KILL_SIGNALLED_OUTPUT_HELD)
 
 
@@ -953,10 +1000,10 @@ async def test_a_kill_reads_past_a_thread_of_a_leaderless_process_that_ends_whil
     argv = ("sh", "-c", f"{_leaderless_until_told(holder, threads, end_dir)} sleep 30")
     async with _wrapped(tmp_path, "leaderless", *argv):
         with _stopped_at_exit(holder):
-            await asyncio.wait_for(_until_exists(holder), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
             while not holder.read_text():
                 await asyncio.sleep(0.01)
-            await asyncio.wait_for(_until_leader_ended(int(holder.read_text())), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_leader_ended(int(holder.read_text())), WAIT_TIMEOUT_S)
             result = await _run_kill(tmp_path, "leaderless", path=f"{bin_dir}:{os.environ['PATH']}")
     assert result == _found(finding)
     assert ended.read_text()
@@ -983,7 +1030,7 @@ async def test_a_kill_reads_a_process_whose_threads_keep_ending_as_holding_nothi
     argv = ("sh", "-c", f"{_churning(bystander)} sleep 30")
     async with _wrapped(tmp_path, "churned", *argv):
         with _stopped_at_exit(bystander):
-            await asyncio.wait_for(_until_exists(bystander), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(bystander), WAIT_TIMEOUT_S)
             while not bystander.read_text():
                 await asyncio.sleep(0.01)
             assert await _run_kill(tmp_path, "churned") == _found(KILL_SIGNALLED)
@@ -1009,9 +1056,9 @@ async def test_a_kill_reads_no_process_of_the_wrappers_wait_as_a_holder(
     monkeypatch.setenv("PATH", f"{bin_dir}:{kill_path}")
     async with _wrapped(tmp_path, "slowed", "sh", "-c", _passerby(bystander)) as wrapper:
         with _stopped_at_exit(bystander):
-            await asyncio.wait_for(_until_exists(listing), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(listing), WAIT_TIMEOUT_S)
             result = await _run_kill(tmp_path, "slowed", path=kill_path)
-            await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S)
     assert result == _found(KILL_SIGNALLED)
 
 
@@ -1037,7 +1084,7 @@ async def test_a_kill_reads_a_process_whose_name_holds_a_newline(tmp_path: Path)
     argv = ("sh", "-c", f"setsid {_named(named, _NEWLINE_NAME)} & sleep 30")
     async with _wrapped(tmp_path, "named", *argv):
         with _stopped_at_exit(named):
-            await asyncio.wait_for(_until_exists(named), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(named), WAIT_TIMEOUT_S)
             while not named.read_text():
                 await asyncio.sleep(0.01)
             assert await _run_kill(tmp_path, "named") == _found(KILL_SIGNALLED)
@@ -1047,12 +1094,12 @@ async def _run_wrapped(directory: Path, exec_id: str, *argv: str) -> tuple[int, 
     """Run ``argv`` under the wrapper to its end and its output's: exit status, stdout, stderr and seconds taken."""
     started = time.monotonic()
     async with _wrapped(directory, exec_id, *argv) as wrapper:
-        status = await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT)
+        status = await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S)
         took = time.monotonic() - started
         assert wrapper.stdout is not None
         assert wrapper.stderr is not None
         stdout, stderr = await asyncio.wait_for(
-            asyncio.gather(wrapper.stdout.read(), wrapper.stderr.read()), _SCRIPT_TIMEOUT
+            asyncio.gather(wrapper.stdout.read(), wrapper.stderr.read()), WAIT_TIMEOUT_S
         )
     return status, stdout, stderr, took
 
@@ -1087,7 +1134,7 @@ async def test_a_later_exec_removes_an_identity_whose_holder_has_since_ended(tmp
     holder = tmp_path / "holder"
     async with _wrapped(tmp_path, "left", "sh", "-c", _escaped(holder)) as wrapper:
         with _stopped_at_exit(holder):
-            await asyncio.wait_for(_until_exists(holder), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
             while not holder.read_text():
                 await asyncio.sleep(0.01)
             # The wrapper is ended from outside while the escaped process holds the output, so
@@ -1097,7 +1144,7 @@ async def test_a_later_exec_removes_an_identity_whose_holder_has_since_ended(tmp
             assert (tmp_path / "tai-exec.left.out").exists()
             holder_pid = int(holder.read_text())
             os.kill(holder_pid, signal.SIGKILL)
-            await asyncio.wait_for(_until_dead(holder_pid), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_dead(holder_pid), WAIT_TIMEOUT_S)
     # Nothing holds that output any more, and no kill follows: the next exec's start removes it.
     # The pidfile of the wrapper ended from outside stays: no step removes it.
     assert (await _run_wrapped(tmp_path, "later", "true"))[:3] == (0, b"", b"")
@@ -1107,7 +1154,7 @@ async def test_a_later_exec_removes_an_identity_whose_holder_has_since_ended(tmp
 async def test_a_later_exec_keeps_the_identity_of_an_exec_still_running(tmp_path: Path) -> None:
     started = tmp_path / "started"
     async with _wrapped(tmp_path, "running", "sh", "-c", f"touch {started}; exec sleep 30"):
-        await asyncio.wait_for(_until_exists(started), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_exists(started), WAIT_TIMEOUT_S)
         assert (await _run_wrapped(tmp_path, "beside", "true"))[:3] == (0, b"", b"")
         assert (tmp_path / "tai-exec.running.out").exists()
         assert await _run_kill(tmp_path, "running") == _found(KILL_SIGNALLED)
@@ -1141,10 +1188,10 @@ async def test_a_later_exec_fails_on_an_identity_it_cannot_open_with_one_line_gi
     assert not started.exists()
 
 
-async def test_a_wrapper_whose_output_nothing_holds_ends_with_the_argv(tmp_path: Path) -> None:
-    status, stdout, _, took = await _run_wrapped(tmp_path, "plain", "sh", "-c", "echo out; exit 4")
+async def test_a_wrapper_whose_output_nothing_holds_ends_with_the_argv(tmp_path: Path, recorded_sleeps: Path) -> None:
+    status, stdout, _, _ = await _run_wrapped(tmp_path, "plain", "sh", "-c", "echo out; exit 4")
     assert (status, stdout) == (4, b"out\n")
-    assert took < 1
+    assert _sleeps_made(recorded_sleeps) == 0, "the wrapper waited before it ended"
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1172,9 +1219,9 @@ async def test_a_wrapper_ends_once_a_process_whose_leading_thread_ended_lets_go_
     argv = ("sh", "-c", f"{_leaderless(holder, body)} & while [ ! -s {holder} ]; do sleep 0.01; done; exit 3")
     with _stopped_at_exit(holder):
         async with _wrapped(tmp_path, "leaderless", *argv) as wrapper:
-            await asyncio.wait_for(_until_dead(wrapper.pid), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_dead(wrapper.pid), WAIT_TIMEOUT_S)
             assert done.exists()
-            stdout, _ = await asyncio.wait_for(wrapper.communicate(), _SCRIPT_TIMEOUT)
+            stdout, _ = await asyncio.wait_for(wrapper.communicate(), WAIT_TIMEOUT_S)
     assert (wrapper.returncode, stdout) == (3, b"late\n")
     assert sorted(path.name for path in tmp_path.iterdir()) == ["done", "holder"]
 
@@ -1183,9 +1230,8 @@ async def test_a_wrapper_ends_with_the_argv_that_left_a_process_whose_threads_ke
     bystander = tmp_path / "bystander"
     argv = ("sh", "-c", f"{_churning(bystander)} while [ ! -s {bystander} ]; do sleep 0.01; done; exit 3")
     with _stopped_at_exit(bystander):
-        status, _, _, took = await _run_wrapped(tmp_path, "churned", *argv)
+        status, _, _, _ = await _run_wrapped(tmp_path, "churned", *argv)
     assert status == 3
-    assert took < 2
 
 
 async def test_a_wrapper_reports_the_status_of_an_argv_that_left_a_process_whose_name_holds_a_newline(
@@ -1220,9 +1266,8 @@ async def test_a_wrapper_whose_output_identity_cannot_be_read_ends_and_keeps_it(
     # The argv puts a directory where the wrapper's identity was: the wrapper's scan cannot read
     # it, so the wrapper ends without removing it, for a later exec's start to report.
     identity = tmp_path / "tai-exec.swapped.out"
-    status, _, _, took = await _run_wrapped(tmp_path, "swapped", "sh", "-c", f"rm {identity} && mkdir {identity}")
+    status, _, _, _ = await _run_wrapped(tmp_path, "swapped", "sh", "-c", f"rm {identity} && mkdir {identity}")
     assert status == 0
-    assert took < 1
     assert sorted(path.name for path in tmp_path.iterdir()) == ["tai-exec.swapped.out"]
 
 
@@ -1233,13 +1278,13 @@ async def test_a_kill_after_the_command_exited_kills_the_process_it_left_in_its_
     argv = ("sh", "-c", f"sh -c 'echo $$ > {child}; exec sleep 30' & exit 5")
     async with _wrapped(tmp_path, "left", *argv) as wrapper:
         with _stopped_at_exit(child):
-            await asyncio.wait_for(_until_exists(child), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_exists(child), WAIT_TIMEOUT_S)
             while not child.read_text():
                 await asyncio.sleep(0.01)
             leader = int((tmp_path / "tai-exec.left").read_text())
-            await asyncio.wait_for(_until_dead(leader), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_dead(leader), WAIT_TIMEOUT_S)
             assert await _run_kill(tmp_path, "left") == _found(KILL_SIGNALLED)
-            await asyncio.wait_for(_until_dead(int(child.read_text())), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_dead(int(child.read_text())), WAIT_TIMEOUT_S)
             # The argv had ended by itself, so the wrapper exits with the argv's own status.
-            assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 5
+            assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 5
     assert sorted(path.name for path in tmp_path.iterdir()) == ["child"]

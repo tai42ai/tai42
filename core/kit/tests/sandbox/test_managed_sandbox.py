@@ -44,8 +44,8 @@ from tai42_kit.sandbox.conformance_harness import (
     with_permissive_policy,
     wrapped_primitive,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .slowed_call import slowed_call
 
@@ -658,6 +658,7 @@ async def test_a_create_whose_running_write_lost_its_claim_destroys_what_it_made
     assert sandbox.held_sessions._held == {}
 
 
+@in_virtual_time
 async def test_a_cancelled_sleep_of_an_asleep_row_leaves_no_hold_and_the_next_act_does_not_wait() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(session_spec(workspace_key="asleep-cut", durability="persistent"))
@@ -673,9 +674,10 @@ async def test_a_cancelled_sleep_of_an_asleep_row_leaves_no_hold_and_the_next_ac
         await asyncio.wait([sleep])
 
     assert await ledger.read_hold("asleep-cut") is None
-    woken = await asyncio.wait_for(
-        sandbox.create_session(session_spec(workspace_key="asleep-cut", durability="persistent")), 1
-    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    woken = await sandbox.create_session(session_spec(workspace_key="asleep-cut", durability="persistent"))
+    assert loop.time() - started == 0
     assert woken.id == session.id
 
 
@@ -692,6 +694,7 @@ def _never_answering_release(sandbox: FakeSandbox, patch: pytest.MonkeyPatch) ->
     return releasing
 
 
+@in_virtual_time
 async def test_a_destroy_whose_release_never_answers_ends_once_its_claim_s_timeout_passed() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(session_spec(workspace_key="silent-ledger"))
@@ -703,9 +706,10 @@ async def test_a_destroy_whose_release_never_answers_ends_once_its_claim_s_timeo
             ClaimExitUnansweredError, match="did not end within its claim's timeout; what it wrote is not known"
         ):
             await asyncio.wait_for(sandbox.destroy_session(session.id), WAIT_TIMEOUT_S)
-    assert loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.2)
 
 
+@in_virtual_time
 async def test_a_cancelled_destroy_whose_release_never_answers_raises_the_cancel_with_the_lost_hold_noted() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(session_spec(workspace_key="silent-cut"))
@@ -718,7 +722,7 @@ async def test_a_cancelled_destroy_whose_release_never_answers_raises_the_cancel
         destroy.cancel()
         done, _ = await asyncio.wait([destroy], timeout=WAIT_TIMEOUT_S)
     assert done
-    assert loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.2)
     with pytest.raises(asyncio.CancelledError) as raised:
         destroy.result()
     [note] = raised.value.__notes__
@@ -726,6 +730,7 @@ async def test_a_cancelled_destroy_whose_release_never_answers_raises_the_cancel
     assert "did not end within its claim's timeout; what it wrote is not known" in note
 
 
+@in_virtual_time
 async def test_a_destroy_cancelled_while_a_one_shot_is_slow_to_die_is_aborted_and_leaves_the_session_live(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -814,6 +819,7 @@ def _running_write_unanswered(sandbox: FakeSandbox, patch: pytest.MonkeyPatch, *
 
 
 @pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
+@in_virtual_time
 async def test_a_create_whose_landed_running_write_never_answers_ends_the_session_it_made(durability: str) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     loop = asyncio.get_running_loop()
@@ -825,9 +831,9 @@ async def test_a_create_whose_landed_running_write_never_answers_ends_the_sessio
                 sandbox.create_session(
                     session_spec(workspace_key="late-reply", durability=durability, ttl_seconds=None)
                 ),
-                3,
+                WAIT_TIMEOUT_S,
             )
-    assert loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.2)
     assert await sandbox.session_ledger.read_key("late-reply") == (None, None)
     assert not sandbox.objects_of("late-reply")
     assert ("late-reply" in sandbox._persistent) is (durability == "persistent")
@@ -874,6 +880,7 @@ async def test_a_create_whose_running_write_raised_after_its_send_ends_the_sessi
     assert sandbox.held_sessions._held == {}
 
 
+@in_virtual_time
 async def test_a_create_cancelled_during_its_release_on_a_ledger_then_silent_ends_within_its_bound() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     ledger = sandbox.session_ledger
@@ -902,7 +909,7 @@ async def test_a_create_cancelled_during_its_release_on_a_ledger_then_silent_end
         started = loop.time()
         done, _ = await asyncio.wait([create], timeout=WAIT_TIMEOUT_S)
     assert done
-    assert loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.02 + 0.2)  # the release's own sleep, then the end's bound
     with pytest.raises(asyncio.CancelledError) as raised:
         create.result()
     [note] = raised.value.__notes__
@@ -992,6 +999,7 @@ async def _fail_create(
     ],
     ids=["landed-then-raised", "raised-before-landing", "landed-then-unanswered"],
 )
+@in_virtual_time
 async def test_a_failed_wake_ends_its_compute_and_leaves_the_row_asleep_as_it_found_it(
     release: Callable[[Callable[..., Awaitable[bool]]], Any],
 ) -> None:

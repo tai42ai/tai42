@@ -7,8 +7,8 @@ import threading
 
 import pytest
 from tai42_kit.process_lock import ProcessLock
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S
 from .credential_path import owner_loop
 
 

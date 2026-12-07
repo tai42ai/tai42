@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-from tai42_skeleton.app import epoch_retire as epoch_retire_mod
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S
+from tai42_skeleton.app import epoch_retire as epoch_retire_mod
 
 
 async def deferred_tails_finished(bound_s: float = WAIT_TIMEOUT_S) -> None:

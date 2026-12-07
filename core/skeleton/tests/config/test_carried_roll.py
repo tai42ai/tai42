@@ -24,6 +24,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.run_bound import bounded_run
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
@@ -40,7 +41,6 @@ from tai42_skeleton.config import roll_handoff, roll_holds
 from .._coroutine_running import turn_the_loop
 from .._fakes.bus import FakeBus
 from .._fakes.hanging_call import hang_signalling
-from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
 

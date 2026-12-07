@@ -14,6 +14,7 @@ import asyncio
 from typing import Any, cast
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.bus import (
     FleetResult,
@@ -29,8 +30,6 @@ from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleTimeoutError, orchestrate_recycle
 from tai42_skeleton.config.recycle_policy import RecycleDecision, ReportedKeys
-
-from .._waits import WAIT_TIMEOUT_S
 
 _NOW = "2026-01-01T00:00:00+00:00"
 _TTL = 15.0

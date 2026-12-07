@@ -12,6 +12,7 @@ from tai42_contract.conversations import ThreadQueueOverflowError
 from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 from tai42_skeleton.app.retired_generations import certify_retired_generation
 from tai42_skeleton.conversations import caps as caps_module
@@ -19,13 +20,11 @@ from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import AddressAdmission, ThreadBusyError, TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     fixed_settings,
     hold_thread_turn,
 )
 from .fake_record_redis import FakeRecordRedis
-from .virtual_time import in_virtual_time
 
 
 @pytest.fixture
@@ -334,6 +333,7 @@ async def test_a_reload_that_lowers_the_ceiling_counts_the_turns_already_running
 # global gate); a background turn passes no bound and waits unbounded.
 
 
+@in_virtual_time
 async def test_sync_door_bound_refuses_a_held_local_lock_promptly():
     # In-memory (the lease is a no-op), so the ONLY thing holding a second caller is this
     # worker's FIFO lock. Red half: an UNBOUNDED waiter hangs behind the held lock. Green half:
@@ -385,6 +385,7 @@ def fake_lease(monkeypatch) -> tuple[FakeRecordRedis, ConversationsSettings]:
     return fake, ConversationsSettings()
 
 
+@in_virtual_time
 async def test_sync_door_bound_refuses_a_foreign_cross_worker_lease(fake_lease):
     # A sibling worker holds the thread's Redis lease under its own token. A bounded acquisition
     # refuses with ThreadBusyError WITHIN the bound, and the foreign lease key is left untouched.
@@ -399,7 +400,7 @@ async def test_sync_door_bound_refuses_a_foreign_cross_worker_lease(fake_lease):
     with pytest.raises(ThreadBusyError, match="busy with an in-flight turn"):
         async with caps.run_reserved("T", acquire_timeout_seconds=0.1):
             pass
-    assert loop.time() - started < 1.0
+    assert loop.time() - started == pytest.approx(0.1)
     # The foreign lease is untouched (its token never matched), and the reservation is released.
     assert fake._strings.get(key) == "foreign-token"
     assert caps._thread_waiters.get("T", 0) == 0

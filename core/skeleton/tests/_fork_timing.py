@@ -8,9 +8,11 @@ from collections.abc import Iterator
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-# A guarded fork that waited on its own reload or rebuild would take this long; one that does not, milliseconds.
-_GUARD_WAIT = 30.0
+# Past every wait a test makes and under the per-test timeout: a guarded fork that waited on its own
+# reload or rebuild fails the test's ``WAIT_TIMEOUT_S`` bound.
+_GUARD_WAIT = 1.5 * WAIT_TIMEOUT_S
 
 
 @pytest.fixture

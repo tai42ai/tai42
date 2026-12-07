@@ -21,6 +21,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
@@ -39,7 +40,6 @@ from .._fakes.stored_file_ownership import (
     recorded_holds,
     stage_another_makers_private_file,
 )
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider
 
 S = access_control_settings()

@@ -19,6 +19,7 @@ from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, Owner
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -35,12 +36,10 @@ from .._real_pg_opt_in import require_real_pg
 pytestmark = pytest.mark.integration
 
 KIND = OwnedKind(level=OwnershipLevel.TEAM, key="widgets", noun=KindNoun(one="widget", many="widgets"))
-# Long enough that a lock wait is told apart from scheduling noise.
+# How long a holder keeps its lock before the test releases it.
 HOLD_SECONDS = 0.5
 # The skeleton pool's size for the tests that fill it: as many owned writes as it holds.
 SMALL_POOL = 3
-# Far under the pool's 30 s lease timeout: a body that waits for a connection a share holds fails it.
-LAND_SECONDS = 5
 
 
 @pytest.fixture
@@ -69,39 +68,34 @@ async def _add_principal(user_id: str) -> None:
     )
 
 
-async def _hold_owned_write(owner: str, entered: asyncio.Event) -> None:
+async def _hold_owned_write(owner: str, entered: asyncio.Event, release: asyncio.Event) -> None:
     async with owned_writes(KIND, [owner]):
         entered.set()
-        await asyncio.sleep(HOLD_SECONDS)
+        await release.wait()
 
 
 async def test_two_owned_writes_hold_their_shares_together(principal: str):
-    entered = asyncio.Event()
-    holder = asyncio.create_task(_hold_owned_write(principal, entered))
+    entered, release = asyncio.Event(), asyncio.Event()
+    holder = asyncio.create_task(_hold_owned_write(principal, entered, release))
     await entered.wait()
 
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    async with owned_writes(KIND, [principal]):
-        waited = loop.time() - started
+    # A share that waited for the first one's would wait for a release that comes only after it.
+    async with asyncio.timeout(WAIT_TIMEOUT_S), owned_writes(KIND, [principal]):
+        assert not holder.done()
+    release.set()
     await holder
-
-    assert waited < HOLD_SECONDS / 2
 
 
 async def test_a_guarded_mutation_waits_for_an_owned_write_in_flight(principal: str):
-    entered = asyncio.Event()
-    holder = asyncio.create_task(_hold_owned_write(principal, entered))
+    entered, release = asyncio.Event(), asyncio.Event()
+    holder = asyncio.create_task(_hold_owned_write(principal, entered, release))
     await entered.wait()
 
-    loop = asyncio.get_running_loop()
-    started = loop.time()
+    asyncio.get_running_loop().call_later(HOLD_SECONDS, release.set)
     async with PostgresAccessControlStore().principal_guard_txn() as guard:
-        waited = loop.time() - started
+        assert release.is_set()
         assert await guard.delete(principal) == (False, True)
     await holder
-
-    assert waited > HOLD_SECONDS / 2
 
 
 async def test_an_owned_write_after_the_guard_reads_the_ended_standing(principal: str):
@@ -145,7 +139,7 @@ async def test_as_many_owned_writes_as_the_pool_holds_each_leasing_it_all_land(o
             await all_entered.wait()
             await execute_store_sql("SELECT 1")
 
-    await asyncio.wait_for(asyncio.gather(*(_write(owner) for owner in owners)), LAND_SECONDS)
+    await asyncio.wait_for(asyncio.gather(*(_write(owner) for owner in owners)), WAIT_TIMEOUT_S)
 
     assert sorted(entered) == sorted(owners)
 
@@ -165,7 +159,7 @@ async def test_a_directory_delete_over_as_many_owners_as_the_pool_holds_lands(
         async with standing:
             return len(resource_ids)
 
-    deleted = await asyncio.wait_for(delete_stored_files(files, _delete_objects), LAND_SECONDS)
+    deleted = await asyncio.wait_for(delete_stored_files(files, _delete_objects), WAIT_TIMEOUT_S)
 
     assert deleted == len(resource_ids)
     assert await store.get_many(resource_ids) == {}

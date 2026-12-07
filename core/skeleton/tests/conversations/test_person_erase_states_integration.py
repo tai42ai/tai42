@@ -28,6 +28,7 @@ from tai42_contract.states.models import (
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import StatesFacet
@@ -42,7 +43,6 @@ from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
 from .._real_pg_opt_in import require_real_pg
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from ..states.fake_service_store import _FakeStorage
 from ..states.outbox.conftest import SCHEMA, execute
 from .conftest import (

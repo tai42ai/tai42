@@ -20,8 +20,8 @@ from tai42_kit.backend import fork_safety
 from tai42_kit.compute import ComputePoolClient, compute_pool, stop_compute_pool
 from tai42_kit.compute.testing import one_compute_worker
 from tai42_kit.fork_gate import ForkGate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 from .preludes import RESHAPING_PRELUDES, run_reshaped
 
@@ -187,7 +187,7 @@ def test_guard_forks_shares_the_processs_compute_pool_with_every_forked_child(wr
             finally:
                 os._exit(code)
 
-        assert _exit_code_within(pid, 30) == 0
+        assert _exit_code_within(pid) == 0
 
 
 def _guarded_process(gate: ForkGate) -> int:  # pragma: no cover - runs in a forked process
@@ -203,14 +203,14 @@ def _guarded_process(gate: ForkGate) -> int:  # pragma: no cover - runs in a for
                 code = 0 if reaches and asyncio.run(compute_pool().run(os.getpid)) == worker else 2
             finally:
                 os._exit(code)
-        return _exit_code_within(child, 20)
+        return _exit_code_within(child)
     finally:
         stop_compute_pool()
 
 
-def _exit_code_within(pid: int, seconds: float) -> int:
-    """Reap ``pid``; past ``seconds`` it is killed and its exit code is the kill's."""
-    deadline = time.monotonic() + seconds
+def _exit_code_within(pid: int) -> int:
+    """Reap ``pid``; past ``WAIT_TIMEOUT_S`` it is killed and its exit code is the kill's."""
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while time.monotonic() < deadline:
         done, status = os.waitpid(pid, os.WNOHANG)
         if done:

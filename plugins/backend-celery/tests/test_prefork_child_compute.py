@@ -18,7 +18,6 @@ from billiard.process import current_process
 from tai42_kit.backend import fork_safety
 from tai42_kit.compute import share_compute_pool, stop_compute_pool
 from tai42_kit.compute.testing import (
-    REPORT_BOUND_SECONDS,
     one_compute_worker,
     read_report,
     report_to,
@@ -26,6 +25,7 @@ from tai42_kit.compute.testing import (
 )
 from tai42_kit.fork_gate import ForkGate
 from tai42_kit.process_testing import kill_process
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 pytestmark = pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
@@ -71,12 +71,12 @@ def _fork_guarded_process() -> object:  # pragma: no cover - runs in the forked 
         os.close(write_fd)
         assert process.pid is not None
         seen = read_report(read_fd, process.pid)
-        process.join(REPORT_BOUND_SECONDS)
+        process.join(WAIT_TIMEOUT_S)
         if process.exitcode is None:
             kill_process(process.pid)
-            process.join(REPORT_BOUND_SECONDS)
+            process.join(WAIT_TIMEOUT_S)
             raise AssertionError(
-                f"the billiard child {process.pid} did not exit within {REPORT_BOUND_SECONDS}s; it was killed"
+                f"the billiard child {process.pid} did not exit within {WAIT_TIMEOUT_S}s; it was killed"
             )
         return {**seen, "exit_code": process.exitcode}  # type: ignore[dict-item]
     finally:

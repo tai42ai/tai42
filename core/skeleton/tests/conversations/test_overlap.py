@@ -23,6 +23,7 @@ from tai42_contract.conversations import (
     current_conversation_turn,
 )
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -34,7 +35,6 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     NO_REPLY_WINDOW,
     BlockingTool,
@@ -51,7 +51,6 @@ from .conftest import (
     record_is,
     serve_tool,
 )
-from .virtual_time import in_virtual_time
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"

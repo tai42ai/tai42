@@ -15,11 +15,10 @@ import uuid
 
 import pytest
 from redis.asyncio import Redis
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_lease import ThreadTurnLease
-
-from .._waits import WAIT_TIMEOUT_S
 
 pytestmark = pytest.mark.integration
 
@@ -44,16 +43,15 @@ async def test_a_waiter_outlasting_the_read_timeout_takes_the_lease_at_the_relea
     holder, waiter = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     held, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    async def _hold() -> float:
+    async def _hold() -> None:
         async with holder.held("thread-1"):
             held.set()
             await release.wait()
-            return time.perf_counter()
 
-    async def _take() -> float:
+    async def _take() -> None:
         waiting.set()
         async with waiter.held("thread-1"):
-            return time.perf_counter()
+            pass
 
     holding = asyncio.create_task(_hold())
     await asyncio.wait_for(held.wait(), WAIT_TIMEOUT_S)
@@ -63,9 +61,9 @@ async def test_a_waiter_outlasting_the_read_timeout_takes_the_lease_at_the_relea
         await asyncio.sleep(_READ_TIMEOUT_SECONDS * 3)
         assert not taking.done()
         release.set()
-        released_at = await holding
-        acquired_at = await asyncio.wait_for(taking, WAIT_TIMEOUT_S)
-    assert acquired_at - released_at < 0.1
+        await holding
+        # A waiter the release does not wake waits out the holder's lease, past this bound.
+        await asyncio.wait_for(taking, WAIT_TIMEOUT_S)
     assert "lost its subscription" not in caplog.text
 
 
@@ -75,9 +73,10 @@ async def test_a_lapsed_lease_is_taken_when_it_expires(redis_url: str) -> None:
     try:
         await client.set(settings.keyspace.thread_lease_key("thread-2"), "crashed-holder", px=400)
         started = time.perf_counter()
-        async with ThreadTurnLease(lambda: settings).held("thread-2"):
+        # Its wait lasts the lapsed lease's remaining 400 ms; a waiter that waited a full lease is cut here.
+        async with asyncio.timeout(WAIT_TIMEOUT_S), ThreadTurnLease(lambda: settings).held("thread-2"):
             waited = time.perf_counter() - started
             assert await client.get(settings.keyspace.thread_lease_key("thread-2")) != "crashed-holder"
-        assert 0.3 < waited < 2
+        assert waited > 0.3
     finally:
         await client.aclose()

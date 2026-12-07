@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import applied_env
@@ -31,7 +32,6 @@ from tai42_skeleton.config.service import service as service_mod
 
 from .._coroutine_running import turn_the_loop
 from .._fakes.bus import FakeBus
-from .._waits import WAIT_TIMEOUT_S
 from ._write_lock_world import (
     GONE_MARKER,
     CountingSpanStore,
@@ -254,7 +254,7 @@ class _BlockingSpanStore(LoggingStore):
     @contextmanager
     def exclusive_write(self) -> Iterator[None]:
         self.blocked.set()
-        if not self.release.wait(30):
+        if not self.release.wait(WAIT_TIMEOUT_S):
             raise TimeoutError("the test never released the span")
         yield
 
@@ -376,9 +376,6 @@ async def test_a_profile_over_a_marker_on_a_key_the_store_dropped_is_refused(
     assert world.store.env_writes == [{"M_PICK": "m_b"}]
 
 
-_PROMPT_S = 2.0
-
-
 def _spans_never_overlap(events: list[str]) -> list[list[str]]:
     """Split ``events`` into the spans it records, asserting no span enters before the last one exited."""
     spans: list[list[str]] = []
@@ -410,7 +407,7 @@ class _ForeignHolder:
     def _hold(self) -> None:
         with self._store.span_lock:
             self._holding.set()
-            self.release.wait(30)
+            self.release.wait(WAIT_TIMEOUT_S)
 
     def start(self) -> None:
         self._thread.start()
@@ -437,7 +434,7 @@ async def test_a_writer_cancelled_on_entry_returns_promptly_and_the_next_writer_
         await _await_semaphore(store.entering)
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
-            async with asyncio.timeout(_PROMPT_S):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 await first
         assert foreign.holding()
 

@@ -23,6 +23,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, ConversationRoute, Person, PersonAddress, TargetConversationConfig
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import StatesFacet
@@ -41,7 +42,6 @@ from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.outbox import enqueue as enqueue_module
 from tai42_skeleton.states.service import StatesService
 
-from .._waits import WAIT_TIMEOUT_S
 from ..states.conftest import FakeStatesPg, serve_states_store_to_any_client
 from ..states.fake_service_store import _FakeStorage
 from .conftest import (

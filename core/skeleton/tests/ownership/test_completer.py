@@ -8,12 +8,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.lifecycle import lifespan
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.ownership import completer
-
-from .._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture

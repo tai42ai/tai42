@@ -31,8 +31,8 @@ from tai42_kit.net.fetch_url import PinningTransport
 from tai42_kit.net.request_body import RequestBodyTooLargeError
 from tai42_kit.net.testing import LoopbackServer, loopback_http_server
 from tai42_kit.net.url_guard import UrlGuardError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import enable_url_guard
 
 # The package re-exports the ``fetch_media`` function under the module's own name.

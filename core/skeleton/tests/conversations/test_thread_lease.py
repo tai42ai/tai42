@@ -22,6 +22,7 @@ from tai42_contract.conversations import ChannelConversationRoute, ConversationR
 from tai42_kit.clients.impl.redis import KitAsyncPubSub
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import UnknownOwnedSettingError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
@@ -36,7 +37,6 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 
 from .._fakes.kit_redis import KitFakeRedis
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     _tool_api_route,
     durable_manager,
@@ -44,7 +44,6 @@ from .conftest import (
     hold_thread_turn,
 )
 from .fake_record_redis import FakeRecordRedis
-from .virtual_time import in_virtual_time
 
 _THREAD = "bridge:line:+15550002222"
 

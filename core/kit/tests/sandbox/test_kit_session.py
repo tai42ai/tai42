@@ -34,6 +34,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.time_testing import in_virtual_time
 
 from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
 
@@ -330,6 +331,7 @@ async def test_a_one_shot_exec_its_session_s_destroy_ends_raises_a_sandbox_error
     assert not caller.cancelled()
 
 
+@in_virtual_time
 async def test_an_end_cancelled_while_a_one_shot_is_slow_to_die_ends_cancelled_and_the_one_shot_still_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -377,6 +379,7 @@ async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runti
     await session.destroy()
 
 
+@in_virtual_time
 async def test_a_file_transfer_past_its_timeout_fails_naming_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox, session = await _session("slow-transfer")
     await session.put_file("note.txt", b"note")

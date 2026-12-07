@@ -562,17 +562,21 @@ def _warm(dependencies: list[str], refused: set[str], import_timeout: float) -> 
     done = threading.Event()
 
     def watchdog() -> None:
-        while not done.wait(0.5):
+        # Wakes when the silence could first pass the bound, or when the imports are done.
+        remaining = import_timeout
+        while not done.wait(remaining):
             with lock:
                 silent = time.monotonic() - progressed[0]
                 innermost = running[-1] if running else current[0]
-            if current[0] and silent > import_timeout:
+                importing = current[0]
+            if importing and silent > import_timeout:
                 sys.stderr.write(
-                    f"the warm-up import of {current[0]} started or finished no module for {import_timeout:.0f} s "
+                    f"the warm-up import of {importing} started or finished no module for {import_timeout:.0f} s "
                     f"(innermost running: {innermost})\n"
                 )
                 sys.stderr.flush()
                 os._exit(1)
+            remaining = import_timeout - silent if importing else import_timeout
 
     guard = threading.Thread(target=watchdog, daemon=True)
     guard.start()

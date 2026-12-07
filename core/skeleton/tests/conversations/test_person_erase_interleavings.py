@@ -14,6 +14,7 @@ import re
 
 import pytest
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission, ConversationRoute
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.persons import PairingTarget
 from tai42_skeleton.conversations.turn import event_door as event_door_module
@@ -22,7 +23,6 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     _tool_channel_route,
     fail_person_state_erase_once,

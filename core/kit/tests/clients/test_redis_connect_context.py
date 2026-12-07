@@ -37,8 +37,8 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl import redis as redis_impl
 from tai42_kit.clients.impl.redis import RedisClient, async_redis_from_url, redis_from_url_kwargs
 from tai42_kit.clients.impl.redis_connections import EmptyContextConnectionPool
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ._redis_pool_kwargs import comparable_connection_kwargs
 
 _caller: contextvars.ContextVar[object] = contextvars.ContextVar("caller")
@@ -223,7 +223,9 @@ async def test_a_commands_reconnect_under_the_retry_keeps_no_context_of_its_call
         try:
             await redis.ping()
             await asyncio.wait_for(stub.closed.wait(), WAIT_TIMEOUT_S)
-            await asyncio.sleep(0.05)
+            # The client's idle connection has read the stub's close.
+            [idle] = redis.connection_pool._available_connections
+            await poll_until(lambda: idle._reader is not None and idle._reader.at_eof())
             # The retry's WARNING record holds the failed read's error, whose traceback holds
             # the caller's frames; a record kept by the test's log capture would keep the
             # caller's context alive, so the kit logger's records stay with it here.

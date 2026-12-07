@@ -23,9 +23,9 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import HostProcess, anchored_exec, run_host_process
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .children import (
-    PROMPT_SECONDS,
     SPAWNED,
     group_members,
     spawn,
@@ -41,7 +41,7 @@ async def test_a_command_that_waits_for_every_child_exits_at_once() -> None:
     )
     process = await spawn(sys.executable, "-c", wait_for_every_child)
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="", stderr="")
 
@@ -51,7 +51,7 @@ async def test_the_command_sees_its_own_argv_and_only_its_three_pipes() -> None:
     argv = [sys.executable, "-c", show, "one", "two words"]
     process = await spawn(*argv, stdin=True)
     result = await run_host_process(
-        process, stdin=b"", timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=b"", timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     seen_argv, fds = json.loads(result.stdout)
     assert seen_argv == argv
@@ -129,7 +129,7 @@ async def test_a_relative_path_entry_is_searched_from_the_exec_cwd(
     process = await HostProcess.spawn(["tool"], cwd=str(tmp_path), env=env, stdin=False)
     SPAWNED.append(process)
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="tool-ran\n", stderr="")
 
@@ -201,7 +201,7 @@ async def test_the_command_starts_with_the_default_disposition_of_the_signals_a_
     finally:
         signal.signal(sig, held)
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=-sig, stdout="", stderr="")
 
@@ -216,7 +216,7 @@ async def test_the_command_gets_exactly_the_env_it_was_spawned_with(locale_env: 
     process = await HostProcess.spawn(["env", "-0"], cwd=os.getcwd(), env=env, stdin=False)
     SPAWNED.append(process)
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result.exit_code == 0
     seen = dict(entry.split("=", 1) for entry in result.stdout.split("\0") if entry)
@@ -257,7 +257,7 @@ async def test_the_command_starts_with_no_child_of_its_own() -> None:
     )
     process = await spawn(sys.executable, "-c", show_children)
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="none\n", stderr="")
 
@@ -268,7 +268,7 @@ async def test_a_large_env_reaches_the_command_whole() -> None:
     process = await HostProcess.spawn([sys.executable, "-c", show], cwd=os.getcwd(), env=env, stdin=False)
     SPAWNED.append(process)
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="100000 100000\n", stderr="")
 
@@ -280,7 +280,7 @@ async def test_an_env_value_that_is_not_utf8_reaches_the_command_as_its_raw_byte
     process = await HostProcess.spawn([sys.executable, "-c", show], cwd=os.getcwd(), env=env, stdin=False)
     SPAWNED.append(process)
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="fffe", stderr="")
 
@@ -369,7 +369,7 @@ async def test_a_sigint_just_before_the_exec_acts_as_on_the_command_and_writes_n
     marker = tmp_path / "command-ran"
     process = await spawn("touch", str(marker))
     result = await run_host_process(
-        process, stdin=None, timeout_seconds=PROMPT_SECONDS, output_max_bytes=OUTPUT_UNBOUNDED
+        process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=-signal.SIGINT, stdout="", stderr="")
     assert not marker.exists()
@@ -431,7 +431,7 @@ def test_a_bootstrap_whose_env_pipe_closes_before_the_env_ends_never_starts_the_
         os.close(env_feed)
         with os.fdopen(report, "rb") as reported:
             failure = reported.read()
-        assert bootstrap.wait(timeout=PROMPT_SECONDS) == 1
+        assert bootstrap.wait(timeout=WAIT_TIMEOUT_S) == 1
     assert failure == b"setup:reading the command's env:EOFError: the env pipe closed before the env's end"
     assert not marker.exists()
 
@@ -477,7 +477,7 @@ async def test_an_aborted_feed_closes_its_end_at_once_with_its_abort_while_the_r
         feed = anchored_exec.PipeFeed.start(env_feed, b"x" * 1_000_000)
         feed.abort()
         assert not _is_open(env_feed)
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             closed = await feed.closed()
         assert isinstance(closed, ConnectionAbortedError)
         assert str(closed) == "the feed was aborted before it wrote everything"
@@ -491,7 +491,7 @@ async def test_a_feed_aborted_once_it_wrote_everything_closes_as_written() -> No
     try:
         # Less than the pipe holds: all of it is written, and the reader has it before the abort.
         feed = anchored_exec.PipeFeed.start(env_feed, b"x" * 1000)
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not select.select([reader], [], [], 0)[0]:
                 await asyncio.sleep(0.01)
             assert os.read(reader, 2000) == b"x" * 1000
@@ -505,7 +505,7 @@ async def test_a_feed_whose_reader_closed_its_end_closes_with_the_write_error() 
     reader, env_feed = os.pipe()
     feed = anchored_exec.PipeFeed.start(env_feed, b"x" * 1_000_000)
     os.close(reader)
-    async with asyncio.timeout(PROMPT_SECONDS):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         assert isinstance(await feed.closed(), BrokenPipeError)
     assert not _is_open(env_feed)
 
@@ -516,7 +516,7 @@ async def test_a_feed_closes_its_end_once_the_reader_took_everything() -> None:
     feed = anchored_exec.PipeFeed.start(env_feed, data)
     loop = asyncio.get_running_loop()
     received = await loop.run_in_executor(None, _read_to_eof_blocking, reader)
-    async with asyncio.timeout(PROMPT_SECONDS):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         assert await feed.closed() is None
     assert received == data
 

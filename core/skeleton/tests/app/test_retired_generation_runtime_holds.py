@@ -32,12 +32,12 @@ import uvloop
 from mcp.server import streamable_http_manager
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from sse_starlette import EventSourceResponse
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
-from .._waits import WAIT_TIMEOUT_S
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 from ._served_app import (
     ADMIN_KEY,
@@ -61,9 +61,6 @@ _CACHE_TTL_SECONDS = 1
 # task sleeps this long; when the response ends the sleep is cancelled, but an asyncio loop
 # keeps a cancelled timer, and the request context it captured, until the timer's due time.
 _SSE_PING_INTERVAL_SECONDS = 1
-# How long a retired generation with only bounded holds may take to be collected: above
-# the cache TTL and the ping interval, with room for a loaded host.
-_RELEASE_DEADLINE_SECONDS = 15.0
 # How long a reload waits for the generation's in-flight requests.
 _DRAIN_DEADLINE_SECONDS = 5.0
 
@@ -218,7 +215,7 @@ def _chains_to(surface: weakref.ref[object]) -> str:
 
 
 async def _collected_by_the_deadline(surface: weakref.ref[object]) -> bool:
-    deadline = asyncio.get_running_loop().time() + _RELEASE_DEADLINE_SECONDS
+    deadline = asyncio.get_running_loop().time() + WAIT_TIMEOUT_S
     while True:
         gc.collect()
         if surface() is None:
@@ -231,7 +228,7 @@ async def _collected_by_the_deadline(surface: weakref.ref[object]) -> bool:
 def _make_the_loop_purge_its_cancelled_timers() -> None:
     loop = asyncio.get_running_loop()
     for _ in range(_CANCELLED_TIMERS_THAT_MAKE_THE_LOOP_PURGE):
-        loop.call_later(_RELEASE_DEADLINE_SECONDS, int).cancel()
+        loop.call_later(WAIT_TIMEOUT_S, int).cancel()
 
 
 async def _assert_collected(surface: weakref.ref[object], held_by: str) -> None:

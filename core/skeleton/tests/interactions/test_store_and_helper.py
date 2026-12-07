@@ -16,6 +16,7 @@ from tai42_contract.interactions import (
     MediaKind,
 )
 from tai42_contract.secrets import SecretValue
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
@@ -23,7 +24,6 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 
 from .._fakes.client_ctx import client_ctx_recording
 from .._interactions_store import await_add_event, configure_interactions_store
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import text_request
 
 

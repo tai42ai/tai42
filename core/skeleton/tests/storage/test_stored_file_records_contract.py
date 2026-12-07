@@ -18,6 +18,7 @@ import pytest
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.storage.ownership import (
@@ -172,7 +173,7 @@ async def _waits_for(
     """Run ``blocker`` to its hold (``entered``), prove ``waiter`` waits on it, then release it; answer the waiter."""
     entered, release = asyncio.Event(), asyncio.Event()
     holding = asyncio.create_task(blocker(entered, release))
-    await asyncio.wait_for(entered.wait(), HOLD_SECONDS * 10)
+    await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
     waiting = asyncio.ensure_future(waiter)
     try:
         await asyncio.sleep(HOLD_SECONDS)
@@ -328,9 +329,9 @@ async def test_a_hold_of_a_key_a_claim_is_claiming_sees_no_record_and_does_not_w
             await release.wait()
 
     claiming = asyncio.create_task(_claim())
-    await asyncio.wait_for(claimed.wait(), HOLD_SECONDS * 10)
+    await asyncio.wait_for(claimed.wait(), WAIT_TIMEOUT_S)
     try:
-        async with asyncio.timeout(HOLD_SECONDS * 10), store.held([key]) as held:
+        async with asyncio.timeout(WAIT_TIMEOUT_S), store.held([key]) as held:
             assert dict(held.records) == {}
     finally:
         release.set()

@@ -12,6 +12,7 @@ import asyncio
 import re
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
 from tai42_skeleton.interactions import helper as interactions_helper
@@ -19,7 +20,6 @@ from tai42_skeleton.interactions.helper import rekey_park_subjects
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import ConflictError
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     Pause,
     pause_call,
@@ -50,7 +50,6 @@ from .linked_erase import (
     two_address_person,
     world,
 )
-from .virtual_time import in_virtual_time
 
 pytestmark = pytest.mark.usefixtures("door_context", world.__name__, states_pg.__name__)
 

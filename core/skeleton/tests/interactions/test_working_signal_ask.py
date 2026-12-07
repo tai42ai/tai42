@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
     set_park_completion,
 )
 from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._fakes.addressing_channels import DeliverOnlyChannel
 from tests._interactions_store import await_add_event
 
@@ -35,7 +36,6 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 from .._deployment_settings import set_public_base_url
 from .._fakes.hanging_call import hang_signalling
 from .._interactions_store import configure_interactions_store
-from .._waits import WAIT_TIMEOUT_S
 from ._continuation_support import make_wired
 
 RUN_DELIVERY = "rd-ask"

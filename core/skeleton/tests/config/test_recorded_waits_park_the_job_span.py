@@ -14,11 +14,11 @@ from contextlib import contextmanager
 import pytest
 from tai42_kit.fork_gate import fork_gate
 from tai42_kit.process_lock import ProcessLock
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded, hold_recorded_blocking
 
 from .._fakes.fork_gate_exclusive import ExclusiveForkGateHolder
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .fake_pipeline import FakeConfigStore
 
 

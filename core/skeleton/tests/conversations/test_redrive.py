@@ -8,6 +8,7 @@ import time
 
 import pytest
 from tai42_contract.conversations import ReplyTexts, ThreadQueueOverflowError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import records as records_module
@@ -18,7 +19,6 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import target as target_module
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     BlockingTool,
     EchoTool,

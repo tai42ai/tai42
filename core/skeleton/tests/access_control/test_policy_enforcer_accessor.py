@@ -13,11 +13,10 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
-
-from .._waits import WAIT_TIMEOUT_S
 
 
 def _settings() -> AccessControlSettings:

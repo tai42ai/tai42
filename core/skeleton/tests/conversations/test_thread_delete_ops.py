@@ -9,6 +9,7 @@ import time
 import pytest
 from pydantic import ValidationError
 from tai42_contract.sessions import SessionRecord
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -18,7 +19,6 @@ from tai42_skeleton.operations.conversations import threads_delete as threads_de
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     _assert_park_cancelled,
     _seed_park,
@@ -27,7 +27,6 @@ from .conftest import (
 )
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
 from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
-from .virtual_time import in_virtual_time
 
 
 async def _seed_accepted(*, message_id: str, route_name: str, thread_id: str) -> None:

@@ -23,6 +23,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.run_bound import bounded_run
 
 import tai42_skeleton.app.lifecycle.carried_roll as carried_roll_module
@@ -36,7 +37,6 @@ from tai42_skeleton.marketplace.errors import UnrunRollError
 
 from .._fakes.bus import FakeBus
 from .._fakes.refused_roll_hold import refused_roll_hold
-from .._waits import WAIT_TIMEOUT_S
 from ._roll_hold_world import RECYCLE_KEY, World, keys, relay_spec, world
 from ._specs import make_resolved
 

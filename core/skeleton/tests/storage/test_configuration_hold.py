@@ -22,6 +22,7 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import ReferenceHolder, TemplateRef
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.access_control.roles as roles_module
 import tai42_skeleton.access_control.store as ac_store_module
@@ -46,7 +47,6 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.template_holders import fresh_referees, held_records_shared_with_everyone
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
-from .._waits import WAIT_TIMEOUT_S
 
 NAMED = "x/named"
 PRIVATE = "x/private"

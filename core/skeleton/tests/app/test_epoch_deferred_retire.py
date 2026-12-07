@@ -15,11 +15,11 @@ import logging
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
 from tai42_skeleton.app.epoch import Epoch, current_epoch
 
-from .._waits import WAIT_TIMEOUT_S
 from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot
 from ._supervised_retire import RETIRE_REASON, bus_delivered_reload, supervised

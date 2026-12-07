@@ -16,12 +16,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import template_delete_referees
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import replace_stored_file_record
 
-from .._waits import WAIT_TIMEOUT_S
 from .stored_settings import serve_stored_settings
 
 #: Loop turns the lowering is given to land before the write is released.

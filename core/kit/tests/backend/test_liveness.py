@@ -22,8 +22,8 @@ from tai42_contract.backend.runtime import BackendRuntime, ProgressLiveness
 
 from tai42_kit.backend import ManagedBackend
 from tai42_kit.liveness import LivenessFile, backend_liveness_settings, check_liveness
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-from .._waits import WAIT_TIMEOUT_S, poll_until  # noqa: TID252 shared across the suite's packages
 from .fakes import (
     FakeApp,
     FakeForkingBackend,
@@ -78,6 +78,8 @@ class _Wedging(RecordingRuntime):
     def __init__(self, args: Sequence[str]) -> None:
         super().__init__(args)
         self.wedged = threading.Event()
+        # The wall-clock time each pass began, as the liveness file's age reads it.
+        self.pass_times: list[float] = []
 
 
 class _WedgingOnLoopWorker(_Wedging, FakeOnLoopWorker):
@@ -99,7 +101,11 @@ class _WedgingThreadWorker(_Wedging, FakeThreadWorker):
     def run_blocking(self) -> None:
         self._enter_body()
         for _ in range(self.passes):
+            # A pass's time is published once its report has landed, so a check never reads a pass
+            # whose write is still to come.
+            passed_at = time.time()
             self.report_progress(next_within=_NEXT_WITHIN)
+            self.pass_times.append(passed_at)
             time.sleep(_PASS_SECONDS)
         self.wedged.set()
         self._stopped.wait()
@@ -183,8 +189,11 @@ async def test_a_loop_that_keeps_passing_stays_alive(app: FakeApp, liveness_path
         assert isinstance(runtime, _WedgingThreadWorker)
         await poll_until(lambda: liveness_path.exists())
 
+        # Each check reads the file as at the end of the latest pass's promise: the loop has kept every
+        # promise up to then, whatever the host's pace.
         while not runtime.wedged.is_set():
-            assert check_liveness(liveness_path, _GRACE).alive
+            promised_until = runtime.pass_times[-1] + _NEXT_WITHIN
+            assert check_liveness(liveness_path, _GRACE, now=lambda at=promised_until: at).alive
             await asyncio.sleep(_PASS_SECONDS)
 
         runtime.release()

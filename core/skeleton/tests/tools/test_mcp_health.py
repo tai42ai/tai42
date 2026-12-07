@@ -96,9 +96,9 @@ def test_failure_message_redacts_raw_at_userinfo():
 def test_redact_scans_adversarial_scheme_run_linearly(hostile):
     # A long run of scheme-valid chars never followed by ``://`` must not backtrack
     # quadratically: the bounded scheme quantifier keeps the scan linear.
-    start = time.monotonic()
+    start = time.process_time()
     result = mcp_health.redact_probe_error(hostile)
-    elapsed = time.monotonic() - start
+    elapsed = time.process_time() - start
 
     assert result == hostile
     assert elapsed < 2.0

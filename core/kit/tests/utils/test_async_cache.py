@@ -10,10 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from cachetools import TTLCache
 
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils import async_cache
 from tai42_kit.utils.async_cache import AsyncCache
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 
 _caller_scope: contextvars.ContextVar[str] = contextvars.ContextVar("caller_scope", default="none")
 

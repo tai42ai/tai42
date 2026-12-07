@@ -11,6 +11,7 @@ import pytest
 from fakeredis import aioredis
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, InteractionResponse, MediaKind
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import media_meta as meta_module
@@ -22,7 +23,6 @@ from tai42_skeleton.interactions.media import read_media
 from tai42_skeleton.routers import interactions as router
 
 from ..._interactions_store import await_add_event
-from ..._waits import WAIT_TIMEOUT_S
 from ._harness import _DATA_PNG, _PNG_BYTES, _store_media, make_request
 
 

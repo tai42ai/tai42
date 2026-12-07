@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import asyncio
 
-from tai42_skeleton.app.stream_shutdown_watch import start_stream_shutdown_watch
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S
+from tai42_skeleton.app.stream_shutdown_watch import start_stream_shutdown_watch
 
 
 async def test_the_watch_start_serves_its_one_response_and_returns() -> None:

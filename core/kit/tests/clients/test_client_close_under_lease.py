@@ -18,8 +18,8 @@ from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.clients import advance_client_epoch, drain_epoch
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ._counting_pooled_client import counting_client_class
 
 

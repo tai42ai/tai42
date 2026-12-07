@@ -18,6 +18,7 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
 )
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -33,7 +34,6 @@ from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.presets.bind import preset_bind
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     FakeChannel,
     FakeManager,

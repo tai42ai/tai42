@@ -3,7 +3,7 @@
 A forked process runs its function and reports the JSON-encodable value it returned, or the
 traceback it raised, over a pipe. The report carries its own length, so it is read as soon as it
 is whole, while processes the reporter forked still hold the pipe's write end. A process that does
-not report or exit within its bound is killed and the wait fails, so a hang fails the test instead
+not report or exit within ``WAIT_TIMEOUT_S`` is killed and the wait fails, so a hang fails the test instead
 of holding the session.
 """
 
@@ -20,16 +20,15 @@ from contextlib import contextmanager
 
 from tai42_kit.compute.process_pool import stop_compute_pool
 from tai42_kit.process_testing import kill_process
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 __all__ = [
-    "REPORT_BOUND_SECONDS",
     "one_compute_worker",
     "read_report",
     "report_to",
     "wait_exit",
 ]
 
-REPORT_BOUND_SECONDS = 30.0
 _LENGTH = struct.Struct(">Q")
 _WORKERS_VARIABLE = "COMPUTE_WORKERS"
 _EXIT_POLL_SECONDS = 0.01
@@ -51,7 +50,7 @@ def report_to(write_fd: int, body: Callable[[], object]) -> int:
     return code
 
 
-def read_report(read_fd: int, pid: int, timeout: float = REPORT_BOUND_SECONDS) -> object:
+def read_report(read_fd: int, pid: int, timeout: float = WAIT_TIMEOUT_S) -> object:
     """The value reported on ``read_fd`` by ``pid``; ``pid`` is killed and the read fails when none comes in time."""
     report = _read_within(read_fd, pid, timeout)
     if report is None:
@@ -81,7 +80,7 @@ def _read_within(read_fd: int, pid: int, timeout: float) -> bytes | None:
         os.close(read_fd)
 
 
-def wait_exit(pid: int, timeout: float = REPORT_BOUND_SECONDS) -> int:
+def wait_exit(pid: int, timeout: float = WAIT_TIMEOUT_S) -> int:
     """Reap the forked ``pid``; its exit code (negative: the signal that ended it). Killed past ``timeout``."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

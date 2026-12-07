@@ -14,8 +14,7 @@ from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, Sandbo
 from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResult
 from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 _EXEC_ID = "exec-1"
 _EXIT_CODE = 3
@@ -276,6 +275,7 @@ async def test_a_call_cancelled_by_an_anyio_scope_still_kills_the_exec() -> None
     assert exec_.kills == 1
 
 
+@in_virtual_time
 async def test_a_call_cancelled_during_its_timeout_kill_waits_for_the_kill_and_raises_from_the_timeout() -> None:
     exec_ = _Exec(kill_seconds=0.1, stays_open=True)
     call = asyncio.ensure_future(exec_.call(timeout_seconds=0.02))

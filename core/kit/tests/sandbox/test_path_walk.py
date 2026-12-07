@@ -9,8 +9,7 @@ from tai42_contract.sandbox import SandboxError, SandboxPathOutsideWorkspaceErro
 
 from tai42_kit.sandbox.path_walk import MAX_SYMBOLIC_LINK_HOPS, WalkedPath, walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 _ROOT = "/ws"
 _DIRECTORY = PathEntry("directory", None)

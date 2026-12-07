@@ -11,6 +11,7 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
 )
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
@@ -36,7 +37,6 @@ from tai42_skeleton.conversations.turn import session_turn as session_turn_modul
 from tai42_skeleton.conversations.turn import target as target_module
 
 from .._fakes.ownership_check import admit_every_use
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     FakeChannel,
     FakeManager,

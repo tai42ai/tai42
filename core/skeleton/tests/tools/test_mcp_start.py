@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -22,11 +23,8 @@ from tai42_skeleton.tools import mcp_start
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId, start_listing
 
 from .._fork_timing import fork_and_time, forks_guarded
-from .._waits import WAIT_TIMEOUT_S
 from ..app.lifecycle._doubles import _mixin
 from ..connectors.credential_path import bind_as_serving, job_loop, owner_loop
-
-_PROMPT = 3.0
 
 # A scope a caller sets around its wait, as a request sets its identity.
 _CALLER_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("caller_scope", default="<none>")
@@ -40,18 +38,44 @@ async def _no_start_left_running() -> AsyncIterator[None]:
 
 
 class _Run:
-    """A start that sleeps ``seconds`` then returns ``result`` or raises ``error``; records how it ended."""
+    """A start that sleeps ``seconds``, or with none runs until :meth:`release`, then returns ``result`` or raises
+    ``error``; records how it ended."""
 
-    def __init__(self, seconds: float, *, result: Any = "tools", error: BaseException | None = None) -> None:
+    def __init__(
+        self, seconds: float | None = None, *, result: Any = "tools", error: BaseException | None = None
+    ) -> None:
         self.seconds = seconds
         self.result = result
         self.error = error
         self.cancelled = threading.Event()
         self.finished = threading.Event()
+        self._lock = threading.Lock()
+        self._released = False
+        self._wake: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+
+    def release(self) -> None:
+        """End a start that runs until released, on whichever loop it runs."""
+        with self._lock:
+            self._released = True
+            wake = self._wake
+        if wake is not None:
+            loop, event = wake
+            loop.call_soon_threadsafe(event.set)
+
+    async def _until_released(self) -> None:
+        event = asyncio.Event()
+        with self._lock:
+            if self._released:
+                return
+            self._wake = (asyncio.get_running_loop(), event)
+        await event.wait()
 
     async def __call__(self) -> Any:
         try:
-            await asyncio.sleep(self.seconds)
+            if self.seconds is None:
+                await self._until_released()
+            else:
+                await asyncio.sleep(self.seconds)
         except asyncio.CancelledError:
             self.cancelled.set()
             raise
@@ -75,6 +99,12 @@ class _Hook:
 
 def _starts_on(loop: asyncio.AbstractEventLoop) -> list[asyncio.Task[Any]]:
     return mcp_start._flights.on_loop(loop)
+
+
+async def _delivered(start: asyncio.Task[Any]) -> None:
+    """Return once ``start`` has ended and its done-callbacks, the late outcome's delivery among them, have run."""
+    await asyncio.wait([start], timeout=WAIT_TIMEOUT_S)
+    assert start.done()
 
 
 @pytest.mark.usefixtures("serving_here")
@@ -106,12 +136,14 @@ async def test_a_failure_inside_the_wait_raises_the_starts_own_error_and_the_hoo
 
 @pytest.mark.usefixtures("serving_here")
 async def test_a_start_that_outruns_the_wait_is_not_cancelled_and_hands_its_result_to_the_hook_once() -> None:
-    run, hook = _Run(0.5), _Hook()
+    run, hook = _Run(), _Hook()
     with pytest.raises(McpStartPending) as raised:
         await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook)
     assert (raised.value.title, raised.value.wait, raised.value.lifetime) == ("svc", 0.05, 10.0)
+    [start] = _starts_on(asyncio.get_running_loop())
+    run.release()
     assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
-    await asyncio.sleep(0.05)
+    await _delivered(start)
     assert run.finished.is_set()
     assert not run.cancelled.is_set()
     assert hook.outcomes == ["tools"]
@@ -120,19 +152,19 @@ async def test_a_start_that_outruns_the_wait_is_not_cancelled_and_hands_its_resu
 @pytest.mark.usefixtures("serving_here")
 async def test_a_start_that_fails_after_the_wait_hands_its_exception_to_the_hook_once() -> None:
     error = ConnectionError("closed")
-    hook = _Hook()
+    run, hook = _Run(error=error), _Hook()
     with pytest.raises(McpStartPending):
-        await start_listing(
-            _Run(0.3, error=error), title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook
-        )
+        await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook)
+    [start] = _starts_on(asyncio.get_running_loop())
+    run.release()
     assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
-    await asyncio.sleep(0.05)
+    await _delivered(start)
     assert hook.outcomes == [error]
 
 
 @pytest.mark.usefixtures("serving_here")
 async def test_a_start_that_outruns_the_start_budget_is_cancelled_and_raises_naming_the_budget() -> None:
-    run, hook = _Run(30.0), _Hook()
+    run, hook = _Run(), _Hook()
     with pytest.raises(TimeoutError, match=r"^MCP server 'svc' did not start within the start budget 0\.2s$"):
         await start_listing(run, title="svc", key="svc", wait=None, lifetime=0.2, on_late_outcome=hook)
     assert run.cancelled.is_set()
@@ -142,7 +174,7 @@ async def test_a_start_that_outruns_the_start_budget_is_cancelled_and_raises_nam
 @pytest.mark.usefixtures("serving_here")
 async def test_a_wait_as_long_as_the_start_budget_waits_for_the_start_itself() -> None:
     # Equal budgets never race into a pending answer: the caller sees the start's own end.
-    run = _Run(30.0)
+    run = _Run()
     with pytest.raises(TimeoutError, match="did not start within the start budget"):
         await start_listing(run, title="svc", key="svc", wait=0.2, lifetime=0.2, on_late_outcome=_Hook())
     assert run.cancelled.is_set()
@@ -150,7 +182,7 @@ async def test_a_wait_as_long_as_the_start_budget_waits_for_the_start_itself() -
 
 @pytest.mark.usefixtures("serving_here")
 async def test_a_late_start_that_outruns_the_start_budget_hands_the_budget_error_to_the_hook() -> None:
-    run, hook = _Run(30.0), _Hook()
+    run, hook = _Run(), _Hook()
     with pytest.raises(McpStartPending):
         await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=0.3, on_late_outcome=hook)
     assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
@@ -162,14 +194,15 @@ async def test_a_late_start_that_outruns_the_start_budget_hands_the_budget_error
 
 @pytest.mark.usefixtures("serving_here")
 async def test_a_caller_cancelled_while_waiting_leaves_the_start_running_and_hands_its_outcome_to_the_hook() -> None:
-    run, hook = _Run(0.4), _Hook()
+    run, hook = _Run(), _Hook()
     waiting = asyncio.create_task(
         start_listing(run, title="svc", key="svc", wait=None, lifetime=10.0, on_late_outcome=hook)
     )
-    await asyncio.sleep(0.05)
+    await poll_until(lambda: len(_starts_on(asyncio.get_running_loop())) == 1)
     waiting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiting
+    run.release()
     assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
     assert not run.cancelled.is_set()
     assert hook.outcomes == ["tools"]
@@ -180,7 +213,7 @@ def test_a_late_start_ends_with_its_loops_close_and_raises_nothing(
 ) -> None:
     # The start is a task of the serving loop, which closes before the start completes: the
     # close cancels the start, its delivery logs the cancel, and the hook is handed nothing.
-    run, hook = _Run(0.3), _Hook()
+    run, hook = _Run(), _Hook()
 
     async def caller() -> None:
         loop = asyncio.get_running_loop()
@@ -207,11 +240,14 @@ async def test_a_hook_that_raises_is_logged_at_error_naming_the_title(caplog: py
         raised.set()
         raise RuntimeError("apply broke")
 
+    run = _Run()
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.tools.mcp_start"):
         with pytest.raises(McpStartPending):
-            await start_listing(_Run(0.2), title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook)
+            await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook)
+        [start] = _starts_on(asyncio.get_running_loop())
+        run.release()
         assert await asyncio.to_thread(raised.wait, WAIT_TIMEOUT_S)
-        await asyncio.sleep(0.05)
+        await _delivered(start)
     [record] = [r for r in caplog.records if r.name == "tai42_skeleton.tools.mcp_start"]
     assert record.levelno == logging.ERROR
     assert "'svc'" in record.getMessage()
@@ -222,7 +258,7 @@ async def test_a_hook_that_raises_is_logged_at_error_naming_the_title(caplog: py
 @pytest.mark.usefixtures("serving_here")
 async def test_aclose_cancels_every_pending_start_of_its_loop(caplog: pytest.LogCaptureFixture) -> None:
     loop = asyncio.get_running_loop()
-    run, hook = _Run(30.0), _Hook()
+    run, hook = _Run(), _Hook()
     with pytest.raises(McpStartPending):
         await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=60.0, on_late_outcome=hook)
     assert len(_starts_on(loop)) == 1
@@ -236,11 +272,11 @@ async def test_aclose_cancels_every_pending_start_of_its_loop(caplog: pytest.Log
 
 @pytest.mark.usefixtures("serving_here")
 async def test_a_caller_waiting_when_its_start_is_closed_gets_a_loud_error() -> None:
-    run = _Run(30.0)
+    run = _Run()
     waiting = asyncio.create_task(
         start_listing(run, title="svc", key="svc", wait=None, lifetime=60.0, on_late_outcome=_Hook())
     )
-    await asyncio.sleep(0.05)
+    await poll_until(lambda: len(_starts_on(asyncio.get_running_loop())) == 1)
     await mcp_start.aclose()
     with pytest.raises(RuntimeError, match=r"^MCP server 'svc' start cancelled before it completed$"):
         await waiting
@@ -374,6 +410,7 @@ def _reported_by_a_forked_child(job: Callable[[], Awaitable[Any]], *, idle: floa
     return reported
 
 
+@in_virtual_time
 async def test_a_caller_with_no_serving_loop_cancelled_while_waiting_returns_once_its_start_has_ended(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -453,7 +490,7 @@ async def test_the_late_hook_is_handed_the_start_its_pending_names_and_each_star
 class _CountedRun(_Run):
     """A :class:`_Run` that counts how many times it was started."""
 
-    def __init__(self, seconds: float, **kwargs: Any) -> None:
+    def __init__(self, seconds: float | None = None, **kwargs: Any) -> None:
         super().__init__(seconds, **kwargs)
         self.starts = 0
 
@@ -477,17 +514,19 @@ async def test_callers_with_one_key_share_one_start_and_its_result() -> None:
 
 @pytest.mark.usefixtures("serving_here")
 async def test_a_joiner_past_its_wait_names_the_shared_start_and_its_outcome_reaches_one_hook_once() -> None:
-    run = _CountedRun(0.3)
+    run = _CountedRun()
     launcher_hook, joiner_hook = _Hook(), _Hook()
     with pytest.raises(McpStartPending) as launched:
         await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=launcher_hook)
     with pytest.raises(McpStartPending) as joined:
         await start_listing(
-            _CountedRun(0.3), title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=joiner_hook
+            _CountedRun(), title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=joiner_hook
         )
     assert joined.value.start is launched.value.start
+    [start] = _starts_on(asyncio.get_running_loop())
+    run.release()
     assert await asyncio.to_thread(launcher_hook.called.wait, WAIT_TIMEOUT_S)
-    await asyncio.sleep(0.1)
+    await _delivered(start)
     assert (launcher_hook.outcomes, joiner_hook.outcomes, run.starts) == (["tools"], [], 1)
 
 
@@ -564,7 +603,7 @@ def test_a_start_a_job_loop_launches_runs_on_the_serving_loop_and_reaches_a_late
     with job_loop() as job:
         with pytest.raises(McpStartPending):
             job.run(probe(0.01))
-        assert asyncio.run_coroutine_threadsafe(probe(5.0), serving).result(10) == "tools"
+        assert asyncio.run_coroutine_threadsafe(probe(WAIT_TIMEOUT_S), serving).result(WAIT_TIMEOUT_S) == "tools"
         assert hook.called.wait(WAIT_TIMEOUT_S)
     assert hook.outcomes == ["tools"]
 
@@ -599,5 +638,5 @@ async def test_a_stdio_start_a_reimporting_reload_asks_for_forks_as_the_reloads_
     with caplog.at_level(logging.ERROR, logger="tai42_kit"):
         waited = await reload_gate.run(reload_body, reimports=True)
 
-    assert waited < _PROMPT
+    assert waited < WAIT_TIMEOUT_S
     assert "fork gate: a fork" not in caplog.text

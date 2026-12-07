@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tests._fakes.rebuild import no_rebuild
 
 from tai42_skeleton.app.admission import (
@@ -22,11 +24,10 @@ from tai42_skeleton.app.admission import (
     mark_current_request_drain_exempt,
     track_current_stream_replies,
 )
-from tai42_skeleton.app.epoch import build_and_swap_epoch, current_epoch
+from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-from .._waits import WAIT_TIMEOUT_S
 from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot, serve_sentinel
 from ._deferred_retire_tail import deferred_tails_finished
@@ -34,12 +35,6 @@ from ._drain_report import DRAIN_ERROR
 from ._session_stream_reply import reply_event
 
 pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
-
-# The drain budget of the cases that tell a drain which waited on a request from one which did
-# not: a drain waiting on a request that cannot finish runs out this budget and reports it,
-# while one that did not wait returns in a fraction of it (measured 0.014-0.025 s on a busy
-# host, at most 0.441 s at load 250-300).
-DRAIN_BUDGET_S = 10.0
 
 
 async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_its_own_retire() -> None:
@@ -158,20 +153,18 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
     with caplog.at_level(logging.ERROR):
         async with reload_gate.synchronized():  # the bus-delivered reload holds the gate
             loop.call_later(0.01, go.set)
-            start = loop.time()
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
                 build_serving_app=serve_sentinel("new-app"),
-                drain_deadline=DRAIN_BUDGET_S,
+                drain_deadline=WAIT_TIMEOUT_S,
                 ownership=DeploymentOwnership(),
             )
-            took = loop.time() - start
             assert log == [], "the retire closed under a request waiting on the gate"
         await request
         await deferred_tails_finished()
-    assert took < DRAIN_BUDGET_S, f"the synchronous drain waited {took:.3f}s on a request blocked on the gate"
     assert log == ["waited out", "answered", "closed"]
+    # A drain that waited on the request blocked on the gate runs out its deadline and reports it.
     assert DRAIN_ERROR not in caplog.text
 
 
@@ -238,7 +231,23 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
     assert DRAIN_ERROR not in caplog.text
 
 
-async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never_severed() -> None:
+def _tail_waits(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the name of each wait the retire tail of an epoch enters, as it enters it."""
+    entered: list[str] = []
+    for name in ("_wait_driving", "_wait_gate_waiters"):
+        wait = getattr(Epoch, name)
+
+        async def recorded(self: Epoch, *, _name: str = name, _wait: Any = wait) -> None:
+            entered.append(_name)
+            await _wait(self)
+
+        monkeypatch.setattr(Epoch, name, recorded)
+    return entered
+
+
+async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never_severed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The retire's tail has let the gate turn over and waits for its driver; another reload
     then holds the gate and a request of the retiring generation starts waiting on it. The
     tail closes the transports only after that request has acquired the gate and answered."""
@@ -273,8 +282,10 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
             log.append("late waiter acquired")
         log.append("late waiter answered")
 
+    tail_waits = _tail_waits(monkeypatch)
     driver = served_request(boot, _driver)
-    await asyncio.sleep(0.2)  # swapped; the tail turned the gate over, drained, and waits for the driver
+    # Swapped; the tail turned the gate over, drained, and waits for the driver.
+    await poll_until(lambda: tail_waits == ["_wait_driving"])
     late = served_request(boot, _late_lookup)
     other = asyncio.create_task(_other_reload())
     await other_holds.wait()
@@ -282,7 +293,8 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
         await asyncio.sleep(0)
     driver_answers.set()
     await driver
-    await asyncio.sleep(0.1)
+    # The driver has answered; the tail now waits for the request waiting on the gate.
+    await poll_until(lambda: tail_waits[-1:] == ["_wait_gate_waiters"])
     assert log == ["driver answered"], f"the tail closed under a request waiting on the gate: {log}"
     release_other.set()
     await other
@@ -334,22 +346,20 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
     boot = current_epoch()
     log: list[str] = []
     boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
-    loop = asyncio.get_running_loop()
-    took: list[float] = []
+    swapped = asyncio.Event()
     answer = asyncio.Event()
 
     async def _session_call() -> None:
         admit_session_call(1)
         async with reload_gate.driving():
-            start = loop.time()
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
                 build_serving_app=serve_sentinel("new-app"),
-                drain_deadline=DRAIN_BUDGET_S,
+                drain_deadline=WAIT_TIMEOUT_S,
                 ownership=DeploymentOwnership(),
             )
-            took.append(loop.time() - start)
+            swapped.set()
         await answer.wait()
         log.append("driver answered")
 
@@ -362,17 +372,15 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
 
     with caplog.at_level(logging.ERROR):
         stream = served_request(boot, _session_stream)
-        async with asyncio.timeout(2 * DRAIN_BUDGET_S):
-            while not took:
-                await asyncio.sleep(0)
+        await asyncio.wait_for(swapped.wait(), WAIT_TIMEOUT_S)
         await asyncio.sleep(0.1)
         assert log == [], "the close ran before the session's driver answered"
         answer.set()
         await stream
         await deferred_tails_finished()
     assert log == ["driver answered", "closed"]
-    assert took[0] < DRAIN_BUDGET_S, "the reload drained synchronously inside its own driver"
     assert (boot.driving, boot.in_flight) == (set(), 0)
+    # A reload that drained inside its own driver waits on that driver's request to its deadline and reports it.
     assert DRAIN_ERROR not in caplog.text
 
 

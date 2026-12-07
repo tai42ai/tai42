@@ -18,6 +18,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 import pytest
 from tai42_contract.tools import TemplateRef
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app import reload_gate as reload_gate_mod
 from tai42_skeleton.app.epoch import Epoch, current_epoch
@@ -28,7 +29,6 @@ from .._coroutine_running import turn_the_loop
 from .._fakes.fork_gate_exclusive import ExclusiveForkGateHolder
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_stored_file_ownership
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from ..app._admitted_request import served_request
 from ..app._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot
 from ..app._deferred_retire_tail import deferred_tails_finished

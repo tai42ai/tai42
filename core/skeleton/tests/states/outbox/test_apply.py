@@ -108,6 +108,10 @@ def test_transient_failures_are_the_timeouts_the_unavailable_and_lost_connection
     assert not is_transient(_KindError(ErrorKind.CONFLICT))
 
 
+async def _database_clock() -> float:
+    return (await execute("SELECT extract(epoch FROM clock_timestamp())::float8", ()))[0][0]
+
+
 async def test_a_transient_failure_backs_off_and_the_last_attempt_fails_the_row(
     bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -118,16 +122,19 @@ async def test_a_transient_failure_backs_off_and_the_last_attempt_fails_the_row(
         raise AdminShutdown("connection lost")
 
     monkeypatch.setattr(bed.svc, "_commit_writes", _lost)
+    before = await _database_clock()
     assert (await apply_row(bed.svc, row)).outcome == "retry"
-    (attempts, delay, status, last_error) = (
+    after = await _database_clock()
+    (attempts, due, status, last_error) = (
         await execute(
-            "SELECT attempts, extract(epoch FROM next_attempt_at - now())::float8, status, last_error "
+            "SELECT attempts, extract(epoch FROM next_attempt_at)::float8, status, last_error "
             "FROM state_outbox WHERE id = %s",
             (row,),
         )
     )[0]
     assert (attempts, status) == (1, "pending")
-    assert 8 < delay <= 10
+    # The first retry is due one base backoff after the failure, read on the database's own clock.
+    assert before + 10 <= due <= after + 10
     assert "connection lost" in last_error  # the pooled client reports the lost connection
     assert (await apply_row(bed.svc, row)).outcome == "failed"
     assert (await execute("SELECT status, failed_phase, attempts FROM state_outbox WHERE id = %s", (row,)))[0] == (

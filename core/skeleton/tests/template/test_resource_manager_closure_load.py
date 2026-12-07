@@ -13,6 +13,7 @@ from contextlib import contextmanager
 
 import pytest
 from tai42_contract.template import TemplateBodyError, TemplatedText, TemplateNotFoundError, TemplateNotTextError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import resource_manager as rm_mod
@@ -21,7 +22,6 @@ from tai42_skeleton.template.reads import template_reads
 from tai42_skeleton.template.settings import TemplateCacheSettings
 from tai42_skeleton.template.stored_uses import StoredUses
 
-from .._waits import WAIT_TIMEOUT_S
 from ._manager_fixtures import _InMemoryStorage, _manager
 
 
@@ -347,14 +347,14 @@ async def test_renders_outnumbering_the_default_pool_finish_when_their_loads_nee
     loop = asyncio.get_running_loop()
     small = ThreadPoolExecutor(max_workers=2)
     loop.set_default_executor(small)
-    renders = [manager.render_by_id("page.j2", {"name": "lib/a.j2"}) for _ in range(4)]
+    renders = [asyncio.ensure_future(manager.render_by_id("page.j2", {"name": "lib/a.j2"})) for _ in range(4)]
     try:
         assert await asyncio.wait_for(asyncio.gather(*renders), timeout=WAIT_TIMEOUT_S) == ["a"] * 4
     finally:
         # Cancelling the queued loads releases any render still waiting on one.
         small.shutdown(wait=False, cancel_futures=True)
         loop.set_default_executor(ThreadPoolExecutor())
-        await asyncio.sleep(0.1)
+        await asyncio.wait(renders, timeout=WAIT_TIMEOUT_S)
 
 
 async def test_an_eviction_after_a_render_is_cancelled_still_reaches_its_running_thread() -> None:

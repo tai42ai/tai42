@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse, MediaItem
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.operations import interactions as ops
@@ -19,7 +20,6 @@ from tai42_skeleton.routers import interactions as router
 
 from ..._http_responses import response_data
 from ..._interactions_store import await_add_event
-from ..._waits import WAIT_TIMEOUT_S
 from ._harness import (
     _EXPECTED_MEDIA_FRAME,
     _MEDIA_ITEMS,

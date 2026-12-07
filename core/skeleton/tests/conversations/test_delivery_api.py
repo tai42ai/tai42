@@ -14,6 +14,7 @@ import time
 import httpx
 import pytest
 from tai42_contract.conversations import ApiConversationRoute, ConversationRoute
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_api as delivery_api_module
@@ -21,7 +22,6 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import FakeManager, _accepting_callback, create_record
 from .delivery_harness import (
     delivery_claim,

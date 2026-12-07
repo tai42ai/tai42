@@ -10,6 +10,7 @@ import asyncio
 import time
 
 import pytest
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
@@ -19,7 +20,6 @@ from tai42_skeleton.conversations.models import ConversationsIndexLayoutError, D
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .._waits import poll_until
 from .conftest import (
     FakeManager,
     _FakeApp,

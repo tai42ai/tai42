@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.connectors.runtime.probe as probe_mod
 from tai42_skeleton.connectors.runtime.probe import probe
 from tai42_skeleton.connectors.token_injection import ManagedAuth
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import CID, make_form_http_descriptor, make_form_stdio_descriptor, make_oauth_descriptor
 
 

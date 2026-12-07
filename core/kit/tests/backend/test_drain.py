@@ -25,8 +25,8 @@ import pytest
 from tai42_contract.backend.runtime import BackendRuntime
 
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .fakes import (
     FakeApp,
     FakeForkingBackend,

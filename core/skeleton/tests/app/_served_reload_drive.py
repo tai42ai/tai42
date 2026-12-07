@@ -3,12 +3,11 @@ a config reload from no request, and the live generation's in-flight count once 
 
 from __future__ import annotations
 
-import asyncio
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
+from tai42_kit.time_testing import condition_holds_within_bound
 
 from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.instance import app
@@ -52,14 +51,12 @@ async def reload_from_outside_any_session() -> None:
     await reload_gate.run(lambda: app.admin.reload_config(), reimports=False)
 
 
-async def settled_in_flight() -> int:
-    """The live generation's in-flight count once the requests a client already read have ended.
+async def in_flight_settled_at(count: int) -> int:
+    """The live generation's in-flight count once it settled at ``count``, or as it stands at ``WAIT_TIMEOUT_S``.
 
     A client reads a reply before the server's request handler has returned, so a count read
     at once can still include the request just answered.
     """
     epoch = current_epoch()
-    deadline = time.monotonic() + 2.0
-    while epoch.in_flight and time.monotonic() < deadline:
-        await asyncio.sleep(0.01)
+    await condition_holds_within_bound(lambda: epoch.in_flight == count)
     return epoch.in_flight

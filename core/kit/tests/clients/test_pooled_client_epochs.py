@@ -18,6 +18,7 @@ from tai42_kit.clients import (
     drain_epoch,
 )
 from tai42_kit.clients.base import _shutdown_all_clients
+from tai42_kit.time_testing import in_virtual_time
 
 from ._counting_pooled_client import CountingPooledClient, FakeConnection, counting_client_class
 
@@ -211,6 +212,7 @@ async def test_close_failure_on_lease_release_is_logged_not_raised(caplog):
     assert any("Error closing retired client" in r.message for r in caplog.records)
 
 
+@in_virtual_time
 async def test_drain_force_closes_idle_retired_client_promptly():
     # An idle (0-lease) retired client fires no further release event, so drain
     # must fall straight through to force-close instead of burning the deadline
@@ -225,7 +227,7 @@ async def test_drain_force_closes_idle_retired_client_promptly():
     await drain_epoch(retired, 100.0)  # a huge deadline that must NOT be consumed
     elapsed = loop.time() - start
     assert cls.closed == 1  # force-closed
-    assert elapsed < 1.0  # promptly, not after the 100s deadline
+    assert elapsed == 0  # at once, not after the 100s deadline
 
 
 async def test_current_epoch_starts_at_zero_by_default():

@@ -6,11 +6,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.sessions.actor.held import Hold
 from tai42_skeleton.sessions.actor.holder import Holder
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import held_session, holding_until
 
 

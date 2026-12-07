@@ -23,6 +23,7 @@ from tai42_contract.conversations import (
     ReplyTexts,
 )
 from tai42_contract.interactions.models import MediaItem, MediaKind
+from tai42_kit.time_testing import poll_until
 from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.conversations import cache as cache_module
@@ -37,7 +38,6 @@ from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
-from .._waits import poll_until
 from .conftest import (
     FakeManager,
     _FakeApp,

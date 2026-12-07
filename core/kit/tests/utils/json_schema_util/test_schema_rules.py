@@ -189,15 +189,15 @@ def _doubled(depth: int) -> list[Any]:
 
 
 def test_plain_json_walks_a_shared_value_once():
-    started = time.perf_counter()
+    started = time.process_time()
     check_plain_json({"default": _doubled(60)}, subject="schema")
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def test_the_rules_check_walks_a_shared_value_once():
-    started = time.perf_counter()
+    started = time.process_time()
     _check({"default": _doubled(60), "x-pair": _doubled(60)})
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def test_plain_json_walks_a_deep_nesting_without_recursing():

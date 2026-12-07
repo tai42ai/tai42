@@ -1,17 +1,32 @@
 """The host-process test helpers: a kill ends a process or its group and a gone one is no error, a
-group is alive until its last process is killed, and a process is gone once reaped and not while it
-runs."""
+group is alive until its last process is killed, a process is gone once reaped and not while it
+runs, a flock's holder and waiter are named, and the loop serves while a child computes and not
+while a job holds it."""
 
 from __future__ import annotations
 
+import asyncio
+import fcntl
 import os
 import signal
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
-from tai42_kit import process_testing
-from tai42_kit.process_testing import kill_process, kill_process_group, process_group_alive, process_is_gone
+from tai42_kit import time_testing
+from tai42_kit.process_testing import (
+    flock_pids,
+    kill_process,
+    kill_process_group,
+    loop_serves_while_a_descendant_computes,
+    process_group_alive,
+    process_is_gone,
+    until_a_descendant_computes,
+)
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 pytestmark = pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
 
@@ -65,10 +80,47 @@ async def test_a_process_that_exited_and_was_reaped_is_gone() -> None:
 
 
 async def test_a_running_process_is_not_gone_within_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(process_testing, "_PROCESS_GONE_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(time_testing, "WAIT_TIMEOUT_S", 0.2)
     pid = _fork_sleeper()
     try:
         assert await process_is_gone(pid) is False
     finally:
         kill_process(pid)
         os.waitpid(pid, 0)
+
+
+def test_flock_pids_names_the_holder_and_a_process_waiting_for_the_lock(tmp_path: Path) -> None:
+    path = tmp_path / "lock"
+    path.touch()
+    held = os.open(path, os.O_RDONLY)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    take = "import fcntl, os, sys; fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX)"
+    waiter = subprocess.Popen([sys.executable, "-c", take, str(path)])
+    try:
+        poll_until_blocking(lambda: waiter.pid in flock_pids(path)[1])
+        assert flock_pids(path) == (frozenset({os.getpid()}), frozenset({waiter.pid}))
+    finally:
+        os.close(held)
+        waiter.wait(WAIT_TIMEOUT_S)
+    assert flock_pids(path) == (frozenset(), frozenset())
+
+
+async def test_the_loop_serves_while_a_child_computes() -> None:
+    child = await asyncio.create_subprocess_exec(sys.executable, "-c", "while True: pass")
+    job = asyncio.ensure_future(child.wait())
+    try:
+        await until_a_descendant_computes(job)
+        assert not job.done()
+        assert await loop_serves_while_a_descendant_computes(job)
+    finally:
+        child.kill()
+        await job
+
+
+async def test_a_job_that_holds_the_loop_leaves_it_no_pass() -> None:
+    async def holding() -> int:
+        return sum(range(1_000_000))
+
+    job = asyncio.ensure_future(holding())
+    assert not await loop_serves_while_a_descendant_computes(job)
+    assert job.done()

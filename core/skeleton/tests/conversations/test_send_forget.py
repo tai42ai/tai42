@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import DeliveryReceipt, Person, TargetConversationConfig
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -27,7 +28,6 @@ from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thre
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
-from .._waits import poll_until
 from .conftest import (
     FakeChannel,
     GatedChannel,

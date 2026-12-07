@@ -22,10 +22,13 @@ from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnContext
 from multiprocessing.process import BaseProcess
 from multiprocessing.synchronize import Event
+from pathlib import Path
 
 import pytest
 import yaml
 from tai42_kit.process_lock import ProcessLock
+from tai42_kit.process_testing import flock_pids
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 from tests.config._file_manager_children import (
     LockTraffic,
     env_writer,
@@ -38,8 +41,6 @@ from tests.config._file_manager_children import (
 import tai42_skeleton.config.file_manager as fm
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded, hold_recorded_blocking
 from tai42_skeleton.config.file_manager import FileConfigManager
-
-from .._waits import WAIT_TIMEOUT_S
 
 # --- spawned-child start-up and exit ------------------------------------------
 #
@@ -837,9 +838,8 @@ def test_write_env_blocks_on_held_sidecar_lock(tmp_path) -> None:
     child, ready = _spawn_reporting(ctx, single_env_write, (str(tmp_path), "A", "1"))
     try:
         _await_ready(("the writer", child, ready))
-        child.join(timeout=2.0)
-        # While the sidecar lock is held the child cannot acquire it — it is still
-        # running and has written nothing.
+        # While the sidecar lock is held the child cannot acquire it: it waits for it, and has written nothing.
+        poll_until_blocking(lambda: child.pid in flock_pids(Path(f"{mgr.env_path}.lock"))[1])
         assert child.is_alive()
         assert not (tmp_path / ".env").exists()
         # Release the lock; the child now acquires it and completes the write.

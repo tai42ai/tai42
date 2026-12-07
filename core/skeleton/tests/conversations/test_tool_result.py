@@ -15,6 +15,7 @@ import logging
 import pytest
 from tai42_contract.conversations import ReplyTexts
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED, RunTerminalFailed, SuspendedInteraction
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
@@ -24,7 +25,6 @@ from tai42_skeleton.conversations.turn import tool_result as tool_result_module
 from tai42_skeleton.interactions import terminal_failure as terminal_failure_module
 from tai42_skeleton.states.context import current_state_context
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     _TURN_LOGGER,
     FakeChannel,

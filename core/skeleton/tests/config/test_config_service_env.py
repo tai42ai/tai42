@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # Imported for its registration side effect: the env doors classify a change by the live
 # registry, and the backend group's ``BACKEND_MANIFEST_KEY`` is recycle-class.
@@ -89,7 +90,7 @@ async def test_a_derived_env_change_derives_from_a_write_that_landed_while_it_wa
             service_a.apply_env_and_change(_marks_appending_prepare("KEY_A")),
             service_b.apply_derived_env_change(_append_key_b),
         ),
-        10,
+        WAIT_TIMEOUT_S,
     )
 
     assert store.env["TAI_ENV_SECRET_KEYS"] == "KEY_A,KEY_B"

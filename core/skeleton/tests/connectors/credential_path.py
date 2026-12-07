@@ -37,6 +37,7 @@ from tai42_contract.connectors.providers import (
 )
 from tai42_contract.connectors.store import LiveConnection
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 import tai42_skeleton.connectors.runtime.resolver as resolver_mod
@@ -49,7 +50,6 @@ from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.service.managed_entries import managed_entries
 
-from .._waits import WAIT_TIMEOUT_S
 from .client_store_fake import FakeClientStore
 from .mcp_fakes import FakeMcpServer
 from .oauth_fakes import FakeOAuthServer, Reply
@@ -318,11 +318,11 @@ def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
     try:
-        asyncio.run_coroutine_threadsafe(_bind(), loop).result(5)
+        asyncio.run_coroutine_threadsafe(_bind(), loop).result(WAIT_TIMEOUT_S)
         yield loop
     finally:
         try:
-            asyncio.run_coroutine_threadsafe(_close(), loop).result(30)
+            asyncio.run_coroutine_threadsafe(_close(), loop).result(WAIT_TIMEOUT_S)
         finally:
             loop.call_soon_threadsafe(loop.stop)
             thread.join(WAIT_TIMEOUT_S)
@@ -342,7 +342,7 @@ class JobLoop:
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
 
-    def run(self, coro: Any, timeout: float = 30.0) -> Any:
+    def run(self, coro: Any, timeout: float = WAIT_TIMEOUT_S) -> Any:
         """Run ``coro`` as one job on this loop from this (non-loop) thread, and return its result."""
         outcome: list[Any] = []
         failure: list[BaseException] = []
@@ -362,7 +362,7 @@ class JobLoop:
             raise failure[0]
         return outcome[0]
 
-    async def run_awaited(self, coro: Any, timeout: float = 30.0) -> Any:
+    async def run_awaited(self, coro: Any, timeout: float = WAIT_TIMEOUT_S) -> Any:
         """Run ``coro`` as one job on this loop from a running loop, which it does not block."""
         return await asyncio.to_thread(self.run, coro, timeout)
 

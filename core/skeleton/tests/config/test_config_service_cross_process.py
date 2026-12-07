@@ -19,8 +19,8 @@ import time
 from pathlib import Path
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests.config._config_service_children import (
-    EVENT_BOUND_S,
     marker_on_the_dropped_key,
     profile_dropping_a_key,
     shared_manifest,
@@ -115,8 +115,8 @@ def test_a_marker_written_by_one_worker_during_another_workers_profile_apply_is_
         marker_waiting.set()
         profile_outcome = _outcome(profile_out, "the profile worker", deadline)
         marker_outcome = _outcome(marker_out, "the marker worker", deadline)
-        profile.join(EVENT_BOUND_S)
-        marker.join(EVENT_BOUND_S)
+        profile.join(WAIT_TIMEOUT_S)
+        marker.join(WAIT_TIMEOUT_S)
         assert (profile.exitcode, marker.exitcode) == (0, 0)
     finally:
         for proc in (profile, marker):

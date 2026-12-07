@@ -9,13 +9,13 @@ from tai42_contract.conversations import (
     ApiConversationRoute,
 )
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     FakeChannel,
     FakeManager,

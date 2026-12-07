@@ -7,6 +7,7 @@ import asyncio
 import anyio
 import pytest
 
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 from tai42_kit.utils.uncancellable_wait import (
     finish_after_failure,
     finish_through_cancellation,
@@ -101,6 +102,7 @@ async def test_a_wait_never_cancels_the_work_it_waits_on() -> None:
     assert task.result() == "finished"
 
 
+@in_virtual_time
 async def test_a_bounded_wait_cancels_the_task_at_its_deadline_and_awaits_its_end() -> None:
     dying: list[str] = []
 
@@ -119,7 +121,8 @@ async def test_a_bounded_wait_cancels_the_task_at_its_deadline_and_awaits_its_en
     assert await wait_through_cancellation(task, until=started + 0.05) is None
     assert task.cancelled()
     assert dying == ["ended"]
-    assert 0.05 <= loop.time() - started < 1
+    # The deadline, then the task's own end.
+    assert loop.time() - started == pytest.approx(0.05 + 0.02)
 
 
 async def test_a_bounded_wait_cancelled_returns_the_first_cancellation_once_the_deadline_cut_the_task() -> None:
@@ -136,6 +139,7 @@ async def test_a_bounded_wait_cancelled_returns_the_first_cancellation_once_the_
     assert task.cancelled()
 
 
+@in_virtual_time
 async def test_a_wait_whose_task_ends_before_its_deadline_leaves_the_task_as_it_ended() -> None:
     work = _Work(steps=2)
     task = asyncio.ensure_future(work.run())
@@ -169,6 +173,7 @@ async def test_a_finish_after_a_cancellation_runs_the_work_through_further_cance
     assert raised.value.__notes__ == ["the end failed: RuntimeError('delete failed')"]
 
 
+@in_virtual_time
 async def test_a_finish_whose_work_outlives_its_bound_cuts_it_and_notes_the_cut() -> None:
     failed = RuntimeError("the create failed")
     loop = asyncio.get_running_loop()
@@ -176,11 +181,11 @@ async def test_a_finish_whose_work_outlives_its_bound_cuts_it_and_notes_the_cut(
 
     with pytest.raises(RuntimeError) as raised:
         await asyncio.wait_for(
-            finish_after_failure(asyncio.Event().wait(), failed, timeout_seconds=0.1, what="the end"), 5
+            finish_after_failure(asyncio.Event().wait(), failed, timeout_seconds=0.1, what="the end"), WAIT_TIMEOUT_S
         )
     assert raised.value is failed
     assert raised.value.__notes__ == ["the end was cut at 0.1 s"]
-    assert 0.1 <= loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.1)
 
 
 async def test_a_finish_after_an_error_raises_a_cancellation_met_during_the_work_with_the_error_noted() -> None:

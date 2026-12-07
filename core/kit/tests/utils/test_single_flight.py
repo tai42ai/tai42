@@ -11,9 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.single_flight import SingleFlight
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 
 
 class _Reads:

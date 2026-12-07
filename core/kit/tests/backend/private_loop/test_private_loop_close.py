@@ -6,7 +6,6 @@ import asyncio
 import concurrent.futures
 import logging
 import threading
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any
 
@@ -16,8 +15,8 @@ from tai42_kit.backend import PrivateLoop, private_loop
 from tai42_kit.backend.testing import sleep_then
 from tai42_kit.clients import PooledClient
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
-from ..._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import _LOGGER
 
 
@@ -81,24 +80,27 @@ def test_a_private_loop_s_close_does_not_wait_on_the_threads_its_jobs_started(
     steps: list[tuple[str, asyncio.AbstractEventLoop]],
 ) -> None:
     """A thread cannot be cancelled: the loop closes at once, and the thread ends on its own."""
-    leave = threading.Event()
+    leave, left = threading.Event(), threading.Event()
     private = PrivateLoop()
 
+    def _waits_to_be_let_go() -> None:
+        leave.wait(WAIT_TIMEOUT_S)
+        left.set()
+
     async def _starts_a_thread() -> None:
-        asyncio.get_running_loop().run_in_executor(None, leave.wait, 30)
+        asyncio.get_running_loop().run_in_executor(None, _waits_to_be_let_go)
         await asyncio.sleep(0)
 
     private.run(_starts_a_thread())
-    started = time.monotonic()
     try:
         private.close()
-        elapsed = time.monotonic() - started
+        closed_while_the_thread_waits = not left.is_set()
     finally:
         leave.set()
 
     assert private.closed
     assert [step for step, _ in steps] == ["release"]
-    assert elapsed < 1, f"the close waited {elapsed:.1f}s on the job's thread"
+    assert closed_while_the_thread_waits, "the close waited on the job's thread"
 
 
 def test_a_private_loop_s_close_closes_the_async_generators_left_suspended_on_it_after_the_release(
@@ -255,7 +257,7 @@ def test_a_private_loop_s_close_ends_the_work_a_thread_hands_it_while_the_releas
         future = asyncio.run_coroutine_threadsafe(asyncio.sleep(30), private.loop)
         handed.set()
         try:
-            outcome.append(future.result(5))
+            outcome.append(future.result(WAIT_TIMEOUT_S))
         except BaseException as exc:
             outcome.append(exc)
 
@@ -265,11 +267,9 @@ def test_a_private_loop_s_close_ends_the_work_a_thread_hands_it_while_the_releas
 
     private.run(_starts_a_thread())
     private.close()
-    deadline = time.monotonic() + 3
-    while not outcome and time.monotonic() < deadline:
-        time.sleep(0.01)
+    poll_until_blocking(lambda: bool(outcome))
 
-    [ended] = outcome or [None]
+    [ended] = outcome
     assert isinstance(ended, concurrent.futures.CancelledError), f"the thread's wait did not end: {ended!r}"
     assert private.closed
 

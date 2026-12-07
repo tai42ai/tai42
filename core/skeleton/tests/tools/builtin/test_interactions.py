@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, InteractionResponse, SuspendedInteraction
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.access_control.write_audience import AudienceOutsidePersonError, UnknownAudienceError
 from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError
@@ -24,7 +25,6 @@ from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.client_ctx import client_ctx_recording
 from ..._fakes.principal_rows import principal_rows
 from ..._interactions_store import await_add_event, configure_interactions_store
-from ..._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)

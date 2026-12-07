@@ -24,6 +24,7 @@ from tai42_kit.backend.testing import (
     fire_store_on,
     host_loop_on_thread,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import current_state_context
 
 _SCHEDULE = StoredSchedule(
@@ -121,5 +122,5 @@ def test_the_host_loop_runs_on_its_own_thread_and_is_closed_after() -> None:
         return 42
 
     with host_loop_on_thread() as loop:
-        assert asyncio.run_coroutine_threadsafe(answer(), loop).result(5) == 42
+        assert asyncio.run_coroutine_threadsafe(answer(), loop).result(WAIT_TIMEOUT_S) == 42
     assert loop.is_closed()

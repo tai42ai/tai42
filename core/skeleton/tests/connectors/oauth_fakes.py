@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from .._waits import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 @dataclass

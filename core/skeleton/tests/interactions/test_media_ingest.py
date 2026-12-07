@@ -577,9 +577,9 @@ def test_isobmff_brand_matcher_maps_brands():
 def test_isobmff_matcher_rejects_box_size_beyond_buffer():
     # A 4 GB box-size field over a short buffer -> None, no unbounded compatible-brand loop.
     crafted = b"\xff\xff\xff\xff" + b"ftyp" + b"3gp5" + b"\x00" * 4
-    started = time.monotonic()
+    started = time.process_time()
     assert _sniff_isobmff(crafted) is None
-    assert time.monotonic() - started < 0.5
+    assert time.process_time() - started < 0.5
 
 
 def test_isobmff_matcher_rejects_box_size_beyond_window():

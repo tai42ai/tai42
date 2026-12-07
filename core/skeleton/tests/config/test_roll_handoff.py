@@ -27,6 +27,7 @@ from redis.exceptions import ResponseError
 from tai42_contract.app import tai42_app
 from tai42_kit.backend.job_run import dispatched_job
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 from tai42_kit.utils.run_bound import bounded_run
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
@@ -49,7 +50,6 @@ from tai42_skeleton.config.roll_handoff import RollHandOffUnknownError, RollNotH
 from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .._fakes.bus import FakeBus
-from .._waits import WAIT_TIMEOUT_S
 
 # A dispatched job admits itself on the bound app's lifecycle.
 tai42_app.bind(instance.app)
@@ -323,9 +323,13 @@ async def test_a_bounded_child_hands_a_roll_with_only_the_writer_to_restart_to_i
     assert op.writer_exits is True
 
 
+# The bound the member runs under: its turn's budget, or its job's.
+_BOUND_S = 0.2
+
+
 @asynccontextmanager
 async def _under_turn_budget(turn_timeout: Any) -> AsyncIterator[None]:
-    turn_timeout("0.2")
+    turn_timeout(str(_BOUND_S))
     async with turn_budget():
         yield
 
@@ -333,12 +337,13 @@ async def _under_turn_budget(turn_timeout: Any) -> AsyncIterator[None]:
 @asynccontextmanager
 async def _under_job_budget(_turn_timeout: Any) -> AsyncIterator[None]:
     # An in-process backend job runs its tool in ``dispatched_job`` under the backend's job budget.
-    async with dispatched_job(budget=0.2):
-        async with asyncio.timeout(0.2):
+    async with dispatched_job(budget=_BOUND_S):
+        async with asyncio.timeout(_BOUND_S):
             yield
 
 
 @pytest.mark.parametrize("bound", [_under_turn_budget, _under_job_budget], ids=["turn-budget", "job-budget"])
+@in_virtual_time
 async def test_a_bounded_member_hands_off_a_writer_only_roll_so_its_exit_never_waits_under_the_bound(
     monkeypatch: pytest.MonkeyPatch, turn_timeout: Any, bound: Any
 ) -> None:

@@ -7,7 +7,7 @@ import contextlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .._waits import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 class Held:

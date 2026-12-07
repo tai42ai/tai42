@@ -25,6 +25,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.states import StateContext
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.interactions import visit as visit_module
@@ -44,7 +45,6 @@ from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_error, response_json
-from .._waits import WAIT_TIMEOUT_S
 from ._json_body_stand_in import json_body_stand_in
 
 

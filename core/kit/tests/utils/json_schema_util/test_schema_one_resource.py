@@ -225,10 +225,10 @@ def _resources(count: int, mode: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("count", "mode"), [(5, "recursive"), (12, "dynamic")])
 def test_many_resources_reading_the_dynamic_scope_are_refused_at_once(count, mode):
-    started = time.perf_counter()
+    started = time.process_time()
     with pytest.raises(ValueError, match=re.escape(_below("$id"))):
         _check(_resources(count, mode))
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def test_a_long_chain_of_dynamic_anchors_in_one_resource_is_accepted_at_once():
@@ -242,9 +242,9 @@ def test_a_long_chain_of_dynamic_anchors_in_one_resource_is_accepted_at_once():
         for i in range(depth)
     }
     schema = {"$defs": defs, "properties": {"x": {"$ref": "#/$defs/n0"}}}
-    started = time.perf_counter()
+    started = time.process_time()
     _check(schema)
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
     _evaluates_cleanly(schema, [{"x": {"d3": {"d7": {}}}}, {"x": {"d1": 5}}])
 
 

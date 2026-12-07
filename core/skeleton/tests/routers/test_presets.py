@@ -23,6 +23,7 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
@@ -49,7 +50,6 @@ from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELD
 from .._fakes.recording_storage import RecordingStorage
 from .._http_requests import json_request, raw_json_request
 from .._http_responses import response_data, response_error, response_json
-from .._waits import WAIT_TIMEOUT_S
 from .._writer_exit_edge import stand_in_edge
 from ..versioning._backup_pg import FakeVersioningBackupPg
 from ..versioning.conftest import FakeVersioningPg

@@ -16,6 +16,7 @@ import asyncio
 import threading
 
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
@@ -124,9 +125,6 @@ blocking_sync_finished = threading.Event()
 # Records each thread that ran ``blocking_sync_tool`` to its end — a marker the turn
 # budget cannot prevent once the body is running on a worker thread.
 blocking_sync_completions: list[str] = []
-# The longest the body holds for ``release``; a body never released raises instead of
-# parking its worker thread forever.
-BLOCKING_SYNC_RELEASE_TIMEOUT = 30.0
 
 
 @tai42_app.tools.tool
@@ -138,8 +136,8 @@ def blocking_sync_tool() -> str:
     but Python cannot cancel a running thread, so this body runs to its end and records
     here regardless."""
     blocking_sync_started.set()
-    if not blocking_sync_release.wait(BLOCKING_SYNC_RELEASE_TIMEOUT):
-        raise TimeoutError(f"blocking_sync_tool was not released within {BLOCKING_SYNC_RELEASE_TIMEOUT}s")
+    if not blocking_sync_release.wait(WAIT_TIMEOUT_S):
+        raise TimeoutError(f"blocking_sync_tool was not released within {WAIT_TIMEOUT_S}s")
     blocking_sync_completions.append("blocking_sync_tool")
     blocking_sync_finished.set()
     return "blocking-done"

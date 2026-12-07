@@ -26,6 +26,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.types import ASGIApp
 from tai42_contract.sub_mcp import RouteConfig
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import sub_mcp_app as sub_mcp_app_module
@@ -38,7 +39,6 @@ from tai42_skeleton.app.sub_mcp_app import (
 )
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-from .._waits import WAIT_TIMEOUT_S
 from ._deferred_retire_tail import deferred_tails_finished
 
 
@@ -988,7 +988,9 @@ def test_a_replace_register_from_another_loop_awaits_the_close_on_the_owner_loop
     owner_thread.start()
     r._owner_loop = owner_loop
 
-    asyncio.run_coroutine_threadsafe(r.register_sub_mcp_app("svc", [], transport="stdio"), owner_loop).result(5)
+    asyncio.run_coroutine_threadsafe(r.register_sub_mcp_app("svc", [], transport="stdio"), owner_loop).result(
+        WAIT_TIMEOUT_S
+    )
     closed_on: dict[str, Any] = {}
 
     async def _record() -> None:

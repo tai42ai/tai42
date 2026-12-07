@@ -13,11 +13,11 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SessionWorld,
@@ -42,14 +42,12 @@ async def test_a_stop_during_the_kind_s_start_ends_the_hold_at_the_start_s_exit_
 ) -> None:
     caplog.set_level(logging.INFO)
     session_id, task, sending = await _an_input_held_in_its_start(world)
-    loop = asyncio.get_running_loop()
-    began = loop.time()
     stopping = asyncio.create_task(stop_holders())
     await asyncio.sleep(0.2)
     assert not stopping.done()
     world.kind.hold_start.set()
     await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
-    assert loop.time() - began < 2
+    # A stop that did not end the hold at the start's exit would end it at its bound, cancelling the task.
     assert not task.cancelled()
     assert task.exception() is None
     assert worker_stop_lines(caplog, session_id) == [
@@ -78,8 +76,8 @@ async def test_a_stop_past_the_bound_ends_the_holder_s_task_and_its_pending_fail
     await listener_fails(world)
     loop = asyncio.get_running_loop()
     began = loop.time()
-    await stop_holders()
-    assert 0.5 <= loop.time() - began < 2
+    await asyncio.wait_for(stop_holders(), WAIT_TIMEOUT_S)
+    assert loop.time() - began >= 0.5
     assert task.cancelled()
     assert worker_stop_lines(caplog, session_id) == [
         (

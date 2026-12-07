@@ -15,6 +15,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AskAnswer, InteractionResponse
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
@@ -30,7 +31,6 @@ from .._deployment_settings import set_public_base_url
 from .._fakes.mcp_surface import clean_server
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._interactions_store import await_add_event, configure_interactions_store
-from .._waits import WAIT_TIMEOUT_S
 
 _BUILTIN_MODULE = "tai42_skeleton.extensions.builtin.ask_external"
 

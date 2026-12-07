@@ -12,6 +12,7 @@ import re
 
 import pytest
 from tai42_contract.errors import UnavailableError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.caps import get_turn_caps
 from tai42_skeleton.conversations.models import DeliveryStatus
@@ -21,7 +22,6 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     _channel_route,
     pause_call,

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 from tai42_contract.storage import Storage
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.storage.provider_records import (
@@ -22,7 +23,6 @@ from tai42_skeleton.storage.provider_records import (
 )
 
 from .._fakes.local_storage import install_local_storage
-from .._waits import WAIT_TIMEOUT_S
 
 ALICE = StoredFileOwnership(owner="alice")
 BOB = StoredFileOwnership(owner="bob")

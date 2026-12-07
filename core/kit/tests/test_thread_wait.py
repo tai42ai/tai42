@@ -10,8 +10,7 @@ import threading
 import pytest
 
 from tai42_kit.thread_wait import _resolve, hold_on_thread, wait_on_thread
-
-from ._waits import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # Budget for an event that must NOT fire (short: proves non-progress cheaply).
 _STAYS_CLEAR = 0.2

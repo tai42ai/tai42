@@ -11,6 +11,7 @@ from tai42_contract.ownership import OwnerUnboundError, RecordDisabledError, Rec
 from tai42_contract.presets import PresetOwnership
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationFailedError
@@ -30,7 +31,6 @@ from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.preset_ownership import store_preset_body
 from ..._fakes.tool_runs_redis import FakeRedis
-from ..._waits import WAIT_TIMEOUT_S
 from .conftest import _create, _manifest
 
 

@@ -11,13 +11,13 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._waits import WAIT_TIMEOUT_S
 
 
 class _InMemoryStorage(InMemoryTextStorage):

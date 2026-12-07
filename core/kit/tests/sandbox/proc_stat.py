@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
+
+from tai42_kit.time_testing import poll_until_blocking
 
 
 def _stat_fields(pid: int) -> list[str]:
@@ -25,12 +26,5 @@ def stat_start_time(pid: int) -> int:
 
 
 def wait_asleep(pid: int) -> None:
-    """Return once process ``pid`` sleeps: the state, the 3rd field of its ``stat``, is ``S``.
-
-    Fails when it does not within 10 s.
-    """
-    deadline = time.monotonic() + 10
-    while (state := _stat_fields(pid)[0]) != "S":
-        if time.monotonic() > deadline:
-            raise AssertionError(f"process {pid} does not sleep within 10 s: its state is {state}")
-        time.sleep(0.01)
+    """Return once process ``pid`` sleeps: the state, the 3rd field of its ``stat``, is ``S``."""
+    poll_until_blocking(lambda: _stat_fields(pid)[0] == "S")

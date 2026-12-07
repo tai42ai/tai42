@@ -19,6 +19,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session
@@ -39,7 +40,6 @@ from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import _redis, commands_key, events_key
 
 from .._fakes.hanging_call import hang_signalling
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     LISTENER_LOST,

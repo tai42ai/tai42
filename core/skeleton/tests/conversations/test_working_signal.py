@@ -9,11 +9,11 @@ import math
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 
-from .._waits import WAIT_TIMEOUT_S
 from ._working_signal_support import (
     LOGGER,
     REAL_SLEEP,

@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_kit.sandbox.conformance_harness import moved_clock, overridden_settings, raising, wrapped_primitive
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._process_app import bind_app_with_empty_manifest
-from tests._waits import WAIT_TIMEOUT_S
 
 import tai42_skeleton.sandbox.reaper as reaper_mod
 from tai42_skeleton.sandbox.reaper import run_sandbox_reap_loop

@@ -8,8 +8,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from tai42_kit.process_testing import kill_process_group
-
-WRAPPED_EXEC_TIMEOUT = 10
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 @contextlib.asynccontextmanager
@@ -22,7 +21,7 @@ async def wrapped_exec(
     wrapper's group and the argv's own group that pidfile names, so a block that fails before a
     kill reached the argv fails with its own error. It then reads the output to its end, so its
     pipes are closed once every process holding them is gone; a process still holding them
-    fails the test once :data:`WRAPPED_EXEC_TIMEOUT` passes.
+    fails the test once :data:`WAIT_TIMEOUT_S` passes.
     """
     proc = await asyncio.create_subprocess_exec(
         "sh",
@@ -44,4 +43,4 @@ async def wrapped_exec(
             groups.append(int((directory / f"tai-exec.{exec_id}").read_text()))
         for group in groups:
             kill_process_group(group)
-        await asyncio.wait_for(proc.communicate(), WRAPPED_EXEC_TIMEOUT)
+        await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)

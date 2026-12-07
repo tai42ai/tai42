@@ -29,6 +29,7 @@ from tai42_contract.presets import PresetOutputStage, preset_output_failed_outco
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._interactions_store import await_add_event
 
 from tai42_skeleton.app.instance import app
@@ -48,7 +49,6 @@ from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.mcp_surface import clean_server
 from .._interactions_store import configure_interactions_store
-from .._waits import WAIT_TIMEOUT_S
 from ._continuation_support import await_continuation_tasks
 
 pytestmark = [

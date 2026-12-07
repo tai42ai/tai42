@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import multiprocessing
 import os
@@ -10,6 +9,7 @@ import subprocess
 import sys
 import threading
 from multiprocessing.queues import Queue
+from multiprocessing.sharedctypes import Synchronized
 from multiprocessing.synchronize import Barrier
 from pathlib import Path
 
@@ -17,8 +17,8 @@ import pytest
 
 from tai42_kit.liveness import BackendLivenessSettings, LivenessFile, check_liveness
 from tai42_kit.liveness import file as file_module
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.process_testing import flock_pids
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 
 class _Clock:
@@ -278,16 +278,23 @@ def test_from_settings_uses_the_path_and_interval(tmp_path: Path) -> None:
     assert writer.interval == 2.0
 
 
-def _claim_in_child(path: Path, at_check: Barrier, done: Barrier, outcomes: Queue[str]) -> None:
-    """Report once into ``path``, meeting the other claimant right after reading the file's owner."""
+def _claim_in_child(
+    path: Path, at_check: Barrier, done: Barrier, decided: Synchronized[int], outcomes: Queue[str]
+) -> None:
+    """Report once into ``path``, meeting the other claimant right after reading the file's owner.
+
+    Outside the claim lock the two claimants meet there, so they check at once. Under the claim lock
+    the other claimant cannot arrive: the holder goes on once the other waits for the lock or has decided.
+    """
     read_owner = file_module._owner
 
     def owner_then_meet(target: Path) -> int | None:
         owner = read_owner(target)
-        # Under the claim lock the other claimant cannot arrive; the meeting then breaks at its
-        # timeout and this claim goes on.
-        with contextlib.suppress(threading.BrokenBarrierError):
-            at_check.wait(timeout=2.0)
+        holding, _ = flock_pids(target.parent)
+        if os.getpid() in holding:
+            poll_until_blocking(lambda: decided.value > 0 or bool(flock_pids(target.parent)[1]))
+        else:
+            at_check.wait(timeout=WAIT_TIMEOUT_S)
         return owner
 
     file_module._owner = owner_then_meet
@@ -297,6 +304,8 @@ def _claim_in_child(path: Path, at_check: Barrier, done: Barrier, outcomes: Queu
         outcomes.put(f"refused: {exc}")
     else:
         outcomes.put("claimed")
+    with decided.get_lock():
+        decided.value += 1
     # Both claimants stay alive until each has decided, so each sees the other as a live owner.
     done.wait(timeout=WAIT_TIMEOUT_S)
 
@@ -307,8 +316,10 @@ def test_two_processes_claiming_one_file_at_once_leave_one_owner(tmp_path: Path,
     if left_by == "a dead process":
         path.write_text(f"{_dead_pid()}\n5\n")
     context = multiprocessing.get_context("fork")
-    at_check, done, outcomes = context.Barrier(2), context.Barrier(2), context.Queue()
-    children = [context.Process(target=_claim_in_child, args=(path, at_check, done, outcomes)) for _ in range(2)]
+    at_check, done, decided, outcomes = context.Barrier(2), context.Barrier(2), context.Value("i", 0), context.Queue()
+    children = [
+        context.Process(target=_claim_in_child, args=(path, at_check, done, decided, outcomes)) for _ in range(2)
+    ]
     for child in children:
         child.start()
     results = sorted(outcomes.get(timeout=WAIT_TIMEOUT_S) for _ in children)

@@ -23,9 +23,9 @@ pytest.importorskip("redis")
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tai42_kit.clients.impl import redis as redis_mod
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .._event_loops import on_every_loop  # noqa: TID252 shared with the sandbox host tests
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from ._redis_kit_connections import async_kit_connection, kit_options, sync_kit_connection
 from ._redis_log import LOGGER, kit_warnings, on_warning

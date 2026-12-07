@@ -10,7 +10,6 @@ SKIP VISIBLY.
 from __future__ import annotations
 
 import asyncio
-import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -23,6 +22,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -38,6 +38,9 @@ from .conftest import install, make_discovered_descriptor
 from .oauth_fakes import FakeOAuthServer, Reply
 
 pytestmark = pytest.mark.integration
+
+# The budget a caller gives the lock's holder; the holder is still in its lock when it runs out.
+_CALLER_BUDGET_S = 0.2
 
 
 @pytest.fixture
@@ -74,29 +77,34 @@ async def _hold(cid: str, held: asyncio.Event) -> None:
 async def test_a_holder_cancelled_by_wait_for_gives_the_key_back(real_redis: list[str]) -> None:
     cid = _cid(real_redis)
     held = asyncio.Event()
+    holder = asyncio.ensure_future(_hold(cid, held))
+    await asyncio.wait_for(held.wait(), WAIT_TIMEOUT_S)
+    # The wait_for runs out on the holding task and cancels it.
     with pytest.raises(TimeoutError):
-        await asyncio.wait_for(_hold(cid, held), 0.3)
-    assert held.is_set()
+        await asyncio.wait_for(holder, _CALLER_BUDGET_S)
     assert await _key(cid) is None
-    started = time.monotonic()
     token = await _acquire(cid)
     assert token is not None
-    assert time.monotonic() - started < 0.5
     await _release(cid, token)
 
 
 async def test_a_holder_cancelled_by_an_anyio_scope_gives_the_key_back(real_redis: list[str]) -> None:
     cid = _cid(real_redis)
     held = asyncio.Event()
-    with anyio.move_on_after(0.3) as scope:
+    scope = anyio.CancelScope()
+
+    async def _cancel_once_held() -> None:
+        await asyncio.wait_for(held.wait(), WAIT_TIMEOUT_S)
+        scope.cancel()
+
+    canceller = asyncio.ensure_future(_cancel_once_held())
+    with scope:
         await _hold(cid, held)
+    await canceller
     assert scope.cancelled_caught
-    assert held.is_set()
     assert await _key(cid) is None
-    started = time.monotonic()
     token = await _acquire(cid)
     assert token is not None
-    assert time.monotonic() - started < 0.5
     await _release(cid, token)
 
 
@@ -177,9 +185,9 @@ async def test_a_cancelled_refresh_through_the_real_lock_finishes_and_gives_the_
     await discovery.discover(mcp, bound_issuer=f"{fake.base}/a")
     if cancel == "wait_for":
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(refresh_mod.serve_record(cid), 0.2)
+            await asyncio.wait_for(refresh_mod.serve_record(cid), _CALLER_BUDGET_S)
     else:
-        with anyio.move_on_after(0.2) as scope:
+        with anyio.move_on_after(_CALLER_BUDGET_S) as scope:
             await refresh_mod.serve_record(cid)
         assert scope.cancelled_caught
     stored = store.record()

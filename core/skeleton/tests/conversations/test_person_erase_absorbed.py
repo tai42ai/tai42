@@ -9,6 +9,7 @@ import asyncio
 import json
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import intake as intake_module
@@ -16,7 +17,6 @@ from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     _channel_route,
     past_deadline,

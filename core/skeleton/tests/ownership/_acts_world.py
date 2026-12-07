@@ -28,6 +28,7 @@ from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
@@ -42,7 +43,6 @@ from tai42_skeleton.sessions.ownership import session_registration
 
 from .._fakes.caller_identity import caller_identity
 from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
-from .._waits import WAIT_TIMEOUT_S
 from ._held import Held
 
 OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"

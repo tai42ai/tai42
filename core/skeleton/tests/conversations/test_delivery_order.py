@@ -18,6 +18,7 @@ from itertools import pairwise
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, DeliveryReceipt
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.app.instance import app as skeleton_app
@@ -30,7 +31,6 @@ from tai42_skeleton.conversations.send_scope import current_send_scope, send_sco
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     LuaEnv,
     _channel_route,
@@ -40,7 +40,6 @@ from .conftest import (
     send_records,
 )
 from .delivery_harness import ScriptedSendChannel, answered_parts_record, no_grace_timers
-from .virtual_time import in_virtual_time
 
 # Every ``notify_user`` send also writes the in-app notifications feed.
 pytestmark = pytest.mark.usefixtures("sink_redis", no_grace_timers.__name__)
@@ -242,7 +241,7 @@ async def test_a_receipt_that_landed_before_the_hold_releases_the_next_part_at_o
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.sends == ["first", "second"]
-    assert channel.sent_at[1] - channel.sent_at[0] < _WAIT / 2
+    assert channel.sent_at[1] - channel.sent_at[0] == 0
 
 
 @in_virtual_time
@@ -265,7 +264,7 @@ async def test_a_notify_user_send_waits_for_the_answer_last_sent_to_the_same_par
     # Another participant of the same channel is not held.
     elsewhere = time.monotonic()
     await notify_user(ChannelNotification(message="elsewhere", recipient=_OTHER_ADDRESS), channel=_CHANNEL)
-    assert time.monotonic() - elsewhere < _WAIT / 2
+    assert time.monotonic() - elsewhere == 0
 
     notice = asyncio.ensure_future(
         notify_user(ChannelNotification(message="follow-up", recipient=_ADDRESS), channel=_CHANNEL)
@@ -317,7 +316,7 @@ async def test_a_resumed_send_sends_its_next_part_at_once(lua_env, wire):
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
     assert channel.sends == ["second"]
-    assert channel.sent_at[0] - started < _WAIT / 2
+    assert channel.sent_at[0] - started == 0
 
 
 @in_virtual_time
@@ -444,7 +443,7 @@ async def test_await_delivery_returns_once_the_message_is_reported_delivered(lua
 
     await ConversationsFacet(skeleton_app).await_delivery(_CHANNEL, "p-1")
 
-    assert time.monotonic() - started < _WAIT / 2
+    assert time.monotonic() - started == 0
 
 
 @in_virtual_time

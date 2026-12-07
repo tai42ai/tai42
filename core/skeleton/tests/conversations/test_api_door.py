@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 from tai42_contract.conversations import ReplyTexts
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -14,7 +15,6 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     EchoTool,
     FakeChannel,

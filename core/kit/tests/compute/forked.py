@@ -13,8 +13,9 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from tai42_kit.compute.testing import REPORT_BOUND_SECONDS, read_report, report_to, wait_exit
+from tai42_kit.compute.testing import read_report, report_to, wait_exit
 from tai42_kit.process_testing import kill_process
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 @dataclass
@@ -25,7 +26,7 @@ class ForkedChild:
     _report: int
     _reap: Callable[[float], int | None]
 
-    def result(self, timeout: float = REPORT_BOUND_SECONDS) -> object:
+    def result(self, timeout: float = WAIT_TIMEOUT_S) -> object:
         """What the child's function returned; raises ``AssertionError`` with its traceback when it raised."""
         value = read_report(self._report, self.pid, timeout)
         exit_code = self._reap(timeout)
@@ -73,12 +74,12 @@ def fork_daemonic_child(body: Callable[[], object]) -> ForkedChild:
     return ForkedChild(process.pid, read_fd, reap)
 
 
-def in_forked_process(body: Callable[[], object], timeout: float = REPORT_BOUND_SECONDS) -> object:
+def in_forked_process(body: Callable[[], object], timeout: float = WAIT_TIMEOUT_S) -> object:
     """Run ``body`` in a plain forked child and return what it returned."""
     return fork_child(body).result(timeout)
 
 
-def report_and_exit(read_fd: int, pid: int, timeout: float = REPORT_BOUND_SECONDS) -> tuple[object, int]:
+def report_and_exit(read_fd: int, pid: int, timeout: float = WAIT_TIMEOUT_S) -> tuple[object, int]:
     """The report on ``read_fd`` and the exit code of the child ``pid``, killed once its report fails."""
     try:
         report = read_report(read_fd, pid, timeout)

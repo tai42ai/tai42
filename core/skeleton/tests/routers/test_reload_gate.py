@@ -30,6 +30,7 @@ from fastmcp.exceptions import ToolError
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, ReloadGate, reload_gate
@@ -49,7 +50,6 @@ from .._fakes.bus import FakeBus
 from .._fakes.projected_tools import projected_operation_tools
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_json
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from ..app._admitted_request import served_request
 from ._env_config_store import EnvConfigStore, EnvReloadAdmin
 
@@ -175,12 +175,10 @@ async def test_a_reimporting_reload_a_job_runs_does_not_wait_on_that_jobs_span(
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
-            started = time.monotonic()
             await gate.run(body, reimports=True)
-            waited = time.monotonic() - started
 
+    # A body that waited on the job's span would wait out its WAIT_TIMEOUT_S, logging the quiesce error.
     assert ran.is_set()
-    assert waited < 3.0
     assert not caplog.records
     assert not fork_gate.blocked
 
@@ -192,12 +190,11 @@ async def test_two_jobs_running_a_reimporting_reload_at_once_do_not_hold_each_ot
     fork gate while the second waits for that lock with its own job span open. The first
     reload's body starts at once, with no quiesce error, and then the second runs."""
     gate = ReloadGate()
-    entered: dict[str, float] = {}
+    entered: list[str] = []
     first_holds_the_lock = asyncio.Event()
-    started = time.monotonic()
 
     async def body(name: str) -> None:
-        entered[name] = time.monotonic() - started
+        entered.append(name)
 
     async def first_job() -> None:
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
@@ -218,11 +215,11 @@ async def test_two_jobs_running_a_reimporting_reload_at_once_do_not_hold_each_ot
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         second = asyncio.create_task(second_job())
-        await asyncio.sleep(0.05)
-        await asyncio.wait_for(asyncio.gather(first_job(), second), 60.0)
+        await poll_until(lambda: fork_gate.live_spans == 1)  # the second job's span is open
+        await asyncio.wait_for(asyncio.gather(first_job(), second), WAIT_TIMEOUT_S)
 
-    assert entered["first"] < 3.0
-    assert entered["second"] >= entered["first"]
+    # A first body that waited on the second job's span would log the quiesce error.
+    assert entered == ["first", "second"]
     assert not caplog.records
     assert not fork_gate.blocked
 
@@ -346,17 +343,20 @@ async def test_a_job_on_its_own_loop_running_a_reimporting_reload_beside_another
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         second = threading.Thread(target=second_job, name="test-second-job")
         second.start()
-        await asyncio.sleep(0.05)
+        await poll_until(lambda: fork_gate.live_spans == 1)  # the second job's span is open
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
-            await asyncio.wait_for(gate.run(lambda: body("first"), reimports=True), 60.0)
-        await asyncio.to_thread(second.join, 60.0)
+            await asyncio.wait_for(gate.run(lambda: body("first"), reimports=True), WAIT_TIMEOUT_S)
+        await asyncio.to_thread(second.join, WAIT_TIMEOUT_S)
 
     assert errors == []
-    first_began, first_ended = windows["first"]
-    assert first_began < 3.0
+    _, first_ended = windows["first"]
     assert windows["second"][0] >= first_ended
     assert not caplog.records
     assert not fork_gate.blocked
+
+
+# The queued job's own timeout, which runs out while the re-importing reload holds the lock.
+_QUEUED_JOB_TIMEOUT_S = 0.2
 
 
 @pytest.mark.parametrize("stop", ["timeout", "cancel"])
@@ -385,7 +385,7 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
             await lock_held.wait()
             try:
                 if stop == "timeout":
-                    async with asyncio.timeout(0.2):
+                    async with asyncio.timeout(_QUEUED_JOB_TIMEOUT_S):
                         await gate.run(nothing, reimports=True)
                 else:
                     await gate.run(nothing, reimports=True)
@@ -407,7 +407,7 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
         may_end.set()
         await asyncio.wait_for(reload, WAIT_TIMEOUT_S)
         with pytest.raises(TimeoutError if stop == "timeout" else asyncio.CancelledError):
-            await asyncio.wait_for(queued, 10.0)
+            await asyncio.wait_for(queued, WAIT_TIMEOUT_S)
 
     assert seen == [True]
     assert not caplog.records

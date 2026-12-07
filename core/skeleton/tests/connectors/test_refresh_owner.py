@@ -18,6 +18,7 @@ import anyio
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -25,12 +26,14 @@ from tai42_skeleton.connectors.oauth import crypto, discovery
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.refresh import ConnectorErroredError, serve_record
 
-from .._waits import WAIT_TIMEOUT_S
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2, install, make_discovered_descriptor
 from .credential_path import job_loop
 from .credential_path import owner_loop as serving_stand_in
 from .oauth_fakes import FakeOAuthServer, Reply
+
+# The budget a caller of the refresh gives it; the refresh is held past it.
+_CALLER_BUDGET_S = 0.2
 
 APP = "app-1"
 
@@ -219,16 +222,13 @@ async def test_a_job_loop_caller_leaves_at_its_budget_and_the_refresh_still_comp
     _slow_token(fake, delay=0.0)
     await _warm(fake, owner_loop)
 
-    async def _caller() -> float:
-        started = time.monotonic()
+    async def _caller() -> None:
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(serve_record(CID), 0.2)
-        return time.monotonic() - started
+            await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
 
-    # The outer bound only stops a caller that never leaves from hanging the test.
+    # The refresh is held until after the caller returns, so a caller that waited for it never leaves.
     with job_loop() as job:
-        elapsed = await job.run_awaited(_caller(), 10)
-    assert elapsed < 1.0
+        await job.run_awaited(_caller())
     await _the_held_refresh_runs_on(store, owner_loop)
 
 
@@ -241,22 +241,17 @@ async def test_a_caller_on_the_owners_loop_leaves_at_its_budget(
     _slow_token(fake, delay=0.0)
     await _warm(fake, owner_loop)
 
-    async def _caller() -> float:
-        started = time.monotonic()
+    async def _caller() -> None:
         if cancel == "wait_for":
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(serve_record(CID), 0.2)
+                await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
         else:
-            with anyio.move_on_after(0.2) as scope:
+            with anyio.move_on_after(_CALLER_BUDGET_S) as scope:
                 await serve_record(CID)
             assert scope.cancelled_caught
-        return time.monotonic() - started
 
-    # The outer bound only stops a caller that never leaves from hanging the test.
-    elapsed = await asyncio.wait_for(
-        asyncio.wrap_future(asyncio.run_coroutine_threadsafe(_caller(), owner_loop)), WAIT_TIMEOUT_S
-    )
-    assert elapsed < 1.0
+    # The refresh is held until after the caller returns, so a caller that waited for it never leaves.
+    await asyncio.wait_for(asyncio.wrap_future(asyncio.run_coroutine_threadsafe(_caller(), owner_loop)), WAIT_TIMEOUT_S)
     await _the_held_refresh_runs_on(store, owner_loop)
 
 
@@ -346,15 +341,22 @@ async def test_an_owner_bound_in_another_process_is_not_live(owner_loop, monkeyp
 
 
 async def test_a_task_whose_only_waiter_left_logs_its_failure(owner_loop, caplog: pytest.LogCaptureFixture):
+    waiter_left = threading.Event()
+
     async def _start():
-        await asyncio.sleep(0.2)
+        await asyncio.to_thread(waiter_left.wait, WAIT_TIMEOUT_S)
         raise RuntimeError("the slow path broke")
+
+    def _failure_logged() -> bool:
+        return any(
+            "owned refresh of" in record.message and record.levelno == logging.ERROR for record in caplog.records
+        )
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.connectors.runtime.refresh_owner"):
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(refresh_owner.run(CID, _start), 0.05)
-        await asyncio.sleep(0.4)
-    assert any("owned refresh of" in record.message and record.levelno == logging.ERROR for record in caplog.records)
+            await asyncio.wait_for(refresh_owner.run(CID, _start), _CALLER_BUDGET_S)
+        waiter_left.set()
+        await poll_until(_failure_logged)
 
 
 # -- shutdown -----------------------------------------------------------------------------
@@ -376,9 +378,10 @@ async def test_aclose_with_a_store_that_never_answers_returns_at_its_bound(
     started = time.monotonic()
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.connectors.runtime.refresh_owner"):
         await asyncio.wait_for(
-            asyncio.wrap_future(asyncio.run_coroutine_threadsafe(refresh_owner.aclose(), owner_loop)), 10
+            asyncio.wrap_future(asyncio.run_coroutine_threadsafe(refresh_owner.aclose(), owner_loop)), WAIT_TIMEOUT_S
         )
-    assert 0.4 <= time.monotonic() - started < 1.5
+    # The store holds the owned refresh until released below: an aclose that waited for it never returns.
+    assert time.monotonic() - started >= 0.4
     assert not owned.done()
     assert any(CID in record.message and record.levelno == logging.ERROR for record in caplog.records)
     store.release.set()
@@ -483,13 +486,16 @@ async def test_a_blocked_owner_loop_holds_no_caller_past_its_budget(wiring: _Wir
     release = threading.Event()
     owner_loop.call_soon_threadsafe(release.wait)  # the shape of a configuration reload's build
 
-    async def _caller():
-        return await asyncio.wait_for(serve_record(CID), 0.2)
+    async def _caller() -> str:
+        try:
+            await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
+        except TimeoutError:
+            return "left at its budget"
+        return "served"
 
-    started = time.monotonic()
-    with job_loop() as job, pytest.raises(TimeoutError):
-        await job.run_awaited(_caller())
-    assert time.monotonic() - started < 0.5
+    # The owner loop stays blocked until after the caller returns, so a caller it held never leaves.
+    with job_loop() as job:
+        assert await job.run_awaited(_caller()) == "left at its budget"
     assert fake.requests_to("/a/token") == []
     release.set()
     await _eventually_rotated(store)

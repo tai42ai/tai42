@@ -16,6 +16,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data import run_jq_first
 from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
@@ -44,7 +45,6 @@ from .._fakes.stored_file_ownership import (
     install_stored_file_ownership,
     recorded_holds,
 )
-from .._waits import WAIT_TIMEOUT_S
 from ..versioning._backup_pg import FakeVersioningBackupConn, FakeVersioningBackupPg
 from .conftest import FakeAccessControlPg, FakeRedis
 

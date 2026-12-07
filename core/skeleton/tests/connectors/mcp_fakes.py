@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import socket
 import threading
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -19,8 +18,7 @@ from typing import Any
 import uvicorn
 from fastmcp import FastMCP
 from starlette.responses import Response
-
-from .._waits import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 # A policy maps the bearer token a request carries (``None`` when it carries none) to the refusal
 # to answer with, or ``None`` to serve the request.
@@ -157,11 +155,7 @@ def serve() -> Iterator[FakeMcpServer]:
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started:
-        if time.monotonic() > deadline:
-            raise RuntimeError("the fake MCP server did not start")
-        time.sleep(0.02)
+    poll_until_blocking(lambda: server.started)
     try:
         yield ref["server"]
     finally:

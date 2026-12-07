@@ -35,8 +35,8 @@ from tai42_contract.secrets import SecretValue
 from tai42_kit.monitoring import payload_ref
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel import attributes as attr
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import BlockingExporter, ReusableExporter, attrs, decoded, finished, only
 
 _TRACE = "0af7651916cd43dd8448eb211c80319c"

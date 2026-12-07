@@ -11,6 +11,7 @@ import pytest
 from tai42_contract.agent_kinds import BridgeCallResult
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import report_dispatch_usage
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.runs.connections_used import note_connection_used
@@ -19,7 +20,6 @@ from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, Sessi
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import call_held_between, no_asker, resolved_connection
 
 

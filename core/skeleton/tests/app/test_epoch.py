@@ -30,8 +30,8 @@ from tai42_kit.settings.cache_registry import (
     settings_cache,
     sweep_stale_settings,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, run_on_virtual_clock
 from tests._fakes.rebuild import no_rebuild
-from tests._fakes.virtual_clock import run_on_virtual_clock
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import admission as admission_mod
@@ -54,7 +54,6 @@ from tai42_skeleton.app.reload_gate import hold_recorded, recorded_wait, reload_
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .._waits import WAIT_TIMEOUT_S
 from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, SentinelServingApp, epoch_state_reset, install_boot, serve_sentinel
 from ._deferred_retire_tail import deferred_tails_finished
@@ -618,6 +617,7 @@ async def test_admission_wrapper_releases_an_exempt_stream_exactly_once() -> Non
     boot.release()  # cleanup A
 
 
+@in_virtual_time
 async def test_exemption_takes_effect_through_a_real_streaming_response() -> None:
     """PIN the fix against the REAL production path. The other exemption tests hand-set the
     ``_admission`` ContextVar or call the exempt in the wrapper's own frame — but in production
@@ -667,7 +667,7 @@ async def test_exemption_takes_effect_through_a_real_streaming_response() -> Non
         loop = asyncio.get_running_loop()
         t0 = loop.time()
         await ep._drain_in_flight(5.0)  # returns at once (idle), not after the 5s budget
-        assert loop.time() - t0 < 1.0, "the retire drain waited on the exempt stream"
+        assert loop.time() - t0 == 0, "the retire drain waited on the exempt stream"
     finally:
         unblock.set()
         await cancel_and_wait(served)

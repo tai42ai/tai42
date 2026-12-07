@@ -20,8 +20,7 @@ import threading
 import pytest
 
 from tai42_kit.signals import STOP_SIGNALS, SignalChain, signal_chain
-
-from ._waits import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 def _sigterm_installed() -> bool:

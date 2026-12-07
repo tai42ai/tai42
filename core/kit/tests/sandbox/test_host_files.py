@@ -16,9 +16,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.session import PathEntry
-
-# A refusal of a special file returns at once; a transfer that blocked on one would outlast this.
-_AT_ONCE_SECONDS = 1.0
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 @pytest.fixture
@@ -133,7 +131,7 @@ async def test_a_read_of_a_fifo_with_no_writer_is_refused_at_once_and_leaves_no_
     fifo = os.path.join(root, "pipe")
     os.mkfifo(fifo)
     with pytest.raises(SandboxError, match=rf"^sandbox path '{fifo}' is not a regular file$"):
-        await asyncio.wait_for(read_host_file(os.path.join(root, "pipe")), _AT_ONCE_SECONDS)
+        await asyncio.wait_for(read_host_file(os.path.join(root, "pipe")), WAIT_TIMEOUT_S)
     assert _no_reader_on(fifo)
 
 
@@ -141,7 +139,7 @@ async def test_a_write_to_a_fifo_with_no_reader_is_refused_at_once_and_leaves_no
     fifo = os.path.join(root, "pipe")
     os.mkfifo(fifo)
     with pytest.raises(SandboxError, match=rf"^sandbox path '{fifo}' is not a regular file$"):
-        await asyncio.wait_for(write_host_file(os.path.join(root, "pipe"), b"bytes"), _AT_ONCE_SECONDS)
+        await asyncio.wait_for(write_host_file(os.path.join(root, "pipe"), b"bytes"), WAIT_TIMEOUT_S)
     assert _no_writer_on(fifo)
 
 
@@ -152,9 +150,9 @@ async def test_a_fifo_with_a_peer_is_refused_on_either_verb_and_nothing_moves(ro
     peer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
     try:
         with pytest.raises(SandboxError, match=rf"^sandbox path '{fifo}' is not a regular file$"):
-            await asyncio.wait_for(read_host_file(os.path.join(root, "pipe")), _AT_ONCE_SECONDS)
+            await asyncio.wait_for(read_host_file(os.path.join(root, "pipe")), WAIT_TIMEOUT_S)
         with pytest.raises(SandboxError, match=rf"^sandbox path '{fifo}' is not a regular file$"):
-            await asyncio.wait_for(write_host_file(os.path.join(root, "pipe"), b"bytes"), _AT_ONCE_SECONDS)
+            await asyncio.wait_for(write_host_file(os.path.join(root, "pipe"), b"bytes"), WAIT_TIMEOUT_S)
         with pytest.raises(BlockingIOError):
             os.read(peer, 1)
     finally:

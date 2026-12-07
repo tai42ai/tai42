@@ -7,6 +7,7 @@ shares its pool.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import errno
 import logging
@@ -14,11 +15,14 @@ import multiprocessing
 import operator
 import os
 import select
+import shutil
 import signal
 import socket
+import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -33,10 +37,12 @@ from tai42_kit.compute import (
 )
 from tai42_kit.compute import fork_share as fork_share_module
 from tai42_kit.compute import process_pool as process_pool_module
+from tai42_kit.compute.job import job_name
 from tai42_kit.compute.testing import report_to
 from tai42_kit.compute.wire_sockets import wire_sockets
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from ..fifo_release import release_the_reader  # noqa: TID252 shared across the suite's packages
 from .descriptor_limit import at_descriptor_limit
 from .forked import fork_child, fork_daemonic_child, in_forked_process, report_and_exit
 
@@ -45,25 +51,46 @@ pytestmark = [
     pytest.mark.usefixtures("pool_of_one_worker"),
 ]
 
-_NO_RESULT = (
-    "the process holding the compute pool gave no result for time.sleep: "
-    "it ended, or it could not take or serve the job"
-)
+
+def _no_result_for(job: str) -> str:
+    return (
+        f"the process holding the compute pool gave no result for {job}: "
+        "it ended, or it could not take or serve the job"
+    )
+
+
+_HELD_JOB = job_name(Path.read_text)
 
 
 def _worker_pid() -> int:
     return asyncio.run(compute_pool().run(os.getpid, timeout=30))
 
 
-def _gone_within(pid: int, seconds: float) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.02)
+def _is_gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
     return False
+
+
+def _gone_at_last(pid: int) -> bool:
+    """Wait for ``pid`` to be gone: true once it is, an ``AssertionError`` at the bound."""
+    poll_until_blocking(lambda: _is_gone(pid))
+    return True
+
+
+@contextlib.contextmanager
+def _a_job_held_until_released() -> Iterator[Callable[[], str]]:
+    """A compute job that runs until the block ends: it reads a FIFO no writer opens before then."""
+    scratch = tempfile.mkdtemp()
+    fifo = Path(scratch) / "held"
+    os.mkfifo(fifo)
+    try:
+        yield fifo.read_text
+    finally:
+        release_the_reader(fifo)
+        shutil.rmtree(scratch)
 
 
 def _sharing(body: object) -> object:
@@ -134,7 +161,7 @@ def test_a_job_past_its_timeout_in_a_child_raises_timeout_error_and_the_parents_
             return {"raised": raised, "next": _worker_pid()}
 
         seen = fork_child(child).result()
-        return {"first_worker": first_worker, "first_worker_gone": _gone_within(first_worker, 5), **seen}  # type: ignore[dict-item]
+        return {"first_worker": first_worker, "first_worker_gone": _gone_at_last(first_worker), **seen}  # type: ignore[dict-item]
 
     seen = _sharing(body)
 
@@ -165,7 +192,7 @@ def test_cancelling_a_childs_job_terminates_its_worker_in_the_parent() -> None:
             return {"cancelled": asyncio.run(cancelled()), "next": _worker_pid()}
 
         seen = fork_child(child).result()
-        return {"first_worker": first_worker, "first_worker_gone": _gone_within(first_worker, 5), **seen}  # type: ignore[dict-item]
+        return {"first_worker": first_worker, "first_worker_gone": _gone_at_last(first_worker), **seen}  # type: ignore[dict-item]
 
     seen = _sharing(body)
 
@@ -185,7 +212,7 @@ def test_cancelling_a_childs_job_terminates_its_worker_while_a_grandchild_forked
                 grandchild = fork_child(lambda: time.sleep(5))
                 job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
-                gone = _gone_within(first_worker, 3)
+                gone = _gone_at_last(first_worker)
                 grandchild.result()
                 return gone
 
@@ -259,12 +286,12 @@ def _ends_its_parent_mid_job() -> object:
         loop = asyncio.get_running_loop()
         with _Parent() as parent:
             loop.call_later(0.3, os.kill, parent.pid, signal.SIGKILL)
-            started = time.monotonic()
-            seen = [await outcome(time.sleep, 3)]
+            # The job runs until its answer is in: an answer that waited for the job's end never comes.
+            with _a_job_held_until_released() as held:
+                seen = [await outcome(held)]
             # The next job is sent once the parent has closed its sockets.
             await parent.ended()
             seen.append(await outcome(operator.add, 1, 1))
-        seen.append("answered at once" if time.monotonic() - started < 2.5 else "answered late")
         return seen
 
     return asyncio.run(jobs())
@@ -299,9 +326,8 @@ def test_a_child_whose_sharing_parent_ended_gets_compute_pool_unavailable_error(
 
     assert in_forked_process(body) == {
         "seen": [
-            _NO_RESULT,
+            _no_result_for(_HELD_JOB),
             "the process holding the compute pool is gone; _operator.add cannot run",
-            "answered at once",
         ],
         "sharing_exit": -signal.SIGKILL,
     }
@@ -523,9 +549,7 @@ def test_a_serving_loop_that_ends_with_a_childs_job_in_flight_ends_that_job_and_
                 return "ran"
 
             in_flight = fork_child(child)
-            deadline = time.monotonic() + 5
-            while not share._server._connections and time.monotonic() < deadline:
-                time.sleep(0.01)
+            poll_until_blocking(lambda: bool(share._server._connections))
             time.sleep(0.2)  # the job reaches the worker
             loops[0].call_soon_threadsafe(loops[0].stop)
             outcome = in_flight.result()
@@ -540,7 +564,7 @@ def test_a_serving_loop_that_ends_with_a_childs_job_in_flight_ends_that_job_and_
             stop_compute_pool()
 
     assert in_forked_process(body) == {
-        "child": f"ComputePoolUnavailableError: {_NO_RESULT}",
+        "child": f"ComputePoolUnavailableError: {_no_result_for(job_name(time.sleep))}",
         "serving_thread_ended": True,
         "loop_closed": True,
         "tasks_pending": 0,
@@ -563,9 +587,7 @@ def test_a_serving_loop_that_ends_logs_the_error_and_a_childs_next_job_finds_the
         try:
             share = process_pool_module._share
             assert share is not None
-            deadline = time.monotonic() + 5
-            while share._server._serving_end.fileno() != -1 and time.monotonic() < deadline:
-                time.sleep(0.01)
+            poll_until_blocking(lambda: share._server._serving_end.fileno() == -1)
 
             def child() -> object:
                 try:
@@ -673,22 +695,23 @@ def _a_job_as_the_sharing_parent_is_killed(after: float) -> dict[str, object]:
 
     async def job() -> dict[str, object]:
         asyncio.get_running_loop().call_later(after, os.kill, os.getppid(), signal.SIGKILL)
-        started = time.monotonic()
-        try:
-            await asyncio.wait_for(compute_pool().run(time.sleep, 3, timeout=10), WAIT_TIMEOUT_S)
-        except ComputePoolUnavailableError as exc:
-            ended = str(exc)
-        except TimeoutError:
-            ended = f"no reply within {WAIT_TIMEOUT_S} s"
-        else:
-            ended = "ran"
-        return {"job": ended, "at_once": time.monotonic() - started < after + 2}
+        # The job runs until its answer is in: an answer that waited for the job's end never comes.
+        with _a_job_held_until_released() as held:
+            try:
+                await asyncio.wait_for(compute_pool().run(held, timeout=10), WAIT_TIMEOUT_S)
+            except ComputePoolUnavailableError as exc:
+                ended = str(exc)
+            except TimeoutError:
+                ended = f"no reply within {WAIT_TIMEOUT_S} s"
+            else:
+                ended = "ran"
+        return {"job": ended}
 
     return asyncio.run(job())
 
 
 _KILLED_MID_JOB = {
-    "seen": {"job": _NO_RESULT, "at_once": True},
+    "seen": {"job": _no_result_for(_HELD_JOB)},
     "sharing_exit": -signal.SIGKILL,
 }
 

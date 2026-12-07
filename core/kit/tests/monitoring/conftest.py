@@ -13,8 +13,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from tai42_kit.monitoring.otel import OtelWriter
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 _OTEL_ENV = (
     "OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED",

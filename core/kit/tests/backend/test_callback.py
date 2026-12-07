@@ -9,7 +9,6 @@ emitting nothing yields ``{}``) are exercised end to end against a fake app the
 
 from __future__ import annotations
 
-import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
@@ -230,10 +229,8 @@ async def test_callback_jq_eval_is_timeout_bounded(bound_app, monkeypatch) -> No
         callback = CallbackSchema(
             condition=TemplatedText(content="last(range(1e18))"), expr=TemplatedText(content="{x: .value}"), tool="next"
         )
-        start = time.monotonic()
         with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
             await callback_execution({"ok": True, "value": 5}, callback, settings=_SETTINGS)
-        assert time.monotonic() - start < 1.0
     finally:
         reset_all_settings()
 

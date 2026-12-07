@@ -25,6 +25,7 @@ from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy, report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import stop_session
@@ -42,7 +43,6 @@ from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.tools import retry as retry_module
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     BridgeWriteThrough,
     SessionWorld,

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record, person_routes
 from tai42_skeleton.conversations.thread_ids import (
@@ -22,8 +23,6 @@ from tai42_skeleton.conversations.thread_ids import (
     route_thread_id,
     thread_address,
 )
-
-from .._waits import WAIT_TIMEOUT_S
 
 
 def test_the_builders_spell_the_grammar() -> None:

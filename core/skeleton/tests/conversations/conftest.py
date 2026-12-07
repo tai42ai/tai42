@@ -40,6 +40,7 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions.models import MediaKind
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils import render as door_contract_module
 from tai42_kit.utils.data import jq_util
 from tests._fakes.addressing_channels import AddressingChannel
@@ -89,7 +90,6 @@ from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._interactions_store import configure_interactions_store
-from .._waits import WAIT_TIMEOUT_S
 from .fake_record_redis import FakeRecordRedis
 
 
@@ -1324,7 +1324,7 @@ async def _settle() -> None:
             tasks = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
             if not tasks:
                 return
-        await asyncio.wait(tasks, timeout=0.05)
+        await asyncio.wait(tasks, timeout=deadline - time.monotonic(), return_when=asyncio.FIRST_COMPLETED)
     pending = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
     if pending:
         raise AssertionError(

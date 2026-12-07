@@ -17,6 +17,7 @@ import asyncio
 from typing import cast
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.bus import WorkerBus
 from tai42_skeleton.app.writer_exit import (
@@ -28,7 +29,6 @@ from tai42_skeleton.app.writer_exit import (
 )
 
 from .._fakes.bus import FakeBus, fork_child_bus
-from .._waits import WAIT_TIMEOUT_S
 
 
 def _bus() -> FakeBus:

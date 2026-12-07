@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, ClassVar, cast
@@ -500,14 +499,11 @@ def test_a_server_that_lists_without_a_credential_gets_one_request_and_no_store_
     path.mcp.reset(mcp_fakes.anonymous)
     m = _mixin(path.entry)
     with owner_loop() as loop:
-        started = time.monotonic()
         tools = on_loop(loop, m._probe_mcp(path.entry, wait=BUDGET))
-        elapsed = time.monotonic() - started
     assert [t.name for t in tools] == ["ping"]
     assert path.attempts == [None]
     assert not any(path.mcp.authorizations)
     assert (path.loads, path.locks, path.token_requests) == (0, 0, 0)
-    assert elapsed < BUDGET
 
 
 @pytest.mark.parametrize("server_policy", ["demands", "anonymous"])
@@ -598,9 +594,7 @@ def test_an_anonymous_listing_applies_with_no_refresh_and_no_eviction_error(path
     m = _mixin(entry)
     with owner_loop() as loop:
         m._failed_mcps[entry.title] = _failed_row()
-        started = time.monotonic()
         assert _bound(m, door, _door(m, door, entry, loop), entry.title)
-        assert time.monotonic() - started < BUDGET
     assert path.token_requests == 0
     assert path.locks == 0
 

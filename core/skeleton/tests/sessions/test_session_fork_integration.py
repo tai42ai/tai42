@@ -14,6 +14,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError
 from tai42_contract.sessions import ForkedFrom
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
@@ -31,7 +32,6 @@ from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.store import read_record
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,

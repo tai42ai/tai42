@@ -12,10 +12,9 @@ import os
 from multiprocessing.connection import Connection
 from typing import Any
 
-from tai42_skeleton.config.file_manager import FileConfigManager
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-# The bound a child waits on the other child's or the parent's event.
-EVENT_BOUND_S = 60.0
+from tai42_skeleton.config.file_manager import FileConfigManager
 
 
 def shared_manifest() -> dict[str, Any]:
@@ -86,9 +85,9 @@ def profile_dropping_a_key(
 
     async def build(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
         in_build.set()
-        if not await asyncio.to_thread(other_writing.wait, EVENT_BOUND_S):
+        if not await asyncio.to_thread(other_writing.wait, WAIT_TIMEOUT_S):
             raise TimeoutError("the other worker never started its write")
-        if not await asyncio.to_thread(other_waiting.wait, EVENT_BOUND_S):
+        if not await asyncio.to_thread(other_waiting.wait, WAIT_TIMEOUT_S):
             raise TimeoutError("the other worker's write was never seen waiting on the write span")
         return Epoch(number=0)
 
@@ -120,7 +119,7 @@ def marker_on_the_dropped_key(
         document["mcp"][0]["config"]["headers"] = {"X-Race": "!ENV ${M_GONE}"}
 
     async def main() -> str:
-        if not await asyncio.to_thread(in_build.wait, EVENT_BOUND_S):
+        if not await asyncio.to_thread(in_build.wait, WAIT_TIMEOUT_S):
             raise TimeoutError("the other worker's build never started")
         other_writing.set()
         try:

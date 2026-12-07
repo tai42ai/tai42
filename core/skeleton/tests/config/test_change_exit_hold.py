@@ -21,6 +21,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
@@ -34,7 +35,6 @@ from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, writer_exit_scope
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
 from .._fakes.bus import FakeBus
-from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service

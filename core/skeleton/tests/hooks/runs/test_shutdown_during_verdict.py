@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
+
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep
 
-from ..._waits import WAIT_TIMEOUT_S
 from .conftest import all_runs, blocked, get_run, hook, metric
 
 _GRACE = 0.05

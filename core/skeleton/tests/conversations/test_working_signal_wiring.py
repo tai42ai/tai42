@@ -14,6 +14,7 @@ import time
 
 import pytest
 from tai42_contract.conversations import channel_door
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
@@ -26,7 +27,6 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.tools.binding import UnknownToolError
 
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     EchoTool,
     FakeChannel,

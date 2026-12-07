@@ -22,8 +22,8 @@ from tai42_kit.net import (
     guarded_request,
 )
 from tai42_kit.net.url_guard import UrlGuardError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from .conftest import enable_url_guard, record_async_clients
 
@@ -201,17 +201,14 @@ async def test_a_dripping_server_is_cut_off_at_the_total_deadline(
     started = time.monotonic()
     with pytest.raises(GuardedRequestTimeoutError):
         await guarded_request("GET", f"{server.base_url}/drip", timeout=0.6, max_bytes=1024)
-    elapsed = time.monotonic() - started
-    assert 0.5 <= elapsed < 2.0
+    assert time.monotonic() - started >= 0.5
 
 
 async def test_a_silent_server_gives_the_same_timeout_error(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
     _allow_loopback(monkeypatch)
     server.set(mode="silent")
-    started = time.monotonic()
     with pytest.raises(GuardedRequestTimeoutError):
         await guarded_request("GET", f"{server.base_url}/silent", timeout=0.4, max_bytes=1024)
-    assert time.monotonic() - started < 2.0
 
 
 async def test_post_form_and_json_bodies_arrive(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:

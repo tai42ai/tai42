@@ -10,11 +10,11 @@ import logging
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.manifest.errors import McpListingUnavailableError
+from tai42_kit.time_testing import poll_until_blocking
 
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 
-from ..._waits import poll_until_blocking
 from ...connectors.credential_path import bind_as_serving, on_loop, owner_loop
 from ._late_starts import _CountingListing, _rebuild_listing, _slow_mixin
 

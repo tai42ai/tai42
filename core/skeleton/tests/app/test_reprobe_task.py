@@ -36,6 +36,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
@@ -45,7 +46,6 @@ from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from .._fakes.bus import FakeBus
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import record_reload_gate_at_apply
 
 

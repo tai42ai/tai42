@@ -42,8 +42,8 @@ from tai42_kit.sandbox.conformance_group_stop import (
     check_kill_kills_what_the_command_left_in_its_group,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession
 
 _HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run")

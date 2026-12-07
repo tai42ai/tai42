@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from tai42_contract.channels import ChannelSettlement
 from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
@@ -23,7 +24,6 @@ from ..._fakes.settling_channel import settle_deadline
 from ..._fakes.webhook_verifier import RecordingVerifier
 from ..._http_responses import response_data, response_error, response_json
 from ..._interactions_store import await_add_event
-from ..._waits import WAIT_TIMEOUT_S
 from ._harness import (
     _BINDING,
     _answer_bound,

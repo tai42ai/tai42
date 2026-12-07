@@ -17,6 +17,7 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
     TurnSupersededError,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -32,7 +33,6 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
-from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     FakeChannel,
     FakeManager,

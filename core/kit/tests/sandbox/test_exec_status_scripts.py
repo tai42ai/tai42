@@ -30,13 +30,12 @@ from tai42_kit.sandbox.exec_status_scripts import (
     record_argv_status,
     report_argv_status,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .process_namespace import PROCESS_NAMESPACE_MARKS
 from .wrapped_exec import wrapped_exec
 
 pytestmark = [*PROCESS_NAMESPACE_MARKS, pytest.mark.usefixtures("ls_command")]
-
-_SCRIPT_TIMEOUT = 10
 
 
 def _wrapper(directory: Path) -> str:
@@ -56,7 +55,7 @@ async def _run_kill(directory: Path, exec_id: str) -> tuple[int, bytes, bytes]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)
     assert proc.returncode is not None
     return proc.returncode, stdout, stderr
 
@@ -93,9 +92,9 @@ async def _until_gone(pid: int) -> None:
 async def test_a_kill_of_a_running_argv_reports_its_killed_status_before_its_finding(tmp_path) -> None:
     started = tmp_path / "started"
     async with _wrapped(tmp_path, "running", "sh", "-c", f"echo $$ > {started}; exec sleep 30") as wrapper:
-        await asyncio.wait_for(_until_written(started), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_written(started), WAIT_TIMEOUT_S)
         assert await _run_kill(tmp_path, "running") == _reported(KILL_SIGNALLED, KILLED_EXIT_CODE)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     # The wrapper removed its pidfile and its recorded status. The kill removed its mark, unless
     # it read the recorded status just as the wrapper was writing the mark: the mark then stays,
     # holding the argv's status.
@@ -118,13 +117,13 @@ async def test_a_kill_after_the_argv_exited_reports_the_status_the_argv_ended_wi
     holder = tmp_path / "holder"
     argv = ("sh", "-c", f"{leave} 'echo $$ > {holder}; exec sleep 30' & exit 3")
     async with _wrapped(tmp_path, "exited", *argv) as wrapper:
-        holder_pid = int(await asyncio.wait_for(_until_written(holder), _SCRIPT_TIMEOUT))
+        holder_pid = int(await asyncio.wait_for(_until_written(holder), WAIT_TIMEOUT_S))
         try:
-            await asyncio.wait_for(_until_gone(int((tmp_path / "tai-exec.exited").read_text())), _SCRIPT_TIMEOUT)
+            await asyncio.wait_for(_until_gone(int((tmp_path / "tai-exec.exited").read_text())), WAIT_TIMEOUT_S)
             assert await _run_kill(tmp_path, "exited") == _reported(finding, 3)
         finally:
             kill_process(holder_pid)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 3
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 3
 
 
 async def test_a_kill_reads_the_status_the_wrapper_left_in_its_mark(tmp_path) -> None:
@@ -174,8 +173,8 @@ async def test_a_wrapper_writes_its_argvs_status_into_a_mark_a_kill_left(tmp_pat
     started = tmp_path / "started"
     mark = tmp_path / "tai-exec.late.kill"
     async with _wrapped(tmp_path, "late", "sh", "-c", f"echo $$ > {started}; sleep 0.3; exit 6") as wrapper:
-        await asyncio.wait_for(_until_written(started), _SCRIPT_TIMEOUT)
+        await asyncio.wait_for(_until_written(started), WAIT_TIMEOUT_S)
         mark.touch()
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 6
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 6
     assert mark.read_text() == "6\n"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["started", "tai-exec.late.kill"]

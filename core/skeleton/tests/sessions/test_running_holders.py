@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, serve, stop_holders
 
@@ -74,6 +75,7 @@ async def test_a_holder_stopped_in_the_step_that_served_it_has_begun_in_its_own_
     assert _sender.get() == "the request's identity"
 
 
+@in_virtual_time
 async def test_a_holder_still_holding_past_the_bound_has_its_task_ended_and_its_cleanup_run(
     stop_bound: float, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -87,7 +89,7 @@ async def test_a_holder_still_holding_past_the_bound_has_its_task_ended_and_its_
     began = loop.time()
     await stop_holders()
     waited = loop.time() - began
-    assert stop_bound <= waited < stop_bound + 1
+    assert waited == pytest.approx(stop_bound)
     assert task.cancelled()
     assert not ended.cancelled()
     assert holder.steps == [("body", "no sender", "tai-session-holder-s-holding"), "stop", "finally"]
@@ -118,11 +120,12 @@ async def test_a_holder_served_while_the_stop_runs_is_told_as_it_starts(stop_bou
     await asyncio.gather(left, return_exceptions=True)
 
 
+@in_virtual_time
 async def test_a_stop_with_no_holder_returns_at_once(stop_bound: float) -> None:
     loop = asyncio.get_running_loop()
     began = loop.time()
     await stop_holders()
-    assert loop.time() - began < stop_bound
+    assert loop.time() - began == 0
 
 
 async def test_a_holder_that_raises_before_its_first_await_is_its_task_s_failure_logged_once(

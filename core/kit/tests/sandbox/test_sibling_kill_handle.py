@@ -15,8 +15,8 @@ from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, Sandbo
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResult
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
 
 _KILLED = 137
@@ -292,6 +292,7 @@ async def test_the_deadline_runs_from_the_exec_start_not_from_the_first_read() -
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_a_stream_ended_within_the_deadline_gives_its_output_and_exit_however_late_it_is_read() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.NOTHING_RUNNING))
     handle.messages.put_nowait(("stdout", b"done"))
@@ -307,6 +308,7 @@ async def test_a_stream_ended_within_the_deadline_gives_its_output_and_exit_howe
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_an_exec_running_at_the_deadline_times_out_though_its_stream_ended_before_the_read() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"late"))
@@ -317,6 +319,7 @@ async def test_an_exec_running_at_the_deadline_times_out_though_its_stream_ended
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_the_deadline_stops_an_exec_nobody_reads_and_counts_the_output_its_stop_dropped() -> None:
     handle = _DroppingCloseHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"abc"))
@@ -348,6 +351,7 @@ async def test_a_write_racing_the_deadline_stop_waits_for_it_and_raises() -> Non
     assert handle.written == []
 
 
+@in_virtual_time
 async def test_a_deadline_stop_that_fails_is_noted_on_the_timeout_the_next_read_raises() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
 
@@ -364,6 +368,7 @@ async def test_a_deadline_stop_that_fails_is_noted_on_the_timeout_the_next_read_
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_a_callers_kill_after_the_deadline_stop_ends_the_output_with_the_exit() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"tail"))
@@ -378,6 +383,7 @@ async def test_a_callers_kill_after_the_deadline_stop_ends_the_output_with_the_e
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_a_callers_kill_before_the_deadline_ends_the_deadline_timer() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.NOTHING_RUNNING))
     await handle.kill()
@@ -435,6 +441,7 @@ async def test_stdin_is_gone_once_the_stream_ends_while_the_exit_status_is_read(
         await handle.write_stdin(b"x")
 
 
+@in_virtual_time
 async def test_a_stream_lost_before_the_deadline_still_has_its_exec_killed_at_the_deadline() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"cut"))
@@ -448,6 +455,7 @@ async def test_a_stream_lost_before_the_deadline_still_has_its_exec_killed_at_th
     assert raised.value.stdout_len == 3
 
 
+@in_virtual_time
 async def test_a_stream_lost_and_read_before_the_deadline_has_its_exec_killed_at_the_deadline() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.status_lost = True
@@ -459,6 +467,7 @@ async def test_a_stream_lost_and_read_before_the_deadline_has_its_exec_killed_at
     assert handle.kills == 1
 
 
+@in_virtual_time
 @pytest.mark.parametrize("outcome", [KillOutcome.NOTHING_RUNNING, KillOutcome.EXEC_ENDED, KillOutcome.NOT_STARTED])
 async def test_a_deadline_stop_that_finds_the_exec_ended_gives_all_its_output_and_its_exit(
     outcome: KillOutcome, caplog: pytest.LogCaptureFixture
@@ -480,6 +489,7 @@ async def test_a_deadline_stop_that_finds_the_exec_ended_gives_all_its_output_an
     assert [record for record in caplog.records if record.levelname in ("WARNING", "ERROR")] == []
 
 
+@in_virtual_time
 async def test_a_deadline_stop_that_finds_the_session_gone_ends_the_output_without_a_timeout() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.SESSION_GONE))
     handle.messages.put_nowait(("stdout", b"tail"))
@@ -491,6 +501,7 @@ async def test_a_deadline_stop_that_finds_the_session_gone_ends_the_output_witho
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_an_exec_its_stream_shows_ended_is_not_killed_at_the_deadline() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.ended_in_stream = True
@@ -504,6 +515,7 @@ async def test_an_exec_its_stream_shows_ended_is_not_killed_at_the_deadline() ->
     assert handle.kills == 0
 
 
+@in_virtual_time
 async def test_the_timeout_counts_the_output_the_stream_carried_after_the_deadline_kill() -> None:
     handle = _DroppingCloseHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"abc"))
@@ -528,6 +540,7 @@ async def test_a_stream_still_open_past_the_grace_after_the_deadline_kill_is_not
     ]
 
 
+@in_virtual_time
 async def test_a_stream_error_met_counting_the_timeout_is_noted_on_it_and_is_its_cause() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"abc"))
@@ -559,6 +572,7 @@ async def test_a_stream_read_failing_after_the_deadline_kill_is_noted_on_the_tim
     assert raised.value.__cause__ is cut
 
 
+@in_virtual_time
 async def test_a_stream_read_failing_after_the_deadline_kill_raises_once_a_callers_kill_wins() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"abc"))
@@ -583,6 +597,7 @@ async def _drain_slowly(handle: SiblingKillExecHandle, pause: float) -> list[San
 _SIX_CHUNKS = [SandboxStreamChunk(stream="stdout", data=b"x" * 10) for _ in range(6)]
 
 
+@in_virtual_time
 @pytest.mark.parametrize("ended_in_stream", [False, True])
 async def test_an_exec_ended_in_time_gives_all_its_output_to_a_reader_slower_than_the_grace(
     ended_in_stream: bool,
@@ -649,6 +664,7 @@ async def test_the_grace_counts_every_wait_on_the_stream_together() -> None:
     assert 0 < len(received) < 19
 
 
+@in_virtual_time
 @pytest.mark.parametrize("deadline_kill", [True, False])
 async def test_an_exec_its_stream_shows_ended_reads_on_past_the_grace_to_its_end(deadline_kill: bool) -> None:
     handle = _QueueExecHandle(
@@ -722,6 +738,7 @@ async def _received_until_timeout(handle: _QueueExecHandle, pause: float) -> tup
 
 @pytest.mark.parametrize("outcome", [KillOutcome.NOTHING_RUNNING, KillOutcome.SIGNALLED])
 @pytest.mark.parametrize(("pause", "unread"), [(0.0, False), (0.02, False), (0.0, True)])
+@in_virtual_time
 async def test_an_exec_whose_output_a_process_still_holds_at_the_deadline_times_out_at_once(
     outcome: KillOutcome, pause: float, unread: bool
 ) -> None:
@@ -736,7 +753,8 @@ async def test_an_exec_whose_output_a_process_still_holds_at_the_deadline_times_
         loop = asyncio.get_running_loop()
         started = loop.time()
         received, timeout = await asyncio.wait_for(_received_until_timeout(handle, pause), WAIT_TIMEOUT_S)
-        assert loop.time() - started < 1.0
+        # At the deadline, which the unread case passed before its first read.
+        assert loop.time() - started == pytest.approx(0.0 if unread else 0.1)
     finally:
         await writer.stop()
     assert timeout.timeout_seconds == 0.1
@@ -746,6 +764,7 @@ async def test_an_exec_whose_output_a_process_still_holds_at_the_deadline_times_
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_a_signalled_exec_with_a_holder_counts_what_its_stream_had_received_at_the_stop() -> None:
     handle = _QueueExecHandle(
         deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.SIGNALLED, output_held=True)
@@ -760,6 +779,7 @@ async def test_a_signalled_exec_with_a_holder_counts_what_its_stream_had_receive
     assert raised.value.__notes__ == [OUTPUT_HELD_NOTE]
 
 
+@in_virtual_time
 async def test_a_signalled_exec_with_no_holder_counts_its_whole_stream_and_keeps_none_of_it() -> None:
     # The stream ends by itself once the kill has returned; the drain is bounded by the grace
     # in wall-clock time, so the grace here is one the counting of the tail never reaches.
@@ -800,6 +820,7 @@ async def test_a_deadline_stop_that_found_the_exec_over_raises_the_grace_error_o
     assert handle.kills == 1
 
 
+@in_virtual_time
 async def test_a_late_slow_read_of_a_large_output_ended_in_time_yields_all_of_it() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.NOTHING_RUNNING))
     chunks = [SandboxStreamChunk(stream="stdout", data=bytes([index % 256]) * 64) for index in range(2000)]
@@ -829,6 +850,7 @@ async def test_a_callers_kill_after_which_a_process_holds_the_output_cuts_the_st
     assert handle.stream_closed
 
 
+@in_virtual_time
 async def test_a_reader_waiting_when_a_callers_kill_returns_wakes_and_waits_only_the_grace() -> None:
     handle = _QueueExecHandle(kill_result=KillResult(KillOutcome.NOTHING_RUNNING))
     reader = asyncio.ensure_future(drain(handle.output))
@@ -838,8 +860,8 @@ async def test_a_reader_waiting_when_a_callers_kill_returns_wakes_and_waits_only
     await handle.kill()
     with pytest.raises(SandboxError, match=r"^the stream stayed open after the kill$"):
         await asyncio.wait_for(reader, WAIT_TIMEOUT_S)
-    # The deadline is ten seconds off: the kill's wake ended the wait on it.
-    assert loop.time() - started < 1.0
+    # The deadline is ten seconds off: the kill's wake ended the wait on it, and the grace followed.
+    assert loop.time() - started == pytest.approx(_QueueExecHandle._status_grace_seconds)
 
 
 async def test_a_kill_whose_provider_holds_the_status_at_once_still_yields_the_output_received_before_it() -> None:
@@ -866,6 +888,7 @@ async def test_a_callers_kill_after_which_a_process_holds_the_output_yields_the_
     assert handle.stream_closed
 
 
+@in_virtual_time
 async def test_a_callers_kill_after_the_deadline_cut_a_held_stream_yields_what_the_stream_had_received() -> None:
     handle = _QueueExecHandle(
         deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.SIGNALLED, output_held=True)
@@ -882,6 +905,7 @@ async def test_a_callers_kill_after_the_deadline_cut_a_held_stream_yields_what_t
     ]
 
 
+@in_virtual_time
 async def test_a_deadline_timeout_keeps_nothing_of_the_output_it_counted() -> None:
     handle = _QueueExecHandle(
         deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.SIGNALLED, output_held=True)
@@ -898,6 +922,7 @@ async def test_a_deadline_timeout_keeps_nothing_of_the_output_it_counted() -> No
     assert watched() is None
 
 
+@in_virtual_time
 async def test_a_deadline_cut_of_a_held_stream_counts_what_its_close_took_in() -> None:
     handle = _TakesInAtCloseHandle(
         deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.SIGNALLED, output_held=True)
@@ -910,6 +935,7 @@ async def test_a_deadline_cut_of_a_held_stream_counts_what_its_close_took_in() -
     assert raised.value.stdout_len == 7
 
 
+@in_virtual_time
 async def test_a_callers_kill_after_the_deadline_cut_a_held_stream_yields_what_its_close_took_in() -> None:
     handle = _TakesInAtCloseHandle(
         deadline=ExecDeadline.from_now(0.05), kill_result=KillResult(KillOutcome.SIGNALLED, output_held=True)

@@ -12,6 +12,7 @@ from typing import Any, cast
 import fakeredis
 import pytest
 from tai42_kit.settings import bind_respawn_class_env
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app import applied_env
@@ -25,7 +26,6 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.bus import FakeBus, OutageBus
 from ..._fakes.client_ctx import client_ctx_on_server
-from ..._waits import WAIT_TIMEOUT_S
 from ._doubles import _EnvConfig, _Mixin
 
 

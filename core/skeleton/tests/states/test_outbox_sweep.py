@@ -14,12 +14,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
-
-from .._waits import poll_until
 
 
 @pytest.fixture(autouse=True)

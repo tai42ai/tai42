@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.config.service import ApplyResult, ConfigService
@@ -14,14 +15,6 @@ from tai42_skeleton.operations import tool_extensions
 
 from .._fakes.combo_check_app import LiveStore, booted_check_app, live_store
 from .._fakes.mcp_surface import clean_server
-from .._waits import WAIT_TIMEOUT_S
-
-# The bound on a write whose last step is a full config reload. A reload is CPU-bound (it
-# re-imports the manifest modules, rebinds every operation tool and reads the installed
-# distributions' metadata) and hands work between the serving loop and worker threads, so a
-# loaded host stretches it twenty times over and more; the bound only stops a hung reload
-# from holding the run.
-_RELOAD_BOUND_S = 60.0
 
 
 async def _reached(event: asyncio.Event, what: str) -> None:
@@ -58,8 +51,8 @@ def test_a_remount_reload_keeps_a_write_that_landed_while_it_waited(
             for _ in range(50):
                 await asyncio.sleep(0)
             release.set()
-            answer = await asyncio.wait_for(edit, _RELOAD_BOUND_S)
-            result = await asyncio.wait_for(remount, _RELOAD_BOUND_S)
+            answer = await asyncio.wait_for(edit, WAIT_TIMEOUT_S)
+            result = await asyncio.wait_for(remount, WAIT_TIMEOUT_S)
             assert answer["combos"] == [[combo]]
             assert result is not prior
             assert live_store.manifest["tools"][0]["extensions"] == {"echo": [[combo]]}

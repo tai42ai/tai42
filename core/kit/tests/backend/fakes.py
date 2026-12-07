@@ -24,8 +24,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
 
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # A launch-subcommand map, annotated so a test class declares it as the ClassVar
 # the base already types it as.

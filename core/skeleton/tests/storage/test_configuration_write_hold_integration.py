@@ -29,6 +29,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.versioning.backup as versioning_backup
@@ -576,8 +577,6 @@ async def test_a_create_whose_records_connection_is_lost_at_the_hold_s_exit_rais
 
 # Longer than a guarded write takes to reach the key's queue, so the writers wait while the body reads.
 ARRIVAL_SECONDS = 0.5
-# Far past the pool's own 30 s wait, so a starved lease fails the test with its own error.
-BOUND_SECONDS = 60
 
 
 @pytest.fixture
@@ -621,7 +620,7 @@ async def test_with_one_connection_an_assignment_of_a_role_naming_a_file_complet
     await _shared_with_everyone(records, resource_id, maker)
     role = await _role_naming(role_ids, token, resource_id)
 
-    await asyncio.wait_for(apply_role(governed, role), BOUND_SECONDS)
+    await asyncio.wait_for(apply_role(governed, role), WAIT_TIMEOUT_S)
 
     assert (await _governed_body(governed))["condition"] == {"id": resource_id}
 
@@ -637,7 +636,7 @@ async def test_as_many_assignments_as_the_pool_holds_all_complete(
 
     outcomes = await asyncio.wait_for(
         asyncio.gather(*(apply_role(governed, role) for _ in range(pool_size)), return_exceptions=True),
-        BOUND_SECONDS,
+        WAIT_TIMEOUT_S,
     )
 
     assert outcomes == [None] * pool_size
@@ -664,10 +663,10 @@ async def test_a_delete_whose_gather_runs_while_guarded_writes_arrive_deletes_an
     with bound_caller_identity(maker):
         await asyncio.wait_for(
             delete_stored_file(resource_id, lambda standing: writes.delete_object(resource_id, standing=standing)),
-            BOUND_SECONDS,
+            WAIT_TIMEOUT_S,
         )
 
-    written = await asyncio.wait_for(asyncio.gather(*writers, return_exceptions=True), BOUND_SECONDS)
+    written = await asyncio.wait_for(asyncio.gather(*writers, return_exceptions=True), WAIT_TIMEOUT_S)
     assert all(isinstance(outcome, dict) for outcome in written), written
     assert await records.get(resource_id) is None
 
@@ -708,10 +707,10 @@ async def test_a_file_act_whose_gather_runs_while_guarded_writes_arrive_complete
     }
 
     with bound_caller_identity(maker):
-        await asyncio.wait_for(acts[act](), BOUND_SECONDS)
+        await asyncio.wait_for(acts[act](), WAIT_TIMEOUT_S)
 
     written = await asyncio.wait_for(
-        asyncio.gather(*writes_arrive_at_the_gather, return_exceptions=True), BOUND_SECONDS
+        asyncio.gather(*writes_arrive_at_the_gather, return_exceptions=True), WAIT_TIMEOUT_S
     )
     assert written
     assert all(isinstance(outcome, dict) for outcome in written), written
@@ -739,14 +738,14 @@ async def test_with_one_connection_a_store_read_completes_while_two_guard_takers
             pass
 
     first = asyncio.ensure_future(holder())
-    await asyncio.wait_for(holding.wait(), BOUND_SECONDS)
+    await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
     second = asyncio.ensure_future(queued())
     await asyncio.sleep(ARRIVAL_SECONDS)
 
-    row = await asyncio.wait_for(store.get_principal(maker), BOUND_SECONDS)
+    row = await asyncio.wait_for(store.get_principal(maker), WAIT_TIMEOUT_S)
 
     release.set()
-    await asyncio.wait_for(asyncio.gather(first, second), BOUND_SECONDS)
+    await asyncio.wait_for(asyncio.gather(first, second), WAIT_TIMEOUT_S)
     assert row is not None
     assert row["user_id"] == maker
 
@@ -764,13 +763,13 @@ async def test_the_first_principal_s_insert_raced_with_a_guard_taker_both_comple
             await release.wait()
 
     first = asyncio.ensure_future(holder())
-    await asyncio.wait_for(holding.wait(), BOUND_SECONDS)
+    await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
     inserting = asyncio.ensure_future(store.create_first_principal(f"first_{token}", "human", "first"))
     await asyncio.sleep(ARRIVAL_SECONDS)
     waited = not inserting.done()
     release.set()
 
-    _, inserted = await asyncio.wait_for(asyncio.gather(first, inserting), BOUND_SECONDS)
+    _, inserted = await asyncio.wait_for(asyncio.gather(first, inserting), WAIT_TIMEOUT_S)
     assert waited
     # The suite's people exist already, so the first principal's insert answers that one exists.
     assert inserted is None
@@ -793,7 +792,7 @@ async def test_more_takers_than_the_pool_holds_each_get_the_key_in_arrival_order
         tasks.append(asyncio.ensure_future(taker(index)))
         await asyncio.sleep(ARRIVAL_SECONDS / 10)
 
-    await asyncio.wait_for(asyncio.gather(*tasks), BOUND_SECONDS)
+    await asyncio.wait_for(asyncio.gather(*tasks), WAIT_TIMEOUT_S)
     assert entered == list(range(pool_size + 1))
 
 
@@ -813,7 +812,7 @@ async def test_a_guarded_body_that_raises_rolls_back_and_frees_its_connection(
     with pytest.raises(RuntimeError, match="the body failed"):
         await disable_then_fail()
 
-    async with asyncio.timeout(BOUND_SECONDS), store.principal_guard_txn() as guard:
+    async with asyncio.timeout(WAIT_TIMEOUT_S), store.principal_guard_txn() as guard:
         row = await guard.read(governed)
     assert row is not None
     assert row["disabled"] is False
@@ -837,14 +836,14 @@ async def test_a_taker_cancelled_while_it_waits_for_the_key_frees_its_connection
             pass
 
     first = asyncio.ensure_future(holder())
-    await asyncio.wait_for(holding.wait(), BOUND_SECONDS)
+    await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
     cancelled = asyncio.ensure_future(waiter())
     await asyncio.sleep(ARRIVAL_SECONDS)
     cancelled.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cancelled
     release.set()
-    await asyncio.wait_for(first, BOUND_SECONDS)
+    await asyncio.wait_for(first, WAIT_TIMEOUT_S)
 
     # Both connections of the pool are free again: two takers hold the pool at once.
     both, release_both = asyncio.Event(), asyncio.Event()
@@ -858,6 +857,6 @@ async def test_a_taker_cancelled_while_it_waits_for_the_key_frees_its_connection
             await release_both.wait()
 
     pair = [asyncio.ensure_future(share()) for _ in range(2)]
-    await asyncio.wait_for(both.wait(), BOUND_SECONDS)
+    await asyncio.wait_for(both.wait(), WAIT_TIMEOUT_S)
     release_both.set()
-    await asyncio.wait_for(asyncio.gather(*pair), BOUND_SECONDS)
+    await asyncio.wait_for(asyncio.gather(*pair), WAIT_TIMEOUT_S)

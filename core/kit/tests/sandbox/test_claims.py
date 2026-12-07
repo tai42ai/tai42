@@ -10,8 +10,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError
 
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError, Hold, HoldKind, run_held, timeout_ms
-
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 
 def test_a_hold_round_trips_through_its_stored_value() -> None:
@@ -227,7 +226,7 @@ async def test_a_release_that_changed_nothing_discards_the_result_if_given_and_i
             _held(
                 frame, frame.done, release=frame.release_changed_nothing, discard=frame.discard if discarded else None
             ),
-            5,
+            WAIT_TIMEOUT_S,
         )
     assert str(raised.value) == "the hold of the act was lost before its release"
     assert _notes(raised.value) == []
@@ -242,7 +241,8 @@ async def test_a_release_that_changed_nothing_whose_discard_raises_is_a_lost_cla
 
     with pytest.raises(ClaimLostError) as raised:
         await asyncio.wait_for(
-            _held(frame, frame.done, release=frame.release_changed_nothing, discard=frame.discard_raises), 5
+            _held(frame, frame.done, release=frame.release_changed_nothing, discard=frame.discard_raises),
+            WAIT_TIMEOUT_S,
         )
     assert str(raised.value) == (
         "the hold of the act was lost before its release; the discard of its result failed: "
@@ -384,7 +384,7 @@ async def test_a_cancel_during_a_release_whose_discard_raises_names_the_discard_
 
 
 async def _logged(frame: _Frame, entry: str) -> None:
-    """Return once ``frame`` has logged ``entry``; fail after five seconds."""
+    """Return once ``frame`` has logged ``entry``; fail after ``WAIT_TIMEOUT_S``."""
 
     async def logged() -> None:
         while entry not in frame.log:
@@ -409,6 +409,7 @@ async def test_a_cancel_while_a_lost_claim_s_work_dies_is_raised_with_the_lost_c
     ]
 
 
+@in_virtual_time
 async def test_an_exit_that_never_answers_ends_once_the_claim_s_timeout_passed() -> None:
     frame = _Frame()
     loop = asyncio.get_running_loop()
@@ -421,9 +422,10 @@ async def test_an_exit_that_never_answers_ends_once_the_claim_s_timeout_passed()
         await asyncio.wait_for(
             _held(frame, frame.done, release=frame.release_never_answers, timeout_seconds=0.2), WAIT_TIMEOUT_S
         )
-    assert 0.2 <= loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.2)
 
 
+@in_virtual_time
 async def test_an_exit_that_never_answers_under_cancels_ends_once_the_timeout_passed_the_lost_hold_noted() -> None:
     frame = _Frame()
     loop = asyncio.get_running_loop()
@@ -436,7 +438,7 @@ async def test_an_exit_that_never_answers_under_cancels_ends_once_the_timeout_pa
 
     with pytest.raises(asyncio.CancelledError) as raised:
         await asyncio.wait_for(held, WAIT_TIMEOUT_S)
-    assert 0.2 <= loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.2)
     [note] = _notes(raised.value)
     assert note == (
         'the exit of the act failed under the cancellation: ClaimExitUnansweredError("the exit of the act did not '
@@ -444,6 +446,7 @@ async def test_an_exit_that_never_answers_under_cancels_ends_once_the_timeout_pa
     )
 
 
+@in_virtual_time
 async def test_a_discard_that_never_answers_ends_once_the_claim_s_timeout_passed() -> None:
     frame = _Frame()
     loop = asyncio.get_running_loop()
@@ -461,10 +464,11 @@ async def test_a_discard_that_never_answers_ends_once_the_claim_s_timeout_passed
         match=r"^the exit of the act did not end within its claim's timeout; what it wrote is not known$",
     ):
         await asyncio.wait_for(held, WAIT_TIMEOUT_S)
-    assert 0.2 <= loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.2)
     assert frame.log == ["release-false", "discard-start"]
 
 
+@in_virtual_time
 async def test_a_discard_that_never_answers_under_cancels_ends_once_the_timeout_passed_the_unknown_exit_noted() -> None:
     frame = _Frame()
     loop = asyncio.get_running_loop()
@@ -483,7 +487,7 @@ async def test_a_discard_that_never_answers_under_cancels_ends_once_the_timeout_
 
     with pytest.raises(asyncio.CancelledError) as raised:
         await asyncio.wait_for(held, WAIT_TIMEOUT_S)
-    assert 0.2 <= loop.time() - started < 1
+    assert loop.time() - started == pytest.approx(0.2)
     assert _notes(raised.value) == [
         'the exit of the act failed under the cancellation: ClaimExitUnansweredError("the exit of the act did not '
         "end within its claim's timeout; what it wrote is not known\")"
@@ -507,6 +511,7 @@ async def test_a_lost_claim_whose_work_fails_as_it_stops_raises_the_lost_claim_n
     assert frame.log == ["work-dying", "abort"]
 
 
+@in_virtual_time
 async def test_a_cancel_while_a_lost_claim_s_work_fails_as_it_stops_notes_that_error() -> None:
     frame = _Frame()
     exit_held = asyncio.Event()

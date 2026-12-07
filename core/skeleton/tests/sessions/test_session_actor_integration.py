@@ -20,6 +20,7 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.sandbox import ManagedSandboxSession
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError
@@ -44,7 +45,6 @@ from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.streams import wake_holder
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,

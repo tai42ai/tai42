@@ -8,8 +8,8 @@ from tai42_contract.monitoring import SpanKind
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel.exporter import QueueDropMetricExporter
 from tai42_kit.monitoring.otel.health import ExportHealthCounters
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import BlockingExporter
 
 

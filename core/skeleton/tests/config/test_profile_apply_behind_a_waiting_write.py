@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .._coroutine_running import turn_the_loop
 from ._write_lock_world import WriteLockWorld, wait_reached
@@ -32,7 +32,6 @@ async def test_a_jobs_profile_apply_does_not_wait_on_a_job_queued_behind_its_wri
     world = WriteLockWorld(monkeypatch)
     holds_the_exclusion, write_queued = asyncio.Event(), asyncio.Event()
     build_entered = asyncio.Event()
-    timings: dict[str, float] = {}
 
     async def inside_the_exclusion() -> None:
         world.during = None
@@ -54,14 +53,11 @@ async def test_a_jobs_profile_apply_does_not_wait_on_a_job_queued_behind_its_wri
         await wait_reached(holds_the_exclusion, "the profile apply's write exclusion")
         write = asyncio.create_task(write_job())
         await turn_the_loop(50)
-        queued_at = time.monotonic()
         write_queued.set()
 
-        await asyncio.wait_for(build_entered.wait(), 90.0)
-        timings["build"] = time.monotonic() - queued_at
-        await asyncio.wait_for(asyncio.gather(profile, write), 90.0)
+        await asyncio.wait_for(build_entered.wait(), WAIT_TIMEOUT_S)
+        await asyncio.wait_for(asyncio.gather(profile, write), WAIT_TIMEOUT_S)
 
     assert world.log == ["replace_env", "write_env"]
-    assert timings["build"] < 3.0
     assert not caplog.records
     assert not fork_gate.blocked

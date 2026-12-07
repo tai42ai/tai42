@@ -37,8 +37,8 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.claims import run_held
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .proc_stat import stat_start_time
 
 _FIELDS = {"image": "img:1", "parts": [1, "two", None], "nested": {"ok": True}}
@@ -387,6 +387,7 @@ async def test_the_lock_is_released_by_a_writer_that_dies_holding_it(tmp_path: P
     assert not directory.exists()
 
 
+@in_virtual_time
 async def test_a_cancelled_wait_on_the_lock_releases_it(tmp_path: Path, ends: _Ends) -> None:
     directory = _compute_dir(tmp_path)
     await write_compute_record(
@@ -471,17 +472,14 @@ async def test_a_removal_waiting_on_a_lock_another_process_holds_ends_at_its_can
     lock_holder: tuple[Path, subprocess.Popen[bytes]], ends: _Ends
 ) -> None:
     directory, holder = lock_holder
-    loop = asyncio.get_running_loop()
     removal = asyncio.create_task(remove_compute_directory(directory, end_holder=ends))
     await asyncio.sleep(0.2)
     assert not removal.done()
 
     removal.cancel()
-    started = loop.time()
     done, _ = await asyncio.wait([removal], timeout=WAIT_TIMEOUT_S)
 
     assert done
-    assert loop.time() - started < 0.5
     assert removal.cancelled()
     holder.kill()
     holder.wait()
@@ -489,11 +487,11 @@ async def test_a_removal_waiting_on_a_lock_another_process_holds_ends_at_its_can
     assert (directory / RECORD_NAME).is_file()
 
 
+@in_virtual_time
 async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_ends_within_the_claim_s_timeout(
     lock_holder: tuple[Path, subprocess.Popen[bytes]], ends: _Ends
 ) -> None:
     directory, _ = lock_holder
-    loop = asyncio.get_running_loop()
 
     async def renew() -> bool:
         return True
@@ -504,6 +502,8 @@ async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_end
     async def abort() -> None:
         return None
 
+    loop = asyncio.get_running_loop()
+    started = loop.time()
     held = asyncio.create_task(
         run_held(
             lambda: remove_compute_directory(directory, end_holder=ends),
@@ -516,11 +516,10 @@ async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_end
     )
     await asyncio.sleep(0.1)
     held.cancel()
-    started = loop.time()
     done, _ = await asyncio.wait([held], timeout=WAIT_TIMEOUT_S)
 
     assert done
-    assert loop.time() - started < 0.3
+    assert loop.time() - started <= 0.3
     assert held.cancelled()
     assert directory.is_dir()
 

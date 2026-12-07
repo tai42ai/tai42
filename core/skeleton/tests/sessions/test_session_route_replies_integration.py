@@ -27,6 +27,7 @@ from tai42_contract.agent_kinds import (
     TurnRuntime,
 )
 from tai42_contract.sessions import SessionInput
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -34,7 +35,6 @@ from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.address_reply import SessionReply
 
-from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SESSIONS_DOOR,

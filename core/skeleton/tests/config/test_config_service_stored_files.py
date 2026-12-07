@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch
@@ -37,7 +38,6 @@ from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_f
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_over_staged_records
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, prompted_settings_registered
-from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import disable_bus
 from .fake_pipeline import FakeConfigStore, _service
 

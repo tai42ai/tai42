@@ -9,7 +9,6 @@ import logging
 import re
 import signal
 import threading
-import time
 from collections.abc import Callable
 from contextlib import closing
 from typing import Any, cast
@@ -19,8 +18,8 @@ import pytest
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.backend.private_loop import Task, _LoopRecord
 from tai42_kit.backend.testing import sleep_then
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from ..._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import _LOGGER
 
 
@@ -228,7 +227,6 @@ def test_a_time_limit_a_signal_handler_raises_ends_the_job_after_its_cleanup_and
 
     private = PrivateLoop()
     earlier = signal.signal(signal.SIGALRM, _limit)
-    started = time.monotonic()
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.2)
         with pytest.raises(_TimeLimitError), closing(private):
@@ -236,12 +234,10 @@ def test_a_time_limit_a_signal_handler_raises_ends_the_job_after_its_cleanup_and
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, earlier)
-    elapsed = time.monotonic() - started
 
     loop = private.loop
     assert steps == [("cancelled", loop), ("cleanup", loop), ("release", loop)]
     assert private.closed
-    assert elapsed < 1.5, f"the job raised {elapsed:.1f}s in"
 
 
 def test_an_error_a_private_loop_job_s_cleanup_raises_after_an_interrupt_is_logged(

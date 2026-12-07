@@ -22,8 +22,8 @@ import pytest
 
 from tai42_kit.compute.wire_sockets import EndNotReceivedError, wire_sockets
 from tai42_kit.process_testing import kill_process_group
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
 from .descriptor_limit import at_descriptor_limit
 from .forked import fork_child, in_forked_process
