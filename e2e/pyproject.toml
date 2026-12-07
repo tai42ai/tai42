@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-e2e"
-version = "33.1.0"
+version = "33.1.1"
 description = "Cross-repo end-to-end functional test suite for the tai / AgenticOS ecosystem: boots the real multi-process deployment topology (multi-worker skeleton server, backend worker, metrics server, real Redis, real Postgres) and exercises it over HTTP."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -31,8 +31,8 @@ dependencies = [
     "tai42-contract>=31.4,<32",
     # The hosted LLM providers' extras: the real ``llm`` leg runs against whichever one
     # REAL_E2E_LLM_PROVIDER selects, in this process and in the stack it boots.
-    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=24.1,<25",
-    "tai42-skeleton[toolbox,files]>=47.0,<48",
+    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=25.0,<26",
+    "tai42-skeleton[toolbox,files]>=48.0,<49",
     "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=6.1,<7",
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
     # dependency for the REST calls is unconditional.
@@ -54,17 +54,17 @@ dependencies = [
     "tai42-backend-rq>=12.0,<13",
     # The real Storage plugins: the local filesystem backing plus the S3 and
     # GitHub object stores the storage-axis variant sweep boots.
-    "tai42-storage-local>=5.0,<6",
-    "tai42-storage-s3>=5.0,<6",
-    "tai42-storage-github>=4.0,<5",
+    "tai42-storage-local>=6.0,<7",
+    "tai42-storage-s3>=6.0,<7",
+    "tai42-storage-github>=5.0,<6",
     # The real webhook verifiers.
     "tai42-webhook-verifier-github>=2.0,<3",
     "tai42-webhook-verifier-stripe>=2.0,<3",
     # The channel plugins that deliver ask questions over a chat transport.
-    "tai42-channel-telegram>=12.0,<13",
-    "tai42-channel-slack>=13.0,<14",
-    "tai42-channel-twilio>=11.0,<12",
-    "tai42-channel-whatsapp>=19.0,<20",
+    "tai42-channel-telegram>=13.0,<14",
+    "tai42-channel-slack>=14.0,<15",
+    "tai42-channel-twilio>=12.0,<13",
+    "tai42-channel-whatsapp>=20.0,<21",
     "tai42-channel-web>=16.1,<17",
     # Loaded only by the monitoring stack's manifest.
     "tai42-monitoring-langfuse>=8.1,<9",
