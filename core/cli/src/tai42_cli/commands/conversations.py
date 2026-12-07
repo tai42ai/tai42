@@ -299,11 +299,12 @@ def create_route(
     along with everything else (``created`` is ``false`` for a replace). An api-door
     route's ``callback_secret`` is minted server-side and shown ONCE in the result; it
     signs the delivery callback and is never re-readable. There is no check that you can
-    run the target — the ``runs_as`` key's live grants bound the turn. Either target kind may map the
+    run the target — the ``runs_as`` key's live grants bound the turn. A ``tool`` target may map the
     message to the run's kwargs (``--start-expr``), build the extras mapping handed to the started
     target (``--extras-expr``), cancel or resume its parked interactions
     (``--cancel-expr``/``--resume-expr``) and map the result to the reply (``--reply-expr``); a reply
-    of null/blank sends nothing.
+    of null/blank sends nothing. An ``agent`` or ``session`` target takes none of them: its message
+    is an input of a session, which answers the sender itself.
 
     Example: ``tai conversations create chat-line --door channel:twilio --target-name relay \\
     --runs-as svc --identity +15550001111``

@@ -329,7 +329,7 @@ A message sent as a reply to an earlier one carries Meta's `context.id`, the `wa
 the message it quotes. The channel hands that id to the platform beside the message (never
 as an entry parameter), and the platform resolves it against the conversation's own records
 into a typed `reply_to` (`{message_id, status, text}`): a `tool` target reads it in its
-payload, an `agent` target through `start_expr`. An interactive tap (a reply button or a
+payload; an `agent` or `session` target's session reads the message alone. An interactive tap (a reply button or a
 list row), a template quick-reply and a completed Flow carry the `context.id` of the message
 that held the buttons or the Flow, so each is a reply to that message.
 

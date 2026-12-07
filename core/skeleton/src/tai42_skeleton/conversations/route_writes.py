@@ -64,7 +64,7 @@ class RouteWriteResult:
 async def _assert_bindable(route: ConversationRoute) -> None:
     """Run the route bind check against the target's active body, refusing a route its target cannot bind.
 
-    The platform's own rules (an asking agent, reached as either kind, needs a reply/resume path)
+    The platform's own rules (an asking agent a ``tool`` target runs needs a reply/resume path)
     plus the one validator the target's owner registered. A target the live registry does not know
     resolves to itself, so a route whose target is registered later is judged by those rules alone.
     """

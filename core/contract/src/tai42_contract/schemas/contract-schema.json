@@ -183,8 +183,8 @@
                   "subject": {
                     "locale": null,
                     "person": null,
-                    "target_kind": "agent",
-                    "target_name": "assistant",
+                    "target_kind": "tool",
+                    "target_name": "echo",
                     "thread": "t-1"
                   }
                 }
@@ -665,8 +665,8 @@
                   "subject": {
                     "locale": null,
                     "person": null,
-                    "target_kind": "agent",
-                    "target_name": "assistant",
+                    "target_kind": "tool",
+                    "target_name": "echo",
                     "thread": "t-1"
                   }
                 }
@@ -1083,8 +1083,8 @@
                   "subject": {
                     "locale": null,
                     "person": null,
-                    "target_kind": "agent",
-                    "target_name": "assistant",
+                    "target_kind": "tool",
+                    "target_name": "echo",
                     "thread": "t-1"
                   }
                 }
@@ -1558,8 +1558,8 @@
                   "subject": {
                     "locale": null,
                     "person": null,
-                    "target_kind": "agent",
-                    "target_name": "assistant",
+                    "target_kind": "tool",
+                    "target_name": "echo",
                     "thread": "t-1"
                   }
                 }

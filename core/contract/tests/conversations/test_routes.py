@@ -162,22 +162,41 @@ def test_tool_target_carries_exprs_by_id():
     assert route.reply_expr == TemplatedText(id="route-reply")
 
 
-def test_agent_target_carries_the_door_exprs():
-    # An agent target may carry the parkable-door jqs and a reply_expr: the run's start kwargs, its
-    # cancel/resume over parked interactions, its extras, and the reply mapping are all valid on an
-    # agent route (the turn engine evaluates them the same way it does for a tool target).
-    from tai42_contract.template import TemplatedText
+_PROGRAMLESS_TARGETS = [("agent", "an agent"), ("session", "a session")]
 
-    route = _create(
-        _route_kwargs(
-            target_kind="agent",
-            target_name="assistant",
-            start_expr={"content": "{user_message: {content: .message}}"},
-            reply_expr={"content": ".answer"},
-        )
-    )
-    assert route.start_expr == TemplatedText(content="{user_message: {content: .message}}")
-    assert route.reply_expr == TemplatedText(content=".answer")
+
+@pytest.mark.parametrize("field", _DOOR_EXPR_FIELDS)
+@pytest.mark.parametrize(("target_kind", "noun"), _PROGRAMLESS_TARGETS)
+def test_a_target_that_is_no_tool_refuses_each_program(target_kind: str, noun: str, field: str):
+    for kwargs, name in ((_route_kwargs, "chat-sms"), (_api_kwargs, "api-assistant")):
+        with pytest.raises(ValidationError) as caught:
+            _create(kwargs(target_kind=target_kind, **{field: {"content": "."}}))
+        assert [error["msg"] for error in caught.value.errors()] == [
+            f"Value error, conversation route {name} targets {noun}; {field} can only shape a tool target's turn"
+        ]
+
+
+def test_the_program_refusal_names_every_program_set_in_field_order():
+    with pytest.raises(
+        ValidationError,
+        match=r"conversation route chat-sms targets an agent; "
+        r"start_expr and reply_expr can only shape a tool target's turn",
+    ):
+        _create(_route_kwargs(reply_expr={"content": ".answer"}, start_expr={"id": "route-start"}))
+
+
+@pytest.mark.parametrize(("target_kind", "noun"), _PROGRAMLESS_TARGETS)
+def test_a_stored_row_whose_target_is_no_tool_refuses_a_program(target_kind: str, noun: str):
+    row = _route_kwargs(target_kind=target_kind, owner="alice", runs_as_fingerprint="fp")
+    assert ConversationRouteBody.model_validate(row).root.start_expr is None
+    with pytest.raises(ValidationError, match=f"targets {noun}; resume_expr can only shape a tool target's turn"):
+        ConversationRouteBody.model_validate({**row, "resume_expr": {"content": "null"}})
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+def test_a_target_that_is_no_tool_carries_no_program(target_kind: str):
+    route = _create(_route_kwargs(target_kind=target_kind))
+    assert [getattr(route, field) for field in _DOOR_EXPR_FIELDS] == [None] * len(_DOOR_EXPR_FIELDS)
 
 
 @pytest.mark.parametrize("field", _DOOR_EXPR_FIELDS)
@@ -433,7 +452,7 @@ _STORED_API_ROW = (
 )
 _STORED_CHANNEL_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":{"content":".message"},"extras_expr":null,'
-    '"route_name":"relay-sms","door":"channel:twilio","target_kind":"agent","target_name":"assistant",'
+    '"route_name":"relay-sms","door":"channel:twilio","target_kind":"tool","target_name":"echo",'
     '"reply_expr":null,"initial_mode":"agent","runs_as":"svc",'
     '"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
     '"reply_texts":{"error":"sorry","unavailable":null,"slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'

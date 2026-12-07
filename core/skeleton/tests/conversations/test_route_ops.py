@@ -668,23 +668,41 @@ async def test_create_rejects_a_reply_expr_reading_an_undeclared_variable(wired)
         )
 
 
-async def test_create_accepts_the_door_exprs_on_an_agent_target(wired):
-    # Both target kinds may carry the parkable-door jqs and a reply_expr: the turn engine evaluates
-    # them the same way for an agent run as for a tool dispatch.
-    result = await ops.create_conversation_route(
-        route_name="chat",
-        door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
-        start_expr=TemplatedText(content="{user_message: {content: .message}}"),
-        reply_expr=TemplatedText(content=".reply"),
-        runs_as="svc",
-        callback_url="https://example.com/cb",
-    )
-    assert result["created"] is True
-    assert result["route"]["target_kind"] == "agent"
-    assert result["route"]["start_expr"]["content"] == "{user_message: {content: .message}}"
-    assert result["route"]["reply_expr"]["content"] == ".reply"
+async def test_create_refuses_a_door_expr_on_an_agent_target(wired):
+    with pytest.raises(
+        BadRequestError,
+        match=r"^invalid conversation route: (?s:.*)conversation route chat targets an agent; "
+        r"start_expr and reply_expr can only shape a tool target's turn",
+    ):
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="agent",
+            target_name="relay",
+            start_expr=TemplatedText(content="{user_message: {content: .message}}"),
+            reply_expr=TemplatedText(content=".reply"),
+            runs_as="svc",
+            callback_url="https://example.com/cb",
+        )
+    assert "chat" not in wired.rows
+
+
+async def test_create_refuses_a_door_expr_on_a_session_target(wired, monkeypatch):
+    _sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
+    with pytest.raises(
+        BadRequestError,
+        match=r"conversation route chat targets a session; start_expr can only shape a tool target's turn",
+    ):
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="session",
+            target_name="s-1",
+            start_expr=TemplatedText(content="{message: .message}"),
+            runs_as="svc",
+            callback_url="https://example.com/cb",
+        )
+    assert "chat" not in wired.rows
 
 
 async def test_create_rejects_a_colon_route_name(wired):
@@ -1346,7 +1364,7 @@ async def test_platform_rule_passes_an_asking_agent_with_reply_and_resume(wired)
     result = await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
-        target_kind="agent",
+        target_kind="tool",
         target_name="asker",
         runs_as="svc",
         callback_url="https://example.com/cb",
@@ -1805,4 +1823,35 @@ def test_the_http_door_answers_a_400_for_a_session_target_not_the_owner_s(wired,
     )
     assert response.status_code == 400
     assert response.json()["error"] == "session s-1 is not yours"
+    assert wired.rows == {}
+
+
+def test_the_http_door_answers_a_400_for_a_door_expr_on_an_agent_target(wired):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    with tai42_app.bound(instance.build_app()):
+        from tai42_skeleton.routers import conversations as router
+
+    routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
+    response = TestClient(Starlette(routes=routes)).post(
+        "/api/conversations/chat",
+        json={
+            "door": "api:conversations-messages",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "runs_as": "svc",
+            "callback_url": "https://example.com/cb",
+            "start_expr": {"content": "{message: .message}"},
+        },
+    )
+    assert response.status_code == 400
+    assert (
+        "conversation route chat targets an agent; start_expr can only shape a tool target's turn"
+        in response.json()["error"]
+    )
     assert wired.rows == {}

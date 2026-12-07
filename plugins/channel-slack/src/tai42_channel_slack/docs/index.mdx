@@ -122,9 +122,10 @@ A reply in a thread carries `thread_ts`, the `ts` of the thread's parent message
 whose `thread_ts` is its own `ts` starts the thread and quotes nothing. The channel hands the
 parent's `ts` to the platform beside the reply, on every file turn of a threaded file share
 too, and the platform resolves it against the conversation's own records into a typed
-`reply_to` (`{message_id, status, text}`): a `tool` target reads it in its payload, an `agent`
-target through `start_expr`. An option-button tap is a reply to the message holding the
-buttons. A form modal submission names no message, so it quotes none.
+`reply_to` (`{message_id, status, text}`): a `tool` target reads it in its payload; an
+`agent` or `session` target's session reads the message alone. An option-button tap is a
+reply to the message holding the buttons. A form modal submission names no message, so it
+quotes none.
 
 When the reply answers a pending question, the asker receives the same `reply_to` beside the
 unchanged answer, and a tap's `reply_id` entry parameter as its `params`. A thread reply or a

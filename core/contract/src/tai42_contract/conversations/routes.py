@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import string
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self, cast
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -314,8 +314,8 @@ RouteReplyExpr = Annotated[
                             "id": "m-1",
                             "inbound": {"id": "i-1", "kind": "message", "source": "chat-line"},
                             "subject": {
-                                "target_kind": "agent",
-                                "target_name": "assistant",
+                                "target_kind": "tool",
+                                "target_name": "echo",
                                 "person": None,
                                 "thread": "t-1",
                                 "locale": None,
@@ -343,17 +343,25 @@ and takes the error outcome before mapping. Every surface that creates or reads 
 declares its ``reply_expr`` with this type, so each generated schema glosses the same input."""
 
 
+#: How a refusal names a route's target that runs no tool, by its kind.
+NON_TOOL_TARGET_NOUNS: Final = {"agent": "an agent", "session": "a session"}
+
+#: The jq programs a route's ``tool`` target may carry, in the route model's field order.
+_TOOL_TARGET_PROGRAMS: Final = (*ParkableDoorMixin.model_fields, "reply_expr")
+
+
 class _ConversationRouteFields(ParkableDoorMixin):
     """The client-facing create/edit body for a conversation route: the fields a caller supplies.
 
-    Binds a ``(target_kind, target_name)`` — an ``agent`` run or a ``tool`` dispatch — to
-    the ``runs_as`` key the turn runs AS (bound with pass-role at create). Both target kinds
+    Binds a ``(target_kind, target_name)`` — an ``agent``, a ``tool`` or a ``session`` — to
+    the ``runs_as`` key the turn runs AS (bound with pass-role at create). A ``tool`` target
     may carry the parkable-door jq (:class:`ParkableDoorMixin`: ``cancel_expr`` / ``resume_expr`` /
-    ``start_expr`` / ``extras_expr``) plus a ``reply_expr`` (jq mapping the started run's result to
-    the reply): ``start_expr`` builds the run's kwargs (a tool dispatch's kwargs or an agent run's
-    ``astream`` kwargs), the cancel/resume jqs act on the run's parked interactions, and
-    ``reply_expr`` maps the terminal to the participant reply. The door variants refine the
-    door-exclusive fields: :class:`ApiConversationRouteCreate` MAY carry an https ``callback_url``
+    ``start_expr`` / ``extras_expr``) plus a ``reply_expr``: ``start_expr`` builds the dispatch's
+    kwargs, the cancel/resume jqs act on the run's parked interactions, ``extras_expr`` builds the
+    run's extras, and ``reply_expr`` maps the result to the participant reply. An ``agent`` or
+    ``session`` target carries none of them: its message is a session's input and the session's
+    turn is the session's own, so a program set on such a route is refused at the write. The door
+    variants refine the door-exclusive fields: :class:`ApiConversationRouteCreate` MAY carry an https ``callback_url``
     (the answer sink; when absent the caller reads its answer back from the poll door);
     :class:`ChannelConversationRouteCreate` carries its channel's ``channel:<name>`` door plus the
     ``our_identity`` the medium is texted at (N rows may share a channel, each its own identity).
@@ -411,6 +419,18 @@ class _ConversationRouteFields(ParkableDoorMixin):
     @classmethod
     def _canonical_locale(cls, value: str | None) -> str | None:
         return normalize_optional_locale(value)
+
+    @model_validator(mode="after")
+    def _programs_only_on_a_tool_target(self) -> Self:
+        if self.target_kind == "tool":
+            return self
+        programs = [name for name in _TOOL_TARGET_PROGRAMS if getattr(self, name) is not None]
+        if programs:
+            raise ValueError(
+                f"conversation route {self.route_name} targets {NON_TOOL_TARGET_NOUNS[self.target_kind]}; "
+                f"{' and '.join(programs)} can only shape a tool target's turn"
+            )
+        return self
 
 
 class ApiConversationRouteCreate(_ConversationRouteFields):

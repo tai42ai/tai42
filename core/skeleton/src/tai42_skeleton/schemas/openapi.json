@@ -1228,8 +1228,8 @@
                     "subject": {
                       "locale": null,
                       "person": null,
-                      "target_kind": "agent",
-                      "target_name": "assistant",
+                      "target_kind": "tool",
+                      "target_name": "echo",
                       "thread": "t-1"
                     }
                   }
@@ -1649,8 +1649,8 @@
                     "subject": {
                       "locale": null,
                       "person": null,
-                      "target_kind": "agent",
-                      "target_name": "assistant",
+                      "target_kind": "tool",
+                      "target_name": "echo",
                       "thread": "t-1"
                     }
                   }
@@ -3011,8 +3011,8 @@
                     "subject": {
                       "locale": null,
                       "person": null,
-                      "target_kind": "agent",
-                      "target_name": "assistant",
+                      "target_kind": "tool",
+                      "target_name": "echo",
                       "thread": "t-1"
                     }
                   }
@@ -3425,8 +3425,8 @@
                     "subject": {
                       "locale": null,
                       "person": null,
-                      "target_kind": "agent",
-                      "target_name": "assistant",
+                      "target_kind": "tool",
+                      "target_name": "echo",
                       "thread": "t-1"
                     }
                   }
@@ -33312,7 +33312,7 @@
         ]
       },
       "post": {
-        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the door jqs (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``) and\n``reply_expr``, so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message. A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\nin the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
+        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then, on a ``tool``\ntarget, renders and compiles the five programs\n(``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/``reply_expr``), so an invalid\none — or a text whose stored resource cannot be fetched, or that cannot be rendered — is\nrefused at create, not at first message; an ``agent`` or ``session`` target carries no program\n(a set one is refused by the body's rule, 400). A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\nin the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
         "operationId": "post_api_conversations_route_name",
         "parameters": [
           {

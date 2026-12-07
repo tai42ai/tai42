@@ -89,6 +89,10 @@ def _api_route(name: str, secret: str, runs_as: str = "svc") -> ConversationRout
     )
 
 
+#: The target fields of a row that carries a program.
+_TOOL_TARGET = {"target_kind": "tool", "target_name": "echo"}
+
+
 def _channel_route(name: str) -> ConversationRoute:
     return ChannelConversationRoute(
         owner="svc",
@@ -535,8 +539,21 @@ async def test_a_restored_channel_route_naming_an_unregistered_channel_restores(
     assert wired.rows["line"].door == channel_door("ghost")
 
 
+async def test_a_restored_agent_route_carrying_a_program_is_refused_per_row(gated, wired):
+    bad = _api_route("bad", "x").model_dump(mode="json") | {"start_expr": {"content": "{message: .message}"}}
+    good = _api_route("good", "x").model_dump(mode="json")
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await backup.import_conversation_routes({"routes": [bad, good]})
+
+    assert report.skipped == 1
+    [error] = report.errors
+    assert "conversation route bad targets an agent; start_expr can only shape a tool target's turn" in error
+    assert set(wired.rows) == {"good"}
+
+
 async def test_a_restored_route_with_an_uncompilable_reply_expr_is_refused_per_row(gated, wired):
-    bad = _api_route("bad", "x").model_dump(mode="json") | {"reply_expr": {"content": ".["}}
+    bad = _api_route("bad", "x").model_dump(mode="json") | _TOOL_TARGET | {"reply_expr": {"content": ".["}}
     good = _api_route("good", "x").model_dump(mode="json")
 
     with bound_caller_identity("root", is_admin=True):
@@ -615,7 +632,7 @@ async def test_a_restored_route_naming_an_id_the_store_lacks_is_refused_per_row(
     from tai42_skeleton.app import instance
 
     monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage({}))
-    bad = _api_route("bad", "x").model_dump(mode="json") | {"reply_expr": {"id": "jq/reply"}}
+    bad = _api_route("bad", "x").model_dump(mode="json") | _TOOL_TARGET | {"reply_expr": {"id": "jq/reply"}}
     good = _api_route("good", "x").model_dump(mode="json")
 
     report = await backup.import_conversation_routes({"routes": [bad, good]})
@@ -636,6 +653,7 @@ async def test_an_admin_s_restore_of_a_route_naming_another_maker_s_private_prog
     stage_stored_file(gated, "x/start", "{message: .message}", owner="x")
     stage_stored_file(gated, "x/reply", ".result.reply // null", owner="x")
     row = _api_route("held", "x").model_dump(mode="json") | {
+        **_TOOL_TARGET,
         "start_expr": {"id": "x/start"},
         "reply_expr": {"id": "x/reply"},
     }
@@ -655,7 +673,7 @@ async def test_the_route_door_renders_and_compiles_a_stored_program_as_its_owner
     from tai42_skeleton.conversations.route_writes import RouteWriteRefusedError, write_route
 
     stage_stored_file(gated, "x/reply", ".[", owner="x")
-    route = _api_route("door", "x").model_copy(update={"reply_expr": TemplatedText(id="x/reply")})
+    route = _api_route("door", "x").model_copy(update={**_TOOL_TARGET, "reply_expr": TemplatedText(id="x/reply")})
 
     with bound_caller_identity("x"), pytest.raises(RouteWriteRefusedError, match=r"^invalid reply_expr: "):
         await write_route(route, manager=wired)
@@ -667,13 +685,17 @@ async def test_an_inline_include_of_another_maker_s_private_file_is_refused_at_t
 
     stage_stored_file(gated, "x/part", ".result.reply // null", owner="x")
     including = '{% include "x/part" %}'
-    door = _api_route("door", "x").model_copy(update={"reply_expr": TemplatedText(content=including)})
+    door = _api_route("door", "x").model_copy(update={**_TOOL_TARGET, "reply_expr": TemplatedText(content=including)})
     with bound_caller_identity("q"), pytest.raises(RouteWriteRefusedError) as refused:
         await write_route(door, manager=wired)
     assert str(refused.value) == "stored id 'x/part' at reply_expr is not a stored template"
 
-    held = _api_route("held", "x").model_dump(mode="json") | {"reply_expr": {"content": including}}
-    gone = _api_route("gone", "x").model_dump(mode="json") | {"reply_expr": {"content": '{% include "x/absent" %}'}}
+    held = _api_route("held", "x").model_dump(mode="json") | _TOOL_TARGET | {"reply_expr": {"content": including}}
+    gone = (
+        _api_route("gone", "x").model_dump(mode="json")
+        | _TOOL_TARGET
+        | {"reply_expr": {"content": '{% include "x/absent" %}'}}
+    )
     with bound_caller_identity("root", is_admin=True):
         report = await backup.import_conversation_routes({"routes": [held, gone]})
     assert report.errors == ["route 'gone': stored id 'x/absent' at reply_expr is not a stored template"]

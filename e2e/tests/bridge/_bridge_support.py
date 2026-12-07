@@ -256,7 +256,6 @@ class BridgeHarness:
         channel: str,
         our_identity: str,
         initial_mode: str | None = None,
-        start_expr: str | None = None,
         overlap: dict[str, Any] | None = None,
         reply_texts: dict[str, str] | None = None,
         token: str | None = None,
@@ -273,10 +272,6 @@ class BridgeHarness:
         # ``manual``-from-the-start route names it here.
         if initial_mode is not None:
             body["initial_mode"] = initial_mode
-        # Omitted leaves the agent on the default ``{user_message}`` start; a leg that builds the
-        # run kwargs from the turn names its ``start_expr`` here.
-        if start_expr is not None:
-            body["start_expr"] = {"content": start_expr}
         # Omitted leaves the route on the default (continue/one/no window) overlap policy; an
         # overlap leg names the ``{running, deliver, settle_seconds}`` knobs it drives here.
         if overlap is not None:
