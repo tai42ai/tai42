@@ -2,7 +2,7 @@
 
 Builds a stateless :class:`~tai42_storage_local.driver.AsyncLocalDriver` per call
 from cached settings, so a live-reloaded root path takes effect on the next call;
-every call refuses until ``STORAGE_LOCAL_ROOT_PATH`` is set.
+every call that reaches the store refuses until ``STORAGE_LOCAL_ROOT_PATH`` is set.
 """
 
 from __future__ import annotations

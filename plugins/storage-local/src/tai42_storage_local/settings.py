@@ -13,7 +13,7 @@ class LocalStorageSettings(TaiBaseSettings):
         env_prefix="STORAGE_LOCAL_",
     )
 
-    # The storage root; unset (or empty) leaves the backend unconfigured and every call refuses.
+    # The storage root; unset (or empty) leaves the backend unconfigured and every call that reaches the store refuses.
     root_path: str | None = None
     create_dirs: bool = True
 
