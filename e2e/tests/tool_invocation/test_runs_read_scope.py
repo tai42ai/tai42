@@ -4,15 +4,16 @@ Over ``runs_scope_stack`` (access control on): a restricted key lists the rows w
 and nothing else — never a sibling key's, its person's account-bound ones or a shared preset's; a
 person's account lists its own rows whole and the rows of a preset shared with it as their facts
 only, and the owner of a shared preset lists a sharee's runs of it the same way; another person's
-private row is never listed. A filter matches only what the caller reads of a row, a page outside
-the scope is the empty page, and the export carries the list's scope and reduction, refused past
-its bound.
+private row is never listed. A filter matches only what the caller reads of a row, the cursor pages
+walk the scope and end where it ends, and the export carries the list's scope and reduction, refused
+past its bound.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 
@@ -90,7 +91,7 @@ async def test_a_person_reads_their_rows_whole_and_a_shared_presets_rows_as_thei
     assert len(run_ids(owners_rows)) == 1, owners_rows
 
 
-async def test_a_filter_matches_only_what_the_caller_reads_and_a_page_outside_the_scope_is_empty(
+async def test_a_filter_matches_only_what_the_caller_reads_and_the_pages_end_where_the_scope_ends(
     runs_scope_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     owner, sharee, _preset = await _shared_preset_runs(runs_scope_stack, uniq)
@@ -99,7 +100,20 @@ async def test_a_filter_matches_only_what_the_caller_reads_and_a_page_outside_th
     named_self = await listed(sharee.account, principal=sharee.principal)
     assert named_self, named_self
     assert all(row.get("principal") == sharee.principal for row in named_self), named_self
-    assert await listed(sharee.account, page=999) == []
+
+    scope = await listed(sharee.account)
+    walked: list[dict[str, Any]] = []
+    query: dict[str, str | int] = {"page_size": 1}
+    for _ in range(len(scope)):
+        page = await sharee.account.get(f"/api/runs?{urlencode(query)}")
+        walked.extend(page["items"])
+        if page["next_cursor"] is None:
+            break
+        query["cursor"] = page["next_cursor"]
+    else:
+        raise AssertionError(f"one-row pages of a {len(scope)}-row scope never ended: {walked}")
+    assert len(walked) == len(scope), (walked, scope)
+    assert run_ids(walked) == run_ids(scope), (walked, scope)
 
 
 async def test_the_export_carries_the_lists_scope_and_reduction(

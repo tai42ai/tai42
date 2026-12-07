@@ -168,8 +168,9 @@ async def test_unknown_route_and_thread_are_uniform_404s(bridge: BridgeHarness, 
     # never-seen thread from one living under another route.
     await bridge.api().get(transcript_path(route_name, "bridge:nope"), expect=404)
     # A malformed window is a loud 400 at the edge, never a silently clamped read.
-    await bridge.api().get(f"/api/conversations/{route_name}/threads?page=0", expect=400)
+    await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=0", expect=400)
     await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=nine", expect=400)
+    await bridge.api().get(f"/api/conversations/{route_name}/threads?cursor=not-a-cursor", expect=400)
     # The transcript door's own required/typed parameters, each a loud 400: no thread id at
     # all, a blank one, and a direction that is neither asc nor desc.
     await bridge.api().get(f"/api/conversations/{route_name}/transcript", expect=400)
