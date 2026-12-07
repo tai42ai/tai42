@@ -68,6 +68,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._paging import cursor_refusal, page_limit
+from tai42_skeleton.operations.adapter import refusals_text
 from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.states import (
@@ -157,7 +158,7 @@ def _subject(target_kind: str, target_name: str, kind: str, key: str) -> StateSu
             {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key}
         )
     except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid subject: {exc.errors(include_url=False)}") from exc
+        raise ValidationRejectedError(f"invalid subject: {refusals_text(StateSubject, exc)}") from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -215,7 +216,7 @@ async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
     try:
         decl = StateDeclaration.model_validate(body)
     except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid declaration: {exc.errors(include_url=False)}") from exc
+        raise ValidationRejectedError(f"invalid declaration: {refusals_text(StateDeclaration, exc)}") from exc
     with _states_door():
         try:
             saved = await _states().put_declaration(decl)
@@ -300,7 +301,7 @@ async def attach_state_template(name: str, template: str, body: dict[str, Any]) 
     try:
         attach_body = AttachBody.model_validate(body)
     except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid attach body: {exc.errors(include_url=False)}") from exc
+        raise ValidationRejectedError(f"invalid attach body: {refusals_text(AttachBody, exc)}") from exc
     with _states_door():
         held = await _states().attach(name, template, attach_body)
     return {"attached": True, "state": name, "template": template, "held": [h.model_dump(mode="json") for h in held]}
@@ -629,7 +630,7 @@ async def fold_state_record(
     try:
         into_subject = StateSubject.model_validate(into)
     except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid fold target: {exc.errors(include_url=False)}") from exc
+        raise ValidationRejectedError(f"invalid fold target: {refusals_text(StateSubject, exc)}") from exc
     with _states_door():
         return await _states().fold(name, subject, into_subject, mode, origin=WriteOrigin())
 
@@ -734,7 +735,9 @@ async def put_state_template(name: str, document: dict[str, Any], replace: bool 
     try:
         doc = StateTemplateDocument.model_validate(body)
     except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid template document: {exc.errors(include_url=False)}") from exc
+        raise ValidationRejectedError(
+            f"invalid template document: {refusals_text(StateTemplateDocument, exc)}"
+        ) from exc
     with _states_door():
         saved = await _states().put_template(doc, replace=replace)
     return saved.model_dump()
