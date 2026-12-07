@@ -14,7 +14,7 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import management
-from tai42_skeleton.authz.execution import RunsAsWriteError, bind_internal_identity
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsWriteError, bind_internal_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
@@ -247,6 +247,26 @@ async def test_a_minted_key_binds_with_its_fingerprint(monkeypatch: pytest.Monke
         await authority.assert_runs_as_bindable(_caller("alice-bot", admin=False), "hook", "alice-bot", owner="alice")
         == "fp-1"
     )
+
+
+async def test_a_key_that_cannot_carry_a_fire_is_refused_on_the_runs_as_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minted = AccessPolicy(scopes=["read"], policy_data={OWNER_USER_ID_CLAIM: "alice", KEY_FINGERPRINT_CLAIM: "fp-1"})
+    _gate_on(monkeypatch, policies={"alice-bot": minted})
+    _principal_rows(monkeypatch, {})
+
+    async def _disabled(_enforcer, runs_as: str, *, bound_fingerprint: str) -> object:
+        raise IdentityAuthorityError(f"key {runs_as!r} is disabled", principal=runs_as, defect="is disabled")
+
+    monkeypatch.setattr(authority, "assert_identity_carries_authority", _disabled)
+
+    with pytest.raises(RunsAsWriteError) as refused:
+        await authority.assert_runs_as_bindable(_caller("alice", admin=False), "hook", "alice-bot", owner="alice")
+    assert str(refused.value) == (
+        "runs_as key 'alice-bot' is disabled, so no background execution can run under 'alice-bot'"
+    )
+    assert refused.value.extra == {"field": "runs_as"}
 
 
 @pytest.mark.parametrize("runs_as", [None, ""])

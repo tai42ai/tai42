@@ -394,7 +394,7 @@ RUNS_AS_NOT_HELD = "runs_as names a key the owner does not hold"
 
 
 class RunsAsWriteError(BadRequestError):
-    """A fire-later record's write breaks the ``runs_as`` write rule; its body names the ``runs_as`` member."""
+    """A fire-later record's write refuses the key its ``runs_as`` names; its body names the ``runs_as`` member."""
 
     def __init__(self, message: str) -> None:
         """Build the refusal ``message`` about the request's ``runs_as`` member."""

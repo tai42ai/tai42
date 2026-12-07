@@ -35,7 +35,6 @@ from tai42_skeleton.authz.execution import (
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.operations.errors import (
-    BadRequestError,
     ForbiddenError,
     NotFoundError,
     OperationFailedError,
@@ -154,7 +153,7 @@ def require_admin(caller: Caller) -> None:
 
 def _unevaluable_key_refusal(
     caller: Caller, key: str, policy: AccessPolicy, exc: ExecutionConditionError
-) -> BadRequestError:
+) -> RunsAsWriteError:
     """Build the 400 the bind door owes a caller whose runs_as key carries an unevaluable policy condition.
 
     Carries the scan's DIAGNOSTIC only when it is the caller's to read.
@@ -165,7 +164,7 @@ def _unevaluable_key_refusal(
     """
     caller_may_read = caller.is_admin or (exc.principal == key and owner_of(policy.policy_data) == caller.caller_id)
     if caller_may_read:
-        return BadRequestError(str(exc))
+        return RunsAsWriteError(str(exc))
     logger.warning(
         "access_control: %r may not set runs_as key %r — the stored policy condition of %r is not "
         "token-free-evaluable: %s",
@@ -174,13 +173,13 @@ def _unevaluable_key_refusal(
         exc.principal,
         exc,
     )
-    return BadRequestError(
+    return RunsAsWriteError(
         f"the policy condition of {exc.principal!r} is not evaluable by a background execution; it must be "
         f"repaired before {key!r} can be set as runs_as"
     )
 
 
-def _unfireable_key_refusal(caller: Caller, key: str, exc: IdentityAuthorityError) -> BadRequestError:
+def _unfireable_key_refusal(caller: Caller, key: str, exc: IdentityAuthorityError) -> RunsAsWriteError:
     """Build the 400 the bind door owes a caller whose runs_as key cannot carry a fire at all.
 
     Names the failing PRINCIPAL only when that principal is the caller's to name.
@@ -191,7 +190,7 @@ def _unfireable_key_refusal(caller: Caller, key: str, exc: IdentityAuthorityErro
     """
     if caller.is_admin or exc.principal in (key, caller.caller_id):
         subject = f"runs_as key {key!r}" if exc.principal == key else f"owner {exc.principal!r} of runs_as key {key!r}"
-        return BadRequestError(f"{subject} {exc.defect}, so no background execution can run under {key!r}")
+        return RunsAsWriteError(f"{subject} {exc.defect}, so no background execution can run under {key!r}")
     logger.warning(
         "access_control: %r may not set runs_as key %r — its owner %r %s",
         caller.caller_id,
@@ -199,7 +198,7 @@ def _unfireable_key_refusal(caller: Caller, key: str, exc: IdentityAuthorityErro
         exc.principal,
         exc.defect,
     )
-    return BadRequestError(
+    return RunsAsWriteError(
         f"the owner of runs_as key {key!r} {exc.defect}, so no background execution can run under it"
     )
 

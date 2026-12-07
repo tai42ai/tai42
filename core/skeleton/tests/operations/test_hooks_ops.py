@@ -706,8 +706,11 @@ async def test_register_hook_refuses_a_key_whose_OWNER_condition_needs_absent_cl
             "alice": AccessPolicy(scopes=["hooks"], condition=TemplatedText(content='.identity.mfa == "yes"')),
         },
     )
-    with pytest.raises(BadRequestError, match="the policy condition of 'alice' is not evaluable by a background"):
+    with pytest.raises(
+        RunsAsWriteError, match="the policy condition of 'alice' is not evaluable by a background"
+    ) as refused:
         await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
+    assert refused.value.extra == {"field": "runs_as"}
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -792,8 +795,9 @@ async def test_register_hook_withholds_a_THIRD_principals_condition_from_a_non_a
             "boss": AccessPolicy(scopes=["hooks"], condition=TemplatedText(content=_SECRET_CONDITION)),
         },
     )
-    with pytest.raises(BadRequestError, match="policy condition of 'boss' is not evaluable") as raised:
+    with pytest.raises(RunsAsWriteError, match="policy condition of 'boss' is not evaluable") as raised:
         await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice")
+    assert raised.value.extra == {"field": "runs_as"}
     assert not any(word in str(raised.value) for word in _SECRET_WORDS)
     assert "'alice' can be set as runs_as" in str(raised.value)
     assert (await hooks_ops.list_hooks())["items"] == []
