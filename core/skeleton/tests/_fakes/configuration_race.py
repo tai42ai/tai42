@@ -21,11 +21,11 @@ from tai42_skeleton.app import template_delete_referees
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import replace_stored_file_record
 
+from .._waits import WAIT_TIMEOUT_S
 from .stored_settings import serve_stored_settings
 
 #: Loop turns the lowering is given to land before the write is released.
 _TURNS = 50
-_REACH_SECONDS = 5.0
 
 
 class Pause:
@@ -55,7 +55,7 @@ class Race[T]:
 async def race_lowering[T](write: Awaitable[T], pause: Pause, lower: Callable[[], Awaitable[None]]) -> Race[T]:
     """Run ``write`` to ``pause``, start ``lower``, then release the write; the lowering's error is its outcome."""
     writing = asyncio.ensure_future(write)
-    await asyncio.wait_for(pause.reached.wait(), _REACH_SECONDS)
+    await asyncio.wait_for(pause.reached.wait(), WAIT_TIMEOUT_S)
     lowering = asyncio.ensure_future(lower())
     for _ in range(_TURNS):
         await asyncio.sleep(0)

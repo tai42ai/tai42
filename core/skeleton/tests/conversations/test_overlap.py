@@ -34,23 +34,24 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
+from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     NO_REPLY_WINDOW,
-    WAIT_TIMEOUT_S,
     BlockingTool,
     EchoTool,
     FakeChannel,
     FakeManager,
     _connected,
+    _intake_lease_expiry,
     _settle,
     _store,
     _wire,
     _wire_tool,
     echo,
-    poll_until,
     record_is,
     serve_tool,
 )
+from .virtual_time import in_virtual_time
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"
@@ -238,6 +239,8 @@ async def test_cancel_all_carries_the_cancelled_message_in_superseded(conversati
 # -- the settle window -------------------------------------------------------
 
 
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
 async def test_settle_window_rides_a_burst_into_one_turn(conversations_env, monkeypatch):
     # deliver=all + settle: a turn starts after the window, gathering every message the burst
     # dropped in it, so one turn carries all three.
@@ -245,9 +248,11 @@ async def test_settle_window_rides_a_burst_into_one_turn(conversations_env, monk
     route = _tool_route(OverlapPolicy(deliver="all", settle_seconds=1), start_expr=".")
     _wire(monkeypatch, FakeManager(route), FakeChannel())
 
+    # Each message of the burst lands inside the lead's settle window, at its own moment.
     id1 = await _accept("one", "P1")
-    await asyncio.sleep(0.2)  # inside the lead's settle window
+    await asyncio.sleep(0.2)
     id2 = await _accept("two", "P2")
+    await asyncio.sleep(0.2)
     id3 = await _accept("three", "P3")
     await _settle()
 
@@ -261,6 +266,8 @@ async def test_settle_window_rides_a_burst_into_one_turn(conversations_env, monk
     assert (await _record(id3)).delivery_status is DeliveryStatus.MERGED
 
 
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
 async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_live(conversations_env, monkeypatch):
     # A long settle window: the lead's intake lease keeps refreshing across it, so a re-drive
     # never reaps the settling turn.
@@ -272,8 +279,11 @@ async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_l
     _wire(monkeypatch, FakeManager(route), FakeChannel())
 
     id1 = await _accept("one", "P1")
-    # Past the original lease, while the turn is still inside its settle window.
+    at_accept = await _intake_lease_expiry(conversations_env, id1)
+    # Past the original lease, while the turn is still inside its settle window: the beats at 1 s
+    # and 2 s each re-took the lease for 2 s more.
     await asyncio.sleep(2.3)
+    assert await _intake_lease_expiry(conversations_env, id1) == pytest.approx(at_accept + 2, abs=0.001)
     at_settle = (await _record(id1)).delivery_status
     assert at_settle is DeliveryStatus.ACCEPTED  # still settling, not reaped
 
@@ -309,6 +319,7 @@ async def test_the_cancel_marker_is_set_only_for_a_cancel_message_route(conversa
     assert json.loads(marker)["message_id"] == mid
 
 
+@in_virtual_time
 async def test_the_watcher_ignores_a_marker_not_newer_than_the_batch(conversations_env, monkeypatch):
     # A cancel route with a single message: the marker names that same message, never newer
     # than the batch, so the turn runs to a normal answer.
@@ -353,6 +364,8 @@ async def test_a_superseded_channel_record_is_terminal_and_never_sent(conversati
     assert [n.message for n in channel.sends] == ["echo: two"]
 
 
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
 async def test_a_follower_already_gone_is_skipped_by_the_merge(conversations_env, monkeypatch):
     # A follower whose record left ``accepted`` before the lead's gather is not merged and not
     # carried: the merge transition refuses it and it keeps its own outcome.
@@ -430,6 +443,8 @@ class _BlockingTools:
         return "ok"
 
 
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
 async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_newer_message(
     conversations_env, monkeypatch
 ):
@@ -481,6 +496,7 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
 
     # A newer participant message: its accept writes a strictly-newer cancel marker while the event
     # turn is still running. An armed event watcher would read this marker and supersede the event.
+    await asyncio.sleep(0.01)
     newer_id = await _accept("newer", "PNEW")
     marker = await overlap_module._read_cancel_marker(settings, settings.keyspace.overlap_cancel_key(thread_id))
     assert marker is not None

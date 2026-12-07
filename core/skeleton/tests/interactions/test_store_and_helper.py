@@ -23,6 +23,7 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 
 from .._fakes.client_ctx import client_ctx_recording
 from .._interactions_store import await_add_event, configure_interactions_store
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import text_request
 
 
@@ -373,7 +374,7 @@ async def test_ask_blocks_until_answer(monkeypatch, fake_redis, fake_client_ctx)
         )
 
     answerer = asyncio.create_task(answer_when_asked())
-    result = await ask("anything?", timeout=5)
+    result = await ask("anything?", timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert result == AskAnswer(answer="hello human", reply_to=None, params=None)
@@ -400,7 +401,7 @@ async def test_ask_sensitive_returns_secret_value(monkeypatch, fake_redis, fake_
         )
 
     answerer = asyncio.create_task(answer_when_asked())
-    result = await ask("your password?", timeout=5, sensitive=True)
+    result = await ask("your password?", timeout=WAIT_TIMEOUT_S, sensitive=True)
     await answerer
 
     assert isinstance(result, AskAnswer)
@@ -439,7 +440,7 @@ async def test_ask_stamps_origin_from_bound_context(monkeypatch, fake_redis, fak
     token = set_interaction_origin("run-42")
     try:
         answerer = asyncio.create_task(_answer_and_report_origin(fake_redis, store))
-        await ask("bound?", timeout=5)
+        await ask("bound?", timeout=WAIT_TIMEOUT_S)
         assert await answerer == "run-42"
     finally:
         reset_interaction_origin(token)
@@ -451,7 +452,7 @@ async def test_ask_origin_none_outside_bound_context(monkeypatch, fake_redis, fa
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
 
     answerer = asyncio.create_task(_answer_and_report_origin(fake_redis, store))
-    await ask("unbound?", timeout=5)
+    await ask("unbound?", timeout=WAIT_TIMEOUT_S)
     assert await answerer is None
 
 

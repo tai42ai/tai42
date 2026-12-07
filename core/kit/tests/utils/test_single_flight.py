@@ -13,6 +13,8 @@ import pytest
 
 from tai42_kit.utils.single_flight import SingleFlight
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 
 class _Reads:
     def __init__(self) -> None:
@@ -73,7 +75,7 @@ async def test_a_cancelled_caller_leaves_the_read_to_the_others_and_the_last_can
     assert reads.cancelled == 1
     with pytest.raises(asyncio.CancelledError):
         await second
-    assert await asyncio.wait_for(_fresh_read(flights, reads), 1) == "text"
+    assert await asyncio.wait_for(_fresh_read(flights, reads), WAIT_TIMEOUT_S) == "text"
     assert reads.started == 2
 
 
@@ -122,7 +124,7 @@ def test_a_caller_on_another_loop_starts_its_own_read() -> None:
         started.append("k")
         first_started.set()
         # Held off the loop thread until the second loop has called, so that call lands mid-flight.
-        assert await asyncio.to_thread(second_called.wait, 10)
+        assert await asyncio.to_thread(second_called.wait, WAIT_TIMEOUT_S)
         return "text"
 
     async def first() -> str:
@@ -134,9 +136,9 @@ def test_a_caller_on_another_loop_starts_its_own_read() -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first_result = pool.submit(asyncio.run, first())
-        assert first_started.wait(10)
+        assert first_started.wait(WAIT_TIMEOUT_S)
         second_result = pool.submit(asyncio.run, second())
 
-        assert second_result.result(timeout=10) == "text"
-        assert first_result.result(timeout=10) == "text"
+        assert second_result.result(timeout=WAIT_TIMEOUT_S) == "text"
+        assert first_result.result(timeout=WAIT_TIMEOUT_S) == "text"
     assert started == ["k", "k"]

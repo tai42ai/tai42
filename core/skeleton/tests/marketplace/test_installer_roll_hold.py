@@ -36,6 +36,7 @@ from tai42_skeleton.marketplace.errors import UnrunRollError
 
 from .._fakes.bus import FakeBus
 from .._fakes.refused_roll_hold import refused_roll_hold
+from .._waits import WAIT_TIMEOUT_S
 from ._roll_hold_world import RECYCLE_KEY, World, keys, relay_spec, world
 from ._specs import make_resolved
 
@@ -59,7 +60,7 @@ class _Carrier(TaiMCPLifecycleMixin):
         return None
 
     async def carried(self) -> None:
-        await asyncio.wait_for(asyncio.gather(*self._carried_roll_tasks), timeout=5)
+        await asyncio.wait_for(asyncio.gather(*self._carried_roll_tasks), timeout=WAIT_TIMEOUT_S)
 
 
 @pytest.fixture

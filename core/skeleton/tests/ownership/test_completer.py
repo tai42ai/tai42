@@ -13,6 +13,8 @@ from tai42_skeleton.app.lifecycle import lifespan
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.ownership import completer
 
+from .._waits import WAIT_TIMEOUT_S
+
 
 @pytest.fixture
 def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
@@ -102,7 +104,7 @@ async def test_the_loop_passes_once_per_interval_and_a_failed_pass_waits_for_the
     monkeypatch.setattr(completer, "complete_once", complete_once)
     with caplog.at_level(logging.ERROR, logger=completer.__name__):
         loop = asyncio.create_task(completer.run_ownership_complete_loop())
-        await asyncio.wait_for(second.wait(), 5)
+        await asyncio.wait_for(second.wait(), WAIT_TIMEOUT_S)
         loop.cancel()
         with pytest.raises(asyncio.CancelledError):
             await loop
@@ -129,7 +131,7 @@ async def test_the_lifespan_starts_the_completer_where_the_skeleton_store_holds_
 
     app._spawn_ownership_completer()  # pyright: ignore[reportPrivateUsage]
     if configured:
-        await asyncio.wait_for(running.wait(), 5)
+        await asyncio.wait_for(running.wait(), WAIT_TIMEOUT_S)
     await app._cancel_ownership_completer()  # pyright: ignore[reportPrivateUsage]
 
     assert running.is_set() is configured

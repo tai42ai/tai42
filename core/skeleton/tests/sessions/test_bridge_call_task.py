@@ -19,6 +19,7 @@ from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, Sessi
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import call_held_between, no_asker, resolved_connection
 
 
@@ -187,7 +188,7 @@ async def test_an_end_met_while_a_call_writes_its_own_end_changes_nothing(log: _
         acting, asker=no_asker, logged_result=log.logged_result, write_event=log.write_event, write_end=write_end
     )
     calling = asyncio.create_task(bridge.call("c-1", "notes", {}))
-    await asyncio.wait_for(ending.wait(), 5)
+    await asyncio.wait_for(ending.wait(), WAIT_TIMEOUT_S)
     call = acting.in_flight["c-1"]
     end_call(call, "stopped")
     assert call.ended_with is None
@@ -247,7 +248,7 @@ async def test_a_dispatch_that_returns_after_its_call_was_stopped_ends_it_stoppe
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
     acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
     calling = asyncio.create_task(_bridge(log, acting).call("c-1", "notes", {}))
-    await asyncio.wait_for(noted.wait(), 5)
+    await asyncio.wait_for(noted.wait(), WAIT_TIMEOUT_S)
     end_call(acting.in_flight["c-1"], "stopped")
     result = await calling
     assert stopped.is_set()

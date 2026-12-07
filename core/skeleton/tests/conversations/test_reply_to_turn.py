@@ -28,6 +28,7 @@ from .conftest import (
     _wire,
     _wire_tool,
 )
+from .virtual_time import in_virtual_time
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"
@@ -159,6 +160,8 @@ async def test_shed_records_carry_the_quote(conversations_env, monkeypatch):
     assert silent.inbound_reply_to == quote
 
 
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
 async def test_a_batched_turn_carries_each_message_quote_in_its_entry(conversations_env, monkeypatch):
     route = ChannelConversationRoute(
         owner="svc",

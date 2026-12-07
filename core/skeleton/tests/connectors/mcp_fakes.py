@@ -20,6 +20,8 @@ import uvicorn
 from fastmcp import FastMCP
 from starlette.responses import Response
 
+from .._waits import WAIT_TIMEOUT_S
+
 # A policy maps the bearer token a request carries (``None`` when it carries none) to the refusal
 # to answer with, or ``None`` to serve the request.
 Policy = Callable[[str | None], "Refusal | None"]
@@ -164,4 +166,4 @@ def serve() -> Iterator[FakeMcpServer]:
         yield ref["server"]
     finally:
         server.should_exit = True
-        thread.join(timeout=10)
+        thread.join(timeout=WAIT_TIMEOUT_S)

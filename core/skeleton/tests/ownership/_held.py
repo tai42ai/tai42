@@ -7,6 +7,8 @@ import contextlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from .._waits import WAIT_TIMEOUT_S
+
 
 class Held:
     """The first call of a wrapped function that ``when`` accepts held until :meth:`release`; every other call goes
@@ -31,7 +33,7 @@ class Held:
 async def lost_at(held: Held, act: Awaitable[Any]) -> None:
     """Run ``act`` up to ``held`` and cancel it there, as its worker is lost: what it wrote before stays."""
     task = asyncio.ensure_future(act)
-    await asyncio.wait_for(held.reached.wait(), 10)
+    await asyncio.wait_for(held.reached.wait(), WAIT_TIMEOUT_S)
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task

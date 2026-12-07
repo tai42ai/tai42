@@ -43,6 +43,7 @@ from .._fakes.addressing_channels import DeliverOnlyChannel
 from .._fakes.hooks_manager import RecordingHooksManager
 from .._http_responses import response_data
 from .._interactions_store import await_add_event, configure_interactions_store
+from .._waits import WAIT_TIMEOUT_S
 from ..interactions._continuation_support import bind_no_identity
 from ..routers.interactions._harness import make_request
 
@@ -108,10 +109,10 @@ def fake_channel(register_channel):
     return register_channel("fake", FakeChannel())
 
 
-async def _await_delivery(channel: FakeChannel, timeout: float = 2.0) -> ChannelDelivery:
+async def _await_delivery(channel: FakeChannel) -> ChannelDelivery:
     """Poll until ``deliver`` ran (it runs after the add event, inside the asking
     task) — fail the test on timeout, never hang."""
-    deadline = asyncio.get_event_loop().time() + timeout
+    deadline = asyncio.get_event_loop().time() + WAIT_TIMEOUT_S
     while asyncio.get_event_loop().time() < deadline:
         if channel.deliveries:
             return channel.deliveries[0]
@@ -144,7 +145,7 @@ def _empty(fake_redis) -> bool:
 
 async def test_fake_channel_text_loop(wired, fake_channel):
     # 1. an agent-side ask blocks, bound to the registered channel
-    task = asyncio.create_task(ask("What is the magic word?", channel="fake", timeout=5))
+    task = asyncio.create_task(ask("What is the magic word?", channel="fake", timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
 
     # 2. deliver() ran exactly once with the full delivery contract
@@ -175,7 +176,7 @@ async def test_fake_channel_text_loop(wired, fake_channel):
 
 
 async def test_fake_channel_confirm_loop(wired, fake_channel):
-    task = asyncio.create_task(ask("Deploy?", answer_format="confirm", channel="fake", timeout=5))
+    task = asyncio.create_task(ask("Deploy?", answer_format="confirm", channel="fake", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
     assert delivery.answer_format == "confirm"
@@ -202,7 +203,7 @@ async def test_data_media_forwarded_absolute_on_channel_delivery(wired, fake_cha
         {"kind": "image", "url": "https://cdn.example/x.png"},
         {"kind": "link", "url": "https://docs.example/p"},
     ]
-    task = asyncio.create_task(ask("See this?", channel="fake", media=media, timeout=5))
+    task = asyncio.create_task(ask("See this?", channel="fake", media=media, timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
 
@@ -244,7 +245,7 @@ async def test_data_media_channel_ask_requires_public_base_url(monkeypatch, wire
 async def test_add_frame_omits_channel_when_unset(wired):
     # No channel → the add frame has NO ``channel`` key (conditional, like
     # ``server_verified``) and the persisted request carries None.
-    task = asyncio.create_task(ask("q", timeout=5))
+    task = asyncio.create_task(ask("q", timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
@@ -267,7 +268,7 @@ async def test_delivery_runs_after_persist(wired, register_channel):
             return self.outcome(delivery, [])
 
     register_channel("probe", ProbingChannel())
-    task = asyncio.create_task(ask("q", channel="probe", timeout=5))
+    task = asyncio.create_task(ask("q", channel="probe", timeout=WAIT_TIMEOUT_S))
     _iid, _gid = await await_add_event(wired.fake, wired.store)
     deadline = asyncio.get_event_loop().time() + 2.0
     while "delivery" not in seen and asyncio.get_event_loop().time() < deadline:
@@ -284,7 +285,7 @@ async def test_delivery_runs_after_persist(wired, register_channel):
 async def test_channel_external_url_is_callback_url(wired, fake_channel):
     # For a channel-delivered external ask, the stored tappable url IS the
     # callback door — no link builder involved.
-    task = asyncio.create_task(ask("Approve?", answer_format="external", channel="fake", timeout=5))
+    task = asyncio.create_task(ask("Approve?", answer_format="external", channel="fake", timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
 
@@ -304,7 +305,7 @@ async def test_channel_external_url_is_callback_url(wired, fake_channel):
 async def test_recipient_forwarded_in_delivery(wired, fake_channel):
     # The caller-requested address rides the delivery verbatim; the skeleton
     # resolves nothing — allowlist validation is the plugin's job.
-    task = asyncio.create_task(ask("Ping?", channel="fake", recipient="123456", timeout=5))
+    task = asyncio.create_task(ask("Ping?", channel="fake", recipient="123456", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
 
@@ -320,7 +321,7 @@ async def test_recipient_forwarded_in_delivery(wired, fake_channel):
 async def test_recipient_persisted_on_record(wired, fake_channel):
     # The caller-requested address is also recorded on the durable question (feed
     # attribution), not only forwarded to the channel delivery.
-    task = asyncio.create_task(ask("Ping?", channel="fake", recipient="123456", timeout=5))
+    task = asyncio.create_task(ask("Ping?", channel="fake", recipient="123456", timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
 
@@ -342,7 +343,7 @@ async def test_channel_delivery_forwards_media_and_inbox_keeps_it(wired, fake_ch
     media: list[MediaItem | dict[str, Any]] = [
         {"kind": "image", "url": "https://cdn.example/p.png", "caption": "A product"}
     ]
-    task = asyncio.create_task(ask("Which?", channel="fake", media=media, timeout=5))
+    task = asyncio.create_task(ask("Which?", channel="fake", media=media, timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
 
@@ -364,7 +365,7 @@ async def test_channel_delivery_forwards_media_and_inbox_keeps_it(wired, fake_ch
 
 async def test_channel_select_delivery_carries_options(wired, fake_channel):
     task = asyncio.create_task(
-        ask("Pick one", answer_format="select", options=["red", "blue"], channel="fake", timeout=5)
+        ask("Pick one", answer_format="select", options=["red", "blue"], channel="fake", timeout=WAIT_TIMEOUT_S)
     )
     await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
@@ -472,7 +473,9 @@ async def test_form_channel_delivery_carries_schema_and_loops(wired, register_ch
     schema = {"type": "object", "required": ["x"], "properties": {"x": {"type": "integer"}}}
     channel = FormChannel()
     register_channel("form", channel)
-    task = asyncio.create_task(ask("Fill this in", answer_format="form", schema=schema, channel="form", timeout=5))
+    task = asyncio.create_task(
+        ask("Fill this in", answer_format="form", schema=schema, channel="form", timeout=WAIT_TIMEOUT_S)
+    )
     iid, _gid = await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(channel)
     assert delivery.answer_format == "form"
@@ -606,7 +609,7 @@ async def test_channel_rejects_options_on_confirm(wired, fake_channel):
 async def test_channel_text_delivery_carries_suggested_reply_options(wired, fake_channel):
     # TEXT suggested replies ride the channel delivery; a tapped option submits its OWN text
     # as the free-text answer (which validates as any string).
-    task = asyncio.create_task(ask("How's it going?", channel="fake", options=["Good", "Bad"], timeout=5))
+    task = asyncio.create_task(ask("How's it going?", channel="fake", options=["Good", "Bad"], timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     delivery = await _await_delivery(fake_channel)
 
@@ -707,7 +710,9 @@ async def test_delivery_success_after_retry_emits_no_delivery_failed(wired, monk
             return self.outcome(delivery, [])
 
     register_channel("flaky", FlakyChannel())
-    assert await ask("q", channel="flaky", timeout=5) == AskAnswer(answer="second", reply_to=None, params=None)
+    assert await ask("q", channel="flaky", timeout=WAIT_TIMEOUT_S) == AskAnswer(
+        answer="second", reply_to=None, params=None
+    )
 
     assert len(attempts) == 2
     assert hooks.events == []  # the recovered delivery never states a terminal failure
@@ -773,7 +778,9 @@ async def test_delivery_failure_after_recorded_answer_falls_through(wired, monke
             raise ChannelDeliveryError("send failed after the reply landed")
 
     register_channel("racy", AnswerThenFail())
-    assert await ask("q", channel="racy", timeout=5) == AskAnswer(answer="fast", reply_to=None, params=None)
+    assert await ask("q", channel="racy", timeout=WAIT_TIMEOUT_S) == AskAnswer(
+        answer="fast", reply_to=None, params=None
+    )
 
     assert hooks.events == []
 
@@ -816,7 +823,9 @@ async def test_retryable_failure_retries_and_the_second_attempt_delivers(wired, 
             return self.outcome(delivery, [])
 
     register_channel("flaky", FlakyChannel())
-    assert await ask("q", channel="flaky", timeout=5) == AskAnswer(answer="second", reply_to=None, params=None)
+    assert await ask("q", channel="flaky", timeout=WAIT_TIMEOUT_S) == AskAnswer(
+        answer="second", reply_to=None, params=None
+    )
 
     assert len(attempts) == 2
     assert attempts[0].interaction_id == attempts[1].interaction_id  # the same question, re-sent

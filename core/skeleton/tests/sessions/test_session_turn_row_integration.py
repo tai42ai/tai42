@@ -23,6 +23,7 @@ from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SessionWorld,
@@ -152,7 +153,7 @@ async def test_a_work_s_usage_before_its_turn_ended_is_kept_on_the_turn_s_row(
     session_id = await world.opened()
     world.kind.start_work = "w1"
     await world.send(session_id, "work")
-    await asyncio.wait_for(ending.wait(), 10)
+    await asyncio.wait_for(ending.wait(), WAIT_TIMEOUT_S)
 
     await world.runtime.work("w1").emit(_WORK_USAGE)
     end_released.set()

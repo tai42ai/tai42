@@ -36,6 +36,7 @@ from tai42_kit.monitoring import payload_ref
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel import attributes as attr
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import BlockingExporter, ReusableExporter, attrs, decoded, finished, only
 
 _TRACE = "0af7651916cd43dd8448eb211c80319c"
@@ -752,7 +753,7 @@ def _queue_drop_writer(monkeypatch: pytest.MonkeyPatch) -> tuple[OtelWriter, Blo
     exporter = BlockingExporter()
     w = OtelWriter(exporter=exporter)
     w.open_span(name="first", kind=SpanKind.CHAIN).end()
-    assert exporter.entered.wait(5)
+    assert exporter.entered.wait(WAIT_TIMEOUT_S)
     for i in range(10):
         w.open_span(name=f"s{i}", kind=SpanKind.CHAIN).end()
     return w, exporter

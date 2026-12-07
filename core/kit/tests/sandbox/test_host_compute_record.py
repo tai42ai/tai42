@@ -38,6 +38,7 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.claims import run_held
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .proc_stat import stat_start_time
 
 _FIELDS = {"image": "img:1", "parts": [1, "two", None], "nested": {"ok": True}}
@@ -377,7 +378,7 @@ async def test_the_lock_is_released_by_a_writer_that_dies_holding_it(tmp_path: P
         assert not removal.done()
         holder.kill()
         holder.wait()
-        assert await asyncio.wait_for(removal, 10) is True
+        assert await asyncio.wait_for(removal, WAIT_TIMEOUT_S) is True
     finally:
         holder.kill()
         holder.wait()
@@ -400,7 +401,7 @@ async def test_a_cancelled_wait_on_the_lock_releases_it(tmp_path: Path, ends: _E
     with pytest.raises(asyncio.CancelledError):
         await removal
     assert directory.is_dir()
-    assert await asyncio.wait_for(remove_compute_directory(directory, end_holder=ends), 10) is True
+    assert await asyncio.wait_for(remove_compute_directory(directory, end_holder=ends), WAIT_TIMEOUT_S) is True
 
 
 async def test_two_readers_of_one_root_over_one_dead_record_remove_it_once_and_neither_errs(
@@ -477,7 +478,7 @@ async def test_a_removal_waiting_on_a_lock_another_process_holds_ends_at_its_can
 
     removal.cancel()
     started = loop.time()
-    done, _ = await asyncio.wait([removal], timeout=2)
+    done, _ = await asyncio.wait([removal], timeout=WAIT_TIMEOUT_S)
 
     assert done
     assert loop.time() - started < 0.5
@@ -516,7 +517,7 @@ async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_end
     await asyncio.sleep(0.1)
     held.cancel()
     started = loop.time()
-    done, _ = await asyncio.wait([held], timeout=3)
+    done, _ = await asyncio.wait([held], timeout=WAIT_TIMEOUT_S)
 
     assert done
     assert loop.time() - started < 0.3

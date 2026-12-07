@@ -25,6 +25,8 @@ from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLi
 
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 # A launch-subcommand map, annotated so a test class declares it as the ClassVar
 # the base already types it as.
 _Runtimes = Mapping[str, type[BackendRuntime]]
@@ -255,13 +257,13 @@ class FakeApp:
         self.admin = SimpleNamespace(live_manifest=live_manifest if live_manifest is not None else {"tools": []})
 
 
-async def running_runtime(runtime_cls: type[RecordingRuntime], timeout: float = 5.0) -> RecordingRuntime:
+async def running_runtime(runtime_cls: type[RecordingRuntime]) -> RecordingRuntime:
     """The instance ``launch`` built for itself, once its run body is inside.
 
     The wait is off-loop: an on-loop body only reaches its entry when the serving
     loop is free, so blocking here would deadlock against the thing being awaited.
     """
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while runtime_cls.latest is None:
         assert time.monotonic() < deadline, f"{runtime_cls.__name__} was never constructed"
         await asyncio.sleep(0)

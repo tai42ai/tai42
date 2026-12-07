@@ -32,8 +32,8 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
+from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
-    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -41,7 +41,6 @@ from .conftest import (
     _settle,
     _store,
     _wire_tool,
-    poll_until,
     record_is,
 )
 from .pairing_harness import (

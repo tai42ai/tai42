@@ -185,7 +185,7 @@ async def test_a_reload_driven_on_a_session_answers_on_it_and_then_ends_it(
             pending = asyncio.create_task(sse.session.list_tools())
             await _refused_once(sse)
             close_gate.set()
-            await deferred_tails_finished(DRAIN_BUDGET_S * 10)
+            await deferred_tails_finished()
             with pytest.raises(McpError, match="Connection closed"):
                 async with asyncio.timeout(ANSWER_BOUND_S):
                     await pending

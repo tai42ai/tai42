@@ -22,6 +22,7 @@ from tai42_skeleton.storage.provider_records import (
 )
 
 from .._fakes.local_storage import install_local_storage
+from .._waits import WAIT_TIMEOUT_S
 
 ALICE = StoredFileOwnership(owner="alice")
 BOB = StoredFileOwnership(owner="bob")
@@ -178,7 +179,7 @@ async def test_a_claim_whose_record_fails_to_land_raises_and_leaves_the_key_free
         await _claimed(store, "a.txt")
 
     assert await store.get("a.txt") is None
-    async with asyncio.timeout(5), store.held(["a.txt"]) as held:
+    async with asyncio.timeout(WAIT_TIMEOUT_S), store.held(["a.txt"]) as held:
         assert dict(held.records) == {}
     assert len(store._locks._locks) == 0
 
@@ -270,7 +271,7 @@ async def test_a_claim_whose_block_raises_or_is_cancelled_lands_nothing_and_free
         await first
 
     assert store._claiming == set()
-    assert await asyncio.wait_for(second, 5) == {}
+    assert await asyncio.wait_for(second, WAIT_TIMEOUT_S) == {}
     assert await store.get("a.txt") == BOB
     assert store._claiming == set()
     assert len(store._locks._locks) == 0

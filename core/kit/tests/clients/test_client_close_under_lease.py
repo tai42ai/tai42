@@ -19,6 +19,7 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.clients import advance_client_epoch, drain_epoch
 from tai42_kit.clients.impl.http import HttpxClient
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ._counting_pooled_client import counting_client_class
 
 
@@ -32,7 +33,7 @@ async def test_httpx_close_fires_only_when_lease_goes_idle():
     holder = {}
 
     async def hold():
-        async with inst.current(timeout=1.0) as client:
+        async with inst.current(timeout=WAIT_TIMEOUT_S) as client:
             holder["c"] = client
             entered.set()
             await release.wait()
@@ -56,7 +57,7 @@ async def test_httpx_force_closed_at_deadline_despite_held_lease():
     holder = {}
 
     async def hold():
-        async with inst.current(timeout=1.0) as client:
+        async with inst.current(timeout=WAIT_TIMEOUT_S) as client:
             holder["c"] = client
             entered.set()
             await release.wait()

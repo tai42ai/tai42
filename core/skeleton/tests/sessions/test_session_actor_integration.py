@@ -44,6 +44,7 @@ from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.streams import wake_holder
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
@@ -119,7 +120,7 @@ async def test_an_input_written_while_the_engine_goes_down_after_a_turn_is_answe
     await world.send(session_id, "one")
     await world.until_kind_called("shutdown")
     holder, _ = _HOLDERS[session_id]
-    second = await asyncio.wait_for(world.send(session_id, "two"), timeout=5)
+    second = await asyncio.wait_for(world.send(session_id, "two"), timeout=WAIT_TIMEOUT_S)
     assert second["turn"] is None
     (queued,) = await world.until_event(session_id, "input.queued")
     assert queued.data["input_id"] == second["input_id"]
@@ -220,13 +221,13 @@ async def test_a_delete_meeting_an_open_between_its_template_read_and_its_insert
     held_limits = call_held_between(reading, read_released, session_open.effective_limits)
     monkeypatch.setattr(session_open, "effective_limits", held_limits)
     opener = asyncio.create_task(open_session(agent=world.agent))
-    await asyncio.wait_for(reading.wait(), timeout=10)
+    await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     deleter = asyncio.create_task(delete_agent(world.agent))
-    await asyncio.wait({deleter}, timeout=2)
+    await asyncio.wait({deleter}, timeout=WAIT_TIMEOUT_S)
     read_released.set()
-    view = await asyncio.wait_for(opener, timeout=10)
+    view = await asyncio.wait_for(opener, timeout=WAIT_TIMEOUT_S)
     with pytest.raises(ConflictError, match=f"agent {world.agent} has 1 open sessions"):
-        await asyncio.wait_for(deleter, timeout=10)
+        await asyncio.wait_for(deleter, timeout=WAIT_TIMEOUT_S)
     await world.until_event(view["id"], "session.opened")
 
 
@@ -446,7 +447,7 @@ async def test_a_kind_s_failure_written_while_a_release_keeps_the_hold_is_execut
     (fail,), (send,) = failing, sending
     assert fail.done()
     assert fail.exception() is None
-    again = await asyncio.wait_for(send, 10)
+    again = await asyncio.wait_for(send, WAIT_TIMEOUT_S)
     assert again["turn"] is None
     events = await world.events(session_id)
     ends = [(event.event, event.turn) for event in events if event.event in {"turn.ended", "session.failed"}]
@@ -625,7 +626,7 @@ async def test_an_input_whose_turn_ran_before_its_wake_was_published_answers_its
     await world.until_event(session_id, "turn.ended")
     await world.released(session_id)
     wake_released.set()
-    accepted = await asyncio.wait_for(sent, timeout=10)
+    accepted = await asyncio.wait_for(sent, timeout=WAIT_TIMEOUT_S)
     assert accepted["turn"] == 1
     names = await world.event_names(session_id)
     assert "input.queued" not in names
@@ -642,16 +643,16 @@ async def test_an_input_whose_own_command_the_holder_already_runs_waits_through_
 
     async def wake_then_wait_for_the_input_s_act(woken: str, command_id: int) -> None:
         await wake_holder(woken, command_id)
-        await asyncio.wait_for(reading.wait(), timeout=10)
+        await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
 
     monkeypatch.setattr(turns, "read_input", held_read)
     monkeypatch.setattr(writes, "wake_holder", wake_then_wait_for_the_input_s_act)
     sent = asyncio.create_task(world.send(session_id, "hi"))
-    await asyncio.wait_for(reading.wait(), timeout=10)
+    await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     await asyncio.sleep(0.5)
     assert not sent.done()
     read_released.set()
-    accepted = await asyncio.wait_for(sent, timeout=10)
+    accepted = await asyncio.wait_for(sent, timeout=WAIT_TIMEOUT_S)
     assert accepted["turn"] == 1
     await world.until_event(session_id, "turn.ended")
     assert "input.queued" not in await world.event_names(session_id)
@@ -899,7 +900,7 @@ async def test_an_expire_whose_holder_was_lost_after_the_sleep_is_ended_by_the_n
     shutdowns = world.kind.calls.count("shutdown")
     await moment_past(session_id, "expires_at")
     await walk()
-    await asyncio.wait_for(asleep.wait(), timeout=10)
+    await asyncio.wait_for(asleep.wait(), timeout=WAIT_TIMEOUT_S)
     # The holder is lost once the kit's sleep returned, before its write: its task ended, its lease lapsed.
     await holder_lost(session_id)
     record = await read_record(session_id)

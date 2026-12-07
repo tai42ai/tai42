@@ -34,6 +34,7 @@ from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.address_reply import SessionReply
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SESSIONS_DOOR,
@@ -233,7 +234,7 @@ async def test_an_engine_turn_s_final_whose_send_failed_is_sent_by_the_holder_th
 
     world.kind.attach = attach  # type: ignore[method-assign]
     await taken_by_the_next_holder(session_id)
-    resumed = await asyncio.wait_for(taken_up, timeout=10)
+    resumed = await asyncio.wait_for(taken_up, timeout=WAIT_TIMEOUT_S)
     await resumed.emit(MessageFinalEvent(frame_id="fe3", data=FinalMessage(text="second")))
     await resumed.end()
     await until_commands_done(world, session_id, "engine_turn")

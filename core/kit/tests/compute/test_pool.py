@@ -25,6 +25,7 @@ from tai42_kit.compute import (
     WorkerTraceback,
 )
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .heartbeat import GIL_HOLDING_PATTERN, GIL_HOLDING_SUBJECT, tick_ratio
 
 _WORKER_MODULES = Path(__file__).parent / "worker_modules"
@@ -89,14 +90,14 @@ async def test_a_job_whose_module_fails_to_import_in_the_worker_raises_that_erro
 
     started = time.monotonic()
     with pytest.raises(error, match="no app bound"):
-        await asyncio.wait_for(two_worker_pool.run(job, timeout=2), 10)
+        await asyncio.wait_for(two_worker_pool.run(job, timeout=2), WAIT_TIMEOUT_S)
     assert time.monotonic() - started < 2
 
     sleeping = asyncio.ensure_future(two_worker_pool.run(time.sleep, 1))
     await asyncio.sleep(0.3)
     started = time.monotonic()
     with pytest.raises(error, match="no app bound"):
-        await asyncio.wait_for(two_worker_pool.run(job, timeout=2), 10)
+        await asyncio.wait_for(two_worker_pool.run(job, timeout=2), WAIT_TIMEOUT_S)
     assert time.monotonic() - started < 2
 
     assert await sleeping is None
@@ -112,7 +113,7 @@ async def test_a_jobs_exception_that_cannot_be_rebuilt_raises_compute_job_failed
     await asyncio.sleep(0.3)
 
     with pytest.raises(ComputeJobFailedError, match="TwoArgError: 7: bad") as raised:
-        await asyncio.wait_for(two_worker_pool.run(raise_two_arg), 10)
+        await asyncio.wait_for(two_worker_pool.run(raise_two_arg), WAIT_TIMEOUT_S)
 
     cause = raised.value.__cause__
     assert isinstance(cause, WorkerTraceback)
@@ -129,7 +130,7 @@ async def test_a_jobs_exception_whose_str_raises_and_does_not_rebuild_raises_com
     await asyncio.sleep(0.3)
 
     with pytest.raises(ComputeJobFailedError) as raised:
-        await asyncio.wait_for(two_worker_pool.run(raise_unprintable), 10)
+        await asyncio.wait_for(two_worker_pool.run(raise_unprintable), WAIT_TIMEOUT_S)
 
     assert (
         "exception_whose_str_raises_and_does_not_rebuild.UnprintableTwoArgError: <str() raised builtins.ValueError>"
@@ -256,7 +257,7 @@ async def test_a_job_scheduled_as_an_idle_worker_dies_raises_unavailable(
     monkeypatch.setattr(ProcessPool, "_check_pool_status", break_after_the_check)
 
     with pytest.raises(ComputePoolUnavailableError, match="broke while running"):
-        await asyncio.wait_for(pool.run(operator.add, 1, 1), 10)
+        await asyncio.wait_for(pool.run(operator.add, 1, 1), WAIT_TIMEOUT_S)
     assert pool.broken
 
 

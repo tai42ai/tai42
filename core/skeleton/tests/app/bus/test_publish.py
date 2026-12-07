@@ -34,6 +34,7 @@ from tai42_skeleton.config.deployment_env import published_deployment_keys, publ
 
 from ..._deployment_env import recapture_deployment_env
 from ..._fakes.kit_redis import KitFakeRedis
+from ..._waits import poll_until
 from ..._worker_bus import another_skeleton_major
 from .conftest import (
     _drop_presence,
@@ -45,7 +46,6 @@ from .conftest import (
     _register_bare_presence,
     _spawn_subscriber,
     _stop,
-    _until,
     make_bus,
     record_pubsubs,
 )
@@ -1073,7 +1073,7 @@ async def test_nonmember_whole_fleet_publish_broadcasts_with_no_phantom_self(wir
         assert member_id.name in names  # the member applied the child's broadcast
         assert result.results[0].outcome == OpOutcome.applied
         assert child.identity.name not in names  # no phantom self entry for the non-member
-        await _until(lambda: applied == [_RELOAD_WIRE])
+        await poll_until(lambda: applied == [_RELOAD_WIRE])
     finally:
         await _stop(task)
 

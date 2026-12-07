@@ -17,6 +17,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SessionWorld,
@@ -47,7 +48,7 @@ async def test_a_stop_during_the_kind_s_start_ends_the_hold_at_the_start_s_exit_
     await asyncio.sleep(0.2)
     assert not stopping.done()
     world.kind.hold_start.set()
-    await asyncio.wait_for(stopping, 10)
+    await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
     assert loop.time() - began < 2
     assert not task.cancelled()
     assert task.exception() is None
@@ -59,7 +60,7 @@ async def test_a_stop_during_the_kind_s_start_ends_the_hold_at_the_start_s_exit_
     assert "input.dropped" not in names
     assert "place" not in world.kind.calls
     assert await input_pending(session_id)
-    sent = await asyncio.wait_for(sending, 10)
+    sent = await asyncio.wait_for(sending, WAIT_TIMEOUT_S)
     assert sent["turn"] is None
     await taken_by_the_next_holder(session_id)
     (started,) = await world.until_event(session_id, "turn.started")

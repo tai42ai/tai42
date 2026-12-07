@@ -37,6 +37,7 @@ from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.projected_tools import projected_operation_tools
+from .._waits import WAIT_TIMEOUT_S
 from ..connectors.conftest import install, make_form_stdio_descriptor
 from .conftest import SESSIONS_DOOR, SessionWorld, failing_after_its_write, notifications_on_the_real_redis
 
@@ -124,7 +125,7 @@ async def test_a_read_of_a_queued_input_waits_for_its_turn_and_answers_its_end(w
     await asyncio.sleep(0.5)
     assert not reading.done()
     world.kind.hold_turn.set()
-    ended = await asyncio.wait_for(reading, 10)
+    ended = await asyncio.wait_for(reading, WAIT_TIMEOUT_S)
     assert (ended["turn"], ended["message"]) == (2, "echo: second")
 
 
@@ -162,7 +163,7 @@ async def test_the_owner_s_stop_ends_the_read_stopped_with_no_cause(world: Sessi
     reading = asyncio.create_task(tools.session_wait(session_id, accepted["input_id"]))
     await world.until_event(session_id, "turn.started")
     await stop_session(session_id)
-    ended = await asyncio.wait_for(reading, 10)
+    ended = await asyncio.wait_for(reading, WAIT_TIMEOUT_S)
     assert ended["stopped"] is True
     assert "cause" not in ended
 
@@ -353,7 +354,7 @@ async def test_a_wake_that_brings_deltas_alone_reads_no_log_and_no_record(
     reading = asyncio.create_task(tools.session_wait(session_id, input_id))
     await asyncio.sleep(0.2)
     world.kind.hold_turn.set()
-    ended = await asyncio.wait_for(reading, 10)
+    ended = await asyncio.wait_for(reading, WAIT_TIMEOUT_S)
     assert ended["message"] == "echo: stream"
     delta_wakes = counted.delta_wakes
     log_reads, record_reads, wakes = counted.taken()

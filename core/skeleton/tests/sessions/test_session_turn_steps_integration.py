@@ -25,6 +25,7 @@ from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.running_holders import held_here
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import SESSIONS_DOOR, SentReplies, SessionWorld, bridge_call_ended, holding_the_bridge_call
 
 pytestmark = pytest.mark.integration
@@ -87,7 +88,7 @@ async def test_a_stop_met_while_a_bridge_call_is_written_ends_that_call_stopped(
     session_id = await world.opened()
     world.kind.bridge_calls = [("c-1", _ECHO, {"payload": "after the stop"})]
     await world.send(session_id, "call")
-    await asyncio.wait_for(writing.wait(), timeout=10)
+    await asyncio.wait_for(writing.wait(), timeout=WAIT_TIMEOUT_S)
     assert await stop_session(session_id) == {"turn": 1}
     holder = held_here(session_id)
     assert holder is not None

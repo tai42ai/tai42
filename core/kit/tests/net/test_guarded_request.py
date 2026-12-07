@@ -23,6 +23,7 @@ from tai42_kit.net import (
 )
 from tai42_kit.net.url_guard import UrlGuardError
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from .conftest import enable_url_guard, record_async_clients
 
@@ -118,7 +119,7 @@ def server() -> Iterator[_Server]:
     finally:
         srv.shutdown()
         srv.server_close()
-        thread.join(timeout=5)
+        thread.join(timeout=WAIT_TIMEOUT_S)
 
 
 def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,7 +152,7 @@ async def test_loopback_is_refused_unless_an_allowed_range_admits_it(
         await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
     assert server.requests == []
     _allow_loopback(monkeypatch)
-    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
+    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert isinstance(response, GuardedResponse)
     assert response.status == 200
     assert response.body == b"{}"
@@ -173,7 +174,7 @@ async def test_http_on_a_non_loopback_host_is_refused(
 async def test_a_redirect_is_returned_not_followed(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
     _allow_loopback(monkeypatch)
     server.set(mode="redirect")
-    response = await guarded_request("GET", f"{server.base_url}/start", timeout=2, max_bytes=1024)
+    response = await guarded_request("GET", f"{server.base_url}/start", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert response.status == 302
     assert response.headers["location"] == "/elsewhere"
     assert [r["path"] for r in server.requests] == ["/start"]
@@ -216,10 +217,14 @@ async def test_a_silent_server_gives_the_same_timeout_error(monkeypatch: pytest.
 async def test_post_form_and_json_bodies_arrive(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
     _allow_loopback(monkeypatch)
     await guarded_request(
-        "POST", f"{server.base_url}/form", form={"grant_type": "refresh_token", "a": "b c"}, timeout=2, max_bytes=1024
+        "POST",
+        f"{server.base_url}/form",
+        form={"grant_type": "refresh_token", "a": "b c"},
+        timeout=WAIT_TIMEOUT_S,
+        max_bytes=1024,
     )
     await guarded_request(
-        "POST", f"{server.base_url}/json", json_body={"jsonrpc": "2.0", "id": 1}, timeout=2, max_bytes=1024
+        "POST", f"{server.base_url}/json", json_body={"jsonrpc": "2.0", "id": 1}, timeout=WAIT_TIMEOUT_S, max_bytes=1024
     )
     form, body = server.requests
     assert form["body"] == b"grant_type=refresh_token&a=b+c"
@@ -233,7 +238,11 @@ async def test_request_headers_are_sent_and_delete_is_supported(
 ) -> None:
     _allow_loopback(monkeypatch)
     response = await guarded_request(
-        "DELETE", f"{server.base_url}/session", headers={"Mcp-Session-Id": "s-1"}, timeout=2, max_bytes=1024
+        "DELETE",
+        f"{server.base_url}/session",
+        headers={"Mcp-Session-Id": "s-1"},
+        timeout=WAIT_TIMEOUT_S,
+        max_bytes=1024,
     )
     assert response.status == 200
     assert server.requests[0]["method"] == "DELETE"
@@ -250,7 +259,9 @@ async def test_the_requests_of_one_configuration_on_one_loop_share_one_client(
         disable_url_guard()
     built = record_async_clients(monkeypatch)
     for _ in range(3):
-        assert (await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)).status == 200
+        assert (
+            await guarded_request("GET", f"{server.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+        ).status == 200
     assert len(built) == 1
 
 
@@ -263,8 +274,8 @@ async def test_a_cookie_one_request_receives_never_reaches_another_request(
     else:
         disable_url_guard()
     server.set(set_cookie="session=first-caller; Path=/")
-    await guarded_request("GET", f"{server.base_url}/a", timeout=2, max_bytes=1024)
-    await guarded_request("GET", f"{server.base_url}/b", timeout=2, max_bytes=1024)
+    await guarded_request("GET", f"{server.base_url}/a", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+    await guarded_request("GET", f"{server.base_url}/b", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert [r["cookie"] for r in server.requests] == [None, None]
 
 
@@ -275,7 +286,7 @@ async def test_form_and_json_together_are_refused() -> None:
 
 async def test_guard_off_keeps_loopback_http_working(disable_url_guard: Callable[[], None], server: _Server) -> None:
     disable_url_guard()
-    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
+    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert response.status == 200
 
 

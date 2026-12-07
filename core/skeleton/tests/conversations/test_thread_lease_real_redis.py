@@ -19,7 +19,7 @@ from redis.asyncio import Redis
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_lease import ThreadTurnLease
 
-from .conftest import WAIT_TIMEOUT_S
+from .._waits import WAIT_TIMEOUT_S
 
 pytestmark = pytest.mark.integration
 

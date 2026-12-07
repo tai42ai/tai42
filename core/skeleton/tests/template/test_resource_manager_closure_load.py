@@ -21,6 +21,7 @@ from tai42_skeleton.template.reads import template_reads
 from tai42_skeleton.template.settings import TemplateCacheSettings
 from tai42_skeleton.template.stored_uses import StoredUses
 
+from .._waits import WAIT_TIMEOUT_S
 from ._manager_fixtures import _InMemoryStorage, _manager
 
 
@@ -111,7 +112,7 @@ async def test_concurrent_renders_share_one_read_of_a_common_include() -> None:
     # A read in flight is keyed by the loop that runs it and the id; the renders' loads run on this loop.
     slot = (asyncio.get_running_loop(), "lib/a.j2")
     try:
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while slot not in manager._loads_in_flight._flights or manager._loads_in_flight._flights[slot].waiters < 2:
                 await asyncio.sleep(0)
     finally:
@@ -209,7 +210,7 @@ async def test_cancelling_a_render_cancels_the_reads_of_its_dependencies() -> No
     try:
         await store.until_in_flight(1)
         render.cancel()
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while "lib/a.j2" not in store.cancelled_loads:
                 await asyncio.sleep(0)
     finally:
@@ -280,7 +281,7 @@ async def test_template_reads_records_every_include_and_probe_under_concurrent_r
 
 async def _until_reading(manager: ResourceManager, store: _InMemoryStorage, template_id: str) -> None:
     """Return once a second render reads ``template_id``, by joining the read in flight or starting its own."""
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         while store.loads.count(template_id) < 2:
             flight = manager._loads_in_flight._flights.get((asyncio.get_running_loop(), template_id))
             if flight is not None and flight.waiters >= 2:
@@ -312,7 +313,7 @@ async def test_a_render_after_an_eviction_does_not_join_the_read_in_flight_befor
         del store._held[held]  # only the read begun before the write stays held
         after = asyncio.create_task(manager.render_by_id("page.j2"))
         await _until_reading(manager, store, held)
-        await asyncio.wait({after}, timeout=1)
+        await asyncio.wait({after}, timeout=WAIT_TIMEOUT_S)
     finally:
         release.set()
     await before
@@ -348,7 +349,7 @@ async def test_renders_outnumbering_the_default_pool_finish_when_their_loads_nee
     loop.set_default_executor(small)
     renders = [manager.render_by_id("page.j2", {"name": "lib/a.j2"}) for _ in range(4)]
     try:
-        assert await asyncio.wait_for(asyncio.gather(*renders), timeout=3) == ["a"] * 4
+        assert await asyncio.wait_for(asyncio.gather(*renders), timeout=WAIT_TIMEOUT_S) == ["a"] * 4
     finally:
         # Cancelling the queued loads releases any render still waiting on one.
         small.shutdown(wait=False, cancel_futures=True)
@@ -371,7 +372,7 @@ async def test_an_eviction_after_a_render_is_cancelled_still_reaches_its_running
         manager.evict_compiled("lib/a.j2")
     finally:
         release.set()
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         while not manager._render_cache.has_dependency("lib/a.j2"):
             await asyncio.sleep(0.01)
     assert await manager.render_by_id("page.j2", {"name": "lib/b.j2"}) == "bnew"

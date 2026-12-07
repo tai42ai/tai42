@@ -36,6 +36,7 @@ from tai42_skeleton.app.graceful_exit import depart
 from tai42_skeleton.app.instance import app
 
 from .._fakes.client_ctx import client_ctx_on_server
+from .._waits import WAIT_TIMEOUT_S
 from ._lifecycle_without_server import LifecycleWithoutServer
 
 tai42_app.bind(app)
@@ -512,7 +513,7 @@ async def test_a_change_holding_the_exit_as_the_last_other_one_is_released_keeps
     assert bus._presence.state == WorkerState.ready
 
     bus.release_deferred_exit(newer)
-    assert await asyncio.wait_for(leaving, timeout=5) is True
+    assert await asyncio.wait_for(leaving, timeout=WAIT_TIMEOUT_S) is True
     assert kills == [(os.getpid(), signal.SIGTERM)]
 
 

@@ -39,6 +39,8 @@ import tai42_skeleton.config.file_manager as fm
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded, hold_recorded_blocking
 from tai42_skeleton.config.file_manager import FileConfigManager
 
+from .._waits import WAIT_TIMEOUT_S
+
 # --- spawned-child start-up and exit ------------------------------------------
 #
 # A spawned child spends its start-up in a fresh interpreter importing the children module,
@@ -51,11 +53,6 @@ from tai42_skeleton.config.file_manager import FileConfigManager
 # 276, 87.8 s for a two-writer test in a full suite at load 250-300), rounded up to the next
 # 10 s.
 _START_UP_BOUND_S = 180.0
-
-# The work a child does after it reports ready: at most two writers' serialized
-# read-merge-write rounds (ten rounds). Measured at most 0.90 s with sixteen writers racing at
-# load 276.
-_LOCKED_PHASE_BOUND_S = 10.0
 
 
 def _spawn_reporting(ctx: SpawnContext, target: Callable[..., None], args: tuple) -> tuple[BaseProcess, Connection]:
@@ -90,12 +87,12 @@ def _await_ready(*started: tuple[str, BaseProcess, Connection]) -> None:
 
 
 def _join_after_ready(*procs: tuple[str, BaseProcess]) -> None:
-    """Join every child within ``_LOCKED_PHASE_BOUND_S``; fail naming one still running or exiting non-zero."""
-    deadline = time.monotonic() + _LOCKED_PHASE_BOUND_S
+    """Join every child within ``WAIT_TIMEOUT_S``; fail naming one still running or exiting non-zero."""
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     for _name, proc in procs:
         proc.join(timeout=max(0.0, deadline - time.monotonic()))
     for name, proc in procs:
-        assert proc.exitcode is not None, f"{name} still running {_LOCKED_PHASE_BOUND_S} s after it reported ready"
+        assert proc.exitcode is not None, f"{name} still running {WAIT_TIMEOUT_S} s after it reported ready"
         assert proc.exitcode == 0, f"{name} exited with code {proc.exitcode}"
 
 
@@ -917,7 +914,7 @@ def _hold_span_in_child(ctx: SpawnContext, config_dir: str) -> tuple[BaseProcess
     entered, release = ctx.Event(), ctx.Event()
     holder, ready = _spawn_reporting(ctx, hold_write_span, (config_dir, entered, release))
     _await_ready(("the holder", holder, ready))
-    assert entered.wait(_LOCKED_PHASE_BOUND_S), "the holder did not enter the span"
+    assert entered.wait(WAIT_TIMEOUT_S), "the holder did not enter the span"
     return holder, release
 
 
@@ -930,7 +927,7 @@ def test_the_write_span_excludes_a_second_process_until_the_holder_leaves(tmp_pa
         _await_ready(("the taker", taker, ready))
         assert not acquired.wait(_BLOCKED_WATCH_S), "a second process entered the span while it was held"
         release.set()
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S)
+        assert acquired.wait(WAIT_TIMEOUT_S)
         _join_after_ready(("the holder", holder), ("the taker", taker))
     finally:
         _stop_leftovers(holder, taker)
@@ -946,7 +943,7 @@ def test_the_write_span_is_released_when_its_holder_dies(tmp_path) -> None:
         assert not acquired.wait(_BLOCKED_WATCH_S)
         holder.kill()
         holder.join()
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S), "the span stayed held after its holder died"
+        assert acquired.wait(WAIT_TIMEOUT_S), "the span stayed held after its holder died"
         _join_after_ready(("the taker", taker))
     finally:
         _stop_leftovers(holder, taker)
@@ -970,7 +967,7 @@ def test_per_file_writes_inside_the_span_leave_it_held(tmp_path) -> None:
             _stop_leftovers(taker)
             raise
     try:
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S)
+        assert acquired.wait(WAIT_TIMEOUT_S)
         _join_after_ready(("the taker", taker))
     finally:
         _stop_leftovers(taker)
@@ -1019,7 +1016,7 @@ def test_a_lock_file_close_that_fails_raises_from_the_exit_and_leaves_the_span_f
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S), "the span stayed held after its lock file failed to close"
+        assert acquired.wait(WAIT_TIMEOUT_S), "the span stayed held after its lock file failed to close"
         _join_after_ready(("the taker", taker))
     finally:
         _stop_leftovers(taker)
@@ -1052,7 +1049,7 @@ def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) 
         try:
             with mgr.exclusive_write():
                 entered.set()
-                if not release.wait(_LOCKED_PHASE_BOUND_S):
+                if not release.wait(WAIT_TIMEOUT_S):
                     raise TimeoutError("the test never released the first span")
         except BaseException as exc:
             errors.append(exc)
@@ -1065,14 +1062,14 @@ def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) 
     second = threading.Thread(target=take)
     first.start()
     try:
-        assert entered.wait(_LOCKED_PHASE_BOUND_S), "the first thread did not enter the span"
+        assert entered.wait(WAIT_TIMEOUT_S), "the first thread did not enter the span"
         second.start()
         assert not acquired.wait(_BLOCKED_WATCH_S), "a second thread of the holding process entered the span"
     finally:
         release.set()
-        first.join(_LOCKED_PHASE_BOUND_S)
-    assert acquired.wait(_LOCKED_PHASE_BOUND_S), "the second thread did not enter the span after the first left it"
-    second.join(_LOCKED_PHASE_BOUND_S)
+        first.join(WAIT_TIMEOUT_S)
+    assert acquired.wait(WAIT_TIMEOUT_S), "the second thread did not enter the span after the first left it"
+    second.join(WAIT_TIMEOUT_S)
     assert errors == []
 
 
@@ -1087,7 +1084,7 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         # Stays alive until the exit is done, so the exiting thread is a different live thread.
         span.__enter__()
         span_entered.set()
-        span_exited.wait(_LOCKED_PHASE_BOUND_S)
+        span_exited.wait(WAIT_TIMEOUT_S)
 
     def exit_span() -> None:
         try:
@@ -1100,13 +1097,13 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
     entering = threading.Thread(target=enter_span)
     entering.start()
     try:
-        assert span_entered.wait(_LOCKED_PHASE_BOUND_S), "the first thread did not enter the span"
+        assert span_entered.wait(WAIT_TIMEOUT_S), "the first thread did not enter the span"
         exiting = threading.Thread(target=exit_span)
         exiting.start()
-        exiting.join(_LOCKED_PHASE_BOUND_S)
+        exiting.join(WAIT_TIMEOUT_S)
     finally:
         span_exited.set()
-        entering.join(_LOCKED_PHASE_BOUND_S)
+        entering.join(WAIT_TIMEOUT_S)
     assert errors == []
 
     ctx = multiprocessing.get_context("spawn")
@@ -1116,23 +1113,23 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         with FileConfigManager(config_dir_path=str(tmp_path)).exclusive_write():
             entered.set()
             # The hold spans the taker's start-up as well as its locked phase.
-            release.wait(_START_UP_BOUND_S + _LOCKED_PHASE_BOUND_S)
+            release.wait(_START_UP_BOUND_S + WAIT_TIMEOUT_S)
 
     third = threading.Thread(target=hold)
     third.start()
     taker: BaseProcess | None = None
     try:
-        assert entered.wait(_LOCKED_PHASE_BOUND_S), "a third thread could not enter after a foreign-thread exit"
+        assert entered.wait(WAIT_TIMEOUT_S), "a third thread could not enter after a foreign-thread exit"
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         _await_ready(("the taker", taker, ready))
         assert not acquired.wait(_BLOCKED_WATCH_S), "another process entered the span while the third thread held it"
         release.set()
-        third.join(_LOCKED_PHASE_BOUND_S)
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S), "another process could not enter after the third thread left"
+        third.join(WAIT_TIMEOUT_S)
+        assert acquired.wait(WAIT_TIMEOUT_S), "another process could not enter after the third thread left"
         _join_after_ready(("the taker", taker))
     finally:
         release.set()
-        third.join(_LOCKED_PHASE_BOUND_S)
+        third.join(WAIT_TIMEOUT_S)
         _stop_leftovers(*([taker] if taker is not None else []))
 
 
@@ -1177,7 +1174,7 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
     taker: BaseProcess | None = None
     try:
         first = asyncio.create_task(cancelled_writer())
-        assert await asyncio.to_thread(blocking.wait, _LOCKED_PHASE_BOUND_S), "the first writer never took the lock"
+        assert await asyncio.to_thread(blocking.wait, WAIT_TIMEOUT_S), "the first writer never took the lock"
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
@@ -1186,7 +1183,7 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
         assert not inside.is_set(), "the next writer entered while another process held the span"
         release.set()
         await asyncio.to_thread(_join_after_ready, ("the holder", holder))
-        await asyncio.wait_for(inside.wait(), _LOCKED_PHASE_BOUND_S)
+        await asyncio.wait_for(inside.wait(), WAIT_TIMEOUT_S)
         acquired = ctx.Event()
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         await asyncio.to_thread(_await_ready, ("the taker", taker, ready))
@@ -1194,7 +1191,7 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
         done.set()
         await second
         assert held_out, "another process entered the span while the next writer held it"
-        assert await asyncio.to_thread(acquired.wait, _LOCKED_PHASE_BOUND_S)
+        assert await asyncio.to_thread(acquired.wait, WAIT_TIMEOUT_S)
         await asyncio.to_thread(_join_after_ready, ("the taker", taker))
     finally:
         release.set()
@@ -1211,12 +1208,12 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
     def hold() -> None:
         with mgr.exclusive_write():
             entered.set()
-            release.wait(_LOCKED_PHASE_BOUND_S)
+            release.wait(WAIT_TIMEOUT_S)
 
     holder = threading.Thread(target=hold)
     holder.start()
     try:
-        assert entered.wait(_LOCKED_PHASE_BOUND_S), "the thread did not enter the span"
+        assert entered.wait(WAIT_TIMEOUT_S), "the thread did not enter the span"
         read_fd, write_fd = os.pipe()
         pid = os.fork()
         if pid == 0:  # pragma: no cover - the child exits through os._exit
@@ -1231,7 +1228,7 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
             early, _, _ = select.select([read_fd], [], [], _BLOCKED_WATCH_S)
             assert early == [], "the child entered the span while the parent held it"
             release.set()
-            woke, _, _ = select.select([read_fd], [], [], _LOCKED_PHASE_BOUND_S)
+            woke, _, _ = select.select([read_fd], [], [], WAIT_TIMEOUT_S)
             assert woke == [read_fd], "the child did not enter the span after the parent left it"
             assert os.read(read_fd, 1) == b"1"
         finally:
@@ -1241,4 +1238,4 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
                 os.waitpid(pid, 0)
     finally:
         release.set()
-        holder.join(_LOCKED_PHASE_BOUND_S)
+        holder.join(WAIT_TIMEOUT_S)

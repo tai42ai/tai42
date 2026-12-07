@@ -21,6 +21,8 @@ import pytest
 
 from tai42_kit.signals import STOP_SIGNALS, SignalChain, signal_chain
 
+from ._waits import WAIT_TIMEOUT_S
+
 
 def _sigterm_installed() -> bool:
     """Whether an asyncio SIGTERM handler is live in this process. ``asyncio``
@@ -316,7 +318,7 @@ async def test_a_release_hands_the_signals_their_default_dispositions_and_takes_
         # Reinstalled: a real delivery reaches the subscriber again.
         assert signal.getsignal(signal.SIGINT) is not signal.default_int_handler
         os.kill(os.getpid(), signal.SIGINT)
-        await asyncio.wait_for(fired.wait(), timeout=5)
+        await asyncio.wait_for(fired.wait(), timeout=WAIT_TIMEOUT_S)
     finally:
         sub.cancel()
 

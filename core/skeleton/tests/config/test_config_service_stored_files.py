@@ -37,6 +37,7 @@ from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_f
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_over_staged_records
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, prompted_settings_registered
+from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import disable_bus
 from .fake_pipeline import FakeConfigStore, _service
 
@@ -359,7 +360,9 @@ async def test_the_hold_ends_at_the_persist_and_a_lowering_before_the_reload_is_
 
     async def lowering_first(*args: Any, **kwargs: Any) -> Any:
         lowered.extend(
-            await asyncio.gather(asyncio.wait_for(lower_to_private("x/everyone"), 5), return_exceptions=True)
+            await asyncio.gather(
+                asyncio.wait_for(lower_to_private("x/everyone"), WAIT_TIMEOUT_S), return_exceptions=True
+            )
         )
         return await converge(*args, **kwargs)
 
@@ -392,7 +395,7 @@ async def test_a_persist_that_raises_lands_nothing_and_releases_the_files(
         await door(ConfigService.from_app())
 
     assert served.env == {}
-    await asyncio.wait_for(lower_to_private("x/everyone"), 5)
+    await asyncio.wait_for(lower_to_private("x/everyone"), WAIT_TIMEOUT_S)
     assert files.records["x/everyone"].shared_with is None
 
 

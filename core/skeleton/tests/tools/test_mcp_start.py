@@ -22,6 +22,7 @@ from tai42_skeleton.tools import mcp_start
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId, start_listing
 
 from .._fork_timing import fork_and_time, forks_guarded
+from .._waits import WAIT_TIMEOUT_S
 from ..app.lifecycle._doubles import _mixin
 from ..connectors.credential_path import bind_as_serving, job_loop, owner_loop
 
@@ -109,7 +110,7 @@ async def test_a_start_that_outruns_the_wait_is_not_cancelled_and_hands_its_resu
     with pytest.raises(McpStartPending) as raised:
         await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook)
     assert (raised.value.title, raised.value.wait, raised.value.lifetime) == ("svc", 0.05, 10.0)
-    assert await asyncio.to_thread(hook.called.wait, 5)
+    assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
     await asyncio.sleep(0.05)
     assert run.finished.is_set()
     assert not run.cancelled.is_set()
@@ -124,7 +125,7 @@ async def test_a_start_that_fails_after_the_wait_hands_its_exception_to_the_hook
         await start_listing(
             _Run(0.3, error=error), title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook
         )
-    assert await asyncio.to_thread(hook.called.wait, 5)
+    assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
     await asyncio.sleep(0.05)
     assert hook.outcomes == [error]
 
@@ -152,7 +153,7 @@ async def test_a_late_start_that_outruns_the_start_budget_hands_the_budget_error
     run, hook = _Run(30.0), _Hook()
     with pytest.raises(McpStartPending):
         await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=0.3, on_late_outcome=hook)
-    assert await asyncio.to_thread(hook.called.wait, 5)
+    assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
     assert run.cancelled.is_set()
     [outcome] = hook.outcomes
     assert isinstance(outcome, TimeoutError)
@@ -169,7 +170,7 @@ async def test_a_caller_cancelled_while_waiting_leaves_the_start_running_and_han
     waiting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiting
-    assert await asyncio.to_thread(hook.called.wait, 5)
+    assert await asyncio.to_thread(hook.called.wait, WAIT_TIMEOUT_S)
     assert not run.cancelled.is_set()
     assert hook.outcomes == ["tools"]
 
@@ -209,7 +210,7 @@ async def test_a_hook_that_raises_is_logged_at_error_naming_the_title(caplog: py
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.tools.mcp_start"):
         with pytest.raises(McpStartPending):
             await start_listing(_Run(0.2), title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook)
-        assert await asyncio.to_thread(raised.wait, 5)
+        assert await asyncio.to_thread(raised.wait, WAIT_TIMEOUT_S)
         await asyncio.sleep(0.05)
     [record] = [r for r in caplog.records if r.name == "tai42_skeleton.tools.mcp_start"]
     assert record.levelno == logging.ERROR
@@ -291,7 +292,7 @@ def test_a_forked_child_launches_its_own_start_and_never_joins_the_parents(
                 os.close(read_fd)
 
                 async def bounded() -> Any:
-                    return await asyncio.wait_for(one(), 5)
+                    return await asyncio.wait_for(one(), WAIT_TIMEOUT_S)
 
                 try:
                     # The child runs a loop of its own: the parent's running loop is not the child's.
@@ -358,7 +359,7 @@ def _reported_by_a_forked_child(job: Callable[[], Awaitable[Any]], *, idle: floa
             jobs = asyncio.new_event_loop()
             for _ in range(2):
                 try:
-                    outcomes.append(str(jobs.run_until_complete(asyncio.wait_for(job(), 5))))
+                    outcomes.append(str(jobs.run_until_complete(asyncio.wait_for(job(), WAIT_TIMEOUT_S))))
                 except BaseException as exc:  # reported to the parent, which asserts on it
                     outcomes.append(f"{type(exc).__name__}: {exc}")
                 # Idle between jobs, as a child waiting for its next one: its loop does not run.
@@ -420,7 +421,7 @@ async def test_a_start_and_its_late_outcome_hook_run_from_no_callers_context() -
             await start_listing(run, title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=hook)
 
     await asyncio.create_task(caller())
-    assert await asyncio.to_thread(called.wait, 5)
+    assert await asyncio.to_thread(called.wait, WAIT_TIMEOUT_S)
     assert seen == {"start": "<none>", "hook": "<none>"}
 
 
@@ -444,7 +445,7 @@ async def test_the_late_hook_is_handed_the_start_its_pending_names_and_each_star
         await start_listing(_Run(0.2), title="svc", key="svc-a", wait=0.05, lifetime=10.0, on_late_outcome=hook)
     with pytest.raises(McpStartPending) as second:
         await start_listing(_Run(0.2), title="svc", key="svc-b", wait=0.05, lifetime=10.0, on_late_outcome=hook)
-    assert await asyncio.to_thread(both.wait, 5)
+    assert await asyncio.to_thread(both.wait, WAIT_TIMEOUT_S)
     assert first.value.start is not second.value.start
     assert sorted(map(id, handed)) == sorted([id(first.value.start), id(second.value.start)])
 
@@ -485,7 +486,7 @@ async def test_a_joiner_past_its_wait_names_the_shared_start_and_its_outcome_rea
             _CountedRun(0.3), title="svc", key="svc", wait=0.05, lifetime=10.0, on_late_outcome=joiner_hook
         )
     assert joined.value.start is launched.value.start
-    assert await asyncio.to_thread(launcher_hook.called.wait, 5)
+    assert await asyncio.to_thread(launcher_hook.called.wait, WAIT_TIMEOUT_S)
     await asyncio.sleep(0.1)
     assert (launcher_hook.outcomes, joiner_hook.outcomes, run.starts) == (["tools"], [], 1)
 
@@ -544,7 +545,7 @@ async def test_a_start_runs_on_the_callers_loop_as_the_rebuilds_own_work() -> No
     seen: dict[str, object] = {}
     run = _start_recording_into(seen)
 
-    async with fork_gate.exclusive_async(timeout=5.0):
+    async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
         assert await start_listing(run, title="svc", key="svc", wait=5.0, lifetime=10.0, on_late_outcome=_Hook()) == (
             "tools"
         )
@@ -564,7 +565,7 @@ def test_a_start_a_job_loop_launches_runs_on_the_serving_loop_and_reaches_a_late
         with pytest.raises(McpStartPending):
             job.run(probe(0.01))
         assert asyncio.run_coroutine_threadsafe(probe(5.0), serving).result(10) == "tools"
-        assert hook.called.wait(5)
+        assert hook.called.wait(WAIT_TIMEOUT_S)
     assert hook.outcomes == ["tools"]
 
 
@@ -573,7 +574,7 @@ def test_a_start_a_job_loop_asks_for_inside_a_rebuild_runs_on_the_serving_loop_a
     run = _start_recording_into(seen)
 
     async def rebuild() -> Any:
-        async with fork_gate.exclusive_async(timeout=5.0):
+        async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
             return await start_listing(run, title="svc", key="svc", wait=5.0, lifetime=10.0, on_late_outcome=_Hook())
 
     with job_loop() as job:

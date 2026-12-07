@@ -41,10 +41,10 @@ from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.outbox import enqueue as enqueue_module
 from tai42_skeleton.states.service import StatesService
 
+from .._waits import WAIT_TIMEOUT_S
 from ..states.conftest import FakeStatesPg, serve_states_store_to_any_client
 from ..states.fake_service_store import _FakeStorage
 from .conftest import (
-    WAIT_TIMEOUT_S,
     FakeChannel,
     LuaEnv,
     RecordingSaver,

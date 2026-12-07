@@ -25,6 +25,7 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.bus import FakeBus, OutageBus
 from ..._fakes.client_ctx import client_ctx_on_server
+from ..._waits import WAIT_TIMEOUT_S
 from ._doubles import _EnvConfig, _Mixin
 
 
@@ -94,7 +95,7 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
     gc.disable()
     subscription = asyncio.create_task(bus.subscribe(_apply, _on_ready))
     try:
-        async with asyncio.timeout(3.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not readies:
                 await asyncio.sleep(0.01)
         before = bus.identity

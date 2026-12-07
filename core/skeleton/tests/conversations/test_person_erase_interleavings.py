@@ -22,7 +22,12 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
 
-from .conftest import WAIT_TIMEOUT_S, _tool_channel_route, fail_person_state_erase_once, pause_call
+from .._waits import WAIT_TIMEOUT_S
+from .conftest import (
+    _tool_channel_route,
+    fail_person_state_erase_once,
+    pause_call,
+)
 from .linked_erase import (
     CHAT,
     CHAT_2,

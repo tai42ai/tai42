@@ -10,6 +10,7 @@ import pytest
 from tai42_skeleton.sessions.actor.held import Hold
 from tai42_skeleton.sessions.actor.holder import Holder
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import held_session, holding_until
 
 
@@ -36,7 +37,7 @@ async def test_a_call_waiting_on_a_fork_opened_holder_whose_source_ends_before_i
 ) -> None:
     source_ends, source_task, _, answer, waiting = await _a_fork_opened_holder_waited_on(monkeypatch)
     source_ends.set()
-    assert await asyncio.wait_for(waiting, 5) is False
+    assert await asyncio.wait_for(waiting, WAIT_TIMEOUT_S) is False
     assert source_task.done()
     assert not answer.done()
 
@@ -49,11 +50,11 @@ async def test_a_call_waiting_on_a_fork_opened_holder_follows_it_into_its_own_ta
     forked_task = asyncio.create_task(holding_until(monkeypatch, forked, forked_ends).run())
     await asyncio.sleep(0)
     source_ends.set()
-    await asyncio.wait_for(source_task, 5)
+    await asyncio.wait_for(source_task, WAIT_TIMEOUT_S)
     await asyncio.sleep(0.05)
     assert not waiting.done()
     forked_ends.set()
-    assert await asyncio.wait_for(waiting, 5) is False
+    assert await asyncio.wait_for(waiting, WAIT_TIMEOUT_S) is False
     assert forked_task.done()
     assert not answer.done()
 
@@ -63,7 +64,7 @@ async def test_a_call_waiting_on_a_fork_opened_holder_answered_while_it_follows_
 ) -> None:
     source_ends, source_task, _, answer, waiting = await _a_fork_opened_holder_waited_on(monkeypatch)
     answer.set_result(3)
-    assert await asyncio.wait_for(waiting, 5) is True
+    assert await asyncio.wait_for(waiting, WAIT_TIMEOUT_S) is True
     assert not source_task.done()
     source_ends.set()
-    await asyncio.wait_for(source_task, 5)
+    await asyncio.wait_for(source_task, WAIT_TIMEOUT_S)

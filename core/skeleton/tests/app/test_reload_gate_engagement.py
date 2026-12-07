@@ -26,6 +26,7 @@ from tai42_skeleton.app.epoch import build_and_swap_epoch, current_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
+from .._waits import WAIT_TIMEOUT_S
 from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot, serve_sentinel
 from ._deferred_retire_tail import deferred_tails_finished
@@ -399,7 +400,7 @@ async def test_a_session_call_driving_a_body_that_does_not_swap_drives_nothing_o
         await hold.wait()
 
     stream = served_request(boot, _session_stream)
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         while "after" not in seen:
             await asyncio.sleep(0)
     hold.set()

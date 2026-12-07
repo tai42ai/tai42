@@ -34,6 +34,7 @@ from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, writer_exit_scope
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
 from .._fakes.bus import FakeBus
+from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
@@ -124,7 +125,7 @@ async def _carried_out(lifecycle: LifecycleWithoutServer) -> None:
     """Wait for the exit a deferred recycle op runs once the worker's changes are answered, if one runs."""
     task = lifecycle._deferred_recycle_task
     if task is not None:
-        await asyncio.wait_for(asyncio.shield(task), timeout=5)
+        await asyncio.wait_for(asyncio.shield(task), timeout=WAIT_TIMEOUT_S)
 
 
 async def _run_change(

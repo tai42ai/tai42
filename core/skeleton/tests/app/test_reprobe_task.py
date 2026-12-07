@@ -45,6 +45,7 @@ from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from .._fakes.bus import FakeBus
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import record_reload_gate_at_apply
 
 
@@ -306,7 +307,7 @@ async def test_reprobe_snapshots_failed_set_under_the_gate_lock(monkeypatch, cap
     # what it snapshotted.
     try:
         with caplog.at_level(logging.INFO):
-            await asyncio.wait_for(reload_ran.wait(), timeout=5)
+            await asyncio.wait_for(reload_ran.wait(), timeout=WAIT_TIMEOUT_S)
             for _ in range(1000):  # let the pass reach its post-snapshot log line
                 if "re-probe pass" in caplog.text:
                     break
@@ -443,7 +444,7 @@ async def test_in_flight_probe_does_not_block_gated_writes(monkeypatch):
     assert not reload_gate.reloading
     task = asyncio.create_task(m._reprobe_failed_mcps_loop())
     try:
-        await asyncio.wait_for(probing.wait(), timeout=5)  # the pass is mid-probe
+        await asyncio.wait_for(probing.wait(), timeout=WAIT_TIMEOUT_S)  # the pass is mid-probe
 
         # A reload-gated write takes the reload gate; with the probe off the gate it
         # acquires promptly. A probe under the gate would hold the lock for the whole
@@ -452,7 +453,7 @@ async def test_in_flight_probe_does_not_block_gated_writes(monkeypatch):
             async with reload_gate.synchronized():
                 return "ok"
 
-        assert await asyncio.wait_for(gated_write(), timeout=1) == "ok"
+        assert await asyncio.wait_for(gated_write(), timeout=WAIT_TIMEOUT_S) == "ok"
         assert not reload_gate.reloading  # no reload body holds the gate during the probe
         # The probe holds nothing, so it waits the whole start budget (no shorter wait is passed).
         assert seen["wait"] is None

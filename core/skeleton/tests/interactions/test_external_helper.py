@@ -26,6 +26,7 @@ from tai42_skeleton.tools.turn_budget import _PARKED_QUESTION_ATTR, turn_budget
 
 from .._deployment_settings import set_public_base_url
 from .._interactions_store import await_add_event, configure_interactions_store
+from .._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)
@@ -119,7 +120,7 @@ async def test_template_substitution_preserves_other_braces(monkeypatch, fake_re
     template = "https://sign.example/doc/{callback_url}?keep={other}"
 
     answerer = asyncio.create_task(_answer_with_capture(fake_redis, store, captured, {"ok": True}))
-    result = await ask("q", answer_format="external", link=template, timeout=5)
+    result = await ask("q", answer_format="external", link=template, timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert result == AskAnswer(answer={"ok": True}, reply_to=None, params=None)
@@ -146,7 +147,7 @@ async def test_builder_receives_exact_callback_url(monkeypatch, fake_redis, fake
         return "https://external.example/go"
 
     answerer = asyncio.create_task(_answer_with_capture(fake_redis, store, {}, "done"))
-    await ask("q", answer_format="external", link=builder, timeout=5)
+    await ask("q", answer_format="external", link=builder, timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert seen == ["https://cb.example/api/interactions/callback/TICKET123"]
@@ -188,7 +189,7 @@ async def test_http_localhost_accepted(monkeypatch, fake_redis, fake_client_ctx,
     settings = _wire(monkeypatch, fake_redis, fake_client_ctx, public_base_url=base)
     store = InteractionStore(settings.key_prefix)
     answerer = asyncio.create_task(_answer_plain(fake_redis, store, "ok"))
-    result = await ask("q", answer_format="external", link="{callback_url}", timeout=5)
+    result = await ask("q", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == AskAnswer(answer="ok", reply_to=None, params=None)
 
@@ -203,7 +204,7 @@ async def test_max_concurrent_admits_below_limit(monkeypatch, fake_redis, fake_c
     fake_redis._zadd(store.open_key, {"other": 9_999_999_999_999.0})
 
     answerer = asyncio.create_task(_answer_plain(fake_redis, store, "hi"))
-    result = await ask("q", timeout=5)
+    result = await ask("q", timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == AskAnswer(answer="hi", reply_to=None, params=None)
 
@@ -227,7 +228,7 @@ async def test_max_concurrent_purges_stale_then_admits(monkeypatch, fake_redis, 
     fake_redis._zadd(store.open_key, {"stale": 1.0})
 
     answerer = asyncio.create_task(_answer_plain(fake_redis, store, "ok"))
-    result = await ask("q", timeout=5)
+    result = await ask("q", timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == AskAnswer(answer="ok", reply_to=None, params=None)
 
@@ -325,7 +326,7 @@ async def test_external_pydantic_schema_stored(monkeypatch, fake_redis, fake_cli
         await store.record_answer(fake_redis, resp, gid, reply_ttl=60)
 
     answerer = asyncio.create_task(grab())
-    await ask("q", answer_format="external", link="{callback_url}", schema=_Form, timeout=5)
+    await ask("q", answer_format="external", link="{callback_url}", schema=_Form, timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert captured["payload"]["schema"] == _Form.model_json_schema()

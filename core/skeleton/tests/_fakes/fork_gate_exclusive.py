@@ -7,7 +7,7 @@ import threading
 
 from tai42_kit.fork_gate import fork_gate
 
-_ARRIVES = 5.0
+from .._waits import WAIT_TIMEOUT_S
 
 
 class ExclusiveForkGateHolder:
@@ -21,15 +21,15 @@ class ExclusiveForkGateHolder:
         self._thread.start()
 
     def _run(self) -> None:
-        if not self._start.wait(_ARRIVES):
+        if not self._start.wait(WAIT_TIMEOUT_S):
             return
-        with fork_gate.exclusive(timeout=_ARRIVES):
+        with fork_gate.exclusive(timeout=WAIT_TIMEOUT_S):
             self._held.set()
-            self._release.wait(_ARRIVES)
+            self._release.wait(WAIT_TIMEOUT_S)
 
     async def hold(self) -> None:
         self._start.set()
-        assert await asyncio.to_thread(self._held.wait, _ARRIVES)
+        assert await asyncio.to_thread(self._held.wait, WAIT_TIMEOUT_S)
 
     def release(self) -> None:
         self._release.set()
@@ -37,5 +37,5 @@ class ExclusiveForkGateHolder:
     def end(self) -> None:
         self._start.set()
         self._release.set()
-        self._thread.join(_ARRIVES)
+        self._thread.join(WAIT_TIMEOUT_S)
         assert not self._thread.is_alive()

@@ -24,6 +24,7 @@ from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.client_ctx import client_ctx_recording
 from ..._fakes.principal_rows import principal_rows
 from ..._interactions_store import await_add_event, configure_interactions_store
+from ..._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)
@@ -369,7 +370,7 @@ async def _persisted_addressee(
         )
 
     answerer = asyncio.create_task(answer_when_asked())
-    result = await builtin_interactions.ask("proceed?", audience=audience, timeout=5)
+    result = await builtin_interactions.ask("proceed?", audience=audience, timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == _answered_json("ok")
     return captured["addressee"]

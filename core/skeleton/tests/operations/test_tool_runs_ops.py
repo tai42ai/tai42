@@ -40,6 +40,7 @@ from .._fakes.access_control_gate import set_access_control
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
+from .._waits import WAIT_TIMEOUT_S
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
@@ -151,7 +152,7 @@ def wired(wired_with_no_caller, a_logged_in_caller):
 async def _drain() -> None:
     tasks = list(ops._SUPERVISORS)
     if tasks:
-        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2.0)
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), WAIT_TIMEOUT_S)
 
 
 async def test_submit_returns_run_id_and_runs_through_the_offload_seam(wired):

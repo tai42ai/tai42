@@ -39,6 +39,7 @@ from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import _redis, commands_key, events_key
 
 from .._fakes.hanging_call import hang_signalling
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     LISTENER_LOST,
@@ -102,7 +103,7 @@ async def test_a_command_written_after_the_release_statement_is_taken_at_once_by
         return bool(sending)
 
     await world.until(sent)
-    answer = await asyncio.wait_for(sending[0], 10)
+    answer = await asyncio.wait_for(sending[0], WAIT_TIMEOUT_S)
     assert answer["turn"] == 2
     await world.until_event(session_id, "turn.ended", count=2)
 
@@ -222,7 +223,7 @@ async def test_a_command_written_as_the_holder_releases_is_taken_up_by_its_sende
     # The sender is another worker's: it sees no holder of its own and goes to the store's take.
     monkeypatch.setattr(workers_module, "held_here", lambda _session_id: None)
     await world.send(session_id, "first")
-    await asyncio.wait_for(window.wait(), timeout=10)
+    await asyncio.wait_for(window.wait(), timeout=WAIT_TIMEOUT_S)
     if sender == "an input":
         sending = asyncio.create_task(world.send(session_id, "as it released"))
     else:
@@ -233,7 +234,7 @@ async def test_a_command_written_as_the_holder_releases_is_taken_up_by_its_sende
 
     await world.until(behind_the_release_or_sent)
     commit.set()
-    await asyncio.wait_for(sending, timeout=10)
+    await asyncio.wait_for(sending, timeout=WAIT_TIMEOUT_S)
     if sender == "an input":
         await world.until_event(session_id, "turn.ended", count=2)
         assert world.kind.calls.count("turn as it released") == 1
@@ -565,7 +566,7 @@ async def test_a_hold_cancelled_while_its_end_reads_its_lease_logs_its_failure_a
     hangs = _signalling_then_hanging(reading)
     holders = _once_the_drain_reads_an_input(monkeypatch, _removed_then_the_record_s_second_read(monkeypatch, hangs))
     sending = asyncio.create_task(world.send(session_id, "hi"))
-    await asyncio.wait_for(reading.wait(), 10)
+    await asyncio.wait_for(reading.wait(), WAIT_TIMEOUT_S)
     (holder,) = holders
     task = holder.task
     assert not task.done()
@@ -861,7 +862,7 @@ async def test_a_renewal_waiting_on_a_release_ended_past_the_bound_is_cancelled_
     caplog.set_level(logging.WARNING)
     await world.send(session_id, "hi")
     holder, task = _HOLDERS[session_id]
-    await asyncio.wait_for(queued.wait(), 10)
+    await asyncio.wait_for(queued.wait(), WAIT_TIMEOUT_S)
     since = len(landed)
     await stop_holders()
     assert task.cancelled()
@@ -941,7 +942,7 @@ async def test_a_release_ended_past_the_bound_in_its_write_writes_none_of_it_and
     caplog.set_level(logging.INFO)
     await world.send(session_id, "hi")
     holder, task = _HOLDERS[session_id]
-    await asyncio.wait_for(held_open.wait(), 10)
+    await asyncio.wait_for(held_open.wait(), WAIT_TIMEOUT_S)
     await stop_holders()
     assert task.cancelled()
     assert cancelled_while_ending(caplog, session_id) == []
@@ -1268,7 +1269,7 @@ async def test_a_remove_ended_past_the_stop_s_bound_at_its_streams_delete_keeps_
     caplog.set_level(logging.INFO)
     await walked(session_id)
     task = _HOLDERS[session_id][1]
-    await asyncio.wait_for(deleting.wait(), 10)
+    await asyncio.wait_for(deleting.wait(), WAIT_TIMEOUT_S)
     await stop_holders()
     assert task.cancelled()
     assert holder_failures(caplog, session_id) == []
@@ -1467,7 +1468,7 @@ async def test_a_kind_s_failure_written_while_the_release_fails_is_left_to_the_n
     gone = ConnectionError("database gone")
     holders, failing, in_flight = _a_kind_s_failure_written_in_the_release(world, monkeypatch, release_fails=gone)
     await world.send(session_id, "hi")
-    await asyncio.wait_for(in_flight.wait(), 10)
+    await asyncio.wait_for(in_flight.wait(), WAIT_TIMEOUT_S)
     (task,), (fail,) = holders, failing
     assert await hold_ended(task) is gone
     assert fail.exception() is None
@@ -1484,7 +1485,7 @@ async def test_a_kind_s_failure_written_while_a_release_hangs_survives_the_stop_
     reset_all_settings()
     caplog.set_level(logging.INFO)
     await world.send(session_id, "hi")
-    await asyncio.wait_for(in_flight.wait(), 10)
+    await asyncio.wait_for(in_flight.wait(), WAIT_TIMEOUT_S)
     (task,), (fail,) = holders, failing
     await stop_holders()
     assert task.cancelled()
@@ -1597,7 +1598,7 @@ async def test_a_kind_s_failure_whose_write_a_cancel_interrupts_after_its_commit
     reset_all_settings()
     session_id, _, task = await _a_kind_s_failure_written_while_a_turn_runs(world)
     world.kind.hold_turn.set()
-    await asyncio.wait_for(publishing.wait(), 10)
+    await asyncio.wait_for(publishing.wait(), WAIT_TIMEOUT_S)
     await stop_holders()
     assert task.cancelled()
     assert (await world.event_names(session_id)).count("session.failed") == 1
@@ -1633,7 +1634,7 @@ async def test_a_hold_cancelled_while_its_cleanup_waits_on_its_tasks_logs_its_fa
     reset_all_settings()
     caplog.set_level(logging.WARNING)
     session_id, holder, task = await _a_kind_s_failure_written_while_a_turn_runs(world, keep_running=True)
-    await asyncio.wait_for(cleanup_waits.wait(), 10)
+    await asyncio.wait_for(cleanup_waits.wait(), WAIT_TIMEOUT_S)
     assert not task.done()
     await stop_holders()
     assert task.cancelled()
@@ -1656,7 +1657,7 @@ async def test_a_hold_cancelled_while_its_cleanup_waits_after_its_lease_was_take
     holder, task = _HOLDERS[session_id]
     caplog.set_level(logging.WARNING)
     await taken_by_another_worker(session_id)
-    await asyncio.wait_for(cleanup_waits.wait(), 10)
+    await asyncio.wait_for(cleanup_waits.wait(), WAIT_TIMEOUT_S)
     await stop_holders()
     assert task.cancelled()
     lines = tai42_log_lines(caplog)
@@ -1683,7 +1684,7 @@ async def test_a_hold_cancelled_in_its_drain_after_it_ended_on_its_failure_logs_
     reset_all_settings()
     caplog.set_level(logging.WARNING)
     holder.poke()
-    await asyncio.wait_for(reading.wait(), 10)
+    await asyncio.wait_for(reading.wait(), WAIT_TIMEOUT_S)
     holder.stop_on(stopping)
     await stop_holders()
     assert task.cancelled()
@@ -1699,7 +1700,7 @@ async def test_a_hold_a_door_takes_cancelled_in_the_step_that_served_it_settles_
     holder = await taken_by_the_next_holder(session_id)
     task = _HOLDERS[session_id][1]
     task.cancel()
-    await asyncio.wait({task}, timeout=10)
+    await asyncio.wait({task}, timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()
     assert holder.held.hold.ended
 
@@ -1714,7 +1715,7 @@ async def test_a_hold_ended_on_its_worker_s_stop_and_cancelled_past_the_bound_in
     holder, task = _HOLDERS[session_id]
     caplog.set_level(logging.INFO)
     stopping = asyncio.create_task(stop_holders())
-    await asyncio.wait_for(cleanup_waits.wait(), 10)
+    await asyncio.wait_for(cleanup_waits.wait(), WAIT_TIMEOUT_S)
     await stopping
     assert task.cancelled()
     assert holder.held.hold.ended

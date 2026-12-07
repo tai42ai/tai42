@@ -13,6 +13,7 @@ import tai42_skeleton.connectors.runtime.probe as probe_mod
 from tai42_skeleton.connectors.runtime.probe import probe
 from tai42_skeleton.connectors.token_injection import ManagedAuth
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import CID, make_form_http_descriptor, make_form_stdio_descriptor, make_oauth_descriptor
 
 
@@ -158,7 +159,7 @@ async def test_a_probe_that_stops_waiting_leaves_the_start_running_to_completion
                 await probe(make_oauth_descriptor(), "mail", auth=ManagedAuth(connection_id=CID, access_token="at"))
                 is False
             )
-            assert await asyncio.to_thread(finished.wait, 5)
+            assert await asyncio.to_thread(finished.wait, WAIT_TIMEOUT_S)
             for _ in range(100):
                 if any("finished after its wait" in r.getMessage() for r in caplog.records):
                     break

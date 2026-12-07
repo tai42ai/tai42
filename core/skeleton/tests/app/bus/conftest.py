@@ -36,6 +36,7 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.client_ctx import client_ctx_on_server
 from ..._fakes.kit_redis import KitFakeRedis
+from ..._waits import WAIT_TIMEOUT_S, poll_until
 
 
 @pytest.fixture
@@ -141,14 +142,12 @@ async def _spawn_subscriber(
         ready.set()
 
     task = _start(bus, callback, on_ready, failure_payload=failure_payload)
-    await asyncio.wait_for(ready.wait(), timeout=2.0)
+    await asyncio.wait_for(ready.wait(), timeout=WAIT_TIMEOUT_S)
 
     async def _counted() -> bool:
         return any(row.name == bus.identity.name and row.state == WorkerState.ready for row in await bus.census())
 
-    async with asyncio.timeout(2.0):
-        while not await _counted():
-            await asyncio.sleep(0.01)
+    await poll_until(_counted)
     return task, bus.identity
 
 
@@ -162,11 +161,6 @@ async def _stop(*tasks: asyncio.Task[None]) -> None:
         bus = _SUBSCRIBED.pop(task, None)
         if bus is not None:
             await bus.leave_census()
-
-
-async def _until(pred: Callable[[], bool]) -> None:
-    while not pred():
-        await asyncio.sleep(0.01)
 
 
 async def _register_bare_presence(

@@ -48,6 +48,7 @@ from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.mcp_surface import clean_server
 from .._interactions_store import configure_interactions_store
+from .._waits import WAIT_TIMEOUT_S
 from ._continuation_support import await_continuation_tasks
 
 pytestmark = [
@@ -207,7 +208,7 @@ async def test_a_preset_over_an_asking_tool_maps_the_same_value_live_and_resumed
             if mode == "async":
                 result = await helper_module.ask("proceed?", mode="async", expiry_at=deadline)
             else:
-                result = await helper_module.ask("proceed?", mode="sync", timeout=5)
+                result = await helper_module.ask("proceed?", mode="sync", timeout=WAIT_TIMEOUT_S)
             if isinstance(result, SuspendedInteraction):
                 return result
             return result.model_dump(mode="json")

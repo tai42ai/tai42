@@ -38,6 +38,7 @@ from tai42_skeleton.app.sub_mcp_app import (
 )
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
+from .._waits import WAIT_TIMEOUT_S
 from ._deferred_retire_tail import deferred_tails_finished
 
 
@@ -1005,7 +1006,7 @@ def test_a_replace_register_from_another_loop_awaits_the_close_on_the_owner_loop
         assert "Error shutting down MCP app svc" in caplog.text
     finally:
         owner_loop.call_soon_threadsafe(owner_loop.stop)
-        owner_thread.join(timeout=5.0)
+        owner_thread.join(timeout=WAIT_TIMEOUT_S)
         owner_loop.close()
 
 
@@ -1072,22 +1073,22 @@ def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
     foreign_thread = threading.Thread(target=_foreign, daemon=True)
     foreign_thread.start()
 
-    assert reset_done.wait(timeout=5.0), "reset() block-waited on the parked owner loop (deadlock)"
+    assert reset_done.wait(timeout=WAIT_TIMEOUT_S), "reset() block-waited on the parked owner loop (deadlock)"
     assert "exc" not in reset_err
     # The close cannot have run yet — the owner loop is still parked.
     assert not close_ran.is_set()
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.sub_mcp_app"):
         unpark.set_result(None)  # release the owner loop
-        assert close_ran.wait(timeout=5.0)
+        assert close_ran.wait(timeout=WAIT_TIMEOUT_S)
         # Let the done-callback fire on the owner loop.
         drained = threading.Event()
         owner_loop.call_soon_threadsafe(drained.set)
-        drained.wait(timeout=5.0)
+        drained.wait(timeout=WAIT_TIMEOUT_S)
 
     assert closed_on["loop"] is owner_loop  # closed on the loop that entered it
     assert "teardown boom" in caplog.text  # the failure was surfaced, not lost
 
     owner_loop.call_soon_threadsafe(owner_loop.stop)
-    owner_thread.join(timeout=5.0)
+    owner_thread.join(timeout=WAIT_TIMEOUT_S)
     owner_loop.close()

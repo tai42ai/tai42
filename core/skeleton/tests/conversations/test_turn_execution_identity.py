@@ -38,12 +38,17 @@ from tai42_skeleton.conversations.turn import reply_window as reply_window_modul
 from tai42_skeleton.manifest import Manifest
 
 from .._fakes.access_control_gate import set_access_control
+from .._waits import poll_until
 from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
     install_access_control_stores,
 )
-from .conftest import FakeChannel, FakeManager, _FakeApp, poll_until
+from .conftest import (
+    FakeChannel,
+    FakeManager,
+    _FakeApp,
+)
 from .fake_record_redis import FakeRecordRedis
 
 pytestmark = pytest.mark.usefixtures("unbound_with_registries_restored")

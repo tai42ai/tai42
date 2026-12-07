@@ -37,7 +37,14 @@ from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
-from .conftest import FakeManager, _FakeApp, create_record, poll_until, sent, sent_ids
+from .._waits import poll_until
+from .conftest import (
+    FakeManager,
+    _FakeApp,
+    create_record,
+    sent,
+    sent_ids,
+)
 from .delivery_harness import (
     CHUNK_CHARS,
     ScriptedSendChannel,

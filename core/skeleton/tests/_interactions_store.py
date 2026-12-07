@@ -6,6 +6,8 @@ import asyncio
 
 import pytest
 
+from ._waits import WAIT_TIMEOUT_S
+
 
 def configure_interactions_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mark the interactions store configured, so its presence gate passes; a fake connection stands in."""
@@ -26,10 +28,10 @@ def pending_question_store(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_cli
     return store
 
 
-async def await_add_event(fake_redis, store, timeout: float = 2.0) -> tuple[str, str]:
+async def await_add_event(fake_redis, store) -> tuple[str, str]:
     """Poll the events stream until an ``interaction.add`` event appears and
     return its ``(interaction_id, group_id)``; fail the test on timeout."""
-    deadline = asyncio.get_event_loop().time() + timeout
+    deadline = asyncio.get_event_loop().time() + WAIT_TIMEOUT_S
     while asyncio.get_event_loop().time() < deadline:
         for _entry_id, fields in await fake_redis.xrange(store.events_key):
             if fields.get("type") == "interaction.add":

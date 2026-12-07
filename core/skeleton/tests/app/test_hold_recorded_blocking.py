@@ -14,7 +14,7 @@ from tai42_skeleton.app.admission import Admission
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded_blocking
 
-_BOUND_S = 10.0
+from .._waits import WAIT_TIMEOUT_S
 
 
 class _Span:
@@ -44,7 +44,7 @@ class _Span:
 
     def __enter__(self) -> None:
         self.blocked.set()
-        if not self.release.wait(_BOUND_S):
+        if not self.release.wait(WAIT_TIMEOUT_S):
             raise TimeoutError("the test never released the span")
         if self._refuse is not None:
             self.refused.set()
@@ -54,7 +54,7 @@ class _Span:
 
     def __exit__(self, *_exc: object) -> None:
         self.exiting.set()
-        if self._hold_exit and not self.release_exit.wait(_BOUND_S):
+        if self._hold_exit and not self.release_exit.wait(WAIT_TIMEOUT_S):
             raise TimeoutError("the test never released the span's exit")
         self.events.append(f"exit:{threading.current_thread() is threading.main_thread()}")
         self.exited.set()
@@ -79,7 +79,7 @@ async def test_the_span_is_entered_and_exited_off_the_loop_with_its_waiter_recor
             inside.set()
 
     task = asyncio.create_task(hold())
-    assert await asyncio.to_thread(span.blocked.wait, _BOUND_S)
+    assert await asyncio.to_thread(span.blocked.wait, WAIT_TIMEOUT_S)
     assert request in serving.waiting
     assert serving.in_flight == 0
     span.release.set()
@@ -111,14 +111,14 @@ async def test_a_waiter_cancelled_while_its_thread_blocks_leaves_the_span_releas
             pytest.fail("the body of a cancelled waiter ran")
 
     task = asyncio.create_task(hold())
-    assert await asyncio.to_thread(span.blocked.wait, _BOUND_S)
+    assert await asyncio.to_thread(span.blocked.wait, WAIT_TIMEOUT_S)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert request not in serving.waiting
     # The thread enters the span once it is released, and exits it at once: no holder remains.
     span.release.set()
-    assert await asyncio.to_thread(span.exited.wait, _BOUND_S)
+    assert await asyncio.to_thread(span.exited.wait, WAIT_TIMEOUT_S)
     assert span.events == ["enter:False", "exit:False"]
 
 
@@ -142,7 +142,7 @@ async def test_a_holder_cancelled_inside_the_span_still_exits_it() -> None:
 
 async def _cancelled_again_while_exiting(task: asyncio.Task[None], span: _Span) -> None:
     """Wait for the span's exit to start on its thread, cancel ``task`` again, and check it waits for the exit."""
-    assert await asyncio.to_thread(span.exiting.wait, _BOUND_S)
+    assert await asyncio.to_thread(span.exiting.wait, WAIT_TIMEOUT_S)
     task.cancel()
     for _ in range(5):
         await asyncio.sleep(0)
@@ -154,7 +154,7 @@ async def _cancelled_again_while_exiting(task: asyncio.Task[None], span: _Span) 
 async def _reached(event: asyncio.Event) -> None:
     """Wait for ``event``; fail the test when it is not set within the bound."""
     try:
-        await asyncio.wait_for(event.wait(), _BOUND_S)
+        await asyncio.wait_for(event.wait(), WAIT_TIMEOUT_S)
     except TimeoutError:
         pytest.fail("the holder never got inside the span")
 
@@ -205,12 +205,12 @@ async def test_a_waiter_cancelled_as_its_entry_completes_exits_the_span_before_r
             pytest.fail("the body of a cancelled waiter ran")
 
     task = asyncio.create_task(hold())
-    assert await asyncio.to_thread(span.blocked.wait, _BOUND_S)
+    assert await asyncio.to_thread(span.blocked.wait, WAIT_TIMEOUT_S)
     task.cancel()
     span.release.set()
     # Blocking the loop here lets the entry complete before the cancelled task runs again, so
     # the task finds the span entered and exits it itself.
-    assert span.entered.wait(_BOUND_S)
+    assert span.entered.wait(WAIT_TIMEOUT_S)
     await _cancelled_again_while_exiting(task, span)
     with pytest.raises(OSError, match="releasing the span failed"):
         await task
@@ -229,13 +229,13 @@ async def test_an_error_entering_the_span_after_its_waiter_was_cancelled_is_logg
             pytest.fail("the body of a cancelled waiter ran")
 
     task = asyncio.create_task(hold())
-    assert await asyncio.to_thread(span.blocked.wait, _BOUND_S)
+    assert await asyncio.to_thread(span.blocked.wait, WAIT_TIMEOUT_S)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.reload_gate"):
         span.release.set()
-        assert await asyncio.to_thread(span.refused.wait, _BOUND_S)
+        assert await asyncio.to_thread(span.refused.wait, WAIT_TIMEOUT_S)
         for _ in range(50):
             if caplog.records:
                 break
@@ -257,12 +257,12 @@ async def test_an_error_entering_the_span_as_its_waiter_is_cancelled_reaches_the
             pytest.fail("the body ran without the span")
 
     task = asyncio.create_task(hold())
-    assert await asyncio.to_thread(span.blocked.wait, _BOUND_S)
+    assert await asyncio.to_thread(span.blocked.wait, WAIT_TIMEOUT_S)
     task.cancel()
     span.release.set()
     # Blocking the loop here lets the entry fail before the cancelled task runs again, so the
     # error lands in a future the cancellation already cancelled.
-    assert span.refused.wait(_BOUND_S)
+    assert span.refused.wait(WAIT_TIMEOUT_S)
     with (
         caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.reload_gate"),
         pytest.raises(OSError, match="cannot be opened") as raised,
@@ -299,7 +299,7 @@ def test_loop_teardown_waits_for_the_exit_and_delivers_its_error() -> None:
         holders.append(task)
         await _reached(inside)
         task.cancel()
-        assert await asyncio.to_thread(span.exiting.wait, _BOUND_S)
+        assert await asyncio.to_thread(span.exiting.wait, WAIT_TIMEOUT_S)
         # Returning now tears the loop down, cancelling every task still running, while the
         # span's exit still blocks on its thread; that cancel is what releases the exit.
         assert not span.release_exit.is_set()

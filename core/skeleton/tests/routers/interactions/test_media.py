@@ -22,6 +22,7 @@ from tai42_skeleton.interactions.media import read_media
 from tai42_skeleton.routers import interactions as router
 
 from ..._interactions_store import await_add_event
+from ..._waits import WAIT_TIMEOUT_S
 from ._harness import _DATA_PNG, _PNG_BYTES, _store_media, make_request
 
 
@@ -213,7 +214,7 @@ async def test_ask_data_image_stored_by_reference(wired):
         )
 
     answerer = asyncio.create_task(answer_when_asked())
-    await ask("Pick", answer_format="text", media=[{"kind": "image", "url": _DATA_PNG}], timeout=5)
+    await ask("Pick", answer_format="text", media=[{"kind": "image", "url": _DATA_PNG}], timeout=WAIT_TIMEOUT_S)
     await answerer
 
     req = captured["req"]

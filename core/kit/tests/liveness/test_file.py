@@ -18,6 +18,8 @@ import pytest
 from tai42_kit.liveness import BackendLivenessSettings, LivenessFile, check_liveness
 from tai42_kit.liveness import file as file_module
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 
 class _Clock:
     """A settable monotonic clock."""
@@ -296,7 +298,7 @@ def _claim_in_child(path: Path, at_check: Barrier, done: Barrier, outcomes: Queu
     else:
         outcomes.put("claimed")
     # Both claimants stay alive until each has decided, so each sees the other as a live owner.
-    done.wait(timeout=10.0)
+    done.wait(timeout=WAIT_TIMEOUT_S)
 
 
 @pytest.mark.parametrize("left_by", ["nobody", "a dead process"])
@@ -309,9 +311,9 @@ def test_two_processes_claiming_one_file_at_once_leave_one_owner(tmp_path: Path,
     children = [context.Process(target=_claim_in_child, args=(path, at_check, done, outcomes)) for _ in range(2)]
     for child in children:
         child.start()
-    results = sorted(outcomes.get(timeout=10.0) for _ in children)
+    results = sorted(outcomes.get(timeout=WAIT_TIMEOUT_S) for _ in children)
     for child in children:
-        child.join(timeout=10.0)
+        child.join(timeout=WAIT_TIMEOUT_S)
 
     assert results[0] == "claimed", results
     assert results[1].startswith(f"refused: liveness file {path} is owned by live process "), results

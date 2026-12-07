@@ -24,6 +24,7 @@ from redis.retry import Retry as SyncRetry
 
 from tai42_kit.clients.impl import redis as redis_mod
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ._redis_log import LOGGER, kit_warnings, on_warning
 from ._redis_socket_opens import count_async_connects, count_sync_connects
 from ._redis_stub import HANDSHAKE_DROP, serving_stub
@@ -36,12 +37,12 @@ async def test_async_a_pubsub_runs_its_reconnect_hook_after_each_re_subscribe() 
         pubsub = client.pubsub(on_reconnect=lambda: reconnects.append(None))
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             assert reconnects == []
             stub.drop()
             loop = asyncio.get_running_loop()
             async with on_warning(2, lambda: stub.come_back(loop)):
-                message = await pubsub.get_message(timeout=1)
+                message = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
         finally:
             await pubsub.aclose()
             await client.aclose()
@@ -59,12 +60,12 @@ async def test_sync_a_pubsub_runs_its_reconnect_hook_after_each_re_subscribe() -
         pubsub = client.pubsub(on_reconnect=lambda: reconnects.append(None))
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             assert reconnects == []
             stub.drop()
             loop = asyncio.get_running_loop()
             async with on_warning(2, lambda: stub.come_back(loop)):
-                message = await asyncio.to_thread(pubsub.get_message, timeout=1)
+                message = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             client.close()
@@ -103,16 +104,16 @@ async def test_async_a_reconnect_hook_that_raises_runs_once_and_leaves_the_link_
         pubsub = client.pubsub(on_reconnect=hook)
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.come_back(asyncio.get_running_loop())
             with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(RedisConnectionError) as raised:
                 await pubsub.get_message(timeout=1)
             assert pubsub.connection is not None
             connected = pubsub.connection.is_connected
-            resubscribed = await pubsub.get_message(timeout=1)
+            resubscribed = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"after")
-            message = await pubsub.get_message(timeout=1)
+            message = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
         finally:
             await pubsub.aclose()
             await client.aclose()
@@ -137,16 +138,16 @@ async def test_sync_a_reconnect_hook_that_raises_runs_once_and_leaves_the_link_s
         pubsub = client.pubsub(on_reconnect=hook)
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.come_back(asyncio.get_running_loop())
             with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(RedisConnectionError) as raised:
-                await asyncio.to_thread(pubsub.get_message, timeout=1)
+                await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             assert pubsub.connection is not None
             connected = pubsub.connection._sock is not None
-            resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=1)
+            resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"after")
-            message = await asyncio.to_thread(pubsub.get_message, timeout=1)
+            message = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             client.close()
@@ -173,7 +174,7 @@ async def test_async_the_reconnect_hook_runs_once_after_a_retried_reconnect(
         pubsub = client.pubsub(on_reconnect=hook)
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.drop_next(2)
             stub.come_back(asyncio.get_running_loop())
@@ -182,7 +183,7 @@ async def test_async_the_reconnect_hook_runs_once_after_a_retried_reconnect(
                     with pytest.raises(RedisConnectionError, match=_HOOK_FAILURE):
                         await pubsub.get_message(timeout=1)
                 else:
-                    resubscribed = await pubsub.get_message(timeout=1)
+                    resubscribed = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
                     assert resubscribed is not None
                     assert resubscribed["type"] == "subscribe"
         finally:
@@ -206,16 +207,16 @@ async def test_sync_the_reconnect_hook_runs_once_after_a_retried_reconnect(
         pubsub = client.pubsub(on_reconnect=hook)
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.drop_next(2)
             stub.come_back(asyncio.get_running_loop())
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 if raises:
                     with pytest.raises(RedisConnectionError, match=_HOOK_FAILURE):
-                        await asyncio.to_thread(pubsub.get_message, timeout=1)
+                        await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
                 else:
-                    resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=1)
+                    resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
                     assert resubscribed is not None
                     assert resubscribed["type"] == "subscribe"
         finally:
@@ -235,7 +236,7 @@ async def test_async_a_kit_pubsub_on_a_connection_that_is_not_the_kits_raises_at
         pubsub = redis_mod.KitAsyncPubSub(pool, on_reconnect=_Hook(raises=False))
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.come_back(asyncio.get_running_loop())
             with pytest.raises(TypeError, match="run_unretried"):
@@ -253,11 +254,11 @@ async def test_sync_a_kit_pubsub_on_a_connection_that_is_not_the_kits_raises_at_
         pubsub = redis_mod.ReentrantPubSub(pool, on_reconnect=_Hook(raises=False))
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.come_back(asyncio.get_running_loop())
             with pytest.raises(TypeError, match="run_unretried"):
-                await asyncio.to_thread(pubsub.get_message, timeout=1)
+                await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             pool.disconnect()
@@ -272,12 +273,12 @@ async def test_sync_a_reconnect_inside_a_read_runs_a_raising_hook_once_and_leave
         pubsub = client.pubsub(on_reconnect=hook)
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             # The pool's disconnect closes the pub/sub's socket; the read's own check
             # reconnects it inside the read's retried operation.
             client.connection_pool.disconnect()
             with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(RedisConnectionError) as raised:
-                await asyncio.to_thread(pubsub.get_message, timeout=1)
+                await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             assert pubsub.connection is not None
             connected = pubsub.connection._sock is not None
         finally:
@@ -299,7 +300,7 @@ async def _async_resubscribe_after_a_pool_disconnect(hook: _Hook) -> tuple[Any, 
         replies: list[Any] = []
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             await cast("AsyncConnectionPool", client.connection_pool).disconnect()
             try:
                 await pubsub.subscribe("alerts")
@@ -324,7 +325,7 @@ async def _sync_resubscribe_after_a_pool_disconnect(hook: _Hook) -> tuple[Any, l
         replies: list[Any] = []
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             client.connection_pool.disconnect()
             try:
                 await asyncio.to_thread(pubsub.subscribe, "alerts")

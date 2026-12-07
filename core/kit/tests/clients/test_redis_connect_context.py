@@ -38,6 +38,7 @@ from tai42_kit.clients.impl import redis as redis_impl
 from tai42_kit.clients.impl.redis import RedisClient, async_redis_from_url, redis_from_url_kwargs
 from tai42_kit.clients.impl.redis_connections import EmptyContextConnectionPool
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ._redis_pool_kwargs import comparable_connection_kwargs
 
 _caller: contextvars.ContextVar[object] = contextvars.ContextVar("caller")
@@ -221,7 +222,7 @@ async def test_a_commands_reconnect_under_the_retry_keeps_no_context_of_its_call
         redis = async_redis_from_url(**redis_from_url_kwargs({"url": stub.url, "retry_attempts": 1}))
         try:
             await redis.ping()
-            await asyncio.wait_for(stub.closed.wait(), 5)
+            await asyncio.wait_for(stub.closed.wait(), WAIT_TIMEOUT_S)
             await asyncio.sleep(0.05)
             # The retry's WARNING record holds the failed read's error, whose traceback holds
             # the caller's frames; a record kept by the test's log capture would keep the
@@ -255,7 +256,7 @@ async def test_a_caller_cancelled_while_connecting_leaves_no_kit_task_running() 
 
             before = asyncio.all_tasks()
             caller = asyncio.create_task(ping())
-            await asyncio.wait_for(accepted.wait(), 5)
+            await asyncio.wait_for(accepted.wait(), WAIT_TIMEOUT_S)
             caller.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await caller

@@ -25,6 +25,7 @@ from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, Prof
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, apply_response, profile_apply_response
 
 from .._fakes.bus import FakeBus
+from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ._write_lock_world import CountingSpanStore, LoggingStore, WriteLockWorld, m_server_manifest, write_doors
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, RecordingBus, _orchestrate_spy, _service
@@ -239,7 +240,7 @@ async def test_a_writer_cancelled_while_its_span_fails_to_release_stays_cancelle
 
     with caplog.at_level(logging.ERROR, logger=_EXCLUSION_LOGGER):
         writer = asyncio.create_task(world.service(admin=admin, bus=bus).apply_env_change({"OTHER": "v"}))
-        assert await asyncio.to_thread(store.exiting.wait, 10), "the span's exit never started"
+        assert await asyncio.to_thread(store.exiting.wait, WAIT_TIMEOUT_S), "the span's exit never started"
         writer.cancel()
         for _ in range(50):
             await asyncio.sleep(0)

@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from .._waits import WAIT_TIMEOUT_S
+
 
 @dataclass
 class Reply:
@@ -167,4 +169,4 @@ def serve() -> Iterator[FakeOAuthServer]:
     finally:
         srv.shutdown()
         srv.server_close()
-        thread.join(timeout=5)
+        thread.join(timeout=WAIT_TIMEOUT_S)

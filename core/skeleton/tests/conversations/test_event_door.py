@@ -33,8 +33,8 @@ from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.presets.bind import preset_bind
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
-    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,

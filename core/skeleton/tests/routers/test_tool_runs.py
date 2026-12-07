@@ -44,6 +44,7 @@ from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_error, response_json
+from .._waits import WAIT_TIMEOUT_S
 from ._json_body_stand_in import json_body_stand_in
 
 
@@ -136,11 +137,11 @@ def wired(monkeypatch):
         task.cancel()
 
 
-async def _drain(timeout: float = 2.0) -> None:
+async def _drain() -> None:
     """Run every spawned supervisor to completion (they self-remove on done)."""
     tasks = list(ops._SUPERVISORS)
     if tasks:
-        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout)
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), WAIT_TIMEOUT_S)
 
 
 # -- submit → poll → succeeded ----------------------------------------------
@@ -819,7 +820,7 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
         await asyncio.sleep(1.4)
         assert response_data(await router.get_run(path_params_request(run_id=run_id)))["status"] == "running"
 
-        await _drain(timeout=6.0)
+        await _drain()
         data = response_data(await router.get_run(path_params_request(run_id=run_id)))
         assert data["status"] == "succeeded"
         assert data["result"] == {"echo": 9}

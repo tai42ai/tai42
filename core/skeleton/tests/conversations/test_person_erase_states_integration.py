@@ -42,9 +42,15 @@ from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
 from .._real_pg_opt_in import require_real_pg
+from .._waits import WAIT_TIMEOUT_S, poll_until
 from ..states.fake_service_store import _FakeStorage
 from ..states.outbox.conftest import SCHEMA, execute
-from .conftest import WAIT_TIMEOUT_S, LuaEnv, _channel_route, pause_call, poll_until, standing_person
+from .conftest import (
+    LuaEnv,
+    _channel_route,
+    pause_call,
+    standing_person,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 

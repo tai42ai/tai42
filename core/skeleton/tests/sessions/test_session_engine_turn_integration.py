@@ -34,6 +34,7 @@ from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.streams import wake_holder
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     ENGINE_ORIGIN,
     SessionWorld,
@@ -164,7 +165,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
 
     world.kind.fork = held_fork  # type: ignore[method-assign]
     await fork_session(session_id)
-    await asyncio.wait_for(forking.wait(), timeout=10)
+    await asyncio.wait_for(forking.wait(), timeout=WAIT_TIMEOUT_S)
     calls = {asyncio.create_task(source.open_turn(ENGINE_ORIGIN, "fe1")) for _ in range(2)}
 
     async def both_written() -> bool:
@@ -173,13 +174,13 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
     await world.until(both_written)
     fork_released.set()
     # The call whose command the queue holds first opens the turn, whichever call was made first.
-    opened, waiting = await asyncio.wait(calls, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+    opened, waiting = await asyncio.wait(calls, timeout=WAIT_TIMEOUT_S, return_when=asyncio.FIRST_COMPLETED)
     assert (len(opened), len(waiting)) == (1, 1)
     turn = opened.pop().result()
     assert turn.turn == 1
     await turn.end()
     with pytest.raises(ToolError, match=r"^turn 1 ended$"):
-        await asyncio.wait_for(waiting.pop(), timeout=10)
+        await asyncio.wait_for(waiting.pop(), timeout=WAIT_TIMEOUT_S)
     events = await world.events(session_id)
     assert [event.event for event in events].count("turn.started") == 1
     assert [event for event in events if event.event == "error"] == []
@@ -207,7 +208,7 @@ async def test_an_engine_turn_whose_command_is_read_before_its_wake_is_published
 
     monkeypatch.setattr(holder_module, "pending_commands", read_noted)
     monkeypatch.setattr(writes, "wake_holder", held_wake)
-    turn = await asyncio.wait_for(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"), timeout=10)
+    turn = await asyncio.wait_for(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"), timeout=WAIT_TIMEOUT_S)
     assert turn.turn == 1
     await turn.end()
     events = await world.events(session_id)
@@ -226,7 +227,7 @@ async def test_an_engine_turn_whose_wake_fails_is_answered_when_its_holder_reads
         raise ConnectionError("the wake stream is down")
 
     monkeypatch.setattr(writes, "wake_holder", failed_wake)
-    turn = await asyncio.wait_for(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"), timeout=10)
+    turn = await asyncio.wait_for(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"), timeout=WAIT_TIMEOUT_S)
     assert turn.turn == 1
     assert holder.engine_turn_calls == {}
     assert await _engine_turn_commands(session_id) == 1
@@ -245,11 +246,11 @@ async def test_an_engine_turn_call_whose_holder_stops_before_its_write_is_refuse
     held_identity = call_held_between(reading, read_released, engine_turns.session_identity)
     monkeypatch.setattr(engine_turns, "session_identity", held_identity)
     opener = asyncio.create_task(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"))
-    await asyncio.wait_for(reading.wait(), timeout=10)
+    await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     await stop_holders()
     read_released.set()
     with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
-        await asyncio.wait_for(opener, timeout=10)
+        await asyncio.wait_for(opener, timeout=WAIT_TIMEOUT_S)
     assert await _engine_turn_commands(session_id) == 0
 
 
@@ -270,7 +271,7 @@ async def test_an_engine_turn_the_kind_takes_up_inside_its_reattach_goes_on_unde
 
     world.kind.attach = attach  # type: ignore[method-assign]
     assert await hold_and_serve(session_id) is not None
-    turn = await asyncio.wait_for(taken_up, timeout=10)
+    turn = await asyncio.wait_for(taken_up, timeout=WAIT_TIMEOUT_S)
     assert turn.turn == 1
     await turn.emit(MessageFinalEvent(frame_id="fe2", data=FinalMessage(text="woke up")))
     await turn.end()
@@ -307,7 +308,7 @@ async def test_a_new_frame_the_kind_presents_during_its_reattach_opens_its_turn_
 
     world.kind.attach = attach  # type: ignore[method-assign]
     assert await hold_and_serve(session_id) is not None
-    turn = await asyncio.wait_for(presented, timeout=10)
+    turn = await asyncio.wait_for(presented, timeout=WAIT_TIMEOUT_S)
     assert await answered_after_attach
     assert turn.turn == 1
     await turn.emit(MessageFinalEvent(frame_id="fe8", data=FinalMessage(text="woke up")))

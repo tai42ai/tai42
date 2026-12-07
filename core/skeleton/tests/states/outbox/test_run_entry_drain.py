@@ -21,6 +21,7 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
 
+from ..._waits import WAIT_TIMEOUT_S
 from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
 
@@ -186,7 +187,7 @@ async def test_the_entry_waits_for_a_running_call_and_proceeds_when_it_is_delete
     await asyncio.sleep(0.2)
     assert not entered.is_set()
     await execute("DELETE FROM state_outbox WHERE id = %s", (row,))
-    await asyncio.wait_for(waiter, 5)
+    await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert entered.is_set()
 
 

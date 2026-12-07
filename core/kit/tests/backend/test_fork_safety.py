@@ -21,10 +21,9 @@ from tai42_kit.compute import ComputePoolClient, compute_pool, stop_compute_pool
 from tai42_kit.compute.testing import one_compute_worker
 from tai42_kit.fork_gate import ForkGate
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 from .preludes import RESHAPING_PRELUDES, run_reshaped
-
-_WAIT = 5.0
 
 
 @pytest.fixture(autouse=True)
@@ -69,13 +68,13 @@ def test_the_eviction_shuts_the_inherited_writer_down_and_says_so(
 def test_every_child_evicts_the_writer_once_its_gate_is_reset(
     writer: Mock, gate: ForkGate, registrations: list[dict[str, Any]], shares: list[None]
 ) -> None:
-    fork_safety.guard_forks(gate, timeout=_WAIT)
+    fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
     child_hooks = [hooks["after_in_child"] for hooks in registrations]
     assert gate._fork_hooks.after_in_child in child_hooks
     assert gate.fork_guard is not None
     assert gate.fork_guard.after_in_child is fork_safety.evict_inherited_monitoring
 
-    with gate.job_span(timeout=_WAIT):
+    with gate.job_span(timeout=WAIT_TIMEOUT_S):
         gate._fork_hooks.after_in_child()
         assert gate.live_spans == 0
     writer.shutdown.assert_called_once_with()
@@ -84,9 +83,9 @@ def test_every_child_evicts_the_writer_once_its_gate_is_reset(
 def test_installing_the_same_guard_again_registers_nothing_more(
     writer: Mock, gate: ForkGate, registrations: list[dict[str, Any]], shares: list[None]
 ) -> None:
-    fork_safety.guard_forks(gate, timeout=_WAIT)
+    fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
     registered = len(registrations)
-    fork_safety.guard_forks(gate, timeout=_WAIT)
+    fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
     assert len(registrations) == registered
 
     gate._fork_hooks.after_in_child()
@@ -96,9 +95,9 @@ def test_installing_the_same_guard_again_registers_nothing_more(
 def test_installing_another_guard_is_refused(
     gate: ForkGate, registrations: list[dict[str, Any]], shares: list[None]
 ) -> None:
-    fork_safety.guard_forks(gate, timeout=_WAIT)
+    fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
     with pytest.raises(RuntimeError, match="already guards forks"):
-        fork_safety.guard_forks(gate, timeout=_WAIT + 1)
+        fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S + 1)
 
 
 def test_installing_the_guard_shares_the_compute_pool_first(
@@ -112,7 +111,7 @@ def test_installing_the_guard_shares_the_compute_pool_first(
         real_guard(**kwargs)
 
     gate.guard_forks = guarded  # type: ignore[method-assign]
-    fork_safety.guard_forks(gate, timeout=_WAIT)
+    fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
 
     assert order == ["guard after 1 share(s)"]
 
@@ -123,7 +122,7 @@ def test_a_process_started_through_a_prelude_asks_the_share_to_decide_and_is_sti
     # That such a share shares nothing is the next test's, under every reshaping prelude.
     monkeypatch.setenv(PROCESS_PRELUDE_ENV, "a.prelude:apply")
 
-    fork_safety.guard_forks(gate, timeout=_WAIT)
+    fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
 
     assert shares == [None]
     assert gate.fork_guard is not None
@@ -193,7 +192,7 @@ def test_guard_forks_shares_the_processs_compute_pool_with_every_forked_child(wr
 
 def _guarded_process(gate: ForkGate) -> int:  # pragma: no cover - runs in a forked process
     """Install the guard, then check a forked child runs its job in this process's worker; 0 when it does."""
-    fork_safety.guard_forks(gate, timeout=_WAIT)
+    fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
     try:
         worker = asyncio.run(compute_pool().run(os.getpid))
         child = os.fork()

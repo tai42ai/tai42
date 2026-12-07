@@ -30,14 +30,13 @@ from tai42_skeleton.conversations.send_scope import current_send_scope, send_sco
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
+from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
-    WAIT_TIMEOUT_S,
     LuaEnv,
     _channel_route,
     _FakeApp,
     create_record,
     install_send_channel,
-    poll_until,
     send_records,
 )
 from .delivery_harness import ScriptedSendChannel, answered_parts_record, no_grace_timers

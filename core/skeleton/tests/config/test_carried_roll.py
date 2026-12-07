@@ -40,6 +40,7 @@ from tai42_skeleton.config import roll_handoff, roll_holds
 from .._coroutine_running import turn_the_loop
 from .._fakes.bus import FakeBus
 from .._fakes.hanging_call import hang_signalling
+from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
 
@@ -100,7 +101,7 @@ def _recycled() -> RecycleReport:
 
 
 async def _carried(lifecycle: LifecycleWithoutServer) -> None:
-    await asyncio.wait_for(asyncio.gather(*lifecycle._carried_roll_tasks), timeout=5)
+    await asyncio.wait_for(asyncio.gather(*lifecycle._carried_roll_tasks), timeout=WAIT_TIMEOUT_S)
 
 
 async def _accept_and_release(lifecycle: LifecycleWithoutServer, op: CarryRoll) -> dict[str, str]:
@@ -188,7 +189,7 @@ async def test_a_recycle_op_reaching_the_member_mid_roll_is_deferred_to_the_roll
     await _carried(lifecycle)
     deferred = lifecycle._deferred_recycle_task
     assert deferred is not None
-    await asyncio.wait_for(asyncio.shield(deferred), timeout=5)
+    await asyncio.wait_for(asyncio.shield(deferred), timeout=WAIT_TIMEOUT_S)
 
     assert answers == [{"recycling": "backend", "exit_deferred": _CHANGE}]
     assert bus.post_reply_armed == []
@@ -204,7 +205,7 @@ async def test_shutdown_cancels_a_carried_roll_with_an_error_line(
 
     monkeypatch.setattr(carried_roll_module, "orchestrate_recycle", hang_signalling(rolling))
     await _accept_and_release(lifecycle, _op(writer_keys=[_KEY]))
-    await asyncio.wait_for(rolling.wait(), timeout=5)
+    await asyncio.wait_for(rolling.wait(), timeout=WAIT_TIMEOUT_S)
 
     with caplog.at_level(logging.ERROR):
         await lifecycle._cancel_bus_subscription()
@@ -250,7 +251,7 @@ async def test_a_carried_roll_cancelled_before_its_first_step_fails_the_answer_w
     await lifecycle._cancel_bus_subscription()
 
     with pytest.raises(RuntimeError, match="stopped before it took the holds"):
-        await asyncio.wait_for(answer, timeout=5)
+        await asyncio.wait_for(answer, timeout=WAIT_TIMEOUT_S)
     assert lifecycle._carried_roll_tasks == set()
     assert bus.exit_requests == []
     assert bus.exit_deferred is None
@@ -436,7 +437,7 @@ async def test_a_change_in_the_member_off_its_serving_loop_hands_and_releases_th
 
     thread = threading.Thread(target=off_loop)
     thread.start()
-    await asyncio.to_thread(thread.join, 5)
+    await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
     await _carried(lifecycle)
 
     assert answers == [{"carrying": _CHANGE}]
@@ -464,14 +465,14 @@ async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is
 
     def hold_the_job_loop() -> None:
         job_loop_held.set()
-        job_loop_may_run.wait(5)
+        job_loop_may_run.wait(WAIT_TIMEOUT_S)
 
     taken = asyncio.Event()
     released = carried_roll_module._released
 
     async def taking(roll: Any, answers_within: float | None) -> None:
         callers[0].get_loop().call_soon_threadsafe(hold_the_job_loop)
-        job_loop_held.wait(5)
+        job_loop_held.wait(WAIT_TIMEOUT_S)
         taken.set()
         await released(roll, answers_within)
 
@@ -503,14 +504,14 @@ async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is
     thread = threading.Thread(target=lambda: asyncio.run(job()))
     with caplog.at_level(logging.INFO):
         thread.start()
-        await asyncio.wait_for(taken.wait(), 5)
+        await asyncio.wait_for(taken.wait(), WAIT_TIMEOUT_S)
         (roll,) = lifecycle._held_rolls.values()
         hop = next(task for task in asyncio.all_tasks() - before if task not in lifecycle._carried_roll_tasks)
         # The acceptance answered; its answer is queued on the held job loop, the cut right behind it.
         await asyncio.wait({hop})
         callers[0].get_loop().call_soon_threadsafe(callers[0].cancel)
         job_loop_may_run.set()
-        await asyncio.to_thread(thread.join, 5)
+        await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
         await turn_the_loop()
         assert ends == ["cancelled"]
         assert roll.released.is_set()
@@ -579,7 +580,7 @@ async def _carried_tasks_ended(lifecycle: LifecycleWithoutServer) -> None:
     """Wait for every carried task to end, however it ends, and for its done-callbacks to have run."""
     tasks = set(lifecycle._carried_roll_tasks)
     if tasks:
-        _done, pending = await asyncio.wait(tasks, timeout=5)
+        _done, pending = await asyncio.wait(tasks, timeout=WAIT_TIMEOUT_S)
         assert not pending
     assert lifecycle._carried_roll_tasks == set()
 
@@ -622,11 +623,11 @@ async def test_a_run_on_the_serving_loop_cut_before_the_member_took_the_holds_lo
 
     with caplog.at_level(logging.INFO):
         caller = asyncio.create_task(change())
-        await asyncio.wait_for(gated.reached.wait(), 5)
+        await asyncio.wait_for(gated.reached.wait(), WAIT_TIMEOUT_S)
         caller.cancel()
-        await asyncio.wait({caller}, timeout=5)
+        await asyncio.wait({caller}, timeout=WAIT_TIMEOUT_S)
         assert caller.cancelled()
-        await asyncio.wait_for(processed.wait(), 5)
+        await asyncio.wait_for(processed.wait(), WAIT_TIMEOUT_S)
         gated.exit_may_run.set()
         await _carried_tasks_ended(lifecycle)
 
@@ -664,11 +665,11 @@ async def test_a_run_off_the_serving_loop_cut_before_the_member_took_the_holds_l
     thread = threading.Thread(target=lambda: asyncio.run(job()))
     with caplog.at_level(logging.INFO):
         thread.start()
-        await asyncio.wait_for(gated.reached.wait(), 5)
+        await asyncio.wait_for(gated.reached.wait(), WAIT_TIMEOUT_S)
         callers[0].get_loop().call_soon_threadsafe(callers[0].cancel)
-        await asyncio.wait_for(processed.wait(), 5)
+        await asyncio.wait_for(processed.wait(), WAIT_TIMEOUT_S)
         gated.exit_may_run.set()
-        await asyncio.to_thread(thread.join, 5)
+        await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
         assert ends == ["cancelled"]
         await _carried_tasks_ended(lifecycle)
 
@@ -692,14 +693,14 @@ async def test_a_release_reaching_a_worker_stopping_while_it_held_the_roll_logs_
     op = _op(writer_keys=[], holds=("gated",))
 
     with caplog.at_level(logging.INFO):
-        answer = await asyncio.wait_for(lifecycle.accept_carried_roll(op, answers_within=None), 5)
+        answer = await asyncio.wait_for(lifecycle.accept_carried_roll(op, answers_within=None), WAIT_TIMEOUT_S)
         assert answer == {"carrying": _CHANGE}
         stopping = asyncio.create_task(lifecycle._cancel_carried_rolls())
-        await asyncio.wait_for(gated.exiting.wait(), 5)
+        await asyncio.wait_for(gated.exiting.wait(), WAIT_TIMEOUT_S)
         lifecycle.release_carried_roll(op.roll, op.change)
-        await asyncio.wait_for(processed.wait(), 5)
+        await asyncio.wait_for(processed.wait(), WAIT_TIMEOUT_S)
         gated.exit_may_run.set()
-        await asyncio.wait_for(stopping, 5)
+        await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
 
     assert seen == []
     assert lifecycle._held_rolls == {}
@@ -798,7 +799,7 @@ async def test_a_bus_door_roll_with_no_release_by_answers_within_starts_with_an_
 
     with caplog.at_level(logging.ERROR):
         assert await lifecycle._dispatch_bus_op(_op(writer_keys=[], answers_within=0.05)) == {"carrying": _CHANGE}
-        await asyncio.wait_for(rolling.wait(), timeout=5)
+        await asyncio.wait_for(rolling.wait(), timeout=WAIT_TIMEOUT_S)
 
     messages = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
     assert messages == [

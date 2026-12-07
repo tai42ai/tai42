@@ -26,8 +26,8 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.tools.binding import UnknownToolError
 
+from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
-    WAIT_TIMEOUT_S,
     EchoTool,
     FakeChannel,
     FakeManager,
@@ -39,7 +39,6 @@ from .conftest import (
     create_record,
     echo,
     fixed_settings,
-    poll_until,
     serve_tool,
 )
 from .delivery_harness import no_grace_timers

@@ -31,6 +31,7 @@ from tai42_skeleton.config.service import service as service_mod
 
 from .._coroutine_running import turn_the_loop
 from .._fakes.bus import FakeBus
+from .._waits import WAIT_TIMEOUT_S
 from ._write_lock_world import (
     GONE_MARKER,
     CountingSpanStore,
@@ -279,7 +280,7 @@ async def test_a_write_blocked_on_the_store_span_is_recorded_as_waiting_on_its_g
     finally:
         admission_mod._admission.reset(token)
     try:
-        assert await asyncio.to_thread(store.blocked.wait, 10), "the write never entered the store span"
+        assert await asyncio.to_thread(store.blocked.wait, WAIT_TIMEOUT_S), "the write never entered the store span"
         assert request in serving.waiting
         assert serving.in_flight == 0
     finally:
@@ -413,14 +414,14 @@ class _ForeignHolder:
 
     def start(self) -> None:
         self._thread.start()
-        assert self._holding.wait(10), "the foreign holder never took the span"
+        assert self._holding.wait(WAIT_TIMEOUT_S), "the foreign holder never took the span"
 
     def holding(self) -> bool:
         return self._thread.is_alive()
 
 
 async def _await_semaphore(semaphore: threading.Semaphore) -> None:
-    assert await asyncio.to_thread(semaphore.acquire, timeout=10), "the span was never reached"
+    assert await asyncio.to_thread(semaphore.acquire, timeout=WAIT_TIMEOUT_S), "the span was never reached"
 
 
 async def test_a_writer_cancelled_on_entry_returns_promptly_and_the_next_writer_waits_for_the_span(
@@ -480,7 +481,7 @@ async def test_a_writer_cancelled_again_during_its_exit_returns_only_once_the_sp
     first = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m_b"}))
     await wait_reached(inside, "the writer's listing")
     first.cancel()
-    assert await asyncio.to_thread(store.exiting.wait, 10), "the span's exit never started"
+    assert await asyncio.to_thread(store.exiting.wait, WAIT_TIMEOUT_S), "the span's exit never started"
     first.cancel()
     second = asyncio.create_task(world.service().apply_env_change({"OTHER": "v"}))
     await turn_the_loop(50)
@@ -546,7 +547,7 @@ async def test_two_writers_on_two_loops_in_two_threads_write_one_at_a_time(monke
         await world.service().apply_env_change({"FIRST": "v"})
 
     async def second() -> None:
-        assert await asyncio.to_thread(store.persisting.wait, 10)
+        assert await asyncio.to_thread(store.persisting.wait, WAIT_TIMEOUT_S)
         seen_held.append(_write_lock_held())
         await world.service().apply_env_change({"SECOND": "v"})
 

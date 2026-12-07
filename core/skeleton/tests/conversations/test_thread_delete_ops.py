@@ -18,9 +18,16 @@ from tai42_skeleton.operations.conversations import threads_delete as threads_de
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
-from .conftest import WAIT_TIMEOUT_S, _assert_park_cancelled, _seed_park, create_record, hold_thread_turn
+from .._waits import WAIT_TIMEOUT_S
+from .conftest import (
+    _assert_park_cancelled,
+    _seed_park,
+    create_record,
+    hold_thread_turn,
+)
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
 from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
+from .virtual_time import in_virtual_time
 
 
 async def _seed_accepted(*, message_id: str, route_name: str, thread_id: str) -> None:
@@ -154,6 +161,7 @@ async def test_delete_thread_with_a_turn_in_flight_is_a_409(wired, record_redis,
     assert settings.keyspace.thread_index_key("chat", THREAD) in record_redis._zsets
 
 
+@in_virtual_time
 async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, record_redis, checkpoint_saver):
     # The thread delete's teardown takes the thread's per-thread FIFO — the SAME lock an
     # operator send and an in-flight turn hold — so a delete cannot interleave an in-flight
@@ -196,6 +204,7 @@ async def test_delete_thread_waits_behind_an_in_flight_operator_send(wired, reco
     assert checkpoint_saver.deleted == [THREAD]
 
 
+@in_virtual_time
 async def test_delete_thread_rechecks_the_live_intake_under_the_lock(wired, record_redis, checkpoint_saver):
     # The in-flight guard is checked AGAIN under the FIFO: an intake admitted after the cheap
     # outer check but before the delete holds the lock is caught in-lock and 409s, so its turn
@@ -790,6 +799,7 @@ async def test_a_person_erase_of_a_session_the_caller_does_not_own_is_its_404_an
     assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
 
 
+@in_virtual_time
 async def test_an_agent_route_s_thread_delete_refused_by_the_recheck_under_the_lock_closes_nothing(
     wired, record_redis, checkpoint_saver, monkeypatch
 ):

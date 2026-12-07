@@ -39,6 +39,7 @@ from .._fakes.stored_file_ownership import (
     recorded_holds,
     stage_another_makers_private_file,
 )
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import ACL_MATCH, OWNER, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider
 
 S = access_control_settings()
@@ -573,7 +574,7 @@ async def test_a_principal_policy_write_that_raises_lands_nothing_and_releases_t
 
     policy = pg.policy("p1")
     assert policy is None or policy["condition"] is None
-    await asyncio.wait_for(lower_to_private("jq/acl"), 5)
+    await asyncio.wait_for(lower_to_private("jq/acl"), WAIT_TIMEOUT_S)
     assert lowering.records["jq/acl"].shared_with is None
 
 

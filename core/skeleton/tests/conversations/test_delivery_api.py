@@ -21,6 +21,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import FakeManager, _accepting_callback, create_record
 from .delivery_harness import (
     delivery_claim,
@@ -177,7 +178,7 @@ async def test_a_slow_callback_is_bounded_by_the_total_deadline_not_left_in_flig
 
     requests, _ = _wire_callback(monkeypatch, _slow_then_ok)
     assert await store.claim_delivery("m-slow", time.time(), "worker-1", 120) == 1
-    async with asyncio.timeout(2):  # the fix bounds the POST; without it this test would hang
+    async with asyncio.timeout(WAIT_TIMEOUT_S):  # the fix bounds the POST; without it this test would hang
         await delivery_api_module._deliver_api(store, await stored_record(store, "m-slow"), "worker-1")
 
     assert len(requests) == 2  # the slow first POST was cut off and retried

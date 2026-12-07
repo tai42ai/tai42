@@ -26,6 +26,7 @@ from tai42_contract.backend.runtime import BackendRuntime
 
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .fakes import (
     FakeApp,
     FakeForkingBackend,
@@ -73,7 +74,7 @@ async def test_recycle_signal_drains_the_body_before_the_cancellation_unwinds(
         signal_chain._dispatch(signal.SIGTERM)
 
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=5)
+            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     finally:
         launcher.cancel()
 
@@ -101,7 +102,7 @@ async def test_cancellation_without_a_signal_still_drains(
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert runtime.calls.count("request_drain") == 1
     assert "drained" in runtime.calls
@@ -131,7 +132,7 @@ async def test_an_overrunning_drain_is_reported_and_abandoned(
     with caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=5)
+            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     # The budget is reported as configured, not rounded into a different number.
     assert "did not return within 0.05s of the drain request" in caplog.text
@@ -162,7 +163,7 @@ async def test_a_repeated_signal_escalates_from_drain_to_terminate(
 
     signal_chain._dispatch(signal.SIGTERM)
 
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert runtime.terminate_requests == 1
     assert "drained" in runtime.calls
 
@@ -189,7 +190,7 @@ async def test_a_runtime_with_no_cold_stop_keeps_draining(app: FakeApp, caplog: 
     assert "declares no cold stop" in caplog.text
     assert "cold shutdown requested (SIGTERM)" in caplog.text
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
 
 async def test_sigint_is_wired_alongside_sigterm(app: FakeApp) -> None:
@@ -201,7 +202,7 @@ async def test_sigint_is_wired_alongside_sigterm(app: FakeApp) -> None:
     assert signal_chain.subscribers(signal.SIGINT) == ("fake-on-loop-worker-drain",)
     signal_chain._dispatch(signal.SIGINT)
 
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert runtime.drain_requests == 1
 
 
@@ -215,7 +216,7 @@ async def test_the_drain_is_wired_to_exactly_the_stop_signals(app: FakeApp) -> N
     wired = {sig for sig in signal.Signals if "fake-on-loop-worker-drain" in signal_chain.subscribers(sig)}
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert wired == set(STOP_SIGNALS)
 
 
@@ -229,7 +230,7 @@ async def test_the_wiring_leaves_the_chain_when_the_body_is_out(app: FakeApp) ->
     assert signal_chain.subscribers(signal.SIGTERM) == ("fake-on-loop-worker-drain",)
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert signal_chain.subscribers(signal.SIGTERM) == ()
 
@@ -254,7 +255,7 @@ async def test_wiring_survives_an_environment_that_refuses_signal_handlers(
     assert "cannot install SIGTERM handler for fake-on-loop shutdown" in caplog.text
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert "drained" in runtime.calls
 
 
@@ -283,7 +284,7 @@ async def test_cancelling_a_non_consuming_runtime_ends_it_cleanly(
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert task.cancelled()
     assert runtime.drain_requests == 0
@@ -310,7 +311,7 @@ async def test_a_cancelled_non_consuming_loop_body_receives_the_cancellation(app
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert "body_cancelled" in runtime.calls
 
@@ -321,7 +322,7 @@ async def test_a_non_consuming_body_that_returns_closes_cleanly(app: FakeApp) ->
     runtime = await running_runtime(FakeOnLoopReporter)
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert runtime.calls == ["build", "run", "drained", "aclose"]
 
@@ -359,7 +360,7 @@ async def test_a_failing_aclose_never_replaces_the_reason_the_launch_is_unwindin
         caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"),
         pytest.raises(RuntimeError, match="the engine died mid-run"),
     ):
-        await asyncio.wait_for(_Backend().launch(["worker"]), timeout=5)
+        await asyncio.wait_for(_Backend().launch(["worker"]), timeout=WAIT_TIMEOUT_S)
 
     assert "releasing engine resources failed while the launch was already unwinding" in caplog.text
     assert "the connection would not close" in caplog.text
@@ -377,7 +378,7 @@ async def test_a_failing_aclose_on_the_clean_path_propagates(app: FakeApp) -> No
     runtime.release()
 
     with pytest.raises(RuntimeError, match="the connection would not close"):
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
 
 async def test_a_cancelled_aclose_after_an_overrun_is_expected_noise(
@@ -401,7 +402,7 @@ async def test_a_cancelled_aclose_after_an_overrun_is_expected_noise(
     with caplog.at_level(logging.DEBUG, logger="tai42_kit.backend.base"):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=5)
+            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert task.cancelled()
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -425,7 +426,7 @@ async def test_a_thread_body_the_cancellation_cannot_stop_is_reported(
     with caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=5)
+            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert "cannot stop a run body already on its thread" in caplog.text
     assert "fake-forking reporter" in caplog.text
@@ -447,7 +448,7 @@ async def test_a_loop_body_that_takes_the_cancellation_is_not_reported_as_abando
     with caplog.at_level(logging.ERROR, logger="tai42_kit.backend.base"):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=5)
+            await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert "body_cancelled" in runtime.calls
     assert "abandoning it on its daemon thread" not in caplog.text
@@ -465,7 +466,7 @@ async def test_a_non_consuming_thread_body_that_raises_surfaces_on_the_loop(app:
         runtimes: ClassVar[_Runtimes] = {"reporter": _FailingReporter}
 
     with pytest.raises(RuntimeError, match="the exporter died on its own thread"):
-        await asyncio.wait_for(_Backend().launch(["reporter"]), timeout=5)
+        await asyncio.wait_for(_Backend().launch(["reporter"]), timeout=WAIT_TIMEOUT_S)
 
     runtime = _FailingReporter.latest
     assert runtime is not None
@@ -486,7 +487,7 @@ async def test_a_genuine_cancellation_out_of_aclose_is_re_raised(app: FakeApp) -
 
     app.lifecycle.mark_ready()
     with pytest.raises(asyncio.CancelledError) as exc:
-        await asyncio.wait_for(_Backend().launch(["worker"]), timeout=5)
+        await asyncio.wait_for(_Backend().launch(["worker"]), timeout=WAIT_TIMEOUT_S)
 
     assert isinstance(exc.value.__context__, RuntimeError)
     assert str(exc.value.__context__) == "the engine died mid-run"
@@ -510,7 +511,7 @@ async def test_a_relaunch_after_an_overrun_starts_from_a_clean_drain_state(app: 
     stalled.drain_stalls = True
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert backend._drain_overran is True
     stalled.release()
     await asyncio.sleep(0)
@@ -522,4 +523,4 @@ async def test_a_relaunch_after_an_overrun_starts_from_a_clean_drain_state(app: 
     assert backend._drain_overran is False
 
     runtime.release()
-    await asyncio.wait_for(second, timeout=5)
+    await asyncio.wait_for(second, timeout=WAIT_TIMEOUT_S)

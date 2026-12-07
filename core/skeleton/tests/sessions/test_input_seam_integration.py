@@ -26,6 +26,7 @@ from tai42_skeleton.sessions.inputs import insert_input
 from tai42_skeleton.sessions.queue import take_hold
 from tai42_skeleton.sessions.writes import fenced_write, session_write
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import SessionWorld, a_statement_waits_on_a_row_lock, failing_after_its_write
 
 pytestmark = pytest.mark.integration
@@ -90,7 +91,7 @@ async def test_an_input_sent_to_the_worker_whose_holder_opens_the_session_is_ans
     session_id = str(view["id"])
     assert view["state"] == "opening"
 
-    accepted = await asyncio.wait_for(world.send(session_id, "hi"), timeout=5)
+    accepted = await asyncio.wait_for(world.send(session_id, "hi"), timeout=WAIT_TIMEOUT_S)
     assert accepted["turn"] is None
     assert await world.state(session_id) == "opening"
     assert await world.event_names(session_id) == ["input.received", "input.queued"]
@@ -166,7 +167,7 @@ async def test_an_input_written_while_the_holder_writes_a_kind_event_commits_bes
     monkeypatch.setattr(input_seam, "insert_input", insert_noted)
     monkeypatch.setattr(HeldSession, "reread", reread_once_the_input_waits_on_the_row)
     await turn.emit(MessageFinalEvent(frame_id="fe2", data=FinalMessage(text="the event")))
-    accepted = await asyncio.wait_for(sending[0], 10)
+    accepted = await asyncio.wait_for(sending[0], WAIT_TIMEOUT_S)
     assert accepted["turn"] is None
     events = await world.events(session_id)
     (final,) = [event for event in events if event.event == "message.final"]
@@ -217,11 +218,11 @@ async def test_an_input_logged_queued_lets_a_sender_s_insert_through_and_a_holde
 
     monkeypatch.setattr(writes.SessionWrite, "execute", waiting_read_held_open)
     logging_queued = asyncio.create_task(input_seam._log_queued(session_id, command_id, {"input_id": "waiting"}))
-    await asyncio.wait_for(locked.wait(), 10)
-    await asyncio.wait_for(a_sender_s_insert(), 5)
+    await asyncio.wait_for(locked.wait(), WAIT_TIMEOUT_S)
+    await asyncio.wait_for(a_sender_s_insert(), WAIT_TIMEOUT_S)
     holding = asyncio.create_task(a_holder_s_write())
     await world.until(a_statement_waits_on_a_row_lock)
     assert not holding.done()
     commit.set()
-    await asyncio.wait_for(asyncio.gather(logging_queued, holding), 10)
+    await asyncio.wait_for(asyncio.gather(logging_queued, holding), WAIT_TIMEOUT_S)
     assert (await world.event_names(session_id)).count("input.queued") == 1

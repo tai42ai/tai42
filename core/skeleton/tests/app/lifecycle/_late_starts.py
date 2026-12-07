@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -112,10 +111,3 @@ def _next_generation(m: _Mixin) -> None:
     manifest = m._manifest
     m._scaffold_core = m._build_serving_core()
     m._manifest = manifest
-
-
-def _until(predicate: Any, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        assert time.monotonic() < deadline, "the late start outcome was not applied in time"
-        time.sleep(0.01)

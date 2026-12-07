@@ -24,9 +24,9 @@ from tai42_skeleton.conversations.turn import tool_result as tool_result_module
 from tai42_skeleton.interactions import terminal_failure as terminal_failure_module
 from tai42_skeleton.states.context import current_state_context
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     _TURN_LOGGER,
-    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _connected,

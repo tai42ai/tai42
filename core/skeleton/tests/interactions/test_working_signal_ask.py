@@ -35,6 +35,7 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 from .._deployment_settings import set_public_base_url
 from .._fakes.hanging_call import hang_signalling
 from .._interactions_store import configure_interactions_store
+from .._waits import WAIT_TIMEOUT_S
 from ._continuation_support import make_wired
 
 RUN_DELIVERY = "rd-ask"
@@ -113,7 +114,7 @@ async def _answer_when_asked(wired) -> None:
 
 async def test_a_sync_ask_with_no_channel_pauses_the_signal_until_its_answer(wired, calls, in_run):
     answerer = asyncio.create_task(_answer_when_asked(wired))
-    await ask("proceed?", timeout=5)
+    await ask("proceed?", timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert [call[0] for call in calls] == ["sent", "answered"]
@@ -172,7 +173,7 @@ async def _answer_from_message_when_asked(wired, medium_message_id: str, quoting
 
 async def test_an_answer_tells_the_signal_with_the_answering_messages_id(wired, calls, in_run):
     answerer = asyncio.create_task(_answer_from_message_when_asked(wired, "M-9"))
-    await ask("proceed?", timeout=5)
+    await ask("proceed?", timeout=WAIT_TIMEOUT_S)
     await answerer
 
     interaction_id = calls[0][2]

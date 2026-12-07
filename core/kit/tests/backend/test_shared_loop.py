@@ -20,6 +20,8 @@ import pytest
 from tai42_kit.backend import SharedLoop
 from tai42_kit.backend.testing import sleep_then
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 _MARK: contextvars.ContextVar[str | None] = contextvars.ContextVar("_MARK", default=None)
 
 
@@ -33,7 +35,7 @@ def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
         yield loop
     finally:
         loop.call_soon_threadsafe(loop.stop)
-        thread.join(5)
+        thread.join(WAIT_TIMEOUT_S)
         loop.close()
 
 
@@ -71,7 +73,7 @@ def test_jobs_at_once_overlap_on_the_shared_loop(host_loop: asyncio.AbstractEven
     for job in jobs:
         job.start()
     for job in jobs:
-        job.join(5)
+        job.join(WAIT_TIMEOUT_S)
 
     assert outcomes == {0: 0, 1: 1}
     assert time.monotonic() - started < 0.55, "the two jobs ran one after the other"
@@ -102,14 +104,14 @@ def test_a_job_whose_task_the_host_cancels_raises_the_cancel(host_loop: asyncio.
                 task.cancel()
 
     def _cancel_once_started() -> None:
-        assert started.wait(5)
+        assert started.wait(WAIT_TIMEOUT_S)
         _on(host_loop, _cancel_every_task_but_this_one())
 
     canceller = threading.Thread(target=_cancel_once_started)
     canceller.start()
     with pytest.raises(concurrent.futures.CancelledError):
         SharedLoop(host_loop).run(_held())
-    canceller.join(5)
+    canceller.join(WAIT_TIMEOUT_S)
 
 
 class _Kill(BaseException):
@@ -124,7 +126,7 @@ def _interrupt_the_wait(monkeypatch: pytest.MonkeyPatch, *interrupts: tuple[Base
     def _interrupted(futures: Any, *args: Any, **kwargs: Any) -> Any:
         if left:
             interrupt, when = left.pop(0)
-            assert when.wait(5)
+            assert when.wait(WAIT_TIMEOUT_S)
             raise interrupt
         return wait(futures, *args, **kwargs)
 

@@ -30,11 +30,10 @@ from starlette.types import Receive, Scope, Send
 from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
 from tai42_skeleton.app.transport_stream import bind_sse_session_ender, transport_session_ender
 
+from .._waits import WAIT_TIMEOUT_S
 from ._served_app import IGNORE_UNCLOSED_SSE_READER
 
 pytestmark = IGNORE_UNCLOSED_SSE_READER
-
-BOUND_S = 10.0
 
 
 def _server(started: asyncio.Event) -> FastMCP:
@@ -77,7 +76,7 @@ async def test_ending_the_sessions_of_an_assembled_sse_app_answers_a_pending_cal
     end_sessions = transport_session_ender(app)
     assert end_sessions is not None
     async with (
-        asyncio.timeout(BOUND_S),
+        asyncio.timeout(WAIT_TIMEOUT_S),
         _serving(app) as origin,
         sse_client(f"{origin}/sse") as (read, write),
         ClientSession(read, write) as session,

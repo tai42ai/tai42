@@ -22,6 +22,7 @@ from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.writes import LeaseLostError
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import ENGINE_ORIGIN, held_session, holding_until, running_turn
 
 
@@ -72,7 +73,7 @@ async def test_a_hold_s_end_returns_once_its_turn_s_task_has_run_its_cleanup_and
 ) -> None:
     cleaned: list[str] = []
     holding, turn_task = await _hold_ended_with_its_turn_running(monkeypatch, _turn_cleaning_up(cleaned))
-    await asyncio.wait_for(holding, 5)
+    await asyncio.wait_for(holding, WAIT_TIMEOUT_S)
     assert turn_task.cancelled()
     assert cleaned == ["turn"]
 
@@ -83,7 +84,7 @@ async def test_a_turn_s_task_ending_on_a_failure_other_than_its_cancel_fails_the
     cleaned: list[str] = []
     holding, turn_task = await _hold_ended_with_its_turn_running(monkeypatch, _turn_cleaning_up(cleaned, breaks=True))
     with pytest.raises(_TurnCleanupBroke):
-        await asyncio.wait_for(holding, 5)
+        await asyncio.wait_for(holding, WAIT_TIMEOUT_S)
     assert turn_task.done()
     assert cleaned == ["turn"]
 
@@ -120,10 +121,10 @@ async def test_a_holder_cancelled_while_its_end_reads_the_lease_ends_once_its_tu
     holding = asyncio.create_task(holder.run())
     await asyncio.sleep(0)
     ends.set()
-    await asyncio.wait_for(reading.wait(), 5)
+    await asyncio.wait_for(reading.wait(), WAIT_TIMEOUT_S)
     holding.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(holding, 5)
+        await asyncio.wait_for(holding, WAIT_TIMEOUT_S)
     assert turn_task.cancelled()
 
 
@@ -151,11 +152,11 @@ async def test_a_holder_cancelled_while_its_end_reads_the_lease_ends_its_turn_s_
     holding = asyncio.create_task(holder.run())
     await asyncio.sleep(0)
     ends.set()
-    await asyncio.wait_for(reading.wait(), 5)
-    await asyncio.wait_for(holding_cancel.wait(), 5)
+    await asyncio.wait_for(reading.wait(), WAIT_TIMEOUT_S)
+    await asyncio.wait_for(holding_cancel.wait(), WAIT_TIMEOUT_S)
     holding.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(holding, 5)
+        await asyncio.wait_for(holding, WAIT_TIMEOUT_S)
     assert turn_task.cancelled()
 
 
@@ -183,10 +184,10 @@ async def test_a_turn_s_failure_under_its_holder_s_cancel_is_the_hold_s_and_logg
     holding, turn_task = await _hold_ended_with_its_turn_running(
         monkeypatch, _turn_breaking_on_its_second_cancel(cleaning)
     )
-    await asyncio.wait_for(cleaning.wait(), 5)
+    await asyncio.wait_for(cleaning.wait(), WAIT_TIMEOUT_S)
     holding.cancel()
     with caplog.at_level(logging.ERROR, logger=holder_module.__name__), pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(holding, 5)
+        await asyncio.wait_for(holding, WAIT_TIMEOUT_S)
     assert isinstance(turn_task.exception(), _TurnCleanupBroke)
     (line,) = [record for record in caplog.records if record.name == holder_module.__name__]
     assert line.getMessage() == "session s-1: its holder was cancelled while ending on its failure"
@@ -290,7 +291,7 @@ async def _first_of(task: asyncio.Task[Any], event: asyncio.Event) -> None:
     """Return once ``task`` is done or ``event`` is set."""
     setting = asyncio.ensure_future(event.wait())
     try:
-        await asyncio.wait_for(asyncio.wait({task, setting}, return_when=asyncio.FIRST_COMPLETED), 5)
+        await asyncio.wait_for(asyncio.wait({task, setting}, return_when=asyncio.FIRST_COMPLETED), WAIT_TIMEOUT_S)
     finally:
         setting.cancel()
 
@@ -318,7 +319,7 @@ class _GatedAct:
         )
         await asyncio.sleep(0)
         self.acting = asyncio.create_task(act())
-        await asyncio.wait_for(self.gate.entered.wait(), 5)
+        await asyncio.wait_for(self.gate.entered.wait(), WAIT_TIMEOUT_S)
         self._ends.set()
         await _first_of(self.holding, self.end_waits)
         return not self.holding.done()
@@ -327,7 +328,7 @@ class _GatedAct:
         """Open the gate and return once the act and the holder's run have both ended."""
         self.gate.opened.set()
         try:
-            await asyncio.wait_for(asyncio.wait({self.holding, self.acting}), 5)
+            await asyncio.wait_for(asyncio.wait({self.holding, self.acting}), WAIT_TIMEOUT_S)
         finally:
             while not self.holding.done():
                 # A run whose end never returns is killed as the stop's bound kills it, so the test fails and ends.
@@ -348,7 +349,7 @@ async def test_a_kind_s_fenced_event_begun_before_the_hold_s_end_lands_before_it
     assert (pending, gated.landed) == (True, ["append", "run returned"])
     assert gated.acting.result() is None
     with pytest.raises(HoldEndedError):
-        await asyncio.wait_for(emit(), 5)
+        await asyncio.wait_for(emit(), WAIT_TIMEOUT_S)
     assert gated.landed == ["append", "run returned"]
 
 
@@ -365,7 +366,7 @@ async def test_a_kind_s_delta_begun_before_the_hold_s_end_is_published_before_it
     assert (pending, gated.landed) == (True, ["publish", "run returned"])
     assert gated.acting.result() is None
     with pytest.raises(HoldEndedError):
-        await asyncio.wait_for(emit(), 5)
+        await asyncio.wait_for(emit(), WAIT_TIMEOUT_S)
     assert gated.landed == ["publish", "run returned"]
 
 
@@ -380,7 +381,7 @@ async def test_a_kind_s_failure_begun_before_the_hold_s_end_is_written_before_it
     assert (pending, gated.landed) == (True, ["fail", "run returned"])
     assert gated.acting.result() is None
     with pytest.raises(HoldEndedError):
-        await asyncio.wait_for(gated.holder.fail_from_kind("engine_lost", "the engine broke"), 5)
+        await asyncio.wait_for(gated.holder.fail_from_kind("engine_lost", "the engine broke"), WAIT_TIMEOUT_S)
     assert gated.landed == ["fail", "run returned"]
 
 

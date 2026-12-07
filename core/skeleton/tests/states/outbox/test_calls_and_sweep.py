@@ -16,6 +16,7 @@ from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls, spawn_tracked
 from tai42_skeleton.states.outbox.drain import current_applying_save
 
+from ..._waits import WAIT_TIMEOUT_S
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
 from .conftest import OutboxBed, execute, set_states_env
 
@@ -147,7 +148,7 @@ async def test_a_claim_taken_over_cancels_the_running_call(
         await asyncio.sleep(0.02)
     await execute("UPDATE state_outbox SET claimed_by = 'other' WHERE id = %s", (row,))
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.states.outbox.apply"):
-        await asyncio.wait_for(runner, 5)
+        await asyncio.wait_for(runner, WAIT_TIMEOUT_S)
     assert f"pending save {row} lost its calls claim" in caplog.text
     assert (await execute("SELECT status, claimed_by FROM state_outbox WHERE id = %s", (row,)))[0] == (
         "running",

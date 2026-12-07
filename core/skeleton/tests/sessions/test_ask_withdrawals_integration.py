@@ -34,6 +34,7 @@ from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from tai42_skeleton.sessions.store import sessions_read
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     SessionWorld,
     asks_stored,
@@ -186,7 +187,7 @@ async def test_a_close_lost_after_the_withdrawal_committed_is_executed_by_the_ne
     reached = _close_lost(monkeypatch)
 
     await stop_session(session_id)
-    await asyncio.wait_for(reached.wait(), 10)
+    await asyncio.wait_for(reached.wait(), WAIT_TIMEOUT_S)
     await holder_lost(session_id)
     assert await world.state(session_id) == "idle"
     assert await interaction_status(ask_id) == ("pending", None)
@@ -232,7 +233,7 @@ async def test_a_close_of_an_ask_answered_meanwhile_is_done_and_writes_nothing(
     session_id, ask_id = await _ask_pending(world)
     reached = _close_lost(monkeypatch)
     await stop_session(session_id)
-    await asyncio.wait_for(reached.wait(), 10)
+    await asyncio.wait_for(reached.wait(), WAIT_TIMEOUT_S)
     await holder_lost(session_id)
     monkeypatch.setattr(ask_ends, "execute_withdraw", execute_withdraw)
 
@@ -261,7 +262,7 @@ async def _withdrawn_while_persisting(
     raising = asyncio.create_task(
         world.runtime.ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="f-ask")
     )
-    await asyncio.wait_for(persisting.wait(), 10)
+    await asyncio.wait_for(persisting.wait(), WAIT_TIMEOUT_S)
 
     await stop_session(session_id)
     await world.until_event(session_id, "ask.withdrawn")
@@ -352,7 +353,7 @@ async def test_a_close_lost_before_its_ask_persisted_is_executed_on_the_persiste
     delivered = _deliveries(monkeypatch)
     reached = _close_lost(monkeypatch)
     session_id, persist, raising = await _withdrawn_while_persisting(world, monkeypatch)
-    await asyncio.wait_for(reached.wait(), 10)
+    await asyncio.wait_for(reached.wait(), WAIT_TIMEOUT_S)
 
     persist.set()
     ask_id = await raising
@@ -376,7 +377,7 @@ async def _raise_lost_before_its_persist(world: SessionWorld, monkeypatch: pytes
     monkeypatch.setattr(AskDraft, "persist", call_held_between(persisting, asyncio.Event(), persist))
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
-    await asyncio.wait_for(persisting.wait(), 10)
+    await asyncio.wait_for(persisting.wait(), WAIT_TIMEOUT_S)
     (asked,) = await world.events_named(session_id, "ask")
     ask_id = str(asked.data["ask_id"])
     assert await world.state(session_id) == "waiting"

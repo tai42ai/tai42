@@ -30,8 +30,9 @@ from tai42_skeleton.app.bus.models import _OP_PAYLOAD_KEY
 from tai42_skeleton.app.bus.ops import ReloadConfig, ReloadMcp
 
 from ..._fakes.kit_redis import KitFakeRedis
+from ..._waits import WAIT_TIMEOUT_S, poll_until
 from ..._worker_bus import another_skeleton_major
-from .conftest import _noop_op, _spawn_subscriber, _start, _stop, _until, make_bus, record_client_opens, record_pubsubs
+from .conftest import _noop_op, _spawn_subscriber, _start, _stop, make_bus, record_client_opens, record_pubsubs
 
 _RELOAD = ReloadConfig(op="reload_config")
 _RELOAD_WIRE = {"op": "reload_config"}
@@ -223,14 +224,14 @@ async def test_reconnect_after_transport_drop(wire_bus_client: None, server: fak
 
     task = _start(worker, apply, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(reconnects) >= 1), timeout=2.0)
+        await poll_until(lambda: len(reconnects) >= 1)
         name = worker.identity.name
         # Drop the transport: the next poll raises ConnectionError inside the loop.
         server.connected = False
         await asyncio.sleep(0.15)
         # Restore and let the reconnect loop re-verify the (still-held) claim + re-fire ready.
         server.connected = True
-        await asyncio.wait_for(_until(lambda: len(reconnects) >= 2), timeout=3.0)
+        await poll_until(lambda: len(reconnects) >= 2)
 
         # The claim survived the blip (heartbeat_ttl 5s), so the identity is unchanged.
         assert worker.identity.name == name
@@ -264,7 +265,7 @@ async def test_a_life_that_began_leaving_still_reads_recycling_after_a_reconnect
 
     task = _start(worker, _noop_op, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(readies) >= 1), timeout=2.0)
+        await poll_until(lambda: len(readies) >= 1)
         name = worker.identity.name
         if begun_while == "connected":
             assert worker.stop_began("SIGTERM received") is True
@@ -276,7 +277,7 @@ async def test_a_life_that_began_leaving_still_reads_recycling_after_a_reconnect
             assert worker.stop_began("SIGTERM received") is True
             await worker.leaving_announced()
         server.connected = True
-        await asyncio.wait_for(_until(lambda: len(readies) >= 2), timeout=3.0)
+        await poll_until(lambda: len(readies) >= 2)
         # The reconnect's resync has written its last state.
         await asyncio.sleep(0.1)
 
@@ -327,19 +328,19 @@ async def test_a_reconnect_the_retry_hides_is_followed_by_the_resync(
     caplog.set_level(logging.WARNING, logger="tai42_skeleton.app.bus.subscribe")
     task = _start(worker, apply, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(readies) == 1), timeout=2.0)
+        await poll_until(lambda: len(readies) == 1)
         name = worker.identity.name
         local = LocalApplyResult(outcome=OpOutcome.applied)
         result = await publisher.publish(_RELOAD, targets=None, local=local)
         assert {r.name: r for r in result.results}[name].outcome == OpOutcome.applied
 
-        await asyncio.wait_for(_until(lambda: len(readies) == 2), timeout=3.0)
+        await poll_until(lambda: len(readies) == 2)
 
         async def _ready() -> bool:
             rows = {r.name: r for r in await publisher.census()}
             return name in rows and rows[name].state == WorkerState.ready
 
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not await _ready():
                 await asyncio.sleep(0.01)
         assert readies == [name, name]
@@ -367,11 +368,11 @@ async def test_reconnect_after_wrapped_disconnect(wire_pooled_bus_client: None, 
 
     task = _start(worker, apply, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(reconnects) >= 1), timeout=2.0)
+        await poll_until(lambda: len(reconnects) >= 1)
         server.connected = False
         await asyncio.sleep(0.15)
         server.connected = True
-        await asyncio.wait_for(_until(lambda: len(reconnects) >= 2), timeout=3.0)
+        await poll_until(lambda: len(reconnects) >= 2)
 
         census_names = {row.name for row in await publisher.census()}
         assert worker.identity.name in census_names
@@ -418,9 +419,9 @@ async def test_heartbeat_death_forces_reconnect(
 
     task = _start(worker, apply, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(readies) >= 1), timeout=10.0)
-        await asyncio.wait_for(_until(lambda: len(readies) >= 2), timeout=10.0)
-        await asyncio.wait_for(_until(lambda: heartbeats["n"] >= 2), timeout=10.0)
+        await poll_until(lambda: len(readies) >= 1)
+        await poll_until(lambda: len(readies) >= 2)
+        await poll_until(lambda: heartbeats["n"] >= 2)
         # The failure raised on the heartbeat thread; the reconnect started a NEW thread.
         assert beat_threads[0] is not beat_threads[1]
         assert threading.main_thread() not in beat_threads
@@ -457,7 +458,7 @@ async def test_lost_slot_remints_a_new_life(
 
     task = _start(worker, apply, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(readies) >= 1), timeout=3.0)
+        await poll_until(lambda: len(readies) >= 1)
         first = worker.identity.name
         assert first == "serve-1"
         # Steal the claim under a foreign token: the next heartbeat renew misses.
@@ -466,8 +467,8 @@ async def test_lost_slot_remints_a_new_life(
             await stealer.set(worker._settings.slot_key("serve-1"), "foreign-token", px=30000)
             await stealer.aclose()
             # The re-mint drives a second on_ready and a new name (serve-1 is foreign-held).
-            await asyncio.wait_for(_until(lambda: len(readies) >= 2), timeout=5.0)
-            await asyncio.wait_for(_until(lambda: worker.identity.name == "serve-2"), timeout=5.0)
+            await poll_until(lambda: len(readies) >= 2)
+            await poll_until(lambda: worker.identity.name == "serve-2")
         assert worker.identity.generation == 1
         # SlotLostError routes through its DEDICATED no-backoff branch, NOT the transport
         # tuple: no "subscription transport error" reconnect log is emitted for a lost slot.
@@ -516,7 +517,7 @@ async def test_last_op_is_stamped_after_a_terminal_reply(wire_bus_client: None) 
             rows = {r.name: r for r in await publisher.census()}
             return rows[worker_id.name].last_op is not None
 
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not await _stamped():
                 await asyncio.sleep(0.01)
         rows = {r.name: r for r in await publisher.census()}
@@ -564,7 +565,7 @@ async def test_presence_state_is_resyncing_before_on_ready_and_ready_after(wire_
 
     task = _start(bus, _noop_op, on_ready)
     try:
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not state_during_ready:
                 await asyncio.sleep(0.01)
         assert state_during_ready[0] == WorkerState.resyncing
@@ -573,7 +574,7 @@ async def test_presence_state_is_resyncing_before_on_ready_and_ready_after(wire_
             rows = {r.name: r for r in await bus.census()}
             return bus.identity.name in rows and rows[bus.identity.name].state == WorkerState.ready
 
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not await _ready():
                 await asyncio.sleep(0.01)
     finally:
@@ -732,7 +733,7 @@ async def test_subscription_uses_a_fresh_epoch_immune_connection(
 
     task = _start(bus, apply, on_ready)
     try:
-        await asyncio.wait_for(ready.wait(), timeout=2.0)
+        await asyncio.wait_for(ready.wait(), timeout=WAIT_TIMEOUT_S)
         await asyncio.sleep(0.05)
         # A bare subscribe opens two connections — the subscription's (pub/sub, claim and
         # loop-side presence writes) and its heartbeat thread's — and both must be fresh.

@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from .._waits import WAIT_TIMEOUT_S
+
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals (SIGSEGV/SIGSTOP) drive the workers")
 
 _DEADLINE = 120.0
@@ -146,4 +148,4 @@ def test_worker_deaths_are_logged_with_reason_and_status(tmp_path: Path) -> None
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
+            proc.wait(timeout=WAIT_TIMEOUT_S)

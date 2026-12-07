@@ -10,6 +10,8 @@ from tai42_contract.sandbox import SandboxError, SandboxPathOutsideWorkspaceErro
 from tai42_kit.sandbox.path_walk import MAX_SYMBOLIC_LINK_HOPS, WalkedPath, walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 _ROOT = "/ws"
 _DIRECTORY = PathEntry("directory", None)
 _FILE = PathEntry("file", None)
@@ -248,7 +250,7 @@ async def test_a_link_to_the_root_walks_to_the_root() -> None:
 async def test_a_link_loop_is_refused_when_a_link_comes_round_again() -> None:
     stat = _ScriptedStat({"/ws/a": _link("b"), "/ws/b": _link("a")})
     with pytest.raises(SandboxRefusedError) as refused:
-        await asyncio.wait_for(walk_workspace_path("a", root=_ROOT, stat=stat), 1)
+        await asyncio.wait_for(walk_workspace_path("a", root=_ROOT, stat=stat), WAIT_TIMEOUT_S)
     assert str(refused.value) == "path 'a' follows too many symbolic links"
     assert stat.asked == ["/ws/a", "/ws/b", "/ws/a"]
 

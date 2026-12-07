@@ -12,6 +12,8 @@ import asyncio
 
 from tai42_skeleton.app.stream_shutdown_watch import start_stream_shutdown_watch
 
+from .._waits import WAIT_TIMEOUT_S
+
 
 async def test_the_watch_start_serves_its_one_response_and_returns() -> None:
-    await asyncio.wait_for(start_stream_shutdown_watch(), timeout=10)
+    await asyncio.wait_for(start_stream_shutdown_watch(), timeout=WAIT_TIMEOUT_S)

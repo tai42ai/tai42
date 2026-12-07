@@ -36,7 +36,13 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 
 from .._fakes.kit_redis import KitFakeRedis
-from .conftest import WAIT_TIMEOUT_S, _tool_api_route, durable_manager, fixed_settings, hold_thread_turn, poll_until
+from .._waits import WAIT_TIMEOUT_S, poll_until
+from .conftest import (
+    _tool_api_route,
+    durable_manager,
+    fixed_settings,
+    hold_thread_turn,
+)
 from .fake_record_redis import FakeRecordRedis
 from .virtual_time import in_virtual_time
 
@@ -137,6 +143,7 @@ async def _worker(
         spans.append((worker_id, start, next(order)))
 
 
+@in_virtual_time
 async def test_headline_two_workers_serialize_and_keep_both_turns(fake):
     # Two workers, one thread: the lease serializes their turns, so the second reads the
     # first's write and the thread memory keeps BOTH turns' messages.
@@ -423,6 +430,7 @@ async def _lease_held_by_a(thread_id: str):
         await task
 
 
+@in_virtual_time
 async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
     route = ChannelConversationRoute(
         owner="svc",
@@ -451,6 +459,7 @@ async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch):
             await send
 
 
+@in_virtual_time
 async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkpoint_saver):
     manager = durable_manager()
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
@@ -472,6 +481,7 @@ async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkp
     assert checkpoint_saver.deleted == [thread_id]
 
 
+@in_virtual_time
 async def test_door_person_gone_branch_serializes_behind_a_turn(fake, monkeypatch, checkpoint_saver):
     # No person row is seeded: the erase takes its person-gone branch.
     manager = durable_manager()
@@ -650,6 +660,7 @@ def _record_release_waits(monkeypatch) -> list[str]:
     return waits
 
 
+@in_virtual_time
 async def test_a_waiter_takes_the_lease_within_one_listener_round_of_the_release(lua, monkeypatch):
     settings = ConversationsSettings()
     waits = _record_release_waits(monkeypatch)
@@ -727,6 +738,7 @@ async def test_a_lease_without_expiry_is_waited_for_one_lease_length(lua, monkey
     assert waits == [settings.thread_lease_seconds]
 
 
+@in_virtual_time
 async def test_a_release_during_a_resubscribe_is_not_missed(lua, monkeypatch, caplog):
     settings = ConversationsSettings()
     backoff_gate = _aio.Event()

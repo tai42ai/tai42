@@ -36,6 +36,7 @@ from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from tai42_skeleton.sessions.queue import pending_commands
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     SessionWorld,
     asks_stored,
@@ -278,7 +279,7 @@ async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged
 
     world.kind.answer = lost_before_the_hand_off  # type: ignore[method-assign]
     await _end_fired(session_id, ask_id, "alice", True)
-    await asyncio.wait_for(handed.wait(), 10)
+    await asyncio.wait_for(handed.wait(), WAIT_TIMEOUT_S)
     await world.until_event(session_id, "ask.answered")
 
     acknowledged = await logged_acknowledgement(session_id)
@@ -354,7 +355,7 @@ async def _bridge_ask_ended_while_delivering(
         world.kind.bridge_calls = [("c1", _ASKS, {"question": "which one?"})]
         session_id = await world.opened()
         await world.turn_held(session_id, "pick")
-        await asyncio.wait_for(delivering.wait(), 10)
+        await asyncio.wait_for(delivering.wait(), WAIT_TIMEOUT_S)
         (asked,) = await asks_stored(world, session_id)
         ask_id = str(asked.data["ask_id"])
 

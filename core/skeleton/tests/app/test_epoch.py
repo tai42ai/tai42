@@ -54,9 +54,10 @@ from tai42_skeleton.app.reload_gate import hold_recorded, recorded_wait, reload_
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from .._waits import WAIT_TIMEOUT_S
 from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, SentinelServingApp, epoch_state_reset, install_boot, serve_sentinel
-from ._deferred_retire_tail import DEFERRED_TAIL_BOUND_S, deferred_tails_finished
+from ._deferred_retire_tail import deferred_tails_finished
 from ._drain_report import DRAIN_ERROR
 from ._served_app import RELOAD_SWAP_BOUND_S
 
@@ -658,7 +659,7 @@ async def test_exemption_takes_effect_through_a_real_streaming_response() -> Non
     scope = {"type": "http", "method": "GET", "path": "/api/interactions/stream", "http_version": "1.1", "headers": []}
     served = asyncio.create_task(EpochAdmissionApp(_app, ep)(scope, _receive, _send))  # type: ignore[arg-type]
     try:
-        await asyncio.wait_for(exempted.wait(), timeout=3.0)
+        await asyncio.wait_for(exempted.wait(), timeout=WAIT_TIMEOUT_S)
         # The stream is STILL open (blocked on ``unblock``) yet the generation reads IDLE — the
         # exempt reached the epoch THROUGH THE REAL CHILD-TASK PATH. A no-op exempt (ContextVar
         # not propagating) would leave ``in_flight == 1`` and this would fail.
@@ -748,12 +749,12 @@ async def test_reload_over_session_manager_defers_supervisor_close(monkeypatch: 
         assert closed == [], "reload aclose()d the session manager serving its own driving request"
         answer.set()  # the driver finishes (its response flushed) -> the deferred task closes
         try:
-            async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 await request
                 await deferred
         except TimeoutError:
             pytest.fail(
-                f"the deferred retire did not finish within {DEFERRED_TAIL_BOUND_S} s of the driver answering: "
+                f"the deferred retire did not finish within {WAIT_TIMEOUT_S} s of the driver answering: "
                 f"in flight {boot.in_flight}, engaged {boot.engaged}, gate waiters {boot.gate_waiters}"
             )
         assert closed == ["closed"]
@@ -874,7 +875,7 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
     finally:
         let_go.set()
         await holder
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await request
         await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
     assert log == ["waiter held the lock", "waiter answered", "closed"]
@@ -917,7 +918,7 @@ async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_sever
         await asyncio.sleep(budget * 4)
         assert log == [], "the retire closed the transport under a request in a recorded wait"
         job_done.set()
-        async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await request
             await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
     assert log == ["waiter answered", "closed"]
@@ -971,7 +972,7 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
         await asyncio.sleep(0)
     assert log == [], "the retire drained or closed the client pools under a request in a recorded wait"
     job_done.set()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await request
         await tail
     assert log == [
@@ -1100,7 +1101,7 @@ async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> 
     assert current_epoch() is not boot
     assert outcome == ["completed"]
     [tail] = epoch_retire_mod.deferred_retires()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await tail
     assert not boot.driving_tasks
 
@@ -1718,10 +1719,10 @@ async def test_a_door_driven_reload_starts_the_new_generations_tasks_outside_the
         with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
             driver = served_request(boot, _driving_request, context=contextvars.Context(), surface=surface)
             await driver
-            await deferred_tails_finished(5.0)
+            await deferred_tails_finished()
             del driver, surface
             gc.collect()
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while any(generation.number == retired_number for generation in retired_mod.retired_generations()):
                     await asyncio.sleep(0)
         assert len(generation_tasks) == 2
@@ -1750,7 +1751,7 @@ async def test_the_rebuild_runs_on_the_serving_loop_as_the_reimports_own_work_ou
 
     token = _rebuild_driver.set("driving-request")
     try:
-        async with fork_gate.exclusive_async(timeout=5.0):
+        async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
             await build_and_swap_epoch(
                 {"TAI_EPOCH_REBUILD_LOOP": "v"},
                 rebuild=_rebuild,

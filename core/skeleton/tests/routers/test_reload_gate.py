@@ -49,6 +49,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.projected_tools import projected_operation_tools
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_json
+from .._waits import WAIT_TIMEOUT_S, poll_until
 from ..app._admitted_request import served_request
 from ._env_config_store import EnvConfigStore, EnvReloadAdmin
 
@@ -173,7 +174,7 @@ async def test_a_reimporting_reload_a_job_runs_does_not_wait_on_that_jobs_span(
         ran.set()
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             started = time.monotonic()
             await gate.run(body, reimports=True)
             waited = time.monotonic() - started
@@ -199,7 +200,7 @@ async def test_two_jobs_running_a_reimporting_reload_at_once_do_not_hold_each_ot
         entered[name] = time.monotonic() - started
 
     async def first_job() -> None:
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
 
             async def reload() -> None:
                 await gate.run(lambda: body("first"), reimports=True)
@@ -211,7 +212,7 @@ async def test_two_jobs_running_a_reimporting_reload_at_once_do_not_hold_each_ot
             await task
 
     async def second_job() -> None:
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             await first_holds_the_lock.wait()
             await gate.run(lambda: body("second"), reimports=True)
 
@@ -262,7 +263,7 @@ async def test_the_gate_excludes_holders_on_two_loops_in_two_threads() -> None:
             windows.append((started, time.monotonic()))
 
     async def second() -> None:
-        assert await asyncio.to_thread(first_holds.wait, 5.0)
+        assert await asyncio.to_thread(first_holds.wait, WAIT_TIMEOUT_S)
         seen_reloading.append(gate.reloading)
         async with gate.driving():
             started = time.monotonic()
@@ -271,7 +272,7 @@ async def test_the_gate_excludes_holders_on_two_loops_in_two_threads() -> None:
 
     threads = [_on_a_loop_of_its_own(first), _on_a_loop_of_its_own(second)]
     for thread, _ in threads:
-        await asyncio.to_thread(thread.join, 10.0)
+        await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
     assert [errors for _, errors in threads] == [[], []]
     assert seen_reloading == [True]
     (first_start, first_end), (second_start, _) = windows
@@ -296,7 +297,7 @@ async def test_a_second_loop_touching_the_gate_keeps_the_first_loops_hold() -> N
 
     async with gate.driving():
         thread, errors = _on_a_loop_of_its_own(other_loop)
-        assert await asyncio.to_thread(asking.wait, 5.0)
+        assert await asyncio.to_thread(asking.wait, WAIT_TIMEOUT_S)
         await asyncio.sleep(0.2)
         assert gate.reloading
         second = asyncio.create_task(second_holder())
@@ -304,8 +305,8 @@ async def test_a_second_loop_touching_the_gate_keeps_the_first_loops_hold() -> N
         assert gate.reloading
         assert order == []
         order.append("first holder released")
-    await asyncio.wait_for(second, 10.0)
-    await asyncio.to_thread(thread.join, 10.0)
+    await asyncio.wait_for(second, WAIT_TIMEOUT_S)
+    await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
     assert errors == []
     assert order[0] == "first holder released"
     assert sorted(order[1:]) == ["other loop held", "second holder held"]
@@ -330,14 +331,14 @@ async def test_a_job_on_its_own_loop_running_a_reimporting_reload_beside_another
         windows[name] = (began, time.monotonic() - started)
 
     async def second_reload() -> None:
-        await _until(lambda: gate.reloading)
+        await poll_until(lambda: gate.reloading)
         await gate.run(lambda: body("second"), reimports=True)
 
     errors: list[BaseException] = []
 
     def second_job() -> None:
         try:
-            with fork_gate.job_span(timeout=5.0):
+            with fork_gate.job_span(timeout=WAIT_TIMEOUT_S):
                 asyncio.run(second_reload())
         except BaseException as exc:
             errors.append(exc)
@@ -346,7 +347,7 @@ async def test_a_job_on_its_own_loop_running_a_reimporting_reload_beside_another
         second = threading.Thread(target=second_job, name="test-second-job")
         second.start()
         await asyncio.sleep(0.05)
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             await asyncio.wait_for(gate.run(lambda: body("first"), reimports=True), 60.0)
         await asyncio.to_thread(second.join, 60.0)
 
@@ -356,12 +357,6 @@ async def test_a_job_on_its_own_loop_running_a_reimporting_reload_beside_another
     assert windows["second"][0] >= first_ended
     assert not caplog.records
     assert not fork_gate.blocked
-
-
-async def _until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(5.0):
-        while not condition():
-            await asyncio.sleep(0.01)
 
 
 @pytest.mark.parametrize("stop", ["timeout", "cancel"])
@@ -378,14 +373,14 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
 
     async def body() -> None:
         in_body.set()
-        await asyncio.wait_for(may_end.wait(), 10.0)
+        await asyncio.wait_for(may_end.wait(), WAIT_TIMEOUT_S)
         body_ended.set()
 
     async def nothing() -> None:
         return None
 
     async def job() -> None:
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             span_open.set()
             await lock_held.wait()
             try:
@@ -404,13 +399,13 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
         while not gate.reloading:
             await asyncio.sleep(0.01)
         lock_held.set()
-        await asyncio.wait_for(in_body.wait(), 3.0)
+        await asyncio.wait_for(in_body.wait(), WAIT_TIMEOUT_S)
         if stop == "cancel":
             queued.cancel()
         await asyncio.sleep(0.5)
         assert seen == []
         may_end.set()
-        await asyncio.wait_for(reload, 10.0)
+        await asyncio.wait_for(reload, WAIT_TIMEOUT_S)
         with pytest.raises(TimeoutError if stop == "timeout" else asyncio.CancelledError):
             await asyncio.wait_for(queued, 10.0)
 
@@ -509,12 +504,12 @@ async def test_serving_loop_not_frozen_during_reload(monkeypatch: pytest.MonkeyP
         body_loop["loop"] = asyncio.get_running_loop()
         entered.set()
         # Await until the test lets go, leaving the serving loop free the whole time.
-        await asyncio.wait_for(release.wait(), 5.0)
+        await asyncio.wait_for(release.wait(), WAIT_TIMEOUT_S)
         return {"status": "ok", "env_keys": 3, "awaiting_respawn": []}
 
     task = asyncio.create_task(reload_gate.run(awaiting_reload, reimports=True))
     try:
-        await asyncio.wait_for(entered.wait(), 5.0)
+        await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
         assert reload_gate.reloading
         # The serving loop keeps answering while the reload's body awaits on it.
         health_resp = await health_router.health_check(cast(Request, object()))

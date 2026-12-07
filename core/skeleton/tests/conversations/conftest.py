@@ -41,6 +41,7 @@ from tai42_contract.interactions.models import MediaKind
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils import render as door_contract_module
+from tai42_kit.utils.data import jq_util
 from tests._fakes.addressing_channels import AddressingChannel
 from tests.agent._memoryless import MemorylessTestAgent
 
@@ -82,11 +83,13 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.in_process_compute_pool import InProcessComputePool
 from .._fakes.ownership_check import admit_every_use
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._interactions_store import configure_interactions_store
+from .._waits import WAIT_TIMEOUT_S
 from .fake_record_redis import FakeRecordRedis
 
 
@@ -464,6 +467,12 @@ def delivery_spawns_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Close every coroutine the delivery machine would spawn, unrun: no delivery or grace
     confirmation runs in the background."""
     monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
+
+
+@pytest.fixture
+def jq_on_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evaluate every jq expression in this process, on the test's loop, instead of in a compute worker."""
+    monkeypatch.setattr(jq_util, "compute_pool", InProcessComputePool)
 
 
 @pytest.fixture
@@ -1298,12 +1307,6 @@ def _store() -> ConversationRecordStore:
     return ConversationRecordStore(ConversationsSettings())
 
 
-# The seconds at which a timed wait for something the test caused fails. Such a wait returns as soon
-# as it happens, so the bound costs a passing test nothing; it stands well above a run on a loaded
-# host and below the suite's per-test timeout.
-WAIT_TIMEOUT_S = 60
-
-
 async def _settle() -> None:
     """Let the spawned turn, delivery and grace tasks run to completion.
 
@@ -1328,19 +1331,6 @@ async def _settle() -> None:
             f"{len(pending)} turn/delivery task(s) still running after {WAIT_TIMEOUT_S}s: "
             f"{[t.get_name() for t in pending]}"
         )
-
-
-async def poll_until(predicate: Callable[[], bool | Awaitable[bool]]) -> None:
-    """Ask ``predicate`` every 10 ms until it answers true; raise when ``WAIT_TIMEOUT_S`` passes first."""
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while time.monotonic() < deadline:
-        answer = predicate()
-        if not isinstance(answer, bool):
-            answer = await answer
-        if answer:
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"condition not met within {WAIT_TIMEOUT_S}s")
 
 
 async def record_is(message_id: str, status: DeliveryStatus) -> bool:
@@ -1476,6 +1466,11 @@ async def _create_stranded_intake(store: ConversationRecordStore, fake: FakeReco
 
 async def _intake_lease(fake: FakeRecordRedis, message_id: str) -> str:
     return (await fake.hgetall(ConversationsSettings().keyspace.record_key(message_id)))["intake_claim"]
+
+
+async def _intake_lease_expiry(fake: FakeRecordRedis, message_id: str) -> float:
+    """The epoch second at which ``message_id``'s intake lease lapses."""
+    return float((await _intake_lease(fake, message_id)).rpartition(":")[2])
 
 
 # The door rules the route-create union carries, one refused body per rule: (body overrides,

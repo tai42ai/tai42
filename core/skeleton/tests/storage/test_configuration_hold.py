@@ -46,6 +46,7 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.template_holders import fresh_referees, held_records_shared_with_everyone
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
+from .._waits import WAIT_TIMEOUT_S
 
 NAMED = "x/named"
 PRIVATE = "x/private"
@@ -305,7 +306,7 @@ async def test_an_unshare_cancelled_while_it_reads_the_holders_writes_nothing_an
 
     monkeypatch.setattr(configurations, "list_roles", hang_signalling(reading))
     unshare = asyncio.ensure_future(storage_ops.unshare_resource(NAMED))
-    await asyncio.wait_for(reading.wait(), timeout=10)
+    await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     unshare.cancel()
     with pytest.raises(asyncio.CancelledError):
         await unshare
@@ -558,7 +559,7 @@ async def test_a_configuration_write_racing_the_delete_of_the_file_it_names_wait
             write.land()
 
     deleting = asyncio.ensure_future(delete())
-    await asyncio.wait_for(pause.reached.wait(), timeout=5)
+    await asyncio.wait_for(pause.reached.wait(), timeout=WAIT_TIMEOUT_S)
     writing = asyncio.ensure_future(configuration_write())
     await turn_the_loop(50)
     waited = not writing.done()
@@ -645,7 +646,7 @@ async def test_a_delete_cancelled_while_it_reads_the_holders_deletes_nothing_and
 
     monkeypatch.setattr(configurations, "list_roles", hang_signalling(reading))
     deleting = asyncio.ensure_future(delete())
-    await asyncio.wait_for(reading.wait(), timeout=10)
+    await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     deleting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await deleting
@@ -799,7 +800,7 @@ async def test_an_edit_cancelled_while_it_reads_the_holders_writes_nothing_and_r
     events = _share_events(monkeypatch)
     record = files.records[NAMED]
     editing = asyncio.ensure_future(edit("v2"))
-    await asyncio.wait_for(reading.wait(), timeout=10)
+    await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     editing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await editing

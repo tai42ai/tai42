@@ -80,6 +80,7 @@ from .._fakes.kit_redis import KitFakeRedis
 from .._fakes.listing import keys_under
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
+from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ._lifecycle_without_server import LifecycleWithoutServer
 
@@ -296,7 +297,7 @@ async def test_a_successful_self_resync_latches_boot_ready(monkeypatch: pytest.M
     # The registry is now rebuilt and stable — boot-ready is latched and
     # ``wait_until_ready`` resolves at once.
     assert m._boot_ready.is_set()
-    await asyncio.wait_for(m._wait_until_ready(), timeout=1.0)
+    await asyncio.wait_for(m._wait_until_ready(), timeout=WAIT_TIMEOUT_S)
 
 
 async def test_a_failing_reconnect_resync_keeps_boot_ready_latched(
@@ -355,7 +356,7 @@ async def _subscribed_failure_payload(m: LifecycleWithoutServer) -> Any:
 
     m._bus = cast("Any", SimpleNamespace(subscribe=_subscribe))
     m._spawn_bus_subscription()
-    await asyncio.wait_for(listening.wait(), timeout=2.0)
+    await asyncio.wait_for(listening.wait(), timeout=WAIT_TIMEOUT_S)
     return subscribed["failure_payload"]
 
 
@@ -466,7 +467,7 @@ async def test_the_stop_keeps_the_row_recycling_with_its_drain_through_the_shutd
     monkeypatch.setitem(app._shutdown_handlers, "test.read_the_row", read_the_row_from_a_shutdown_handler)
 
     async with app.app_context(Manifest.model_validate({})):
-        async with asyncio.timeout(5.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not any(r.name == bus.identity.name and r.state is WorkerState.ready for r in await bus.census()):
                 await asyncio.sleep(0.01)
         name = bus.identity.name
@@ -510,7 +511,7 @@ async def test_a_failed_leaving_announce_runs_every_stop_step_and_is_raised_once
 
     async def serve_until_the_row_is_up_then_stop() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
             names.append(bus.identity.name)
@@ -569,7 +570,7 @@ async def test_a_failed_census_leave_runs_the_teardown_and_is_raised_once_the_st
 
     async def serve_until_the_row_is_up_then_stop() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
 
@@ -605,7 +606,7 @@ async def test_a_failed_resource_teardown_still_drops_the_serving_generation_and
 
     async def serve_until_the_row_is_up_then_stop() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
             monkeypatch.setattr(app, "_teardown_resources", a_teardown_whose_pool_close_fails)
@@ -659,7 +660,7 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
 
     async def serve_until_stopped() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
             serving.set()
@@ -676,7 +677,7 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
         # The boot ended before the worker served: raise what ended it.
         await main_task
     main_task.cancel()
-    async with asyncio.timeout(5.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await winding_down.wait()
     main_task.cancel()
     wound_down.set()
@@ -735,7 +736,7 @@ async def test_a_roll_handed_to_a_worker_whose_stop_began_with_no_signal_is_refu
     monkeypatch.setitem(app._shutdown_handlers, "test.hand_a_roll", hand_a_roll_from_a_shutdown_handler)
 
     async with app.app_context(Manifest.model_validate({})):
-        async with asyncio.timeout(5.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not any(r.name == bus.identity.name and r.state is WorkerState.ready for r in await bus.census()):
                 await asyncio.sleep(0.01)
 
@@ -1440,7 +1441,7 @@ async def test_the_shutdown_leaves_no_join_running_from_a_resync_that_finishes_d
     m._bus_subscription_task = asyncio.create_task(a_subscription_mid_resync())
     await asyncio.sleep(0)
 
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await m._cancel_bus_subscription()
 
     assert m._deployment_keys_join_tasks == set()
@@ -1775,7 +1776,7 @@ async def test_the_join_announcement_does_not_hold_the_resync(recorded_roll: dic
     m = LifecycleWithoutServer()
     m._bus = cast("Any", bus)
 
-    await asyncio.wait_for(m._resync_on_ready(), 1.0)
+    await asyncio.wait_for(m._resync_on_ready(), WAIT_TIMEOUT_S)
 
     assert m._boot_ready.is_set()
     assert recorded_roll["events"] == []

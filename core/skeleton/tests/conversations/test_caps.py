@@ -19,8 +19,13 @@ from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import AddressAdmission, ThreadBusyError, TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import WAIT_TIMEOUT_S, fixed_settings, hold_thread_turn, poll_until
+from .._waits import WAIT_TIMEOUT_S, poll_until
+from .conftest import (
+    fixed_settings,
+    hold_thread_turn,
+)
 from .fake_record_redis import FakeRecordRedis
+from .virtual_time import in_virtual_time
 
 
 @pytest.fixture
@@ -132,6 +137,7 @@ async def test_run_reserved_releases_the_slot(small_settings):
     caps.reserve_thread_slot("t")
 
 
+@in_virtual_time
 async def test_global_semaphore_bounds_concurrency(small_settings):
     caps = TurnCaps(lambda: small_settings)  # max_concurrent_turns == 1
     entered = asyncio.Event()
@@ -161,6 +167,7 @@ async def test_global_semaphore_bounds_concurrency(small_settings):
     assert second_entered.is_set()
 
 
+@in_virtual_time
 async def test_same_thread_runs_serialize_in_arrival_order(monkeypatch):
     # Two turns for the SAME thread never overlap; the global ceiling is raised so the
     # serialization under test is the per-thread lock, not the semaphore.
@@ -227,6 +234,7 @@ def fresh_caps_singleton():
         caps_module._CAPS_CACHE.clear()
 
 
+@in_virtual_time
 async def test_a_settings_reload_keeps_a_live_thread_serialized(monkeypatch, fresh_caps_singleton):
     # The reload hook must not hand the next message a fresh FIFO: two turns for one
     # thread would then run at once against a single agent checkpoint.
@@ -286,6 +294,7 @@ def test_a_retired_settings_generation_is_not_held_by_the_caps(fresh_caps_single
     assert caps_module.get_turn_caps() is caps
 
 
+@in_virtual_time
 async def test_a_reload_that_lowers_the_ceiling_counts_the_turns_already_running(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_MAX_CONCURRENT_TURNS", "2")
     current = ConversationsSettings()
@@ -396,6 +405,7 @@ async def test_sync_door_bound_refuses_a_foreign_cross_worker_lease(fake_lease):
     assert caps._thread_waiters.get("T", 0) == 0
 
 
+@in_virtual_time
 async def test_sync_door_bound_never_arms_the_turn_body():
     # The bound covers ACQUISITION only: on a free thread a tiny bound must not fire even when
     # the body runs far longer than it — a HITL pause inside the turn is never cut short.
@@ -405,6 +415,7 @@ async def test_sync_door_bound_never_arms_the_turn_body():
         await asyncio.sleep(0.2)
 
 
+@in_virtual_time
 async def test_background_turn_waits_unbounded_behind_a_held_lock():
     # The background turn caller passes no bound: it waits behind an in-flight turn and completes
     # when the holder releases — never a ThreadBusyError.

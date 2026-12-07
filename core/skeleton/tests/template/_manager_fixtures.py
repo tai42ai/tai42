@@ -17,6 +17,7 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
+from .._waits import WAIT_TIMEOUT_S
 
 
 class _InMemoryStorage(InMemoryTextStorage):
@@ -40,7 +41,7 @@ class _InMemoryStorage(InMemoryTextStorage):
 
     async def until_in_flight(self, count: int) -> None:
         """Return once ``count`` loads are in flight together; a second's wait means they are not."""
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while self.in_flight < count:
                 await asyncio.sleep(0)
 

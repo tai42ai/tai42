@@ -28,6 +28,7 @@ from tai42_skeleton.app.writer_exit import (
 )
 
 from .._fakes.bus import FakeBus, fork_child_bus
+from .._waits import WAIT_TIMEOUT_S
 
 
 def _bus() -> FakeBus:
@@ -117,7 +118,7 @@ async def test_a_scope_settling_inside_one_that_already_owes_hands_it_its_debt()
         with writer_exit_scope() as inner:
             _owe(bus, "a tool's change under the route")
             # Waiting here for the route's hold would never end: the route answers after this.
-            await asyncio.wait_for(inner.settle(), timeout=1)
+            await asyncio.wait_for(inner.settle(), timeout=WAIT_TIMEOUT_S)
         assert bus.exit_requests == []
         assert bus.deferred_exits == ["the route's own change", "a tool's change under the route"]
         await outer.settle()
@@ -230,7 +231,7 @@ async def test_a_scope_owing_the_exit_inside_one_that_only_holds_it_hands_it_the
         with writer_exit_scope() as inner:
             _owe(bus, "a tool's change under the route")
             # Waiting here for the route's hold would never end: the route answers after this.
-            await asyncio.wait_for(inner.settle(), timeout=1)
+            await asyncio.wait_for(inner.settle(), timeout=WAIT_TIMEOUT_S)
         assert bus.exit_requests == []
         await outer.settle()
 

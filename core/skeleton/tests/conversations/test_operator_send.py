@@ -22,8 +22,8 @@ from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 
 from .._fakes.ownership_check import admit_every_use
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
-    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _channel_route,
@@ -34,6 +34,7 @@ from .conftest import (
     hold_thread_turn,
 )
 from .fake_record_redis import FakeRecordRedis
+from .virtual_time import in_virtual_time
 
 
 @pytest.fixture
@@ -409,6 +410,7 @@ async def test_operator_send_plain_text_carries_no_parts(env, monkeypatch):
     assert record.answer_parts is None
 
 
+@in_virtual_time
 async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
     # A turn holds the thread's per-thread FIFO lock; the operator send takes the SAME lock, so
     # its record write cannot interleave the in-flight turn — it lands only once the turn releases

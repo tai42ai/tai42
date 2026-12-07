@@ -14,6 +14,8 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from tai42_kit.monitoring.otel import OtelWriter
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 _OTEL_ENV = (
     "OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED",
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
@@ -77,7 +79,7 @@ class BlockingExporter(SpanExporter):
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         self.entered.set()
-        self.release.wait(10)
+        self.release.wait(WAIT_TIMEOUT_S)
         self.exported.extend(spans)
         return SpanExportResult.SUCCESS
 

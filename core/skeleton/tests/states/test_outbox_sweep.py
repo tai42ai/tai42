@@ -19,6 +19,8 @@ from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
+from .._waits import poll_until
+
 
 @pytest.fixture(autouse=True)
 def _no_task_left() -> Iterator[None]:
@@ -33,12 +35,6 @@ def _settings(monkeypatch: pytest.MonkeyPatch, *, interval: float = 0.01, grace:
     values = SimpleNamespace(outbox_sweep_seconds=interval, outbox_shutdown_grace_seconds=grace)
     monkeypatch.setattr(sweep_mod, "states_settings", lambda: values)
     monkeypatch.setattr(sweep_mod.states_db, "states_store_configured", lambda: True)
-
-
-async def _until(predicate: Callable[[], bool]) -> None:
-    async with asyncio.timeout(5):
-        while not predicate():
-            await asyncio.sleep(0.005)
 
 
 def test_the_sweep_does_not_start_while_the_store_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -64,7 +60,7 @@ async def test_a_failing_pass_is_logged_and_counted_and_the_loop_goes_on(
     before = errors._value.get()
     with caplog.at_level(logging.ERROR, logger=sweep_mod.__name__):
         sweep_mod.start_state_outbox_sweep()
-        await _until(lambda: len(passes) >= 3)
+        await poll_until(lambda: len(passes) >= 3)
     assert errors._value.get() == before + 1
     assert "sweep pass failed" in caplog.text
     await sweep_mod.stop_state_outbox_sweep()

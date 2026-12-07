@@ -36,8 +36,8 @@ from tai42_skeleton.conversations.turn import session_turn as session_turn_modul
 from tai42_skeleton.conversations.turn import target as target_module
 
 from .._fakes.ownership_check import admit_every_use
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
-    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _api_route,

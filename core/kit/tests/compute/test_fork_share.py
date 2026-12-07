@@ -36,6 +36,7 @@ from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.testing import report_to
 from tai42_kit.compute.wire_sockets import wire_sockets
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .descriptor_limit import at_descriptor_limit
 from .forked import fork_child, fork_daemonic_child, in_forked_process, report_and_exit
 
@@ -249,7 +250,7 @@ def _ends_its_parent_mid_job() -> object:
 
     async def outcome[*Ts](fn: Callable[[*Ts], object], *args: *Ts) -> str:
         try:
-            await compute_pool().run(fn, *args, timeout=10)
+            await compute_pool().run(fn, *args, timeout=WAIT_TIMEOUT_S)
         except ComputePoolUnavailableError as exc:
             return str(exc)
         return "ran"
@@ -476,7 +477,7 @@ def test_a_share_whose_loop_cannot_be_made_raises_at_its_start_and_leaves_nothin
         asyncio.events.new_event_loop = cannot_make  # type: ignore[assignment]
         return _failed_share()
 
-    assert in_forked_process(body, timeout=10) == {
+    assert in_forked_process(body, timeout=WAIT_TIMEOUT_S) == {
         "raised": "the compute pool's share did not start serving; cause OSError: [Errno 24] Too many open files",
         "ends_left_open": 0,
         "lock_free": True,
@@ -493,7 +494,7 @@ def test_a_share_whose_thread_cannot_start_raises_at_its_start_and_leaves_nothin
         fork_share_module.threading.Thread = CannotStart  # type: ignore[misc]
         return _failed_share()
 
-    assert in_forked_process(body, timeout=10) == {
+    assert in_forked_process(body, timeout=WAIT_TIMEOUT_S) == {
         "raised": "the compute pool's share did not start serving; cause RuntimeError: can't start new thread",
         "ends_left_open": 0,
         "lock_free": True,
@@ -516,7 +517,7 @@ def test_a_serving_loop_that_ends_with_a_childs_job_in_flight_ends_that_job_and_
 
             def child() -> object:
                 try:
-                    asyncio.run(asyncio.wait_for(compute_pool().run(time.sleep, 30), 5))
+                    asyncio.run(asyncio.wait_for(compute_pool().run(time.sleep, 30), WAIT_TIMEOUT_S))
                 except Exception as exc:  # what the child's job ends in is the report
                     return f"{type(exc).__name__}: {exc}"
                 return "ran"
@@ -528,7 +529,7 @@ def test_a_serving_loop_that_ends_with_a_childs_job_in_flight_ends_that_job_and_
             time.sleep(0.2)  # the job reaches the worker
             loops[0].call_soon_threadsafe(loops[0].stop)
             outcome = in_flight.result()
-            serving_thread.join(5)
+            serving_thread.join(WAIT_TIMEOUT_S)
             return {
                 "child": outcome,
                 "serving_thread_ended": not serving_thread.is_alive(),
@@ -568,7 +569,7 @@ def test_a_serving_loop_that_ends_logs_the_error_and_a_childs_next_job_finds_the
 
             def child() -> object:
                 try:
-                    asyncio.run(asyncio.wait_for(compute_pool().run(operator.add, 1, 1), 10))
+                    asyncio.run(asyncio.wait_for(compute_pool().run(operator.add, 1, 1), WAIT_TIMEOUT_S))
                 except ComputePoolUnavailableError as exc:
                     return str(exc)
                 return "ran"
@@ -674,11 +675,11 @@ def _a_job_as_the_sharing_parent_is_killed(after: float) -> dict[str, object]:
         asyncio.get_running_loop().call_later(after, os.kill, os.getppid(), signal.SIGKILL)
         started = time.monotonic()
         try:
-            await asyncio.wait_for(compute_pool().run(time.sleep, 3, timeout=10), 10)
+            await asyncio.wait_for(compute_pool().run(time.sleep, 3, timeout=10), WAIT_TIMEOUT_S)
         except ComputePoolUnavailableError as exc:
             ended = str(exc)
         except TimeoutError:
-            ended = "no reply within 10 s"
+            ended = f"no reply within {WAIT_TIMEOUT_S} s"
         else:
             ended = "ran"
         return {"job": ended, "at_once": time.monotonic() - started < after + 2}
@@ -765,11 +766,11 @@ def test_a_child_forked_while_the_share_starts_leaves_a_later_childs_job_failing
                 # The job is sent once the parent has closed its sockets, the serving end among them.
                 await parent.ended()
             try:
-                await asyncio.wait_for(compute_pool().run(operator.add, 1, 1, timeout=10), 5)
+                await asyncio.wait_for(compute_pool().run(operator.add, 1, 1, timeout=10), WAIT_TIMEOUT_S)
             except ComputePoolUnavailableError as exc:
                 return str(exc)
             except TimeoutError:
-                return "no reply within 5 s"
+                return f"no reply within {WAIT_TIMEOUT_S} s"
             return "ran"
 
         try:

@@ -20,6 +20,7 @@ from tai42_kit.backend import PrivateLoop
 from tai42_kit.backend.private_loop import Task, _LoopRecord
 from tai42_kit.backend.testing import sleep_then
 
+from ..._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import _LOGGER
 
 
@@ -146,7 +147,7 @@ def _in_a_thread(work: Callable[[], object]) -> object:
 
     thread = threading.Thread(target=_runs, daemon=True)
     thread.start()
-    thread.join(5)
+    thread.join(WAIT_TIMEOUT_S)
     [result] = outcome
     return result
 
@@ -390,11 +391,11 @@ def test_a_child_s_exit_in_the_pass_that_ends_a_private_job_still_lets_the_job_r
 
     job = threading.Thread(target=_runs, daemon=True)
     job.start()
-    job.join(3)
+    job.join(WAIT_TIMEOUT_S)
     hung = job.is_alive()
     if hung:
         private.loop.call_soon_threadsafe(private.loop.stop)
-        job.join(3)
+        job.join(WAIT_TIMEOUT_S)
 
     assert not hung, "the job's run did not end after its child's exit"
     assert outcome == {"job": "value"}
@@ -450,7 +451,7 @@ def test_a_private_loop_that_fails_on_every_run_fails_its_job_at_once_and_closes
 
     job = threading.Thread(target=_job, daemon=True)
     job.start()
-    job.join(5)
+    job.join(WAIT_TIMEOUT_S)
 
     raised = outcomes.get("broken")
     assert isinstance(raised, OSError), f"the job never ended: {raised!r}"
@@ -522,10 +523,10 @@ def test_an_exception_landing_in_the_stop_that_ends_a_run_is_logged_and_the_run_
     with caplog.at_level(logging.ERROR, logger="asyncio"):
         job = threading.Thread(target=_job, daemon=True)
         job.start()
-        job.join(3)
+        job.join(WAIT_TIMEOUT_S)
         if job.is_alive():
             real_stop()
-            job.join(3)
+            job.join(WAIT_TIMEOUT_S)
 
     assert outcome == {"job": "value"}
     assert stops == ["landed", "stopped"]

@@ -11,8 +11,8 @@ import pytest
 
 from tai42_kit.thread_wait import _resolve, hold_on_thread, wait_on_thread
 
-# Budget for an event that MUST fire (generous: only a real hang exceeds it).
-_ARRIVES = 5.0
+from ._waits import WAIT_TIMEOUT_S
+
 # Budget for an event that must NOT fire (short: proves non-progress cheaply).
 _STAYS_CLEAR = 0.2
 
@@ -38,28 +38,28 @@ class _Sleeper:
     def wait(self, stop: threading.Event) -> None:
         with self.cond:
             self.waiting.set()
-            self.cond.wait_for(lambda: self.go_on or stop.is_set(), timeout=_ARRIVES)
+            self.cond.wait_for(lambda: self.go_on or stop.is_set(), timeout=WAIT_TIMEOUT_S)
         self.ended.set()
 
 
 async def test_a_wait_on_a_thread_ends_when_the_thread_does_and_the_loop_turns_meanwhile():
     sleeper = _Sleeper()
     task = asyncio.create_task(wait_on_thread(sleeper.wait, wake=sleeper.wake, name="test-wait"))
-    assert await asyncio.to_thread(sleeper.waiting.wait, _ARRIVES)
+    assert await asyncio.to_thread(sleeper.waiting.wait, WAIT_TIMEOUT_S)
     await asyncio.sleep(_STAYS_CLEAR)
     assert not task.done()
     sleeper.release()
-    await asyncio.wait_for(task, _ARRIVES)
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert sleeper.ended.is_set()
 
 
 async def test_a_cancelled_wait_on_a_thread_stops_the_thread_and_returns_once_it_has_ended():
     sleeper = _Sleeper()
     task = asyncio.create_task(wait_on_thread(sleeper.wait, wake=sleeper.wake, name="test-wait"))
-    assert await asyncio.to_thread(sleeper.waiting.wait, _ARRIVES)
+    assert await asyncio.to_thread(sleeper.waiting.wait, WAIT_TIMEOUT_S)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, _ARRIVES)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert sleeper.ended.is_set()
 
 
@@ -100,10 +100,10 @@ async def test_a_hold_cancelled_while_it_is_taken_gives_up_and_still_releases():
             raise AssertionError("the body ran without the hold")
 
     task = asyncio.create_task(hold())
-    assert await asyncio.to_thread(sleeper.waiting.wait, _ARRIVES)
+    assert await asyncio.to_thread(sleeper.waiting.wait, WAIT_TIMEOUT_S)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, _ARRIVES)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert released.is_set()
 
 
@@ -120,7 +120,7 @@ async def test_a_hold_cancelled_in_its_body_is_released_before_the_cancellation_
     await in_body.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, _ARRIVES)
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert released.is_set()
 
 

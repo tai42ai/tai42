@@ -13,6 +13,8 @@ from cachetools import TTLCache
 from tai42_kit.utils import async_cache
 from tai42_kit.utils.async_cache import AsyncCache
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 _caller_scope: contextvars.ContextVar[str] = contextvars.ContextVar("caller_scope", default="none")
 
 
@@ -263,14 +265,14 @@ def test_callers_on_two_loops_in_flight_together_each_get_the_value() -> None:
     cache: AsyncCache[tuple[str, int], str] = AsyncCache(maxsize=8, ttl=60)
     first_started = threading.Event()
     second_called = threading.Event()
-    both_landed = threading.Barrier(2, timeout=10)
+    both_landed = threading.Barrier(2, timeout=WAIT_TIMEOUT_S)
     loads: list[str] = []
 
     async def load() -> str:
         loads.append("u1")
         first_started.set()
         # Held off the loop thread until the second loop has called, so that call lands mid-flight.
-        assert await asyncio.to_thread(second_called.wait, 10)
+        assert await asyncio.to_thread(second_called.wait, WAIT_TIMEOUT_S)
         return "value"
 
     async def ask(*, signal: threading.Event | None) -> tuple[str, str]:
@@ -282,10 +284,10 @@ def test_callers_on_two_loops_in_flight_together_each_get_the_value() -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(asyncio.run, ask(signal=None))
-        assert first_started.wait(10)
+        assert first_started.wait(WAIT_TIMEOUT_S)
         second = pool.submit(asyncio.run, ask(signal=second_called))
 
-        assert second.result(timeout=20) == ("value", "value")
-        assert first.result(timeout=20) == ("value", "value")
+        assert second.result(timeout=WAIT_TIMEOUT_S) == ("value", "value")
+        assert first.result(timeout=WAIT_TIMEOUT_S) == ("value", "value")
     assert loads == ["u1", "u1"]
     assert cache.currsize == 1

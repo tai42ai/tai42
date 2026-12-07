@@ -21,6 +21,8 @@ from tai42_kit.compute import ComputePool, ComputePoolClient, compute_pool, stop
 from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.wire_sockets import wire_sockets
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 _FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
 
 
@@ -205,13 +207,13 @@ def test_the_fork_hook_reaches_the_pool_over_the_end_the_parent_keeps_in_its_chi
 def test_a_multiprocessing_child_that_never_stops_its_pool_exits() -> None:
     process = multiprocessing.get_context("fork").Process(target=_runs_a_job_and_returns)
     process.start()
-    process.join(20)
+    process.join(WAIT_TIMEOUT_S)
     try:
-        assert process.exitcode == 0, f"the child did not exit within 20s (exit code {process.exitcode})"
+        assert process.exitcode == 0, f"the child did not exit within {WAIT_TIMEOUT_S}s (exit code {process.exitcode})"
     finally:
         if process.exitcode is None:
             process.kill()
-            process.join(5)
+            process.join(WAIT_TIMEOUT_S)
 
 
 def _runs_a_job_and_returns() -> None:  # pragma: no cover - runs in the child

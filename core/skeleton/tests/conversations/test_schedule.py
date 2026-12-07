@@ -23,8 +23,8 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 
+from .._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
-    WAIT_TIMEOUT_S,
     BlockingTool,
     EchoTool,
     FakeChannel,
@@ -33,18 +33,19 @@ from .conftest import (
     _api_route,
     _channel_route,
     _intake_lease,
+    _intake_lease_expiry,
     _settle,
     _store,
     _wire,
     _wire_tool,
     create_record,
     echo,
-    poll_until,
     record_is,
     sent,
     serve_tool,
 )
 from .fake_record_redis import FakeRecordRedis
+from .virtual_time import in_virtual_time
 
 _PROBE: contextvars.ContextVar[str] = contextvars.ContextVar("turn_probe", default="default")
 
@@ -408,6 +409,7 @@ async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(conversat
     assert [n.message for n in channel.sends] == ["echo: hi"]
 
 
+@in_virtual_time
 async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expiry(conversations_env, monkeypatch):
     # A turn longer than one lease stays live only because it heartbeats: without the
     # refresh its lease lapses and the next boot reaps it mid-flight.
@@ -430,11 +432,11 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
         reply_to_medium_message_id=None,
     )
     await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
-    at_accept = await _intake_lease(conversations_env, message_id)
+    at_accept = await _intake_lease_expiry(conversations_env, message_id)
 
-    # Past the lease the accept wrote, so only a refresh can still be holding it.
+    # Past the lease the accept wrote: the beats at 1 s and 2 s each re-took it for 2 s more.
     await asyncio.sleep(2.3)
-    assert await _intake_lease(conversations_env, message_id) != at_accept
+    assert await _intake_lease_expiry(conversations_env, message_id) == pytest.approx(at_accept + 2, abs=0.001)
 
     await turn_module.redrive_accepted()
     await asyncio.sleep(0)
@@ -452,6 +454,7 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
     assert await _intake_lease(conversations_env, message_id) == ""
 
 
+@in_virtual_time
 async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(conversations_env, monkeypatch):
     # A turn waiting on the per-thread FIFO or the global ceiling has not started yet but is
     # every bit as owned as a running one. Its lease must heartbeat while it waits, or a
@@ -487,9 +490,16 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
         reply_to_medium_message_id=None,
     )
     assert agent.calls == ["one"]
+    at_accept = {
+        message_id: await _intake_lease_expiry(conversations_env, message_id) for message_id in (running, queued)
+    }
 
-    # Past the lease the accept wrote: only a heartbeat can still be holding it.
+    # Past the lease the accept wrote: the beats at 1 s and 2 s each re-took it for 2 s more.
     await asyncio.sleep(2.3)
+    for message_id in (running, queued):
+        assert await _intake_lease_expiry(conversations_env, message_id) == pytest.approx(
+            at_accept[message_id] + 2, abs=0.001
+        )
     await turn_module.redrive_accepted()
     await asyncio.sleep(0)
 

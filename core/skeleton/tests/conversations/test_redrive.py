@@ -18,8 +18,8 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import target as target_module
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
-    WAIT_TIMEOUT_S,
     BlockingTool,
     EchoTool,
     FakeChannel,

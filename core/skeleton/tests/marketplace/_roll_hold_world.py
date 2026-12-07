@@ -36,6 +36,7 @@ from tai42_skeleton.marketplace.installer import Installer
 
 from .._fakes.bus import FakeBus
 from .._fakes.session_advisory_keys import SessionAdvisoryKeys
+from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import enable_bus
 from ..config.fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 from ._installer_fakes import FakePip, FakeRegistry, FakeStore
@@ -174,7 +175,7 @@ class World:
         # The worker this roll restarts boots and verifies its plugin environments.
         self._monkeypatch.setattr(boot_verification._VERIFIED, "done", False)
         try:
-            await asyncio.wait_for(boot_verification.verify_environments_at_boot(), timeout=2)
+            await asyncio.wait_for(boot_verification.verify_environments_at_boot(), timeout=WAIT_TIMEOUT_S)
         except TimeoutError:
             probe.verification_timed_out = True
         # An operation on another worker is refused by the fleet key.

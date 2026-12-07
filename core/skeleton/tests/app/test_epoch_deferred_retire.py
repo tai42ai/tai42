@@ -19,9 +19,9 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
 from tai42_skeleton.app.epoch import Epoch, current_epoch
 
+from .._waits import WAIT_TIMEOUT_S
 from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, epoch_state_reset, install_boot
-from ._deferred_retire_tail import DEFERRED_TAIL_BOUND_S
 from ._supervised_retire import RETIRE_REASON, bus_delivered_reload, supervised
 
 pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
@@ -62,7 +62,7 @@ async def test_a_supervised_run_leaving_its_recorded_wait_is_drained_by_the_defe
         await asyncio.sleep(0)
     assert log == [], "the retire drained or closed under a run in a recorded wait"
     job_done.set()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await tail
     assert run.done(), "the deferred tail closed the generation and left its run running"
     assert log == [
@@ -98,7 +98,7 @@ async def test_a_failing_deferred_tail_is_logged_at_error_with_its_traceback(
         await bus_delivered_reload(drain_deadline=0.05)
         [tail] = epoch_retire_mod.deferred_retires()
         job_done.set()
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await request
             with pytest.raises(RuntimeError, match="certification exploded"):
                 await tail
@@ -152,7 +152,7 @@ async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_ta
     assert "closed" not in log, f"the retire closed under the generation's undrained work: {log}"
     [tail] = epoch_retire_mod.deferred_retires()
     request_released.set()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await tail
     await request
     assert waiting_run.done(), "the retire closed the generation and left the run that waited running"
@@ -204,7 +204,7 @@ async def test_a_request_that_starts_waiting_during_the_run_drain_leaves_the_ret
     assert "closed" not in log, f"the retire closed the generation under a request in a recorded wait: {log}"
     [tail] = epoch_retire_mod.deferred_retires()
     job_done.set()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await tail
         await request
     assert ordinary_run.done()
@@ -264,7 +264,7 @@ async def test_a_run_kept_out_of_the_run_drain_while_waiting_is_drained_before_t
     await bus_delivered_reload(drain_deadline=1.0)
     [tail] = epoch_retire_mod.deferred_retires()
     request_released.set()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await tail
     await request
     assert waiting_run.done(), "the retire closed the generation and left the run that waited running"

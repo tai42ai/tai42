@@ -25,6 +25,7 @@ from tai42_skeleton.storage.references import (
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
+from .._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture
@@ -122,7 +123,7 @@ async def test_the_distinct_ids_are_checked_concurrently(monkeypatch: pytest.Mon
         in_flight.add(resource_id)
         if in_flight == set(ids):
             all_in_flight.set()
-        await asyncio.wait_for(all_in_flight.wait(), timeout=2)
+        await asyncio.wait_for(all_in_flight.wait(), timeout=WAIT_TIMEOUT_S)
         raise FileNotFoundError(resource_id)
 
     monkeypatch.setattr(references_module, "check_stored_file_use", _check)
@@ -148,7 +149,7 @@ async def test_a_store_failure_cancels_the_checks_still_in_flight(monkeypatch: p
     monkeypatch.setattr(references_module, "check_stored_file_use", _check)
     refs = [TemplateRef(id=resource_id, site="system_prompt") for resource_id in ("jq/slow", "jq/fails")]
     with pytest.raises(OSError, match=r"^store unreachable$") as caught:
-        await asyncio.wait_for(template_reference_faults(refs), timeout=2)
+        await asyncio.wait_for(template_reference_faults(refs), timeout=WAIT_TIMEOUT_S)
     assert caught.value is failure
     assert cancelled == ["jq/slow"]
 

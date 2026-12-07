@@ -49,6 +49,7 @@ from tai42_skeleton.config.roll_handoff import RollHandOffUnknownError, RollNotH
 from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .._fakes.bus import FakeBus
+from .._waits import WAIT_TIMEOUT_S
 
 # A dispatched job admits itself on the bound app's lifecycle.
 tai42_app.bind(instance.app)
@@ -785,7 +786,7 @@ async def test_a_release_whose_answer_does_not_come_by_the_bound_is_cut_there_wi
     bus = _ChildBus(answer=_carrying(), release=None)
 
     with caplog.at_level(logging.ERROR), writer_exit_scope():
-        async with asyncio.timeout(5), bounded_run(0.1):
+        async with asyncio.timeout(WAIT_TIMEOUT_S), bounded_run(0.1):
             await _decide(bus, _report(sibling_keys=[_KEY]), _never_rolls([]))
 
     (message,) = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]

@@ -32,6 +32,7 @@ from tai42_skeleton.app.epoch_retire import retire_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 
 from .._coroutine_running import turn_the_loop
+from .._waits import WAIT_TIMEOUT_S
 from ._boot_generation import epoch_state_reset, install_boot
 from ._drain_report import DRAIN_ERROR
 
@@ -91,7 +92,7 @@ async def test_a_retire_waits_for_a_job_on_the_serving_loop_before_closing_its_r
     assert job.events == []
 
     job.may_end.set()
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await retire
         await running
     assert job.events == ["job ended, its resource open", "resource closed"]
@@ -114,7 +115,7 @@ async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended(
             job.note_end()
 
     running = asyncio.create_task(_run())
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await retire_returned.wait()
     [tail] = epoch_retire_mod.deferred_retires()
     assert old.engaged
@@ -122,7 +123,7 @@ async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended(
     assert job.events == [], "the deferred tail closed under the job driving its reload"
 
     job.may_end.set()
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await running
         await tail
     assert job.events == ["job ended, its resource open", "resource closed"]
@@ -156,7 +157,7 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
     assert records != [None]
 
     # The synchronous drain defers to the tail at once instead of spending its budget on the waiter.
-    async with asyncio.timeout(1.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await retire_epoch(old, advance_client_epoch(), 5.0)
     [tail] = epoch_retire_mod.deferred_retires()
 
@@ -166,7 +167,7 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
     assert job.events == []
 
     job.may_end.set()
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await running
         await tail
     assert job.events == ["job ended, its resource open", "resource closed"]
@@ -198,7 +199,7 @@ async def test_a_job_on_another_event_loop_records_nothing() -> None:
     # A job loop of its own on a worker thread of its own, as a backend running each job off the serving loop has.
     thread = threading.Thread(target=lambda: asyncio.run(_on_its_own_loop()))
     thread.start()
-    await asyncio.to_thread(thread.join, 5.0)
+    await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
     assert seen == [(None, 0)]
     assert old.in_flight == 0
 
@@ -229,7 +230,7 @@ async def test_a_job_past_the_drain_budget_is_logged_and_the_retire_proceeds(
     running = asyncio.create_task(_run())
     await job.cached.wait()
     with caplog.at_level(logging.ERROR, logger=epoch_mod.__name__):
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await retire_epoch(old, advance_client_epoch(), 0.05)
     assert [r.getMessage() for r in caplog.records if r.name == epoch_mod.__name__] == [
         f"epoch {old.number} retire: 1 unit(s) of work {DRAIN_ERROR}"

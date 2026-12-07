@@ -37,6 +37,7 @@ from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
+from .._waits import WAIT_TIMEOUT_S
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 from ._served_app import (
     ADMIN_KEY,
@@ -293,7 +294,7 @@ def test_a_pooled_redis_connection_a_request_opened_keeps_no_retired_generation_
         async with served(monkeypatch, served_manifest) as server, httpx.AsyncClient() as client:
             surface = _boot_surface()
             request = asyncio.create_task(client.get(f"{server.base_url}{POOLED_STORE_PATH}", timeout=30))
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while epoch_mod.current_epoch().in_flight == 0:
                     await asyncio.sleep(0.01)
             await _reload()

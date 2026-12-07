@@ -17,6 +17,7 @@ from tai42_kit.backend.testing import sleep_then
 from tai42_kit.clients import PooledClient
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 
+from ..._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .conftest import _LOGGER
 
 
@@ -243,14 +244,14 @@ def test_a_private_loop_s_close_ends_the_work_a_thread_hands_it_while_the_releas
 
     async def _release() -> None:
         release_runs.set()
-        await asyncio.to_thread(handed.wait, 5)
+        await asyncio.to_thread(handed.wait, WAIT_TIMEOUT_S)
         await asyncio.sleep(0.05)
 
     monkeypatch.setattr(private_loop, "release_loop_bound_resources", _release)
     private = PrivateLoop()
 
     def _hands_the_loop_work() -> None:
-        release_runs.wait(5)
+        release_runs.wait(WAIT_TIMEOUT_S)
         future = asyncio.run_coroutine_threadsafe(asyncio.sleep(30), private.loop)
         handed.set()
         try:
@@ -493,13 +494,13 @@ def test_a_close_refused_while_the_loop_runs_a_job_leaves_the_loop_leasing() -> 
     private = PrivateLoop()
     job = threading.Thread(target=lambda: jobs.append(private.run(_leases_once_the_close_failed())))
     job.start()
-    assert started.wait(5)
+    assert started.wait(WAIT_TIMEOUT_S)
     try:
         with pytest.raises(RuntimeError, match="running"):
             private.close()
     finally:
         go_on.set()
-        job.join(5)
+        job.join(WAIT_TIMEOUT_S)
 
     assert jobs == ["done"]
     assert leased == ["client"]

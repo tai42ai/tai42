@@ -71,6 +71,7 @@ from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
 from .._real_pg_opt_in import require_real_pg
+from .._waits import WAIT_TIMEOUT_S
 from ..operations.sessions._kinds import kind_item
 from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession
 from ._scripted_kind import ScriptedKind
@@ -186,7 +187,7 @@ class SessionWorld:
         """Each event of ``session_id``'s log named ``name``, in order."""
         return [event for event in await self.events(session_id) if event.event == name]
 
-    async def until(self, predicate: Callable[[], Any], *, timeout: float = 10.0) -> None:
+    async def until(self, predicate: Callable[[], Any], *, timeout: float = WAIT_TIMEOUT_S) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
         while True:
             if await predicate():
@@ -263,7 +264,7 @@ class SessionWorld:
 
         await self.until(ended)
 
-    async def until_kind_called(self, call: str, *, timeout: float = 10.0) -> None:
+    async def until_kind_called(self, call: str, *, timeout: float = WAIT_TIMEOUT_S) -> None:
         """Wait for the kind to have been called with ``call``."""
 
         async def called() -> bool:
@@ -387,7 +388,7 @@ async def turn_held_open(world: SessionWorld, text: str, **body: Any) -> tuple[s
 
 async def hold_ended(task: asyncio.Task[None]) -> BaseException | None:
     """What a holder's task ended with, once it ended within ten seconds: its failure, or ``None``."""
-    await asyncio.wait({task}, timeout=10)
+    await asyncio.wait({task}, timeout=WAIT_TIMEOUT_S)
     assert task.done()
     return task.exception()
 

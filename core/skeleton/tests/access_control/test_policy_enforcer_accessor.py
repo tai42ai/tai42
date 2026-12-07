@@ -17,6 +17,8 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
+from .._waits import WAIT_TIMEOUT_S
+
 
 def _settings() -> AccessControlSettings:
     return AccessControlSettings(enable=True)
@@ -93,7 +95,7 @@ def test_one_enforcer_and_its_policy_cache_serve_every_loop(monkeypatch: pytest.
         fetched.append(user_id)
         first_fetching.set()
         # Held off the loop thread until the other loop has asked, so both loops ask while a fetch is in flight.
-        assert await asyncio.to_thread(second_asked.wait, 10)
+        assert await asyncio.to_thread(second_asked.wait, WAIT_TIMEOUT_S)
         return AccessPolicy()
 
     monkeypatch.setattr(PolicyEnforcer, "_raw_fetch_policy", held_policy)
@@ -107,11 +109,11 @@ def test_one_enforcer_and_its_policy_cache_serve_every_loop(monkeypatch: pytest.
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(asyncio.run, ask(signal=None))
-        assert first_fetching.wait(10)
+        assert first_fetching.wait(WAIT_TIMEOUT_S)
         second = pool.submit(asyncio.run, ask(signal=second_asked))
 
-        second_enforcer = second.result(timeout=10)
-        first_enforcer = first.result(timeout=10)
+        second_enforcer = second.result(timeout=WAIT_TIMEOUT_S)
+        first_enforcer = first.result(timeout=WAIT_TIMEOUT_S)
     assert first_enforcer is second_enforcer
     assert fetched == ["u1", "u1"]
 

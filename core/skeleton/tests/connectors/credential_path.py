@@ -49,6 +49,7 @@ from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.service.managed_entries import managed_entries
 
+from .._waits import WAIT_TIMEOUT_S
 from .client_store_fake import FakeClientStore
 from .mcp_fakes import FakeMcpServer
 from .oauth_fakes import FakeOAuthServer, Reply
@@ -285,8 +286,8 @@ class CredentialPath:
         """The ``Authorization`` of every connection attempt (``initialize``) the server received."""
         return [seen.authorization for seen in self.mcp.initializes]
 
-    def eventually_rotated(self, timeout: float = 10.0) -> None:
-        deadline = time.monotonic() + timeout
+    def eventually_rotated(self) -> None:
+        deadline = time.monotonic() + WAIT_TIMEOUT_S
         while time.monotonic() < deadline:
             stored = self.stored()
             if stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated":
@@ -324,7 +325,7 @@ def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
             asyncio.run_coroutine_threadsafe(_close(), loop).result(30)
         finally:
             loop.call_soon_threadsafe(loop.stop)
-            thread.join(5)
+            thread.join(WAIT_TIMEOUT_S)
             loop.close()
 
 
@@ -425,4 +426,4 @@ def bind_as_serving(state: LifecycleState, loop: asyncio.AbstractEventLoop) -> N
     async def _bind() -> None:
         state.bind_serving_loop()
 
-    on_loop(loop, _bind(), timeout=5)
+    on_loop(loop, _bind(), timeout=WAIT_TIMEOUT_S)

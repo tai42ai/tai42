@@ -43,11 +43,10 @@ from tai42_kit.sandbox.conformance_group_stop import (
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession
 
 _HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run")
-
-_GONE_SECONDS = 5.0
 
 
 class _HostRunSession(FakeSandboxSession):
@@ -148,7 +147,7 @@ async def _passes_and_leaves_no_process(
     """``check`` passes against ``sandbox`` and every process it started in ``workdir`` is gone soon after."""
     try:
         await check(sandbox, _HOST_RUN_CONFIG)
-        await asyncio.wait_for(_until_none_live_in(workdir), _GONE_SECONDS)
+        await asyncio.wait_for(_until_none_live_in(workdir), WAIT_TIMEOUT_S)
     finally:
         for pid in _live_pids_in(workdir):
             os.kill(pid, signal.SIGKILL)

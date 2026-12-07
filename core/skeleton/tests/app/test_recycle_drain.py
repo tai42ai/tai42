@@ -30,6 +30,8 @@ from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleTimeoutError, orchestrate_recycle
 from tai42_skeleton.config.recycle_policy import RecycleDecision, ReportedKeys
 
+from .._waits import WAIT_TIMEOUT_S
+
 _NOW = "2026-01-01T00:00:00+00:00"
 _TTL = 15.0
 _KEY = "RECYCLE_TEST_KEY"
@@ -145,7 +147,7 @@ async def _roll(fake: _DrainingBus) -> RecycleReport:
             step_timeout=_STEP,
             poll_interval=0.005,
         ),
-        timeout=5,
+        timeout=WAIT_TIMEOUT_S,
     )
 
 

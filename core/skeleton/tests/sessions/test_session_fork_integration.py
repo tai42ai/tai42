@@ -31,6 +31,7 @@ from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.store import read_record
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
@@ -391,7 +392,7 @@ async def test_a_fork_opened_session_s_hold_outlives_its_source_s_once_the_fork_
     served = _forks_served(monkeypatch)
     source = await world.opened(keep_running=True)
     forked = str((await fork_session(source))["id"])
-    forked_holder, _ = await asyncio.wait_for(served.get(), 10)
+    forked_holder, _ = await asyncio.wait_for(served.get(), WAIT_TIMEOUT_S)
     await world.until_event(forked, "session.opened")
     await world.until_event(source, "session.forked")
     assert held_here(forked) is forked_holder
@@ -518,7 +519,7 @@ async def test_a_kind_s_failure_written_on_the_new_session_after_its_fork_call_s
     source = await world.opened()
     world.kind.fork_fails_from_a_listener = LISTENER_LOST
     forked = str((await fork_session(source))["id"])
-    await asyncio.wait_for(reaching.wait(), 10)
+    await asyncio.wait_for(reaching.wait(), WAIT_TIMEOUT_S)
     task = _HOLDERS[source][1]
     await stop_holders()
     assert task.cancelled()
@@ -534,9 +535,9 @@ async def test_a_fork_s_new_hold_cancelled_in_the_step_that_served_it_ends_and_l
     source = await world.opened()
     world.kind.fork_fails_from_a_listener = LISTENER_LOST
     forked = str((await fork_session(source))["id"])
-    _, task = await asyncio.wait_for(served.get(), 10)
+    _, task = await asyncio.wait_for(served.get(), WAIT_TIMEOUT_S)
     await world.until_event(source, "session.forked")
-    await asyncio.wait({task}, timeout=10)
+    await asyncio.wait({task}, timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()
     (forked_holder,) = forks
     assert forked_holder.held.hold.ended
@@ -569,7 +570,7 @@ async def test_an_input_committed_after_the_drain_read_its_fork_is_answered_queu
     monkeypatch.setattr(holder_module, "pending_commands", read_held_once_it_holds_the_fork)
     world.kind.hold_fork.clear()
     await fork_session(source)
-    await asyncio.wait_for(fork_read.wait(), timeout=10)
+    await asyncio.wait_for(fork_read.wait(), timeout=WAIT_TIMEOUT_S)
     sending = asyncio.create_task(world.send(source, "late"))
     await world.until_event(source, "input.received")
     read_released.set()
@@ -578,7 +579,7 @@ async def test_an_input_committed_after_the_drain_read_its_fork_is_answered_queu
         return any(call.startswith("fork ") for call in world.kind.calls)
 
     await world.until(forking)
-    accepted = await asyncio.wait_for(sending, timeout=5)
+    accepted = await asyncio.wait_for(sending, timeout=WAIT_TIMEOUT_S)
     assert accepted["turn"] is None
     names = await world.event_names(source)
     assert "input.queued" in names

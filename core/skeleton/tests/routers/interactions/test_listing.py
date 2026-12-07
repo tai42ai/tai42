@@ -19,6 +19,7 @@ from tai42_skeleton.routers import interactions as router
 
 from ..._http_responses import response_data
 from ..._interactions_store import await_add_event
+from ..._waits import WAIT_TIMEOUT_S
 from ._harness import (
     _EXPECTED_MEDIA_FRAME,
     _MEDIA_ITEMS,
@@ -249,7 +250,7 @@ async def test_ask_media_persists_and_frame_carries_it(wired):
         {"kind": "link", "url": "https://docs.example/p"},
     ]
     answerer = asyncio.create_task(answer_when_asked())
-    result = await ask("Pick a product", answer_format="text", media=media, timeout=5)
+    result = await ask("Pick a product", answer_format="text", media=media, timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert result == AskAnswer(answer="chosen", reply_to=None, params=None)  # answer unchanged by the presence of media

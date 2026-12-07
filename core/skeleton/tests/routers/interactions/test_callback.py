@@ -23,6 +23,7 @@ from ..._fakes.settling_channel import settle_deadline
 from ..._fakes.webhook_verifier import RecordingVerifier
 from ..._http_responses import response_data, response_error, response_json
 from ..._interactions_store import await_add_event
+from ..._waits import WAIT_TIMEOUT_S
 from ._harness import (
     _BINDING,
     _answer_bound,
@@ -67,7 +68,7 @@ async def test_post_caller_ask_external_refused_409(wired):
 
 
 async def test_post_valid_body_wakes_caller(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
 
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
@@ -213,7 +214,9 @@ async def test_post_non_object_body_400(wired, body):
 
 async def test_post_schema_invalid_then_valid(wired):
     schema = {"type": "object", "required": ["x"], "properties": {"x": {"type": "integer"}}}
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", schema=schema, timeout=5))
+    task = asyncio.create_task(
+        ask("Sign?", answer_format="external", link="{callback_url}", schema=schema, timeout=WAIT_TIMEOUT_S)
+    )
     await await_add_event(wired.fake, wired.store)
 
     bad = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"nope":1}'))
@@ -247,7 +250,7 @@ async def test_post_large_body_small_content_length_413(wired):
 
 
 async def test_post_empty_body_uses_query_params(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="a=1&tag=x&tag=y"))
     assert resp.status_code == 200
@@ -255,7 +258,7 @@ async def test_post_empty_body_uses_query_params(wired):
 
 
 async def test_post_body_wins_over_query(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="a=1", body=b'{"b":2}'))
     assert resp.status_code == 200
@@ -299,7 +302,7 @@ async def test_post_json_headers_nosniff_nostore(wired):
 
 
 async def test_get_pending_confirm_page_no_state_change(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
 
     for _ in range(2):
@@ -414,7 +417,7 @@ async def test_get_html_is_byte_constant_and_headers(wired):
 
 
 async def test_get_single_and_multi_query_values(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     # The confirm form POSTs back to the same URL with the query string.
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="a=1&tag=a&tag=b"))
@@ -435,7 +438,7 @@ async def test_post_lost_race_is_already_answered(wired, monkeypatch):
 
 
 async def test_post_three_repeated_query_values(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="tag=a&tag=b&tag=c"))
     assert resp.status_code == 200
@@ -1047,7 +1050,7 @@ async def test_post_reads_the_body_once(wired, monkeypatch):
         return await real_read(request, cap)
 
     monkeypatch.setitem(guard_globals, "read_bounded_body", _counting_read)
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
     assert resp.status_code == 200

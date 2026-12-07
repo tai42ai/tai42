@@ -30,6 +30,7 @@ from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.preset_ownership import store_preset_body
 from ..._fakes.tool_runs_redis import FakeRedis
+from ..._waits import WAIT_TIMEOUT_S
 from .conftest import _create, _manifest
 
 
@@ -196,7 +197,7 @@ def test_a_disabled_preset_submitted_in_the_background_ends_as_a_failed_run_with
         await instance.app.presets.store.set_preset_ownership("p", disabled)
 
         submitted = await _as("alice", lambda: tool_runs_ops.submit_run("p", {"city": "Oslo"}))
-        await asyncio.wait_for(asyncio.gather(*tool_runs_ops._SUPERVISORS, return_exceptions=True), 2.0)
+        await asyncio.wait_for(asyncio.gather(*tool_runs_ops._SUPERVISORS, return_exceptions=True), WAIT_TIMEOUT_S)
         record = await ToolRunStore(settings.key_prefix).get_run(fake, submitted["run_id"])
         assert record is not None
         assert record["status"] == "failed"

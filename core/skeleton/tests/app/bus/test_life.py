@@ -28,6 +28,7 @@ from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.kit_redis import KitFakeRedis
+from ..._waits import WAIT_TIMEOUT_S, poll_until
 from .conftest import (
     _make_nonmember_bus,
     _noop_op,
@@ -35,7 +36,6 @@ from .conftest import (
     _spawn_subscriber,
     _start,
     _stop,
-    _until,
     make_bus,
     record_client_opens,
 )
@@ -156,7 +156,7 @@ async def test_claim_survives_a_subscription_loop_stall(
     probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
         with caplog.at_level(logging.WARNING):
-            await asyncio.wait_for(_until(lambda: len(readies) >= 1), timeout=3.0)
+            await poll_until(lambda: len(readies) >= 1)
             first = worker.identity
             assert (first.name, first.generation) == ("serve-1", 1)
             result = await publisher.publish(_RELOAD, targets=[first.name], local=None)
@@ -199,7 +199,7 @@ async def test_heartbeat_beats_off_the_subscription_loop(
     monkeypatch.setattr(worker, "_heartbeat_loop", recording_heartbeat)
     task = _start(worker, _noop_op)
     try:
-        await asyncio.wait_for(_until(lambda: bool(beats)), timeout=3.0)
+        await poll_until(lambda: bool(beats))
         loop, thread_name = beats[0]
         assert loop is not asyncio.get_running_loop()
         assert thread_name == "tai-worker-bus-heartbeat-serve-1"
@@ -228,7 +228,7 @@ async def test_under_a_process_prelude_the_heartbeat_beats_as_a_task_of_the_subs
     monkeypatch.setattr(worker, "_heartbeat_loop", recording_heartbeat)
     task = _start(worker, _noop_op)
     try:
-        await asyncio.wait_for(_until(lambda: bool(beats)), timeout=3.0)
+        await poll_until(lambda: bool(beats))
         assert beats[0] == (asyncio.get_running_loop(), threading.current_thread())
         assert _live_heartbeat_threads() == []
         assert True in opened
@@ -245,8 +245,8 @@ async def test_a_heartbeat_stopped_before_its_body_starts_never_runs_it() -> Non
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     heartbeat.request_stop()
     heartbeat.start()
-    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=2.0)
-    heartbeat.join(2.0)
+    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=WAIT_TIMEOUT_S)
+    heartbeat.join(WAIT_TIMEOUT_S)
     assert ran == []
     assert heartbeat.done.exception() is None
 
@@ -261,13 +261,13 @@ async def test_a_heartbeat_that_returns_cleanly_is_a_loud_failure(caplog: pytest
 
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     heartbeat.start()
-    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=2.0)
+    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=WAIT_TIMEOUT_S)
     with caplog.at_level(logging.ERROR):
         failure = bus._heartbeat_failure(heartbeat, "serve-1")
     assert isinstance(failure, RuntimeError)
     assert "returned without an error" in str(failure)
     assert any("presence heartbeat for serve-1 stopped" in r.getMessage() for r in caplog.records)
-    heartbeat.join(2.0)
+    heartbeat.join(WAIT_TIMEOUT_S)
 
 
 async def test_a_heartbeat_failing_while_its_stop_is_pending_is_logged(caplog: pytest.LogCaptureFixture) -> None:
@@ -281,7 +281,7 @@ async def test_a_heartbeat_failing_while_its_stop_is_pending_is_logged(caplog: p
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     bus._heartbeat = heartbeat
     heartbeat.start()
-    await asyncio.wait_for(_until(heartbeat.done.done), timeout=2.0)
+    await poll_until(heartbeat.done.done)
     with caplog.at_level(logging.ERROR):
         await bus._stop_heartbeat()
     assert heartbeat.thread is not None
@@ -299,12 +299,12 @@ async def test_a_heartbeat_thread_that_overruns_its_stop_is_logged_and_left(capl
     release = threading.Event()
 
     async def main() -> None:
-        release.wait(5.0)
+        release.wait(WAIT_TIMEOUT_S)
 
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     bus._heartbeat = heartbeat
     heartbeat.start()
-    await asyncio.wait_for(_until(lambda: heartbeat._task is not None), timeout=2.0)
+    await poll_until(lambda: heartbeat._task is not None)
     try:
         with caplog.at_level(logging.ERROR):
             await bus._stop_heartbeat()
@@ -314,7 +314,7 @@ async def test_a_heartbeat_thread_that_overruns_its_stop_is_logged_and_left(capl
         assert heartbeat.thread.is_alive()
     finally:
         release.set()
-        heartbeat.join(5.0)
+        heartbeat.join(WAIT_TIMEOUT_S)
 
 
 # -- presence writes: atomic row + index, renew-gated -----------------------------
@@ -622,7 +622,7 @@ async def test_a_heartbeat_that_ends_after_the_subscription_is_logged_when_it_en
         await probe.delete(bus._settings.slot_key(ident.name))
         await probe.aclose()
         # The end is logged by a callback on ``done``, which runs after ``done`` resolves.
-        await asyncio.wait_for(_until(lambda: any(r.levelno == logging.ERROR for r in caplog.records)), timeout=2.0)
+        await poll_until(lambda: any(r.levelno == logging.ERROR for r in caplog.records))
 
         assert heartbeat.done.done()
         errors = [r for r in caplog.records if r.levelno == logging.ERROR]
@@ -826,16 +826,16 @@ async def test_a_transport_exit_stops_the_heartbeat_and_leaves_the_keys_to_their
     caplog.set_level(logging.INFO, logger="tai42_skeleton.app.bus.subscribe")
     task = _start(bus, _noop_op, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(readies) == 1), timeout=2.0)
+        await poll_until(lambda: len(readies) == 1)
         first = bus.identity
         server.connected = False
         # The connection's end drops its presence as its last step, after stopping the heartbeat.
-        await asyncio.wait_for(_until(lambda: bus._presence is None), timeout=3.0)
+        await poll_until(lambda: bus._presence is None)
         assert _live_heartbeat_threads() == []
         assert bus._heartbeat is None
         assert any("transport exit" in r.getMessage() and "left to their TTL" in r.getMessage() for r in caplog.records)
         server.connected = True
-        await asyncio.wait_for(_until(lambda: len(readies) == 2), timeout=3.0)
+        await poll_until(lambda: len(readies) == 2)
         assert (bus.identity.name, bus.identity.generation) == (first.name, first.generation)
     finally:
         await _stop(task)

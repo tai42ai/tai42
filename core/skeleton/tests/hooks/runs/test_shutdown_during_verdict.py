@@ -14,6 +14,7 @@ from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep
 
+from ..._waits import WAIT_TIMEOUT_S
 from .conftest import all_runs, blocked, get_run, hook, metric
 
 _GRACE = 0.05
@@ -119,7 +120,7 @@ async def test_a_release_that_hangs_after_the_cancel_is_cancelled_after_one_more
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     await world.interactions.parked_started.wait()
-    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=5)
+    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=WAIT_TIMEOUT_S)
 
     assert [r for r in caplog.records if r.levelno == logging.ERROR and run_id in r.getMessage()]
     run = await get_run(manager, run_id)
@@ -138,7 +139,7 @@ async def test_a_verdict_write_that_hangs_after_the_cancel_is_cancelled_after_on
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     await asyncio.sleep(0)
-    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=5)
+    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=WAIT_TIMEOUT_S)
 
     assert [r for r in caplog.records if r.levelno == logging.ERROR and run_id in r.getMessage()]
     run = await get_run(manager, run_id)
@@ -168,7 +169,7 @@ async def test_the_stop_ends_one_grace_after_its_second_cancel_when_every_store_
     monkeypatch.setattr(manager, "_release_run", _hang_until_back)
 
     try:
-        await asyncio.wait_for(stop_hook_runs_sweep(), timeout=5)
+        await asyncio.wait_for(stop_hook_runs_sweep(), timeout=WAIT_TIMEOUT_S)
         errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
         left = [message for message in errors if "left to the lease" in message]
         assert len(left) == 1, errors

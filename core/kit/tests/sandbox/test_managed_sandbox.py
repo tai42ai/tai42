@@ -45,6 +45,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .slowed_call import slowed_call
 
@@ -701,7 +702,7 @@ async def test_a_destroy_whose_release_never_answers_ends_once_its_claim_s_timeo
         with pytest.raises(
             ClaimExitUnansweredError, match="did not end within its claim's timeout; what it wrote is not known"
         ):
-            await asyncio.wait_for(sandbox.destroy_session(session.id), 3)
+            await asyncio.wait_for(sandbox.destroy_session(session.id), WAIT_TIMEOUT_S)
     assert loop.time() - started < 1
 
 
@@ -715,7 +716,7 @@ async def test_a_cancelled_destroy_whose_release_never_answers_raises_the_cancel
         destroy = asyncio.create_task(sandbox.destroy_session(session.id))
         await releasing.wait()
         destroy.cancel()
-        done, _ = await asyncio.wait([destroy], timeout=3)
+        done, _ = await asyncio.wait([destroy], timeout=WAIT_TIMEOUT_S)
     assert done
     assert loop.time() - started < 1
     with pytest.raises(asyncio.CancelledError) as raised:
@@ -838,7 +839,7 @@ async def test_a_create_whose_unlanded_running_write_never_answers_destroys_its_
     with overridden_settings(sandbox, create_timeout_seconds=0.2), pytest.MonkeyPatch.context() as patch:
         _running_write_unanswered(sandbox, patch, lands=False)
         with pytest.raises(ClaimExitUnansweredError, match="what it wrote is not known"):
-            await asyncio.wait_for(sandbox.create_session(session_spec(workspace_key="no-reply")), 3)
+            await asyncio.wait_for(sandbox.create_session(session_spec(workspace_key="no-reply")), WAIT_TIMEOUT_S)
     row, _ = await sandbox.session_ledger.read_key("no-reply")
     assert row is not None
     assert row.state == "creating"
@@ -899,7 +900,7 @@ async def test_a_create_cancelled_during_its_release_on_a_ledger_then_silent_end
         await releasing.wait()
         create.cancel()
         started = loop.time()
-        done, _ = await asyncio.wait([create], timeout=3)
+        done, _ = await asyncio.wait([create], timeout=WAIT_TIMEOUT_S)
     assert done
     assert loop.time() - started < 1
     with pytest.raises(asyncio.CancelledError) as raised:

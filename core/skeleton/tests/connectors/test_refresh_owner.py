@@ -25,6 +25,7 @@ from tai42_skeleton.connectors.oauth import crypto, discovery
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.refresh import ConnectorErroredError, serve_record
 
+from .._waits import WAIT_TIMEOUT_S
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2, install, make_discovered_descriptor
 from .credential_path import job_loop
@@ -170,8 +171,8 @@ def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
         yield loop
 
 
-async def _eventually_rotated(store: _Store, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
+async def _eventually_rotated(store: _Store) -> None:
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while time.monotonic() < deadline:
         stored = store.record()
         if stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated":
@@ -195,7 +196,7 @@ async def _warm(fake: FakeOAuthServer, loop: asyncio.AbstractEventLoop | None = 
 async def _the_held_refresh_runs_on(store: _Store, loop: asyncio.AbstractEventLoop) -> None:
     """After the caller left: the refresh had produced nothing, reaches its write-back, and ends once released."""
     assert store.writes == 0
-    assert await asyncio.to_thread(store.entered.wait, 10)
+    assert await asyncio.to_thread(store.entered.wait, WAIT_TIMEOUT_S)
 
     async def _owned() -> asyncio.Task:
         return refresh_owner._tasks[CID]
@@ -204,7 +205,7 @@ async def _the_held_refresh_runs_on(store: _Store, loop: asyncio.AbstractEventLo
     assert not owned.done()
     store.release.set()
     await _eventually_rotated(store)
-    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.wait([owned], timeout=10), loop))
+    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.wait([owned], timeout=WAIT_TIMEOUT_S), loop))
     assert owned.done()
     assert not owned.cancelled()
     assert store.writes == 1
@@ -252,7 +253,9 @@ async def test_a_caller_on_the_owners_loop_leaves_at_its_budget(
         return time.monotonic() - started
 
     # The outer bound only stops a caller that never leaves from hanging the test.
-    elapsed = await asyncio.wait_for(asyncio.wrap_future(asyncio.run_coroutine_threadsafe(_caller(), owner_loop)), 10)
+    elapsed = await asyncio.wait_for(
+        asyncio.wrap_future(asyncio.run_coroutine_threadsafe(_caller(), owner_loop)), WAIT_TIMEOUT_S
+    )
     assert elapsed < 1.0
     await _the_held_refresh_runs_on(store, owner_loop)
 
@@ -276,7 +279,7 @@ async def test_callers_for_two_connections_run_concurrently(wiring: _Wiring, fak
     wiring.stores[CID] = _Store(_expired(CID, issuer=f"{fake.base}/a"))
     wiring.stores[CID2] = _Store(_expired(CID2, issuer=f"{fake.base}/a"))
     # Each token request is answered only once both are in flight at the same time.
-    both_in_flight = threading.Barrier(2, timeout=10)
+    both_in_flight = threading.Barrier(2, timeout=WAIT_TIMEOUT_S)
     fake.route(
         "POST",
         "/a/token",
@@ -365,7 +368,7 @@ async def test_aclose_with_a_store_that_never_answers_returns_at_its_bound(
     monkeypatch.setattr(refresh_owner, "ACLOSE_TIMEOUT_SECONDS", 0.4)
     caller = asyncio.ensure_future(serve_record(CID))
     # The owned refresh is inside its finishing section, waiting on the store's write.
-    assert await asyncio.to_thread(store.entered.wait, 10)
+    assert await asyncio.to_thread(store.entered.wait, WAIT_TIMEOUT_S)
     owned = refresh_owner._tasks[CID]
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -379,7 +382,9 @@ async def test_aclose_with_a_store_that_never_answers_returns_at_its_bound(
     assert not owned.done()
     assert any(CID in record.message and record.levelno == logging.ERROR for record in caplog.records)
     store.release.set()
-    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.wait([owned], timeout=10), owner_loop))
+    await asyncio.wrap_future(
+        asyncio.run_coroutine_threadsafe(asyncio.wait([owned], timeout=WAIT_TIMEOUT_S), owner_loop)
+    )
     assert owned.cancelled()
     assert store.writes == 1
 
@@ -394,7 +399,7 @@ async def test_a_hand_over_landing_after_aclose_began_runs_inline_in_its_caller(
         await asyncio.Event().wait()
 
     first = asyncio.ensure_future(refresh_owner.run(CID, _forever))
-    assert await asyncio.to_thread(in_flight.wait, 10)
+    assert await asyncio.to_thread(in_flight.wait, WAIT_TIMEOUT_S)
     release = threading.Event()
     owner_loop.call_soon_threadsafe(release.wait)  # holds the owner loop so aclose and the hand-over queue up
     closing = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(refresh_owner.aclose(), owner_loop))
@@ -410,8 +415,8 @@ async def test_a_hand_over_landing_after_aclose_began_runs_inline_in_its_caller(
     assert loops == []
     with caplog.at_level(logging.WARNING, logger="tai42_skeleton.connectors.runtime.refresh_owner"):
         release.set()
-        await asyncio.wait_for(closing, 10)
-        assert await asyncio.wait_for(late, 10) == "late"
+        await asyncio.wait_for(closing, WAIT_TIMEOUT_S)
+        assert await asyncio.wait_for(late, WAIT_TIMEOUT_S) == "late"
     assert loops == [asyncio.get_running_loop()]
     assert refresh_owner._tasks == {}
     assert any(CID2 in record.message and record.levelno == logging.WARNING for record in caplog.records)
@@ -431,7 +436,7 @@ async def test_aclose_lets_a_section_write_back_and_cancels_a_lock_waiter(
 
     def _hold_token() -> None:
         token_sent.set()
-        if not answer_token.wait(10):
+        if not answer_token.wait(WAIT_TIMEOUT_S):
             raise RuntimeError("the token answer was never released")
 
     fake.route(
@@ -444,8 +449,8 @@ async def test_aclose_lets_a_section_write_back_and_cancels_a_lock_waiter(
         asyncio.ensure_future(serve_record(CID2)),
     ]
     # The first section is in flight, the second waits for its lock.
-    assert await asyncio.to_thread(token_sent.wait, 10)
-    assert await asyncio.to_thread(wiring.lock_waiting[CID2].wait, 10)
+    assert await asyncio.to_thread(token_sent.wait, WAIT_TIMEOUT_S)
+    assert await asyncio.to_thread(wiring.lock_waiting[CID2].wait, WAIT_TIMEOUT_S)
     closing = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(refresh_owner.aclose(), owner_loop))
 
     async def _after_aclose_began() -> None:
@@ -463,7 +468,7 @@ async def test_aclose_lets_a_section_write_back_and_cancels_a_lock_waiter(
     assert await refresh_owner.run("other", _start) == "inline"
     assert loops == [asyncio.get_running_loop()]
     answer_token.set()
-    await asyncio.wait_for(closing, 10)
+    await asyncio.wait_for(closing, WAIT_TIMEOUT_S)
     results = await asyncio.gather(*callers, return_exceptions=True)
     assert all(isinstance(result, BaseException) for result in results)
     await _eventually_rotated(writing)

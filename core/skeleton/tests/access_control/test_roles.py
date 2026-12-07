@@ -44,6 +44,7 @@ from .._fakes.stored_file_ownership import (
     install_stored_file_ownership,
     recorded_holds,
 )
+from .._waits import WAIT_TIMEOUT_S
 from ..versioning._backup_pg import FakeVersioningBackupConn, FakeVersioningBackupPg
 from .conftest import FakeAccessControlPg, FakeRedis
 
@@ -917,7 +918,7 @@ async def test_a_rollback_whose_write_raises_lands_nothing_and_releases_the_file
         await roles_ops.rollback_role("gated", 2)
 
     assert mem.docs[("role", "gated")]["active"] == 4
-    await asyncio.wait_for(lower_to_private("jq/acl"), 5)
+    await asyncio.wait_for(lower_to_private("jq/acl"), WAIT_TIMEOUT_S)
     assert held_files.records["jq/acl"].shared_with is None
 
 
@@ -1110,7 +1111,7 @@ async def test_an_assignment_whose_role_changed_after_its_first_read_copies_the_
 
     _read_role_through(monkeypatch, "gated", pause_at_the_first_read)
     assigning = asyncio.ensure_future(apply_role("bob", "gated"))
-    await asyncio.wait_for(pause.reached.wait(), 5)
+    await asyncio.wait_for(pause.reached.wait(), WAIT_TIMEOUT_S)
     await roles_ops.rollback_role("gated", 1)
     await lower_to_private("jq/acl")
     pause.release()
@@ -1402,7 +1403,7 @@ async def test_a_create_whose_role_was_rolled_back_after_its_first_read_copies_t
 
     _read_role_through(monkeypatch, "gated", pause_at_the_first_read)
     creating = asyncio.ensure_future(_create_bob())
-    await asyncio.wait_for(pause.reached.wait(), 5)
+    await asyncio.wait_for(pause.reached.wait(), WAIT_TIMEOUT_S)
     await roles_ops.rollback_role("gated", 1)
     pause.release()
     await creating

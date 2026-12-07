@@ -27,6 +27,7 @@ from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thre
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
+from .._waits import poll_until
 from .conftest import (
     FakeChannel,
     GatedChannel,
@@ -39,7 +40,6 @@ from .conftest import (
     keys_naming,
     owned_keys,
     past_deadline,
-    poll_until,
     send_records,
     standing_person,
 )

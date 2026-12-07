@@ -14,8 +14,8 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
-    WAIT_TIMEOUT_S,
     EchoTool,
     FakeChannel,
     FakeManager,

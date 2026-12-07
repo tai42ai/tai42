@@ -14,6 +14,7 @@ from tai42_skeleton.operations import tool_extensions
 
 from .._fakes.combo_check_app import LiveStore, booted_check_app, live_store
 from .._fakes.mcp_surface import clean_server
+from .._waits import WAIT_TIMEOUT_S
 
 # The bound on a write whose last step is a full config reload. A reload is CPU-bound (it
 # re-imports the manifest modules, rebinds every operation tool and reads the installed
@@ -24,9 +25,9 @@ _RELOAD_BOUND_S = 60.0
 
 
 async def _reached(event: asyncio.Event, what: str) -> None:
-    """Wait for ``event``; fail the test when it is not set within 10 s."""
+    """Wait for ``event``; fail the test when it is not set within ``WAIT_TIMEOUT_S``."""
     try:
-        await asyncio.wait_for(event.wait(), 10)
+        await asyncio.wait_for(event.wait(), WAIT_TIMEOUT_S)
     except TimeoutError:
         pytest.fail(f"{what} was never reached")
 

@@ -22,6 +22,7 @@ from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import LeaseLostError, SessionWrite
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     SessionWorld,
     commands_taken_and_done,
@@ -327,7 +328,7 @@ async def _lease_lost_before_the_turn_ends(
     world: SessionWorld, session_id: str, turn: TurnRuntime, interrupted: asyncio.Event
 ) -> None:
     """Once the holder interrupted the turn and waits for its end, another worker takes the hold; the end raises."""
-    await asyncio.wait_for(interrupted.wait(), timeout=10)
+    await asyncio.wait_for(interrupted.wait(), timeout=WAIT_TIMEOUT_S)
     holder = held_here(session_id)
     assert holder is not None
     sender = asyncio.create_task(holder.until_answered(0, asyncio.get_running_loop().create_future()))
@@ -335,7 +336,7 @@ async def _lease_lost_before_the_turn_ends(
     with pytest.raises(LeaseLostError):
         await turn.end()
     await world.released(session_id)
-    await asyncio.wait_for(sender, timeout=10)
+    await asyncio.wait_for(sender, timeout=WAIT_TIMEOUT_S)
     assert holder.held.hold.ended
     assert holder.held.turn is None
     assert await world.event_names(session_id) == ["session.opened", "turn.started"]
@@ -462,7 +463,7 @@ async def test_a_start_that_raises_once_the_deadline_passed_drops_the_input_expi
     await walked(session_id)
     await world.until_event(session_id, "session.expired")
     await world.released(session_id)
-    sent = await asyncio.wait_for(sending, 10)
+    sent = await asyncio.wait_for(sending, WAIT_TIMEOUT_S)
     assert sent["turn"] is None
     events = await world.events(session_id)
     names = [event.event for event in events]

@@ -19,7 +19,13 @@ from tai42_skeleton.conversations.models import ConversationsIndexLayoutError, D
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import FakeManager, _FakeApp, create_record, poll_until, sent
+from .._waits import poll_until
+from .conftest import (
+    FakeManager,
+    _FakeApp,
+    create_record,
+    sent,
+)
 from .delivery_harness import (
     ScriptedSendChannel,
     answered_channel_record,

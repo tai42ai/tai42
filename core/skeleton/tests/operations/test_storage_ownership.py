@@ -36,6 +36,7 @@ from .._fakes.stored_file_ownership import (
     install_stored_file_ownership,
 )
 from .._http_requests import json_request, path_params_request
+from .._waits import WAIT_TIMEOUT_S
 
 
 @pytest.fixture
@@ -595,7 +596,7 @@ async def test_an_edit_holds_its_record_through_its_object_write_so_a_delete_of_
     await _upload("alice", "a.txt", "first")
     slow = _SlowWrite(monkeypatch)
     edit = asyncio.create_task(_upload("alice", "a.txt", "second"))
-    await asyncio.wait_for(slow.started.wait(), 5)
+    await asyncio.wait_for(slow.started.wait(), WAIT_TIMEOUT_S)
     delete = asyncio.create_task(_as("alice", lambda: storage_ops.delete_resource("a.txt")))
     try:
         await asyncio.sleep(0.05)
@@ -613,7 +614,7 @@ async def test_a_second_create_during_the_first_s_object_write_waits_and_is_the_
 ) -> None:
     slow = _SlowWrite(monkeypatch)
     first = asyncio.create_task(_upload("alice", "a.txt", "first"))
-    await asyncio.wait_for(slow.started.wait(), 5)
+    await asyncio.wait_for(slow.started.wait(), WAIT_TIMEOUT_S)
     second = asyncio.create_task(_upload("alice", "a.txt", "second"))
     try:
         await asyncio.sleep(0.05)
@@ -631,7 +632,7 @@ async def test_another_principal_s_create_during_the_first_s_object_write_waits_
 ) -> None:
     slow = _SlowWrite(monkeypatch)
     first = asyncio.create_task(_upload("alice", "a.txt", "first"))
-    await asyncio.wait_for(slow.started.wait(), 5)
+    await asyncio.wait_for(slow.started.wait(), WAIT_TIMEOUT_S)
     second = asyncio.create_task(_upload("bob", "a.txt", "bob's"))
     try:
         await asyncio.sleep(0.05)

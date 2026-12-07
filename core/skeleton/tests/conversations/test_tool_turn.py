@@ -25,9 +25,9 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
 from .._fakes.ownership_check import admit_every_use
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
     NO_REPLY_WINDOW,
-    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,

@@ -12,6 +12,7 @@ import pytest
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_kit.sandbox.conformance_harness import moved_clock, overridden_settings, raising, wrapped_primitive
 from tests._process_app import bind_app_with_empty_manifest
+from tests._waits import WAIT_TIMEOUT_S
 
 import tai42_skeleton.sandbox.reaper as reaper_mod
 from tai42_skeleton.sandbox.reaper import run_sandbox_reap_loop
@@ -59,7 +60,7 @@ def bound_app(monkeypatch: pytest.MonkeyPatch):
 async def _run_until_fired(stub: _ReapStub) -> asyncio.Task[None]:
     task = asyncio.create_task(run_sandbox_reap_loop())
     try:
-        await asyncio.wait_for(stub.fired.wait(), timeout=2.0)
+        await asyncio.wait_for(stub.fired.wait(), timeout=WAIT_TIMEOUT_S)
     except TimeoutError:
         task.cancel()
         raise
@@ -137,8 +138,8 @@ async def test_a_reap_loop_cancelled_while_an_act_s_abort_raises_ends(bound_app,
         wrapped_primitive(sandbox, "_destroy_session_resources", raising(RuntimeError("destroy failed"))),
     ):
         task = asyncio.create_task(run_sandbox_reap_loop())
-        await asyncio.wait_for(aborting.wait(), timeout=2.0)
-        await asyncio.wait_for(cancel_and_wait(task), timeout=2.0)
+        await asyncio.wait_for(aborting.wait(), timeout=WAIT_TIMEOUT_S)
+        await asyncio.wait_for(cancel_and_wait(task), timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()
 
 
@@ -178,11 +179,11 @@ async def test_a_reap_loop_cancelled_as_an_act_s_work_ends_ends(bound_app, monke
 
     with moved_clock(sandbox, later), wrapped_primitive(sandbox, "_destroy_session_resources", _then_stop):
         loop_task = asyncio.create_task(run_sandbox_reap_loop())
-        done, _ = await asyncio.wait([loop_task], timeout=2.0)
+        done, _ = await asyncio.wait([loop_task], timeout=WAIT_TIMEOUT_S)
     assert done
     assert loop_task.cancelled()
     [stopper] = stoppers
-    await asyncio.wait_for(stopper, timeout=2.0)
+    await asyncio.wait_for(stopper, timeout=WAIT_TIMEOUT_S)
 
 
 @pytest.mark.usefixtures("ledger_redis")
@@ -211,6 +212,6 @@ async def test_a_reap_loop_cancelled_while_a_lost_claim_s_work_dies_ends(bound_a
         wrapped_primitive(sandbox, "_destroy_session_resources", _slow_to_die),
     ):
         task = asyncio.create_task(run_sandbox_reap_loop())
-        await asyncio.wait_for(dying.wait(), timeout=2.0)
-        await asyncio.wait_for(cancel_and_wait(task), timeout=2.0)
+        await asyncio.wait_for(dying.wait(), timeout=WAIT_TIMEOUT_S)
+        await asyncio.wait_for(cancel_and_wait(task), timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()

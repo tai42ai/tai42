@@ -30,6 +30,7 @@ from .._deployment_settings import set_public_base_url
 from .._fakes.mcp_surface import clean_server
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._interactions_store import await_add_event, configure_interactions_store
+from .._waits import WAIT_TIMEOUT_S
 
 _BUILTIN_MODULE = "tai42_skeleton.extensions.builtin.ask_external"
 
@@ -263,7 +264,7 @@ async def test_end_to_end_answer_delivered(monkeypatch, fake_redis, fake_client_
     composed = ask_external(make_url, "make_url", "desc")
 
     task = asyncio.create_task(_answer_first_add(fake_redis, store, {"signed": True}))
-    result = await composed(city="NYC", question="Sign the document?", timeout=5)
+    result = await composed(city="NYC", question="Sign the document?", timeout=WAIT_TIMEOUT_S)
     await task
 
     assert result == {"signed": True}
@@ -284,7 +285,7 @@ async def test_sync_wrapped_tool_works(monkeypatch, fake_redis, fake_client_ctx)
     composed = ask_external(make_url, "make_url", "desc")
 
     task = asyncio.create_task(_answer_first_add(fake_redis, store, "ok"))
-    result = await composed(question="Approve?", timeout=5)
+    result = await composed(question="Approve?", timeout=WAIT_TIMEOUT_S)
     await task
     assert result == "ok"
 
@@ -334,7 +335,7 @@ async def test_author_bound_verifier_lands_in_format_payload(monkeypatch, fake_r
         )
 
     task = asyncio.create_task(_capture_then_answer())
-    result = await composed(question="Sign?", timeout=5)
+    result = await composed(question="Sign?", timeout=WAIT_TIMEOUT_S)
     await task
     assert result == "ok"
 

@@ -15,8 +15,8 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
+from .._waits import WAIT_TIMEOUT_S
 from .conftest import (
-    WAIT_TIMEOUT_S,
     FakeChannel,
     FakeManager,
     _accepting_callback,

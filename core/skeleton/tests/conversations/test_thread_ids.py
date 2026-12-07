@@ -23,7 +23,7 @@ from tai42_skeleton.conversations.thread_ids import (
     thread_address,
 )
 
-from .conftest import WAIT_TIMEOUT_S
+from .._waits import WAIT_TIMEOUT_S
 
 
 def test_the_builders_spell_the_grammar() -> None:

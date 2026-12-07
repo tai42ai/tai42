@@ -16,6 +16,8 @@ from tai42_kit.backend.fork_safety_testing import (
     unshared_compute_pool,
 )
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 
 def test_unshared_compute_pool_shares_nothing_in_the_block_alone() -> None:
     share = fork_safety.share_compute_pool
@@ -43,6 +45,6 @@ def test_reimport_module_puts_a_fresh_module_in_place() -> None:
 def test_started_daemon_thread_runs_its_target() -> None:
     ran = threading.Event()
     thread = started_daemon_thread(ran.set)
-    thread.join(5)
+    thread.join(WAIT_TIMEOUT_S)
     assert thread.daemon is True
     assert ran.is_set()

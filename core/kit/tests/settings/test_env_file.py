@@ -32,6 +32,8 @@ from tai42_kit.settings import (
 from tai42_kit.settings import default_namespace as default_namespace_module
 from tai42_kit.settings import env_file as env_file_module
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
+
 
 @pytest.fixture(autouse=True)
 def _empty_env_file_cache() -> Iterator[None]:
@@ -142,7 +144,7 @@ def test_a_fifo_is_read_on_every_construction(tmp_path: Path, parse_count: list[
         feeder = threading.Thread(target=_feed, daemon=True)
         feeder.start()
         name = SampleSettings().name
-        feeder.join(timeout=5)
+        feeder.join(timeout=WAIT_TIMEOUT_S)
         assert not feeder.is_alive()
         return name
 

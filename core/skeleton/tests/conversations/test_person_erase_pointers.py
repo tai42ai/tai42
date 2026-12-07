@@ -19,7 +19,11 @@ from tai42_skeleton.interactions.helper import rekey_park_subjects
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import ConflictError
 
-from .conftest import WAIT_TIMEOUT_S, Pause, pause_call
+from .._waits import WAIT_TIMEOUT_S
+from .conftest import (
+    Pause,
+    pause_call,
+)
 from .linked_erase import (
     LINE,
     LINE_B,
@@ -46,6 +50,7 @@ from .linked_erase import (
     two_address_person,
     world,
 )
+from .virtual_time import in_virtual_time
 
 pytestmark = pytest.mark.usefixtures("door_context", world.__name__, states_pg.__name__)
 
@@ -209,6 +214,7 @@ async def _q_call_paused_after_its_pointer_read(world, monkeypatch) -> tuple[asy
     return call, reading
 
 
+@in_virtual_time
 async def test_an_erase_waits_out_a_delete_person_call_holding_an_absorbed_thread(world, monkeypatch):
     await world.routes(LINE, LINE_B)
     p_ids = await two_address_person(world, P, P1, P2, age_days=1)

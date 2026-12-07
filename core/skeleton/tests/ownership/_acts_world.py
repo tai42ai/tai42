@@ -42,6 +42,7 @@ from tai42_skeleton.sessions.ownership import session_registration
 
 from .._fakes.caller_identity import caller_identity
 from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
+from .._waits import WAIT_TIMEOUT_S
 from ._held import Held
 
 OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
@@ -145,7 +146,7 @@ async def _until_finished_or_waiting(task: asyncio.Task[Any]) -> None:
 async def interleave(held: Held, first: Awaitable[Any], second: Callable[[], Awaitable[Any]]) -> tuple[Any, Any]:
     """Run ``first`` up to ``held``, ``second`` until it finished or waits on a lock, then both to their end."""
     first_task = asyncio.ensure_future(first)
-    await asyncio.wait_for(held.reached.wait(), 10)
+    await asyncio.wait_for(held.reached.wait(), WAIT_TIMEOUT_S)
     second_task = asyncio.ensure_future(second())
     await _until_finished_or_waiting(second_task)
     held.release()

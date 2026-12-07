@@ -18,6 +18,7 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService
 
 from .._fakes.bus import FakeBus
+from .._waits import WAIT_TIMEOUT_S
 from .._worker_bus import disable_bus
 from .._writer_exit_edge import admit_change
 from .fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
@@ -131,9 +132,9 @@ class WriteLockWorld:
 
 
 async def wait_reached(event: asyncio.Event, what: str) -> None:
-    """Wait for ``event``; fail the test when it is not set within 10 s."""
+    """Wait for ``event``; fail the test when it is not set within ``WAIT_TIMEOUT_S``."""
     try:
-        await asyncio.wait_for(event.wait(), 10)
+        await asyncio.wait_for(event.wait(), WAIT_TIMEOUT_S)
     except TimeoutError:
         pytest.fail(f"{what} was never reached")
 

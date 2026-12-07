@@ -13,7 +13,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar
 
@@ -23,6 +23,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ProgressLiveness
 from tai42_kit.backend import ManagedBackend
 from tai42_kit.liveness import LivenessFile, backend_liveness_settings, check_liveness
 
+from .._waits import WAIT_TIMEOUT_S, poll_until  # noqa: TID252 shared across the suite's packages
 from .fakes import (
     FakeApp,
     FakeForkingBackend,
@@ -129,13 +130,6 @@ def _fast_reports(monkeypatch: pytest.MonkeyPatch) -> None:
     _ReportingInline.built_with_reporter = False
 
 
-async def _until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        assert time.monotonic() < deadline, "the condition never held"
-        await asyncio.sleep(0.01)
-
-
 async def test_a_progress_runtime_is_bound_before_build_and_its_file_is_removed_after(liveness_path: Path) -> None:
     await _OnLoopBackend().launch(["scheduler"])
 
@@ -167,15 +161,15 @@ async def test_a_loop_that_stops_passing_turns_stale_while_the_process_lives(
     runtime = await running_runtime(worker_cls)
     assert isinstance(runtime, _WedgingOnLoopWorker | _WedgingThreadWorker)
 
-    await _until(lambda: liveness_path.exists())
+    await poll_until(lambda: liveness_path.exists())
     assert check_liveness(liveness_path, _GRACE).alive
-    await asyncio.to_thread(runtime.wedged.wait, 5.0)
+    await asyncio.to_thread(runtime.wedged.wait, WAIT_TIMEOUT_S)
 
-    await _until(lambda: check_liveness(liveness_path, _GRACE).state == "stale")
+    await poll_until(lambda: check_liveness(liveness_path, _GRACE).state == "stale")
     assert not task.done(), "the launch ended: the stall must show while the process still runs"
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert not liveness_path.exists()
 
 
@@ -187,14 +181,14 @@ async def test_a_loop_that_keeps_passing_stays_alive(app: FakeApp, liveness_path
         app.lifecycle.mark_ready()
         runtime = await running_runtime(_WedgingThreadWorker)
         assert isinstance(runtime, _WedgingThreadWorker)
-        await _until(lambda: liveness_path.exists())
+        await poll_until(lambda: liveness_path.exists())
 
         while not runtime.wedged.is_set():
             assert check_liveness(liveness_path, _GRACE).alive
             await asyncio.sleep(_PASS_SECONDS)
 
         runtime.release()
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     finally:
         _WedgingThreadWorker.passes = 3
 

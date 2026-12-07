@@ -16,7 +16,12 @@ from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 
-from .conftest import WAIT_TIMEOUT_S, _channel_route, past_deadline, pause_call
+from .._waits import WAIT_TIMEOUT_S
+from .conftest import (
+    _channel_route,
+    past_deadline,
+    pause_call,
+)
 from .linked_erase import (
     _TARGET_KEY,
     CHAT,

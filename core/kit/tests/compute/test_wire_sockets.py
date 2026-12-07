@@ -23,11 +23,10 @@ import pytest
 from tai42_kit.compute.wire_sockets import EndNotReceivedError, wire_sockets
 from tai42_kit.process_testing import kill_process_group
 
+from .._waits import WAIT_TIMEOUT_S  # noqa: TID252 shared across the suite's packages
 from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
 from .descriptor_limit import at_descriptor_limit
 from .forked import fork_child, in_forked_process
-
-_BOUND = 10.0
 
 
 def _open(fd: int) -> bool:
@@ -112,12 +111,16 @@ def test_a_close_made_inside_a_call_of_the_record_on_the_same_thread_returns_and
         held_fds = [end.fileno() for end in held if end.fileno() != -1]
         # A child forked now closes every end the record holds but the kept one.
         child = fork_child(lambda: {"kept_open": _open(kept.fileno()), "held_open": [_open(fd) for fd in held_fds]})
-        seen = {"victim_closed": victim.fileno() == -1, "held": len(held_fds), "in_a_child": child.result(_BOUND)}
+        seen = {
+            "victim_closed": victim.fileno() == -1,
+            "held": len(held_fds),
+            "in_a_child": child.result(WAIT_TIMEOUT_S),
+        }
         for end in [kept, kept_peer, victim_peer, *held]:
             wire_sockets.close(end)
         return seen
 
-    seen = in_forked_process(body, _BOUND)
+    seen = in_forked_process(body, WAIT_TIMEOUT_S)
 
     assert isinstance(seen, dict)
     assert seen["held"] > 0
@@ -230,11 +233,11 @@ def fresh_interpreter() -> Iterator[Callable[..., subprocess.CompletedProcess[st
         )
         groups.append(process.pid)
         try:
-            stdout, stderr = process.communicate(timeout=_BOUND)
+            stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             stdout, stderr = process.communicate()
-            pytest.fail(f"the script did not finish within {_BOUND} s:\n{stdout}\n{stderr}")
+            pytest.fail(f"the script did not finish within {WAIT_TIMEOUT_S} s:\n{stdout}\n{stderr}")
         return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
     yield run
@@ -285,7 +288,7 @@ def test_an_end_passed_while_this_process_has_no_descriptor_free_raises_and_the_
     serving, client = wire_sockets.socketpair()
     serving.setblocking(False)
     mine, theirs = wire_sockets.socketpair()
-    mine.settimeout(_BOUND)
+    mine.settimeout(WAIT_TIMEOUT_S)
     later_mine, later_theirs = wire_sockets.socketpair()
     received: list[socket.socket] = []
     try:
