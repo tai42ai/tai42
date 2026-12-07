@@ -24,6 +24,7 @@ from tai42_skeleton.operations import (
     LimitReachedError,
     NotFoundError,
     NotSupportedError,
+    ValidationRejectedError,
 )
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.limits import EffectiveLimits, LimitValues, Person
@@ -297,6 +298,18 @@ def test_the_create_the_new_version_and_the_validate_share_each_refusal(over: di
                 await _as("alice", act)
             assert str(refused.value).startswith(refusal)
         assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["assistant"]
+
+    _in_app(body)
+
+
+def test_a_body_the_model_refuses_is_a_422_naming_each_field_path() -> None:
+    async def body() -> None:
+        with pytest.raises(ValidationRejectedError) as refused:
+            await _create("alice", "assistant", environment={"secret-key": 5}, skills=[3])
+        assert str(refused.value) == (
+            "invalid agent: environment: Extra inputs are not permitted; "
+            "skills.0: Input should be a valid dictionary or instance of TemplateSkill"
+        )
 
     _in_app(body)
 

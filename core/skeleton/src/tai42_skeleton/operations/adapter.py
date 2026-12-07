@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable, Collection
-from typing import TYPE_CHECKING, Annotated, Any, TypeGuard, get_args, get_origin
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Set as AbstractSet
+from types import UnionType
+from typing import TYPE_CHECKING, Annotated, Any, TypeGuard, Union, get_args, get_origin
 
 from fastmcp.utilities.types import Audio, File, Image
-from pydantic import BaseModel, Tag, ValidationError
+from pydantic import BaseModel, RootModel, Tag, ValidationError
+from pydantic.fields import FieldInfo
 from pydantic_core import ErrorDetails
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -147,19 +150,27 @@ def parse_json_object(raw: bytes) -> dict[str, Any]:
 
 
 def validate_body[M: BaseModel](model: type[M], body: object, what: str) -> M:
-    """``body`` validated as ``model``; ``BadRequestError("invalid <what>: <field>: <rule>; …")``.
+    """``body`` validated as ``model``; ``BadRequestError("invalid <what>: <refusals>")`` (:func:`refusals_text`).
 
     ``body`` is any decoded JSON value: a value that is not an object is refused by the model's own
-    rule ("Input should be a valid dictionary or instance of …"). Value-free: each refusal names the
-    declared field path and the bound it violates (pydantic's ``msg``), never the input — a path
-    steps through the tag of a root discriminated union's chosen variant and stops at the first part
-    that is not a declared field (a mapping key or a list index the caller chose).
+    rule ("Input should be a valid dictionary or instance of …").
     """
     try:
         return model.model_validate(body)
     except ValidationError as exc:
-        refusals = (_refusal(model, error["loc"], _rule_text(error)) for error in exc.errors())
-        raise BadRequestError(f"invalid {what}: " + "; ".join(refusals)) from exc
+        raise BadRequestError(f"invalid {what}: {refusals_text(model, exc)}") from exc
+
+
+def refusals_text(model: type[BaseModel], exc: ValidationError) -> str:
+    """Each refusal of ``exc`` as ``<declared field path>: <rule>``, joined by ``"; "``.
+
+    The path steps through a list item's index and through the tag of a discriminated union's chosen
+    variant, and stops at content the caller chose: a mapping key or a key that names no declared
+    field. The path and pydantic's own rule texts carry no input value (a union's unknown tag is
+    rendered from the error's context); a model validator's own ``ValueError`` text is rendered as
+    its author wrote it.
+    """
+    return "; ".join(_refusal(model, error["loc"], _rule_text(error)) for error in exc.errors())
 
 
 def refuse_unknown_fields(body: dict[str, Any], fields: Collection[str], what: str) -> None:
@@ -174,49 +185,74 @@ def refuse_unknown_fields(body: dict[str, Any], fields: Collection[str], what: s
 def _refusal(model: type[BaseModel], loc: tuple[int | str, ...], msg: str) -> str:
     """``<declared field path>: <rule>``, or the rule alone when the path names no declared field."""
     path: list[str] = []
-    current: type[BaseModel] | None = model
+    annotation: Any = model
+    discriminator: Any = None
     for part in loc:
-        if current is None or not isinstance(part, str):
+        step = _path_step(annotation, discriminator, part)
+        if step is None:
             break
-        if part not in current.model_fields:
-            # A discriminated union's location steps through the tag of the variant it chose.
-            current = _tagged_variant(current, part)
-            continue
-        path.append(part)
-        current = _model_of(current.model_fields[part].annotation)
+        shown, annotation, discriminator = step
+        if shown:
+            path.append(str(part))
     return f"{'.'.join(path)}: {msg}" if path else msg
 
 
-def _tagged_variant(model: type[BaseModel], tag: str) -> type[BaseModel] | None:
-    """The variant of a root discriminated union whose tag is ``tag``, else ``None``.
+def _path_step(annotation: Any, discriminator: Any, part: int | str) -> tuple[bool, Any, Any] | None:
+    """One location ``part`` read against ``annotation``: whether it is shown, and where it leads.
 
-    A field discriminator's variant carries the tag in its field's literal; a callable
-    discriminator's variant carries it in its ``Tag``.
+    The step leads to the next annotation and the discriminator it carries; ``None`` where the path
+    stops: a key the caller chose, an unknown tag, or a plain union's member.
     """
-    root = model.model_fields.get("root")
-    if root is None:
+    if _is_model(annotation):
+        field = annotation.model_fields.get(part) if isinstance(part, str) else None
+        if field is not None:
+            return True, field.annotation, field.discriminator
+        if issubclass(annotation, RootModel):
+            root = annotation.model_fields["root"]
+            return _path_step(root.annotation, root.discriminator, part)
         return None
-    for variant in get_args(root.annotation):
-        if get_origin(variant) is Annotated:
-            target, *metadata = get_args(variant)
-            if any(isinstance(meta, Tag) and meta.tag == tag for meta in metadata):
-                return target if isinstance(target, type) and issubclass(target, BaseModel) else None
-            continue
-        field_tagged = isinstance(variant, type) and issubclass(variant, BaseModel)
-        if not field_tagged or not isinstance(root.discriminator, str):
-            continue
-        tag_field = variant.model_fields.get(root.discriminator)
-        if tag_field is not None and tag in get_args(tag_field.annotation):
-            return variant
+    origin, args = get_origin(annotation), get_args(annotation)
+    if origin is Annotated:
+        inner, *metadata = args
+        declared = (meta.discriminator for meta in metadata if isinstance(meta, FieldInfo) and meta.discriminator)
+        return _path_step(inner, next(declared, discriminator), part)
+    if origin is Union or origin is UnionType:
+        members = [member for member in args if member is not type(None)]
+        if len(members) == 1:
+            return _path_step(members[0], discriminator, part)
+        variant = _tagged_variant(members, discriminator, part)
+        return None if variant is None else (False, variant, None)
+    if isinstance(part, int) and origin in (list, set, frozenset, Sequence, AbstractSet):
+        return True, args[0] if args else Any, None
+    if isinstance(part, int) and origin is tuple and args:
+        variadic = len(args) == 2 and args[1] is Ellipsis
+        if variadic or part < len(args):
+            return True, args[0] if variadic else args[part], None
     return None
 
 
-def _model_of(annotation: Any) -> type[BaseModel] | None:
-    """The one pydantic model an annotation holds (``M`` or ``M | None``), else ``None``."""
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return annotation
-    models = [arg for arg in get_args(annotation) if isinstance(arg, type) and issubclass(arg, BaseModel)]
-    return models[0] if len(models) == 1 else None
+def _tagged_variant(members: list[Any], discriminator: Any, tag: int | str) -> Any:
+    """The member of a discriminated union whose tag is ``tag``, else ``None``.
+
+    A callable discriminator's member carries the tag in its ``Tag``; a field discriminator's member
+    carries it in that field's literal.
+    """
+    for member in members:
+        target, *metadata = get_args(member) if get_origin(member) is Annotated else (member,)
+        tags = [meta.tag for meta in metadata if isinstance(meta, Tag)]
+        if tags:
+            if tag in tags:
+                return target
+            continue
+        if isinstance(discriminator, str) and _is_model(target):
+            tag_field = target.model_fields.get(discriminator)
+            if tag_field is not None and tag in get_args(tag_field.annotation):
+                return target
+    return None
+
+
+def _is_model(annotation: Any) -> TypeGuard[type[BaseModel]]:
+    return isinstance(annotation, type) and issubclass(annotation, BaseModel)
 
 
 def _rule_text(error: ErrorDetails) -> str:

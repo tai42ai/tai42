@@ -104,6 +104,36 @@ def test_validate_body_names_the_field_of_the_tagged_variant() -> None:
     assert "secret-count" not in message
 
 
+class _Listed(BaseModel):
+    items: list[_Probe] = []
+    tagged: list[Annotated[_ProbeLeft | _ProbeRight, Field(discriminator="kind")]] = []
+    tags: list[str] | None = None
+
+
+def test_validate_body_names_a_list_item_by_its_index() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Listed, {"items": [{"name": "abc", "count": "secret-count"}], "tags": ["a", 5]}, "listed")
+    message = excinfo.value.message
+    assert message == (
+        "invalid listed: items.0.count: Input should be a valid integer, unable to parse string as an integer; "
+        "tags.1: Input should be a valid string"
+    )
+
+
+def test_validate_body_steps_through_the_tag_of_a_list_item_union() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Listed, {"tagged": [{"kind": "right"}, {"kind": "left", "count": "secret-count"}]}, "listed")
+    assert excinfo.value.message == (
+        "invalid listed: tagged.1.count: Input should be a valid integer, unable to parse string as an integer"
+    )
+
+
+def test_validate_body_names_an_unknown_list_item_tag_without_echoing_it() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Listed, {"tagged": [{"kind": "secret-tag-value"}]}, "listed")
+    assert excinfo.value.message == "invalid listed: tagged.0: 'kind' must be one of the expected tags: 'left', 'right'"
+
+
 # -- request_with_body -------------------------------------------------------------
 
 

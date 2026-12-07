@@ -7,7 +7,6 @@ is refused here only above the deployment ceiling; ``kind_settings`` is the kind
 
 from __future__ import annotations
 
-from pydantic import ValidationError
 from tai42_contract.sessions import AgentTemplateBody, is_tool_pattern
 
 from tai42_skeleton.app import instance
@@ -15,14 +14,6 @@ from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions.kind_registry import installed_kind
 from tai42_skeleton.sessions.network_tier import ceiling_refusal
-
-
-def validation_errors_text(exc: ValidationError) -> str:
-    """Each failed field's dotted path and message, never the value it was given."""
-    return "; ".join(
-        f"{'.'.join(str(part) for part in error['loc']) or '(root)'}: {error['msg']}"
-        for error in exc.errors(include_url=False, include_input=False)
-    )
 
 
 async def refuse_template(body: AgentTemplateBody) -> None:
@@ -40,4 +31,4 @@ async def refuse_template(body: AgentTemplateBody) -> None:
     validate_body(installed.kind.kind_settings_schema, body.kind_settings, f"kind_settings for kind {body.kind}")
 
 
-__all__ = ["refuse_template", "validation_errors_text"]
+__all__ = ["refuse_template"]

@@ -35,6 +35,7 @@ from tai42_skeleton.operations import (
     ValidationRejectedError,
     operation,
 )
+from tai42_skeleton.operations.adapter import refusals_text
 from tai42_skeleton.operations.limits import effective_limits, person_count_lock
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.response_models.agent_templates import (
@@ -51,7 +52,7 @@ from tai42_skeleton.operations.sessions.template_requests import (
     AgentTemplateRollback,
     AgentTemplateTags,
 )
-from tai42_skeleton.operations.sessions.template_validation import refuse_template, validation_errors_text
+from tai42_skeleton.operations.sessions.template_validation import refuse_template
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.ownership import owned_create
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
@@ -104,7 +105,7 @@ def _body(
             }
         )
     except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid agent: {validation_errors_text(exc)}") from exc
+        raise ValidationRejectedError(f"invalid agent: {refusals_text(AgentTemplateBody, exc)}") from exc
 
 
 async def _create_counted(name: str, body: AgentTemplateBody, owner: str) -> None:
