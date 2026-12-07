@@ -38,6 +38,7 @@ from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from .._fakes.kit_redis import KitFakeRedis
 from .conftest import WAIT_TIMEOUT_S, _tool_api_route, durable_manager, fixed_settings, hold_thread_turn, poll_until
 from .fake_record_redis import FakeRecordRedis
+from .virtual_time import in_virtual_time
 
 _THREAD = "bridge:line:+15550002222"
 
@@ -211,10 +212,12 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
     await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
 
     # Age the lease most of the way to expiry, then let the heartbeat refresh it — three times
-    # over, well past one lease. Each refresh resets the TTL before B's retry can find it gone.
+    # over, well past one lease. After each refresh a sibling's attempt finds one full lease left.
+    key = source().keyspace.thread_lease_key(_THREAD)
     for _ in range(3):
         fake.advance(1.2)
         await clock.beat()
+        assert await worker_b._lease._try_acquire(key, "sibling") == 2000
         assert not b_in.is_set()
 
     hold.set()
@@ -698,6 +701,7 @@ async def test_an_uncontended_turn_takes_the_lease_without_a_listener(lua):
     assert lua.client.acquire_attempts() == 1
 
 
+@in_virtual_time
 async def test_a_holder_that_dies_is_taken_over_when_its_lease_ends(lua, monkeypatch):
     settings = ConversationsSettings()
     key = settings.keyspace.thread_lease_key(_THREAD)
@@ -708,8 +712,7 @@ async def test_a_holder_that_dies_is_taken_over_when_its_lease_ends(lua, monkeyp
     lease = ThreadTurnLease(lambda: settings)
     async with lease.held(_THREAD):
         assert await lua.client.get(key) != "crashed-holder"
-    assert len(waits) == 1
-    assert 59 < waits[0] <= 60
+    assert waits == [pytest.approx(60, abs=0.01)]
 
 
 async def test_a_lease_without_expiry_is_waited_for_one_lease_length(lua, monkeypatch):
