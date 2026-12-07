@@ -33,6 +33,8 @@ from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage
 
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
+from tai42_kit.llm.model_label import model_label
+from tai42_kit.llm.replay import replayed_classifier
 from tai42_kit.monitoring import resolve_trace_context
 
 QuestionContent = str | dict[str, JsonValue] | list[JsonValue]
@@ -228,7 +230,7 @@ def _check_answers(request: ClassifyRequest, response: ClassifyResponse) -> None
             _check_score(name, question, answer)
 
 
-def _recording_classifier(
+def _monitored_classifier(
     pipeline: Runnable[ClassifyRequest, ClassifyResponse],
 ) -> Runnable[ClassifyRequest, ClassifyResponse]:
     """Wrap ``pipeline`` so every classifier call is checked and recorded to monitoring as a MODEL call.
@@ -319,9 +321,10 @@ def _build_classifier(provider: str, **kwargs) -> Runnable[ClassifyRequest, Clas
             def _to_kit_response(response: ClassifierResponse) -> ClassifyResponse:
                 return ClassifyResponse.model_validate(response.model_dump(mode="json"))
 
-            pipeline = (
-                RunnableLambda(_to_vendor_request) | TypeSafeClassifier(**kwargs) | RunnableLambda(_to_kit_response)
+            classifier = TypeSafeClassifier(**kwargs)
+            pipeline = RunnableLambda(_to_vendor_request) | classifier | RunnableLambda(_to_kit_response)
+            return _monitored_classifier(
+                replayed_classifier(pipeline, model=model_label(classifier), response_type=ClassifyResponse)
             )
-            return _recording_classifier(pipeline)
 
     raise ValueError(f"Unsupported classifier provider: '{provider}'")

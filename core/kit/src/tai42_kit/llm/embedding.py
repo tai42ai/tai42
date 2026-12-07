@@ -18,6 +18,7 @@ from langchain_core.embeddings import Embeddings
 from tai42_kit.llm._carry import carried, parameters, refuse_twice, set_client_option
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.models import _ollama_client_options
+from tai42_kit.llm.replay import replay_embeddings_class
 
 _MODEL = "embedding model"
 
@@ -54,7 +55,7 @@ def _build_embedding(provider: str, **kwargs) -> Embeddings:
                 if "endpoint" in kwargs:
                     refuse_twice("mistral", "base_url", "endpoint")
                 kwargs["endpoint"] = kwargs.pop("base_url")
-            return MistralAIEmbeddings(
+            return replay_embeddings_class(MistralAIEmbeddings)(
                 **carried(
                     "mistral",
                     kwargs,
@@ -71,7 +72,9 @@ def _build_embedding(provider: str, **kwargs) -> Embeddings:
             # ``user_agent`` rides the client's additional headers; ``request_options`` is declared
             # but never applied by the class.
             _user_agent_header("google", kwargs, ("additional_headers", "user-agent"))
-            return GoogleGenerativeAIEmbeddings(
+            return replay_embeddings_class(
+                GoogleGenerativeAIEmbeddings, shaped_by=(("output_dimensionality",), ("task_type",))
+            )(
                 **carried(
                     "google",
                     kwargs,
@@ -92,9 +95,24 @@ def _build_embedding(provider: str, **kwargs) -> Embeddings:
             # through ``client_kwargs``; the client always sets its own user agent, so a flat
             # ``user_agent`` is refused with the other undeclared names.
             _ollama_client_options("ollama", kwargs)
-            return OllamaEmbeddings(**carried("ollama", kwargs, OllamaEmbeddings, frozenset(), model=_MODEL))
+            return replay_embeddings_class(OllamaEmbeddings, shaped_by=(("dimensions",), ("num_ctx",)))(
+                **carried("ollama", kwargs, OllamaEmbeddings, frozenset(), model=_MODEL)
+            )
 
     raise ValueError(f"Unsupported embedding model provider: '{provider}'")
+
+
+# The class itself splits a text into token runs and averages their vectors. ``model_kwargs`` also carries
+# the call's headers, so only its request body is named.
+_OPENAI_SHAPE = (
+    ("dimensions",),
+    ("check_embedding_ctx_length",),
+    ("embedding_ctx_length",),
+    ("tiktoken_enabled",),
+    ("tiktoken_model_name",),
+    ("allowed_special",),
+    ("model_kwargs", "extra_body"),
+)
 
 
 def _build_openai_embedding(kwargs: dict[str, Any]) -> Embeddings:
@@ -115,7 +133,29 @@ def _build_openai_embedding(kwargs: dict[str, Any]) -> Embeddings:
     _user_agent_header("openai", kwargs, ("default_headers", "User-Agent"))
     forwardable = parameters(EmbeddingsCall.create) - {"input", "model"}
     unsent = frozenset({"openai_api_version", "api_version", "headers", "retry_min_seconds", "retry_max_seconds"})
-    return OpenAIEmbeddings(**carried("openai", kwargs, OpenAIEmbeddings, forwardable, unsent=unsent, model=_MODEL))
+    return replay_embeddings_class(OpenAIEmbeddings, shaped_by=_OPENAI_SHAPE)(
+        **carried("openai", kwargs, OpenAIEmbeddings, forwardable, unsent=unsent, model=_MODEL)
+    )
+
+
+# The loader's own names are listed one by one: ``model_kwargs`` and the mappings inside it also carry the
+# hub token. ``tokenizer_kwargs`` is the loader's other name for ``processor_kwargs``.
+_HUGGINGFACE_SHAPE = (
+    ("encode_kwargs",),
+    ("query_encode_kwargs",),
+    ("multi_process",),
+    ("model_kwargs", "revision"),
+    ("model_kwargs", "prompts"),
+    ("model_kwargs", "default_prompt_name"),
+    ("model_kwargs", "truncate_dim"),
+    ("model_kwargs", "backend"),
+    ("model_kwargs", "processor_kwargs", "model_max_length"),
+    ("model_kwargs", "tokenizer_kwargs", "model_max_length"),
+    ("model_kwargs", "model_kwargs", "dtype"),
+    ("model_kwargs", "model_kwargs", "torch_dtype"),
+    ("model_kwargs", "model_kwargs", "file_name"),
+    ("model_kwargs", "model_kwargs", "subfolder"),
+)
 
 
 def _build_huggingface_embedding(kwargs: dict[str, Any]) -> Embeddings:
@@ -131,7 +171,7 @@ def _build_huggingface_embedding(kwargs: dict[str, Any]) -> Embeddings:
         if "token" in kwargs:
             refuse_twice("huggingface", "api_key", "token")
         set_client_option("huggingface", kwargs, ("model_kwargs", "token"), kwargs.pop("api_key"), flat="api_key")
-    return HuggingFaceEmbeddings(
+    return replay_embeddings_class(HuggingFaceEmbeddings, shaped_by=_HUGGINGFACE_SHAPE)(
         **carried("huggingface", kwargs, HuggingFaceEmbeddings, _sentence_transformer_parameters, model=_MODEL)
     )
 

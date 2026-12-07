@@ -21,6 +21,7 @@ import pytest
 # evaluation budget; ``TAI_URL_GUARD_`` covers the SSRF guard policy. Keep in
 # step with the ``env_prefix`` of every settings class under ``src/tai42_kit``.
 _SETTINGS_ENV_PREFIXES = (
+    "MODEL_REPLAY_",
     "LLM_",
     "EMBEDDING_",
     "TRIMMING_MIDDLEWARE_",
