@@ -1298,19 +1298,19 @@ def _store() -> ConversationRecordStore:
     return ConversationRecordStore(ConversationsSettings())
 
 
-# How long ``_settle`` waits for the spawned tasks: the default settles measured up to 1.1 s
-# with the package run alone under heavy host load, and a whole parallel suite runs slower.
-# A settle returns as soon as the tasks are done, so the bound costs a passing test nothing.
-SETTLE_TIMEOUT_S = 10.0
+# How long a wait of these tests runs before it fails. A wait returns as soon as its condition
+# holds, so the bound costs a passing test nothing; it stands well above a run on a loaded host
+# and below the suite's per-test timeout.
+WAIT_TIMEOUT_S = 60.0
 
 
-async def _settle(timeout: float = SETTLE_TIMEOUT_S) -> None:
+async def _settle() -> None:
     """Let the spawned turn, delivery and grace tasks run to completion.
 
-    Raises when a task is still running at ``timeout``: the assertions that follow would
+    Raises when a task is still running at ``WAIT_TIMEOUT_S``: the assertions that follow would
     otherwise read a turn that has not run yet.
     """
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while time.monotonic() < deadline:
         tasks = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
         if not tasks:
@@ -1325,18 +1325,19 @@ async def _settle(timeout: float = SETTLE_TIMEOUT_S) -> None:
     pending = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
     if pending:
         raise AssertionError(
-            f"{len(pending)} turn/delivery task(s) still running after {timeout}s: {[t.get_name() for t in pending]}"
+            f"{len(pending)} turn/delivery task(s) still running after {WAIT_TIMEOUT_S}s: "
+            f"{[t.get_name() for t in pending]}"
         )
 
 
-async def poll_until(predicate: Callable[[], Awaitable[bool]], *, timeout: float = 5.0) -> None:
-    """Await ``predicate`` every 10 ms until it answers true; raise when ``timeout`` passes first."""
-    deadline = time.monotonic() + timeout
+async def poll_until(predicate: Callable[[], Awaitable[bool]]) -> None:
+    """Await ``predicate`` every 10 ms until it answers true; raise when ``WAIT_TIMEOUT_S`` passes first."""
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
     while time.monotonic() < deadline:
         if await predicate():
             return
         await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within the timeout")
+    raise AssertionError(f"condition not met within {WAIT_TIMEOUT_S}s")
 
 
 def _wire(

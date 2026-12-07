@@ -143,7 +143,7 @@ async def test_continue_one_runs_each_message_as_its_own_turn(conversations_env,
     serve_tool(monkeypatch, agent)
 
     ids = [await _accept(t, f"P{t}") for t in ("one", "two", "three")]
-    await _settle(timeout=6.0)
+    await _settle()
 
     records = [await _record(i) for i in ids]
     assert [r.answer_status for r in records] == ["answered", "answered", "answered"]
@@ -161,7 +161,7 @@ async def test_continue_all_carries_the_burst_after_the_running_turn(conversatio
     id2 = await _accept("two", "P2")
     id3 = await _accept("three", "P3")
     agent.release.set()
-    await _settle(timeout=6.0)
+    await _settle()
 
     r1, r2, r3 = await _record(id1), await _record(id2), await _record(id3)
     assert r1.answer == "echo: one"
@@ -194,7 +194,7 @@ async def test_cancel_one_supersedes_the_running_and_middle_messages(conversatio
 
     await poll_until(_two_superseded)
     agent.release.set()
-    await _settle(timeout=6.0)
+    await _settle()
 
     r1, r2, r3 = await _record(id1), await _record(id2), await _record(id3)
     assert r1.delivery_status is DeliveryStatus.SUPERSEDED
@@ -221,7 +221,7 @@ async def test_cancel_all_carries_the_cancelled_message_in_superseded(conversati
 
     await poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
     agent.release.set()
-    await _settle(timeout=6.0)
+    await _settle()
 
     r1, r2, r3 = await _record(id1), await _record(id2), await _record(id3)
     assert r1.delivery_status is DeliveryStatus.SUPERSEDED
@@ -252,7 +252,7 @@ async def test_settle_window_rides_a_burst_into_one_turn(conversations_env, monk
     await asyncio.sleep(0.2)  # inside the lead's settle window
     id2 = await _accept("two", "P2")
     id3 = await _accept("three", "P3")
-    await _settle(timeout=6.0)
+    await _settle()
 
     r1 = await _record(id1)
     assert r1.answer_status == "answered"
@@ -283,7 +283,7 @@ async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_l
     await turn_module.redrive_accepted()
     await asyncio.sleep(0)
     assert (await _record(id1)).delivery_status is DeliveryStatus.ACCEPTED
-    await _settle(timeout=6.0)
+    await _settle()
     assert (await _record(id1)).answer_status == "answered"
 
 
@@ -326,7 +326,7 @@ async def test_the_watcher_ignores_a_marker_not_newer_than_the_batch(conversatio
     await asyncio.sleep(0.1)  # the watcher has polled the marker at least once
     assert (await _record(mid)).delivery_status is DeliveryStatus.ACCEPTED  # not cancelled
     agent.release.set()
-    await _settle(timeout=6.0)
+    await _settle()
     assert (await _record(mid)).answer == "echo: solo"
 
 
@@ -346,7 +346,7 @@ async def test_a_superseded_channel_record_is_terminal_and_never_sent(conversati
     id2 = await _accept("two", "P2")
     await poll_until(lambda: _record_is(id1, DeliveryStatus.SUPERSEDED))
     agent.release.set()
-    await _settle(timeout=6.0)
+    await _settle()
 
     r1 = await _record(id1)
     assert r1.delivery_status is DeliveryStatus.SUPERSEDED
@@ -374,7 +374,7 @@ async def test_a_follower_already_gone_is_skipped_by_the_merge(conversations_env
             two.model_dump() | {"answer_status": None, "answer": None, "delivery_status": "silent"}
         )
     )
-    await _settle(timeout=6.0)
+    await _settle()
 
     captured = tools.calls[0]["arguments"]
     assert [m["text"] for m in captured["messages"]] == ["one"]  # 2 was skipped, not merged
@@ -407,7 +407,7 @@ async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(conversat
         thread_id=thread_id, event=ConversationEvent(event_id="E1", kind="ping", payload={"x": 1})
     )
     result = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
-    await _settle(timeout=6.0)
+    await _settle()
 
     record = await _record(result.message_id)
     assert record.inbound_kind == "event"
@@ -491,7 +491,7 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
     await asyncio.sleep(0.1)  # several poll intervals: an armed watcher would have fired by now
 
     tools.release.set()
-    await _settle(timeout=6.0)
+    await _settle()
 
     event_record = await _record(event_result.message_id)
     assert event_record.inbound_kind == "event"
@@ -528,7 +528,7 @@ async def test_the_api_door_sync_wait_returns_a_superseded_marker_with_successor
     result1 = await asyncio.wait_for(first, 6)  # superseded once the watcher fires
     agent.release.set()  # let the second (surviving) turn finish
     result2 = await asyncio.wait_for(second, 6)
-    await _settle(timeout=6.0)
+    await _settle()
 
     # The first turn was superseded by the second; its sync-wait carries the marker.
     assert result1.answer is not None
@@ -564,7 +564,7 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(conversations_
     )
     r_lead = await asyncio.wait_for(lead, 6)
     r_follower = await asyncio.wait_for(follower, 6)
-    await _settle(timeout=6.0)
+    await _settle()
 
     merged = await _record(r_follower.message_id)
     assert merged.answer_status == "merged"
@@ -815,7 +815,7 @@ async def test_a_cancel_route_persists_the_outcome_outside_the_cancel_watch(conv
     serve_tool(monkeypatch, agent)
 
     mid = await _accept("hi", "P1")
-    await _settle(timeout=6.0)
+    await _settle()
 
     assert order == ["watch-exit", "persist"]  # the outcome is written after the watch tears down
     record = await _record(mid)

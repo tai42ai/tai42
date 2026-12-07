@@ -176,11 +176,11 @@ async def test_a_batched_turn_carries_each_message_quote_in_its_entry(conversati
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     await _accept("the earlier message", "PID1", medium="M-1", quotes=None)
-    await _settle(timeout=6.0)
+    await _settle()
     await _accept("one", "PID2", medium="M-2", quotes="M-1")
     await asyncio.sleep(0.2)  # inside the lead's settle window
     await _accept("two", "PID3", medium="M-3", quotes=None)
-    await _settle(timeout=6.0)
+    await _settle()
 
     entries = tools.calls[1]["arguments"]["messages"]
     assert [entry["text"] for entry in entries] == ["one", "two"]

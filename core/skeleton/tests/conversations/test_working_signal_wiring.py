@@ -27,7 +27,7 @@ from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .conftest import (
-    SETTLE_TIMEOUT_S,
+    WAIT_TIMEOUT_S,
     EchoTool,
     FakeChannel,
     FakeManager,
@@ -202,7 +202,7 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(conversatio
         await _settle()
 
     # Admitted, its target ran: the indicator showed, and the turn's end cleared it.
-    await asyncio.wait_for(signal_channel.cleared.wait(), SETTLE_TIMEOUT_S)
+    await asyncio.wait_for(signal_channel.cleared.wait(), WAIT_TIMEOUT_S)
     frames = [active for active, _, _ in signal_channel.calls]
     assert frames[0] is True
     assert frames[-1] is False

@@ -503,7 +503,7 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
     assert channel.sends == []
 
     agent.release.set()
-    await _settle(timeout=5.0)
+    await _settle()
 
     assert agent.calls == ["one", "two"]
     assert sorted(n.message for n in channel.sends) == ["echo: one", "echo: two"]
