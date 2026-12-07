@@ -56,6 +56,8 @@ from tai42_kit.sandbox.base import (
     LABEL_WORKSPACE,
     LabelledObject,
     ManagedSandbox,
+    image_of,
+    workspace_key_of,
 )
 from tai42_kit.sandbox.conformance import run_sandbox_conformance
 from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, TierProbe, permissive_policy
@@ -104,6 +106,7 @@ __all__ = [
     "StandingCompute",
     "TierProbe",
     "destroy_compute_object",
+    "image_of",
     "list_compute_directories",
     "list_compute_objects",
     "make_compute_directory",
@@ -115,5 +118,6 @@ __all__ = [
     "run_host_process",
     "run_sandbox_conformance",
     "sandbox_settings",
+    "workspace_key_of",
     "write_compute_record",
 ]

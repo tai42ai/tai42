@@ -28,6 +28,7 @@ from tai42_contract.sandbox import (
     PreparedEnvironmentRef,
     Sandbox,
     SandboxDurability,
+    SandboxError,
     SandboxNetwork,
     SandboxPolicy,
     SandboxResourceReading,
@@ -69,6 +70,20 @@ LABEL_SANDBOX = "tai42.sandbox"
 LABEL_WORKSPACE = "tai42.sandbox.workspace"
 LABEL_DURABILITY = "tai42.sandbox.durability"
 LABEL_SESSION = "tai42.sandbox.session"
+
+
+def workspace_key_of(spec: SandboxSessionSpec) -> str:
+    """The key of a policy-resolved spec, which the kit always sets."""
+    if spec.workspace_key is None:
+        raise SandboxError("a policy-resolved sandbox spec reached the provider with no workspace_key")
+    return spec.workspace_key
+
+
+def image_of(spec: SandboxSessionSpec) -> str:
+    """The image of a spec reaching a provider that prepares no environment: the kit refuses it a spec naming one."""
+    if spec.image is None:
+        raise SandboxError("a sandbox spec reached the provider with no image")
+    return spec.image
 
 
 @dataclass(frozen=True)
@@ -170,6 +185,15 @@ class ManagedSandbox(Sandbox):
         workspace_key = spec.workspace_key if spec.workspace_key is not None else f"eph-{uuid.uuid4().hex}"
         return spec.model_copy(update={"workspace_key": workspace_key, "isolation": effective_isolation})
 
+    def _refuse_facets_not_offered(self, spec: SandboxSessionSpec) -> None:
+        """REJECT a spec naming a home disk or a prepared environment where this provider offers none."""
+        if spec.home_path is not None and not self.mounts_home_disk:
+            raise SandboxSpecRejectedError(
+                f"provider cannot honor home_path {spec.home_path!r}: it mounts the one workspace disk and no home disk"
+            )
+        if spec.prepared_environment is not None and not self._offers_prepare_environment():
+            raise SandboxSpecRejectedError("provider cannot honor prepared_environment: it prepares no environment")
+
     def _standard_labels(self, spec: SandboxSessionSpec, session_id: str) -> dict[str, str]:
         """The labels a provider carries on the session objects it makes from ``spec`` for the row ``session_id``."""
         return {
@@ -187,6 +211,7 @@ class ManagedSandbox(Sandbox):
         The create itself, the wake among it, is :func:`~tai42_kit.sandbox.session_create.create_session`.
         """
         effective = self._enforce_policy(spec, self._require_policy())
+        self._refuse_facets_not_offered(effective)
         if effective.prepared_environment is not None:
             await self.prepared_environments.use_for_create(effective.prepared_environment)
         return await session_create.create_session(self, effective, spec)
@@ -507,6 +532,11 @@ class ManagedSandbox(Sandbox):
         """Whether this provider enforces the egress allow-list; not unless the provider declares it."""
         return False
 
+    @property
+    def mounts_home_disk(self) -> bool:
+        """Whether this provider mounts a spec's home disk at its ``home_path``; not unless the provider declares it."""
+        return False
+
     # -- clock ---------------------------------------------------------------
 
     def _now(self) -> datetime:
@@ -586,6 +616,10 @@ class ManagedSandbox(Sandbox):
     async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
         """Build or materialise ``environment`` and return its ref, keyed by its ``cache_key``."""
         raise SandboxVerbNotSupportedError("prepare_environment", type(self).__name__)
+
+    def _offers_prepare_environment(self) -> bool:
+        """Whether this provider overrides the base's refusing default of ``_prepare_environment``."""
+        return type(self)._prepare_environment is not ManagedSandbox._prepare_environment
 
     async def _remove_prepared_environment(self, ref: PreparedEnvironmentRef) -> None:
         """Remove a prepared environment; idempotent on a gone ref."""

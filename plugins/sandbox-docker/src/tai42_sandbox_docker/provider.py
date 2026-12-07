@@ -37,7 +37,9 @@ from tai42_kit.sandbox import (
     LABEL_WORKSPACE,
     LabelledObject,
     ManagedSandbox,
+    image_of,
     remove_fallen_compute,
+    workspace_key_of,
 )
 
 from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
@@ -104,30 +106,6 @@ def _reject_vm(isolation: str | None) -> None:
         )
 
 
-def _workspace_key(spec: SandboxSessionSpec) -> str:
-    """The key of a policy-resolved spec, which the kit always sets."""
-    if spec.workspace_key is None:
-        raise SandboxError("a policy-resolved sandbox spec reached the provider with no workspace_key")
-    return spec.workspace_key
-
-
-def _image(spec: SandboxSessionSpec) -> str:
-    """The image a spec runs: this provider runs a spec's image, and refuses a prepared environment it never made."""
-    if spec.image is None:
-        raise SandboxSpecRejectedError(
-            "provider cannot honor prepared_environment: it prepares no environment and runs a spec's image"
-        )
-    return spec.image
-
-
-def _reject_home_path(home_path: str | None) -> None:
-    """A spec naming a ``home_path`` asks for a second durable disk this provider does not mount — reject it."""
-    if home_path is not None:
-        raise SandboxSpecRejectedError(
-            f"provider cannot honor home_path {home_path!r}: it mounts the one workspace disk and no home disk"
-        )
-
-
 def _network_mode(network: str) -> str:
     mode = _NETWORK_MODES.get(network)
     if mode is None:
@@ -157,7 +135,7 @@ def _workspace_mount(spec: SandboxSessionSpec) -> dict[str, Any]:
     bind mount of any path is ever produced — the single-workspace-mount isolation
     invariant.
     """
-    source = volume_name(_workspace_key(spec)) if spec.durability == "persistent" else ""
+    source = volume_name(workspace_key_of(spec)) if spec.durability == "persistent" else ""
     return {"Target": WORKSPACE_PATH, "Source": source, "Type": "volume", "ReadOnly": False}
 
 
@@ -176,8 +154,7 @@ def build_container_config(
     container's main process, reaping what the execs leave behind.
     """
     _reject_vm(spec.isolation)
-    _reject_home_path(spec.home_path)
-    image = _image(spec)
+    image = image_of(spec)
 
     host_config: dict[str, Any] = {
         "SecurityOpt": ["no-new-privileges"],
@@ -408,7 +385,7 @@ class DockerSandbox(ManagedSandbox):
             sandbox=self,
             session_id=container.id,
             container=container,
-            workspace_key=_workspace_key(spec),
+            workspace_key=workspace_key_of(spec),
             durability=spec.durability,
             base_env=spec.env,
         )
@@ -559,7 +536,7 @@ class DockerSandbox(ManagedSandbox):
         If the engine cannot provide a named volume the persistent request is REJECTED — never downgraded
         to ephemeral.
         """
-        name = volume_name(_workspace_key(spec))
+        name = volume_name(workspace_key_of(spec))
         try:
             await docker.volumes.get(name)
         except DockerError as exc:
@@ -573,7 +550,7 @@ class DockerSandbox(ManagedSandbox):
                     "Name": name,
                     "Labels": {
                         LABEL_SANDBOX: "1",
-                        LABEL_WORKSPACE: _workspace_key(spec),
+                        LABEL_WORKSPACE: workspace_key_of(spec),
                         LABEL_DURABILITY: "persistent",
                     },
                 }

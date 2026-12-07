@@ -27,8 +27,9 @@ holds the command's group with, runs nothing and ends the exec with exit code 12
 line on its stderr. The wrapper keeps a small shell process in the command's group until
 the wrapper ends, so the group keeps its id after the command itself has exited, and a stop
 never signals a group id the container has since given to other processes. Stopping a
-running command (on a kill, a timeout, a one-shot call that fails or is cancelled, or an
-interactive start that fails or is cancelled while it attaches) reads the process-id file
+running command (on a kill, a timeout, a one-shot call that fails or is cancelled or whose
+output passes the exec output bound, or an interactive start that fails or is cancelled
+while it attaches) reads the process-id file
 and kills the command's process group: the command stops, and so does every process it
 started that is still in its group, even when the command itself has already exited. A
 process the command started that left its group is never stopped. The stop then looks
@@ -74,9 +75,16 @@ engine also holds the end of every other command's output in the same session, a
 exit codes, until that reader reads on or its output is closed: another command that ends
 meanwhile ends its output with `SandboxError` once its own grace or its kill's time limit
 has passed, and a `kill()` of such a command returns, since the stop's report does not
-wait on the engine. A command still running at its timeout raises
-`SandboxExecTimeoutError` there, whether its output is read or not and however slowly: its
-output is cut there. When its output ends with the timeout's stop, the timeout counts
+wait on the engine. Either command is read up to the exec output bound
+(`TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES`, default 1 MiB, stdout and stderr counted together).
+A one-shot exec whose output passes the bound is stopped as at its timeout, and its result
+keeps the output up to the bound, is marked `output_truncated` with the bytes dropped
+counted, and carries the command's exit code, or the one the stop read where the command's
+own did not arrive; when neither is known the call raises `SandboxError`. An interactive
+exec whose output passes the bound is ended by a `kill()`, its output cut at the bound and
+its exit marked `output_truncated` the same way. A command still running at its timeout
+raises `SandboxExecTimeoutError` there, whether its output is read or not and however
+slowly: its output is cut there. When its output ends with the timeout's stop, the timeout counts
 every byte of output the command gave, the output still on its way at the timeout
 included; an output that has not ended within 4 s of the stop is noted on the timeout as a
 count that may miss output. When a process the command started still holds the output

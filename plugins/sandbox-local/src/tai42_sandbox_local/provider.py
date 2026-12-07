@@ -31,8 +31,8 @@ enforce and REJECTS the rest LOUDLY, never silently degrading —
   mode deliberately omits);
 - a resource cap (``cpu`` / ``memory_mb``) rejected (the direct mode has no
   cgroup/rlimit cap machinery);
-- a ``home_path`` rejected (the direct mode mounts no second disk), and a
-  ``prepared_environment`` (it prepares none);
+- a ``home_path`` and a ``prepared_environment`` refused by the kit seam: the
+  direct mode mounts no second disk and prepares no environment;
 - ``spec.image`` is INERT — the host itself is the execution environment (the
   operator installs the runtime on the host); the requested reference is recorded
   in the sidecar metadata for traceability, never used to govern the runtime.
@@ -63,6 +63,7 @@ from tai42_kit.sandbox import (
     list_compute_objects,
     make_compute_directory,
     remove_compute_directory,
+    workspace_key_of,
 )
 from tai42_kit.sandbox.ledger import LedgerClientFactory
 
@@ -113,9 +114,7 @@ class LocalSandbox(ManagedSandbox):
         self._reject_unenforceable(spec)
         settings = self._settings()
         root = settings.root
-        key = spec.workspace_key
-        if key is None:
-            raise SandboxError("a policy-resolved sandbox spec reached the provider with no workspace_key")
+        key = workspace_key_of(spec)
 
         sidecar_path: str | None = None
         disk = os.path.join(root, key)
@@ -159,15 +158,6 @@ class LocalSandbox(ManagedSandbox):
             raise SandboxSpecRejectedError(
                 "provider cannot enforce: a cpu/memory_mb cap — the direct/host provider has no "
                 "cgroup/rlimit cap machinery and never runs a capped request uncapped"
-            )
-        if spec.prepared_environment is not None:
-            raise SandboxSpecRejectedError(
-                "provider cannot honor prepared_environment: the direct/host provider prepares no environment"
-            )
-        if spec.home_path is not None:
-            raise SandboxSpecRejectedError(
-                f"provider cannot honor home_path {spec.home_path!r}: the direct/host provider mounts "
-                "the one workspace disk and no home disk"
             )
 
     def _make_workspace(self, path: str, root: str) -> None:

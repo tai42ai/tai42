@@ -525,6 +525,11 @@ class FakeSandbox(ManagedSandbox):
         """The kit-declared dispatch defaults."""
         return SandboxDispatchSettings()
 
+    @property
+    def mounts_home_disk(self) -> bool:
+        """A spec naming a ``home_path`` gets its home map."""
+        return True
+
     async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
         if self.reject_caps and (spec.cpu is not None or spec.memory_mb is not None):
             raise SandboxSpecRejectedError("provider cannot enforce resource caps")

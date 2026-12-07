@@ -27,7 +27,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxSessionSpec
 
-from tai42_kit.sandbox.base import LABEL_SESSION, LabelledObject
+from tai42_kit.sandbox.base import LABEL_SESSION, LabelledObject, workspace_key_of
 from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
 
 RECORD_NAME = "compute.json"
@@ -149,12 +149,10 @@ async def make_compute_directory(parent: Path, spec: SandboxSessionSpec, *, end_
     record that cannot be written removes the directory, which no reader knows yet; a workspace that
     cannot be made removes the directory through :func:`remove_compute_directory`.
     """
-    key = spec.workspace_key
+    key = workspace_key_of(spec)
     session_id = spec.labels.get(LABEL_SESSION)
-    if key is None or session_id is None:
-        raise SandboxError(
-            f"a policy-resolved sandbox spec reached the provider with no workspace_key or no {LABEL_SESSION!r} label"
-        )
+    if session_id is None:
+        raise SandboxError(f"a policy-resolved sandbox spec reached the provider with no {LABEL_SESSION!r} label")
     parent = parent.resolve()
     directory = parent / f"{key}.{uuid.uuid4().hex}"
     try:

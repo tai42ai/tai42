@@ -420,6 +420,11 @@ class FakeSandbox(ManagedSandbox):
         """The kit-declared dispatch defaults."""
         return SandboxDispatchSettings()
 
+    @property
+    def mounts_home_disk(self) -> bool:
+        """A spec naming a ``home_path`` gets its home disk."""
+        return True
+
     # -- the layout -------------------------------------------------------------------------
 
     def workspace_disk(self, workspace_key: str) -> str:
