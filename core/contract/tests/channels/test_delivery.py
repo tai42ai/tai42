@@ -223,7 +223,7 @@ def test_channel_delivery_carries_form_data_and_pages():
     from datetime import UTC, datetime
 
     from tai42_contract.channels import ChannelDelivery
-    from tai42_contract.interactions import FormData, FormOption, FormPage
+    from tai42_contract.interactions import FieldElement, FormData, FormOption, FormPage
 
     schema = {"type": "object", "properties": {"color": {"type": "string"}}}
     delivery = ChannelDelivery(
@@ -232,7 +232,7 @@ def test_channel_delivery_carries_form_data_and_pages():
         answer_format="form",
         schema=schema,
         data=FormData(values={"color": "red"}, options={"color": [FormOption(value="red", label="Red")]}),
-        pages=[FormPage(title="Step", fields=["color"])],
+        pages=[FormPage(title="Step", elements=[FieldElement(kind="field", name="color")])],
         callback_url="https://x/api/interactions/callback/t",
         timeout_at=datetime.now(UTC),
         sensitive=False,
@@ -241,7 +241,7 @@ def test_channel_delivery_carries_form_data_and_pages():
     assert delivery.data.values == {"color": "red"}
     assert delivery.data.options["color"][0].label == "Red"
     assert delivery.pages is not None
-    assert delivery.pages[0].fields == ["color"]
+    assert delivery.pages[0].field_names == ("color",)
 
 
 def test_channel_delivery_carries_reactions_on_form():

@@ -142,9 +142,12 @@ async def ask(
             fails its schema, or options on a non-string property is rejected before
             the question is stored.
         pages: Per-send step layout for a "form" ask (forbidden otherwise). A list of
-            ``{"title": ..., "fields": [prop, ...]}`` splitting the form into ordered
-            steps; every top-level property must appear on exactly one page. Omit for
-            a single-page form. The submitted answer is the union of all pages' fields.
+            ``{"title": ..., "elements": [...]}`` splitting the form into ordered steps.
+            ``elements`` is the page's ordered list, drawn in that order: a field
+            ``{"kind": "field", "name": prop}`` or a display block (``heading``/``body``/
+            ``image``); every top-level property must appear as a field on exactly one
+            page. Omit for a single-page form. The submitted answer is the union of all
+            pages' fields.
         reaction_tool: The handler tool run whenever a declared reaction trigger fires on
             a "form" ask, under the park's rebound identity and state context (forbidden on
             every other format). Pairs with ``reactions`` — each requires the other — and a

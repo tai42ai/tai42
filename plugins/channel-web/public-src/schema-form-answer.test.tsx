@@ -98,8 +98,18 @@ describe('SchemaFormAnswer', () => {
       },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Pick', fields: ['colour'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Say', fields: ['note'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Pick',
+        elements: [{ kind: 'field', name: 'colour' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Say',
+        elements: [{ kind: 'field', name: 'note' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     const { onAnswer } = renderCard(
       formQuestion(
@@ -117,6 +127,40 @@ describe('SchemaFormAnswer', () => {
     await waitFor(() =>
       expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g', note: 'hi' }),
     );
+  });
+
+  it("draws a page's display elements in their place among its fields", () => {
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: {
+        first: { type: 'string', title: 'First' },
+        second: { type: 'string', title: 'Second' },
+      },
+    };
+    const pages: readonly FormPage[] = [
+      {
+        title: 'Both',
+        elements: [
+          { kind: 'heading', text: 'Top', src: null, alt: null, slot: null },
+          { kind: 'field', name: 'first' },
+          { kind: 'body', text: 'Between', src: null, alt: null, slot: null },
+          { kind: 'field', name: 'second' },
+        ],
+        kind: 'input',
+        buttonLabel: null,
+      },
+    ];
+    renderCard(formQuestion(schema, null, pages));
+
+    const top = screen.getByText('Top');
+    const first = screen.getByRole('textbox', { name: 'First' });
+    const between = screen.getByText('Between');
+    const second = screen.getByRole('textbox', { name: 'Second' });
+    const follows = (a: Node, b: Node): boolean =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(top, first)).toBe(true);
+    expect(follows(first, between)).toBe(true);
+    expect(follows(between, second)).toBe(true);
   });
 
   it("folds an option's second line onto its option text as 'label — description'", () => {
@@ -236,8 +280,18 @@ describe('SchemaFormAnswer', () => {
       properties: { first: { type: 'string' }, second: { type: 'string' } },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Your name', fields: ['first'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Your note', fields: ['second'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Your name',
+        elements: [{ kind: 'field', name: 'first' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Your note',
+        elements: [{ kind: 'field', name: 'second' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     const { onAnswer, onAnswered } = renderCard(formQuestion(schema, null, pages));
 
@@ -265,15 +319,15 @@ describe('SchemaFormAnswer', () => {
     const pages: readonly FormPage[] = [
       {
         title: 'Your name',
-        fields: ['first'],
-        display: [],
+        elements: [{ kind: 'field', name: 'first' }],
+
         kind: 'input',
         buttonLabel: 'Continue',
       },
       {
         title: 'Your note',
-        fields: ['second'],
-        display: [],
+        elements: [{ kind: 'field', name: 'second' }],
+
         kind: 'input',
         buttonLabel: 'Send it all',
       },
@@ -300,7 +354,12 @@ describe('SchemaFormAnswer', () => {
       properties: { note: { type: 'string' } },
     };
     const pages: readonly FormPage[] = [
-      { title: '', fields: ['note'], display: [], kind: 'input', buttonLabel: 'Send it all' },
+      {
+        title: '',
+        elements: [{ kind: 'field', name: 'note' }],
+        kind: 'input',
+        buttonLabel: 'Send it all',
+      },
     ];
     renderCard(formQuestion(schema, null, pages));
 
@@ -315,8 +374,18 @@ describe('SchemaFormAnswer', () => {
       properties: { first: { type: 'string' }, second: { type: 'string' } },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Your name', fields: ['first'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Your note', fields: ['second'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Your name',
+        elements: [{ kind: 'field', name: 'first' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Your note',
+        elements: [{ kind: 'field', name: 'second' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     renderCard(formQuestion(schema, null, pages));
 
@@ -331,8 +400,18 @@ describe('SchemaFormAnswer', () => {
       properties: { first: { type: 'string' }, second: { type: 'string' } },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Your name', fields: ['first'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Your note', fields: ['second'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Your name',
+        elements: [{ kind: 'field', name: 'first' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Your note',
+        elements: [{ kind: 'field', name: 'second' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     renderCard(formQuestion(schema, null, pages));
 

@@ -583,14 +583,17 @@ async def test_form_deliver_then_rejection_reuses_the_same_flow_through_the_real
     # The real key path end to end (no hand-seeded cache): a form ask is delivered
     # (create + publish + cache + send), then a door rejection re-sends the SAME Flow —
     # same flow id, entry screen, and per-send data — resolved through the same cache key.
-    from tai42_contract.interactions.models import FormData, FormOption, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
     schema = {
         "type": "object",
         "properties": {"tier": {"type": "string", "enum": ["g", "s"]}, "note": {"type": "string"}},
     }
     data = FormData(values={"note": "hi"}, options={"tier": [FormOption(value="g", label="Gold")]})
-    pages = [FormPage(title="Plan", fields=["tier"]), FormPage(title="Say", fields=["note"])]
+    pages = [
+        FormPage(title="Plan", elements=[FieldElement(kind="field", name="tier")]),
+        FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+    ]
 
     # Deliver: cache miss → create + publish + send.
     fake_httpx.get_responses.append(flow_list_page())
@@ -1221,8 +1224,17 @@ async def test_a_resend_reproduces_the_first_sends_boolean_words(
     from tai42_contract.interactions.models import FieldWording
 
     pages = [
-        {"title": "Ask", "fields": ["note", "qty", "amount", "agree"], "kind": "input", "display": []},
-        {"title": "Check", "fields": [], "kind": "review", "display": []},
+        {
+            "title": "Ask",
+            "elements": [
+                {"kind": "field", "name": "note"},
+                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "amount"},
+                {"kind": "field", "name": "agree"},
+            ],
+            "kind": "input",
+        },
+        {"title": "Check", "elements": [], "kind": "review"},
     ]
     wording = Wording(form=FormWording(fields={"agree": FieldWording(true_label="Si", false_label="Nein")}))
     await _reserve_worded(fake_redis, wording, pages)
@@ -1289,15 +1301,18 @@ async def test_a_correction_re_send_reuses_the_embedded_picture_without_fetching
 ):
     # The pending ask holds the picture already embedded, so a link that died after the first
     # send cannot break the correction: the same Flow, the same data, no second fetch.
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
     from tai42_kit.net import MediaFetchError
 
     link = "https://pics.example/a.jpg"
     pages = [
         FormPage(
             title="Form",
-            fields=list(_FORM_SCHEMA["properties"]),
-            display=[DisplayBlock(kind="image", src=link), DisplayBlock(kind="image", slot="preview", src=link)],
+            elements=[
+                DisplayBlock(kind="image", src=link),
+                DisplayBlock(kind="image", slot="preview", src=link),
+                *(FieldElement(kind="field", name=name) for name in _FORM_SCHEMA["properties"]),
+            ],
         )
     ]
     delivery = make_delivery(answer_format="form", schema=_FORM_SCHEMA, question=_FORM_QUESTION, pages=pages)
@@ -1327,14 +1342,17 @@ async def test_a_correction_re_send_reuses_the_embedded_stored_picture_without_r
     # The pending ask holds the stored picture already embedded, so a picture that expired after
     # the first send cannot break the correction: the same Flow, the same data, no second read.
     from tai42_contract.interactions import MediaNotFoundError, StoredMedia
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     stored = "/api/interactions/media/" + "S" * 43
     pages = [
         FormPage(
             title="Form",
-            fields=list(_FORM_SCHEMA["properties"]),
-            display=[DisplayBlock(kind="image", src=stored), DisplayBlock(kind="image", slot="preview", src=stored)],
+            elements=[
+                DisplayBlock(kind="image", src=stored),
+                DisplayBlock(kind="image", slot="preview", src=stored),
+                *(FieldElement(kind="field", name=name) for name in _FORM_SCHEMA["properties"]),
+            ],
         )
     ]
     stub_app.media.read_result = StoredMedia(mime="image/jpeg", data=PICTURE_JPEG)

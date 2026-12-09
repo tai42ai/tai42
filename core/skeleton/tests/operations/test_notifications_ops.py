@@ -32,6 +32,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions.models import (
+    FieldElement,
     FormData,
     FormOption,
     FormPage,
@@ -529,7 +530,7 @@ async def test_notify_user_forwards_form_data_and_pages(monkeypatch: pytest.Monk
     monkeypatch.setattr(notifications_ops, "_notify_user", helper)
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     data = FormData(values={"name": "Ada"}, options={"name": [FormOption(value="Ada")]})
-    pages = [FormPage(title="You", fields=["name"])]
+    pages = [FormPage(title="You", elements=[FieldElement(kind="field", name="name")])]
 
     await notifications_ops.notify_user("fill this in", channel="web", schema=schema, data=data, pages=pages)
 

@@ -160,7 +160,7 @@ def test_sync_form_ask_forwards_schema_data_pages(monkeypatch: pytest.MonkeyPatc
     assert captured["answer_format"] == "form"
     assert captured["schema"] == {"type": "object", "properties": {"color": {"type": "string"}}}
     assert captured["data"] == {"values": {"color": "blue"}}
-    assert captured["pages"] == [{"title": "p1", "fields": ["color"]}]
+    assert captured["pages"] == [{"title": "p1", "elements": [{"kind": "field", "name": "color"}]}]
     # A plain (non-reacting) form leaves the reaction fields unset.
     assert captured["reaction_tool"] is None
     assert captured["reactions"] is None

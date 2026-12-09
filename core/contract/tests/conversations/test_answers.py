@@ -229,18 +229,18 @@ def test_answer_part_carries_form_prefill_data_and_pages():
     # A reply part can open its form ALREADY FILLED IN: per-send prefill (values +
     # option lists) and a stepped-page layout ride the same form part as its schema.
     from tai42_contract.conversations import AnswerPart
-    from tai42_contract.interactions.models import FormData, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormPage
 
     part = AnswerPart(
         message="tell us your size",
         schema=_part_form_schema(),
         data=FormData(values={"size": "M"}),
-        pages=[FormPage(title="Details", fields=["size"])],
+        pages=[FormPage(title="Details", elements=[FieldElement(kind="field", name="size")])],
     )
     assert part.data is not None
     assert part.data.values == {"size": "M"}
     assert part.pages is not None
-    assert part.pages[0].fields == ["size"]
+    assert part.pages[0].field_names == ("size",)
     assert not part.is_plain_text()
 
 
@@ -262,12 +262,12 @@ def test_answer_part_data_rides_a_form_part_only():
     # ``data``/``pages`` enrich a form's schema; on a non-form part they name a form that
     # is not there and are refused loudly, never silently dropped.
     from tai42_contract.conversations import AnswerPart
-    from tai42_contract.interactions.models import FormData, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormPage
 
     with pytest.raises(ValidationError, match=r"data rides a form part"):
         AnswerPart(message="hi", data=FormData(values={"size": "M"}))
     with pytest.raises(ValidationError, match=r"pages ride a form part"):
-        AnswerPart(message="hi", pages=[FormPage(title="Details", fields=["size"])])
+        AnswerPart(message="hi", pages=[FormPage(title="Details", elements=[FieldElement(kind="field", name="size")])])
 
 
 def test_answer_part_bad_prefill_value_is_refused():
@@ -552,8 +552,13 @@ def test_answer_part_refuses_a_time_on_another_page_than_its_date():
             "end_time": {"type": "string", "format": "time", "timeOf": "end"},
         },
     }
-    from tai42_contract.interactions.models import FormPage
+    from tai42_contract.interactions.models import FieldElement, FormPage
 
-    pages = [FormPage(title="Dates", fields=["start", "end"]), FormPage(title="Late", fields=["end_time"])]
+    pages = [
+        FormPage(
+            title="Dates", elements=[FieldElement(kind="field", name="start"), FieldElement(kind="field", name="end")]
+        ),
+        FormPage(title="Late", elements=[FieldElement(kind="field", name="end_time")]),
+    ]
     with pytest.raises(ValidationError, match="property 'end_time' is the time of 'end' and must sit on the same page"):
         AnswerPart(message="hi", schema=schema, pages=pages)

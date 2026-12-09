@@ -494,14 +494,6 @@ fieldset.tcw-form-field > legend {
 
 /* -- Display blocks + review step ------------------------------------------- */
 
-/* A step's ordered display-only blocks (headings, body text, images), stacked above
-   its input fields. */
-.tcw-form-display {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tai-space-2);
-}
-
 .tcw-form-display-heading {
   margin: 0;
   color: var(--tai-color-heading);

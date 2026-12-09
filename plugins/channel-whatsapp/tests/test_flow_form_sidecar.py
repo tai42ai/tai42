@@ -13,7 +13,7 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
 async def test_notify_form_sidecar_round_trips_its_pages_option_fields_and_date_bounds(fake_redis: FakeRedis):
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
-    pages = [{"title": "T", "fields": ["a"], "kind": "input", "display": []}]
+    pages = [{"title": "T", "elements": [{"kind": "field", "name": "a"}], "kind": "input"}]
     await cache_flow_form("waba-1", "h1", schema, {"a": "a"}, pages, ["a"], {"a": ["minDate"]})
     assert await get_cached_flow_form("waba-1", "h1") == CachedFlowForm(
         schema=schema, names={"a": "a"}, pages=pages, option_fields=["a"], date_bounds={"a": ["minDate"]}

@@ -20,7 +20,7 @@ import json
 
 import httpx
 import pytest
-from tai42_contract.interactions.models import FormData, FormOption, FormPage, FormReactions
+from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage, FormReactions
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.channel.forms import NOTIFY_FORM_TOKEN_PREFIX
@@ -291,7 +291,10 @@ async def test_published_flow_with_prefill_and_options_carries_no_recipient_iden
         "properties": {"tier": {"type": "string", "enum": ["g", "s"]}, "note": {"type": "string"}},
     }
     data = FormData(values={"note": "prefill-xyzzy"}, options={"tier": [FormOption(value="g", label="Gold")]})
-    pages = [FormPage(title="Plan", fields=["tier"]), FormPage(title="Say", fields=["note"])]
+    pages = [
+        FormPage(title="Plan", elements=[FieldElement(kind="field", name="tier")]),
+        FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+    ]
     recipient_phone = ALLOWED_A
     interaction_id = "int-1"
     fake_httpx.get_responses.append(flow_list_page())

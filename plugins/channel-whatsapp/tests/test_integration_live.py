@@ -131,7 +131,7 @@ async def test_stepped_prefilled_form_creates_publishes_and_sends(monkeypatch: p
     # draft), the publish returned 200, and Meta accepted the send — proof that a screen
     # id with a digit and a control-level init-value inside a Form are both gone, across
     # every control type, the boolean included, and the prefill reaches the recipient.
-    from tai42_contract.interactions.models import FormData, FormOption, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
     monkeypatch.setenv("CHANNEL_WHATSAPP_REDIS_URL", "redis://in-memory-fake/0")
     reset_all_settings()
@@ -150,7 +150,12 @@ async def test_stepped_prefilled_form_creates_publishes_and_sends(monkeypatch: p
         values={"note": "prefilled", "tier": "gold", "agree": True},
         options={"tier": [FormOption(value="gold", label="Gold"), FormOption(value="silver", label="Silver")]},
     )
-    pages = [FormPage(title="Details", fields=["note", "tier"]), FormPage(title="Confirm", fields=["agree"])]
+    pages = [
+        FormPage(
+            title="Details", elements=[FieldElement(kind="field", name="note"), FieldElement(kind="field", name="tier")]
+        ),
+        FormPage(title="Confirm", elements=[FieldElement(kind="field", name="agree")]),
+    ]
 
     await WhatsAppChannel().deliver(
         make_delivery(
@@ -372,8 +377,12 @@ async def test_a_boolean_review_readback_publishes_without_validation_errors():
         "properties": {"agree": {"type": "boolean", "title": "Agree"}, "note": {"type": "string"}},
     }
     pages = [
-        {"title": "Ask", "fields": ["agree", "note"], "kind": "input"},
-        {"title": "Check", "fields": [], "kind": "review"},
+        {
+            "title": "Ask",
+            "elements": [{"kind": "field", "name": "agree"}, {"kind": "field", "name": "note"}],
+            "kind": "input",
+        },
+        {"title": "Check", "elements": [], "kind": "review"},
     ]
     flow_json, _ = build_form_flow(schema, pages, boolean_words={"agree": ("Si", "No")})
     async with _probe_flows() as flows:
@@ -415,8 +424,12 @@ async def test_a_bounded_date_publishes_without_validation_errors():
         "required": ["on", "start", "end"],
     }
     pages = [
-        {"title": "First", "fields": ["on"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["start", "end"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "on"}], "kind": "input"},
+        {
+            "title": "Second",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
     ]
     flow_json, _ = build_form_flow(schema, pages)
     assert "data_api_version" not in flow_json
@@ -449,8 +462,16 @@ async def test_a_multi_value_visible_when_publishes_without_validation_errors():
         "required": ["kind", "target", "day"],
     }
     two_pages = [
-        {"title": "First", "fields": ["kind"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["target", "day", "note"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "kind"}], "kind": "input"},
+        {
+            "title": "Second",
+            "elements": [
+                {"kind": "field", "name": "target"},
+                {"kind": "field", "name": "day"},
+                {"kind": "field", "name": "note"},
+            ],
+            "kind": "input",
+        },
     ]
     layouts = [build_form_flow(schema, pages, option_fields={"target"})[0] for pages in (None, two_pages)]
     endpoint_uri = whatsapp_settings().flow_endpoint_uri
@@ -557,23 +578,27 @@ def _slotted_pages(picture: str) -> list[dict[str, Any]]:
     return [
         {
             "title": "Overview",
-            "fields": ["note"],
-            "kind": "input",
-            "display": [
+            "elements": [
                 {"kind": "image", "src": picture, "alt": "Chart"},
                 {"kind": "heading", "slot": "total", "text": "Total 42"},
                 {"kind": "body", "slot": "preview", "text": "Preview"},
                 {"kind": "image", "slot": "chart", "src": picture, "alt": "Chart"},
+                {"kind": "field", "name": "note"},
             ],
+            "kind": "input",
         },
-        {"title": "Confirm", "fields": ["agree"], "kind": "input", "display": [{"kind": "body", "slot": "tier"}]},
+        {
+            "title": "Confirm",
+            "elements": [{"kind": "body", "slot": "tier"}, {"kind": "field", "name": "agree"}],
+            "kind": "input",
+        },
     ]
 
 
 def _picture_pages(*pictures: str) -> list[dict[str, Any]]:
     """One page drawing each of ``pictures`` as a static image, ahead of one text field."""
     display = [{"kind": "image", "src": picture, "alt": "Chart"} for picture in pictures]
-    return [{"title": "Pictures", "fields": ["note"], "kind": "input", "display": display}]
+    return [{"title": "Pictures", "elements": [*display, {"kind": "field", "name": "note"}], "kind": "input"}]
 
 
 async def _create_outcome(flows: _ProbeFlows, flow_json: dict[str, Any]) -> str:
@@ -619,7 +644,7 @@ async def test_endpoint_driven_display_slots_publish_without_validation_errors()
         "properties": {**_SLOT_SCHEMA["properties"], "email": {"type": "string", "title": "Email", "format": "email"}},
     }
     pages = _slotted_pages(_b64(_png(8)))
-    pages[0]["fields"] = ["note", "email"]
+    pages[0]["elements"].append({"kind": "field", "name": "email"})
     flow_json, _ = build_form_flow(schema, pages)
     assert flow_json["data_api_version"] == "3.0"
     tier = slot_datanames(pages)["tier"]
@@ -634,21 +659,25 @@ async def _deliver_slotted_form(
 ) -> SendOutcome:
     # A two-page static form whose slotted picture and heading start from the send's data, delivered
     # through the real Graph API; the outcome of the send.
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     monkeypatch.setenv("CHANNEL_WHATSAPP_REDIS_URL", "redis://in-memory-fake/0")
     reset_all_settings()
     pages = [
         FormPage(
             title="Overview",
-            fields=["note"],
-            display=[
+            elements=[
                 DisplayBlock(kind="image", slot="chart", src=_b64(picture), alt="Chart"),
                 DisplayBlock(kind="heading", slot="total", text=heading),
+                FieldElement(kind="field", name="note"),
             ],
         ),
         FormPage(
-            title="Confirm", fields=["agree"], display=[DisplayBlock(kind="body", slot="preview", text="Preview")]
+            title="Confirm",
+            elements=[
+                DisplayBlock(kind="body", slot="preview", text="Preview"),
+                FieldElement(kind="field", name="agree"),
+            ],
         ),
     ]
     return await WhatsAppChannel().deliver(
@@ -721,7 +750,7 @@ async def test_pictured_data_over_the_documented_payload_figure_send_outcome(
     pictures = [_png(310, seed=seed) for seed in range(3)]
     assert all(len(picture) <= _PICTURE_MAX_BYTES for picture in pictures)
     display = [{"kind": "image", "slot": f"chart{n}", "src": _b64(p), "alt": "Chart"} for n, p in enumerate(pictures)]
-    pages = [{"title": "Pictures", "fields": ["note"], "kind": "input", "display": display}]
+    pages = [{"title": "Pictures", "elements": [*display, {"kind": "field", "name": "note"}], "kind": "input"}]
     data = build_flow_data(_NOTE_SCHEMA, {}, {}, pages)
     assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) > _PICTURED_DATA_MAX_BYTES
     try:

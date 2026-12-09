@@ -27,6 +27,7 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     served_media_id,
 )
+from tai42_kit.interactions import display_blocks_of
 from tai42_kit.net import MediaFetchError, UrlGuardError, fetch_media, media_url_host
 from tai42_kit.net.request_body import RequestBodyTooLargeError
 
@@ -79,9 +80,7 @@ async def embed_page_pictures(pages: list[dict[str, Any]] | None) -> list[dict[s
     blocks: list[dict[str, Any]] = []
     places: dict[str, str] = {}
     for page_number, page in enumerate(embedded or [], start=1):
-        images = [
-            block for block in page.get("display") or [] if isinstance(block, dict) and block.get("kind") == "image"
-        ]
+        images = [block for block in display_blocks_of(page["elements"]) if block.get("kind") == "image"]
         for picture_number, block in enumerate(images, start=1):
             if _is_picture_source(block.get("src")):
                 blocks.append(block)

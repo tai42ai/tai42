@@ -52,8 +52,10 @@ const SCHEMA = {
 const PAGES = [
   {
     title: 'Look',
-    fields: ['notes'],
-    display: [{ kind: 'image', src: DISPLAY_IMAGE_URL, alt: 'A display image' }],
+    elements: [
+      { kind: 'image', src: DISPLAY_IMAGE_URL, alt: 'A display image' },
+      { kind: 'field', name: 'notes' },
+    ],
   },
 ];
 
@@ -167,6 +169,49 @@ test('the callback form page draws a display-block image from a remote https sou
   });
 });
 
+/** Two fields with a body text placed between them on one page. */
+const BETWEEN_SCHEMA = {
+  type: 'object',
+  required: [] as string[],
+  properties: { first: { type: 'string', title: 'First' }, second: { type: 'string', title: 'Second' } },
+};
+const BETWEEN_PAGES = [
+  {
+    title: 'Order',
+    elements: [
+      { kind: 'field', name: 'first' },
+      { kind: 'body', text: 'Between the fields' },
+      { kind: 'field', name: 'second' },
+    ],
+  },
+];
+
+test('the callback form page draws a display element between the two fields it sits between', async ({
+  page,
+  request,
+}) => {
+  const { ticket, answered } = await openCallbackForm(page, request, 'formbetween', {
+    schema: BETWEEN_SCHEMA,
+    pages: BETWEEN_PAGES,
+  });
+  await gotoCallbackPage(page, ticket);
+
+  // In document order: the first field's row, then the body text, then the second field's row.
+  await expect(page.getByText('Between the fields')).toBeVisible();
+  const drawn = await page
+    .locator('[data-field-row], .display-body')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-field-row') ?? node.textContent));
+  expect(drawn).toEqual(['first', 'Between the fields', 'second']);
+
+  await page.locator('[data-field="first"]').fill('one');
+  await page.locator('[data-field="second"]').fill('two');
+  await page.getByRole('button', { name: 'Submit' }).click();
+  expect(await askResult(answered)).toEqual({
+    kind: 'result',
+    result: { answer: { first: 'one', second: 'two' }, reply_to: null, params: null },
+  });
+});
+
 /** The https source the `e2e_form_image_reaction` handler fills the `chart` image slot with. */
 const SLOT_IMAGE_URL = 'https://images.e2e.test/slot.png';
 
@@ -180,10 +225,10 @@ const SLOTTED_SCHEMA = {
 const SLOTTED_PAGES = [
   {
     title: 'Look',
-    fields: ['picture'],
-    display: [
+    elements: [
       { kind: 'image', slot: 'chart', alt: 'Chart' },
       { kind: 'body', slot: 'total', text: 'pending' },
+      { kind: 'field', name: 'picture' },
     ],
   },
 ];
@@ -327,8 +372,8 @@ const REQUIRED_STEP_SCHEMA = {
   properties: { label: { type: 'string', title: 'Label' }, note: { type: 'string', title: 'Note' } },
 };
 const REQUIRED_STEP_PAGES = [
-  { title: 'Label', fields: ['label'] },
-  { title: 'Note', fields: ['note'] },
+  { title: 'Label', elements: [{ kind: 'field', name: 'label' }] },
+  { title: 'Note', elements: [{ kind: 'field', name: 'note' }] },
 ];
 
 for (const own of [true, false]) {

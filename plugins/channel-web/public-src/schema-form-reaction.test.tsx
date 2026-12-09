@@ -56,8 +56,8 @@ describe('SchemaFormAnswer reactions', () => {
     const pages: readonly FormPage[] = [
       {
         title: '',
-        fields: ['qty'],
-        display: [block({ kind: 'body', slot: 'total' })],
+        elements: [block({ kind: 'body', slot: 'total' }), { kind: 'field', name: 'qty' }],
+
         kind: 'input',
         buttonLabel: null,
       },
@@ -313,8 +313,21 @@ describe('SchemaFormAnswer reactions', () => {
       },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Pick', fields: ['qty', 'colour'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Say', fields: ['note'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Pick',
+        elements: [
+          { kind: 'field', name: 'qty' },
+          { kind: 'field', name: 'colour' },
+        ],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Say',
+        elements: [{ kind: 'field', name: 'note' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     renderCard(
       formQuestion(
@@ -446,8 +459,18 @@ describe('SchemaFormAnswer reactions', () => {
       required: ['first'],
     };
     const pages: readonly FormPage[] = [
-      { title: 'One', fields: ['first'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Two', fields: ['second'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'One',
+        elements: [{ kind: 'field', name: 'first' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Two',
+        elements: [{ kind: 'field', name: 'second' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     const { onAnswer } = renderCard(
       formQuestion(
@@ -500,8 +523,18 @@ describe('SchemaFormAnswer reactions', () => {
       },
     };
     const pages: readonly FormPage[] = [
-      { title: 'One', fields: ['first'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Two', fields: ['second'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'One',
+        elements: [{ kind: 'field', name: 'first' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Two',
+        elements: [{ kind: 'field', name: 'second' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     renderCard(formQuestion(schema, null, pages, reactions({ pageAdvanced: ['One'] })));
 
@@ -532,8 +565,18 @@ describe('SchemaFormAnswer reactions', () => {
       required: ['colour'],
     };
     const pages: readonly FormPage[] = [
-      { title: 'One', fields: ['colour'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Two', fields: ['note'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'One',
+        elements: [{ kind: 'field', name: 'colour' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Two',
+        elements: [{ kind: 'field', name: 'note' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     renderCard(
       formQuestion(
@@ -635,8 +678,12 @@ describe('SchemaFormAnswer reactions', () => {
     const pages: readonly FormPage[] = [
       {
         title: '',
-        fields: ['qty', 'colour'],
-        display: [block({ kind: 'body', slot: 'total' })],
+        elements: [
+          block({ kind: 'body', slot: 'total' }),
+          { kind: 'field', name: 'qty' },
+          { kind: 'field', name: 'colour' },
+        ],
+
         kind: 'input',
         buttonLabel: null,
       },
@@ -691,11 +738,12 @@ describe('SchemaFormAnswer display + review', () => {
     const pages: readonly FormPage[] = [
       {
         title: '',
-        fields: ['note'],
-        display: [
+        elements: [
           block({ kind: 'heading', text: 'Welcome' }),
           block({ kind: 'body', text: 'Please fill in' }),
+          { kind: 'field', name: 'note' },
         ],
+
         kind: 'input',
         buttonLabel: null,
       },
@@ -714,11 +762,12 @@ describe('SchemaFormAnswer display + review', () => {
     const pages: readonly FormPage[] = [
       {
         title: '',
-        fields: ['note'],
-        display: [
+        elements: [
           block({ kind: 'image', src: 'https://example.com/a.png', alt: 'A shot' }),
           block({ kind: 'image', alt: 'Only alt' }),
+          { kind: 'field', name: 'note' },
         ],
+
         kind: 'input',
         buttonLabel: null,
       },
@@ -738,8 +787,13 @@ describe('SchemaFormAnswer display + review', () => {
       properties: { name: { type: 'string', title: 'Name' } },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Fill', fields: ['name'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Review', fields: [], display: [], kind: 'review', buttonLabel: null },
+      {
+        title: 'Fill',
+        elements: [{ kind: 'field', name: 'name' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      { title: 'Review', elements: [], kind: 'review', buttonLabel: null },
     ];
     renderCard(formQuestion(schema, { values: { name: 'Ada' }, options: {} }, pages, null));
 
@@ -779,8 +833,11 @@ describe('SchemaFormAnswer text slots', () => {
   const pages: readonly FormPage[] = [
     {
       title: '',
-      fields: ['total'],
-      display: [block({ kind: 'body', slot: 'total', text: 'Not counted yet' })],
+      elements: [
+        block({ kind: 'body', slot: 'total', text: 'Not counted yet' }),
+        { kind: 'field', name: 'total' },
+      ],
+
       kind: 'input',
       buttonLabel: null,
     },
@@ -811,8 +868,11 @@ describe('SchemaFormAnswer image slots', () => {
     return [
       {
         title: '',
-        fields: ['qty'],
-        display: [block({ kind: 'image', slot: 'chart', src, alt: 'Chart' })],
+        elements: [
+          block({ kind: 'image', slot: 'chart', src, alt: 'Chart' }),
+          { kind: 'field', name: 'qty' },
+        ],
+
         kind: 'input',
         buttonLabel: null,
       },

@@ -214,7 +214,10 @@ async def test_get_form_ticket_renders_pages_as_steps(wired):
         "type": "object",
         "properties": {"name": {"type": "string"}, "count": {"type": "integer"}},
     }
-    pages = [{"title": "Who", "fields": ["name"]}, {"title": "How many", "fields": ["count"]}]
+    pages = [
+        {"title": "Who", "elements": [{"kind": "field", "name": "name"}]},
+        {"title": "How many", "elements": [{"kind": "field", "name": "count"}]},
+    ]
     await _seed_form_payload(wired, format_payload={"schema": schema, "pages": pages})
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     assert resp.status_code == 200
@@ -395,8 +398,8 @@ async def test_get_form_ticket_draws_the_length_bounds_on_a_single_line_input(wi
 async def test_get_form_ticket_draws_the_page_button_label_and_chrome(wired):
     schema = {"type": "object", "properties": {"name": {"type": "string"}, "count": {"type": "integer"}}}
     pages = [
-        {"title": "Who", "fields": ["name"], "button_label": "Continue"},
-        {"title": "How many", "fields": ["count"], "button_label": "Send request"},
+        {"title": "Who", "elements": [{"kind": "field", "name": "name"}], "button_label": "Continue"},
+        {"title": "How many", "elements": [{"kind": "field", "name": "count"}], "button_label": "Send request"},
     ]
     payload = {
         "schema": schema,
@@ -494,32 +497,40 @@ async def test_get_form_ticket_draws_the_wording_text_attributes(wired):
     assert "data-text-date_unavailable" not in body
 
 
-async def test_get_form_ticket_renders_display_blocks_and_review(wired):
-    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+async def test_get_form_ticket_renders_display_blocks_among_the_fields_and_review(wired):
+    schema = {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"}}}
     pages = [
         {
             "title": "Who",
-            "fields": ["name"],
-            "display": [
+            "elements": [
                 {"kind": "heading", "text": "Your details"},
+                {"kind": "field", "name": "name"},
                 {"kind": "body", "text": "Tell us who you are."},
+                {"kind": "field", "name": "age"},
                 {"kind": "image", "src": "https://cdn.example/x.png", "alt": "a logo"},
             ],
         },
-        {"title": "Review", "kind": "review", "fields": [], "display": [{"kind": "body", "text": "Confirm?"}]},
+        {"title": "Review", "kind": "review", "elements": [{"kind": "body", "text": "Confirm?"}]},
     ]
     await _seed_form_payload(wired, format_payload={"schema": schema, "pages": pages})
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     body = bytes(resp.body).decode()
-    assert "<h3>Your details</h3>" in body
-    assert '<p class="display-body">Tell us who you are.</p>' in body
-    assert '<img src="https://cdn.example/x.png" alt="a logo">' in body
+    drawn = [
+        "<h3>Your details</h3>",
+        'data-field="name"',
+        '<p class="display-body">Tell us who you are.</p>',
+        'data-field="age"',
+        '<img src="https://cdn.example/x.png" alt="a logo">',
+        '<p class="display-body">Confirm?</p>',
+        "<dl data-readback></dl>",
+    ]
+    positions = [body.index(marker) for marker in drawn]
+    # Every element draws at its declared place; the review step's display precedes its readback.
+    assert positions == sorted(positions)
     # The page policy admits the image sources a display block draws from: a remote https
     # url and the deployment's own same-origin served-media reference.
     directives = [directive.strip() for directive in resp.headers["content-security-policy"].split(";")]
     assert "img-src 'self' https:" in directives
-    # The review step carries the generic readback target and no input field.
-    assert "<dl data-readback></dl>" in body
     # The readback is driven from the labels embedded on the form.
     assert "data-labels=" in body
 
@@ -531,11 +542,11 @@ async def test_get_form_ticket_marks_slotted_images_so_the_script_draws_a_reacti
     pages = [
         {
             "title": "Who",
-            "fields": ["name"],
-            "display": [
+            "elements": [
                 {"kind": "image", "slot": "chart", "src": "https://cdn.example/1.png", "alt": "Chart"},
                 {"kind": "image", "slot": "badge", "alt": "Badge"},
                 {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "name"},
             ],
         },
     ]
@@ -556,10 +567,10 @@ async def test_get_form_ticket_keeps_a_slotted_text_block_own_text_for_a_null_va
     pages = [
         {
             "title": "Who",
-            "fields": ["name"],
-            "display": [
+            "elements": [
                 {"kind": "heading", "slot": "title", "text": "Your <entry>"},
                 {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "name"},
             ],
         },
     ]
@@ -895,8 +906,16 @@ def test_an_instant_pair_marks_its_end_and_a_mixed_pair_does_not():
 
 def test_the_review_readback_lists_each_time_after_its_date():
     pages = [
-        {"title": "When", "fields": ["start", "end", "start_time", "end_time"]},
-        {"title": "Review", "kind": "review", "fields": []},
+        {
+            "title": "When",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+                {"kind": "field", "name": "start_time"},
+                {"kind": "field", "name": "end_time"},
+            ],
+        },
+        {"title": "Review", "kind": "review", "elements": []},
     ]
     body = _page(_timed_range(), pages=pages)
     match = re.search(r'data-labels="([^"]*)"', body)
@@ -1085,3 +1104,100 @@ def test_the_whole_form_check_holds_the_first_page_that_fails_with_its_sentence_
     assert "if (stepValid(i)) { continue; }" in whole
     assert "current = i; show(i); stepValid(i);" in whole
     assert whole.index("if (stepValid(i)) { continue; }") < whole.index("current = i; show(i); stepValid(i);")
+
+
+# === a page's display elements drawn among its fields =========================
+
+
+def _markup(body: str) -> str:
+    return body.split("<script>")[0]
+
+
+def _drawn_order(body: str) -> list[str]:
+    # The page's controls and display blocks, in markup order: a field by name, a block by its text.
+    markup = _markup(body)
+    found = [(m.start(), m.group(1)) for m in re.finditer(r'<input data-field="([^"]+)"', markup)]
+    found += [(m.start(), m.group(1)) for m in re.finditer(r'<p class="display-body">([^<]*)</p>', markup)]
+    return [name for _start, name in sorted(found)]
+
+
+def test_a_display_element_between_two_fields_draws_between_them():
+    body = _page(
+        {"left": {"type": "string"}, "right": {"type": "string"}},
+        pages=[
+            {
+                "title": "Numbers",
+                "elements": [
+                    {"kind": "field", "name": "left"},
+                    {"kind": "body", "text": "Between"},
+                    {"kind": "field", "name": "right"},
+                ],
+            }
+        ],
+    )
+    assert _drawn_order(body) == ["left", "Between", "right"]
+
+
+def test_leading_and_trailing_display_elements_lead_and_trail():
+    body = _page(
+        {"left": {"type": "string"}},
+        pages=[
+            {
+                "title": "One",
+                "elements": [
+                    {"kind": "body", "text": "First"},
+                    {"kind": "field", "name": "left"},
+                    {"kind": "body", "text": "Last"},
+                ],
+            }
+        ],
+    )
+    assert _drawn_order(body) == ["First", "left", "Last"]
+
+
+def test_a_display_element_between_a_date_and_its_time_draws_after_the_time():
+    # A conditional field keeps the range unmerged, so each time draws as its own row after its date.
+    note = {"note": {"type": "string", "visibleWhen": {"field": "end", "equals": "2026-01-01"}}}
+    names = ["start", "start_time", "end", "end_time", "note"]
+    elements = [{"kind": "field", "name": name} for name in names]
+    elements.insert(1, {"kind": "body", "text": "Between"})
+    body = _page(_timed_range(**note), pages=[{"title": "When", "elements": elements}])
+    assert _drawn_order(body) == ["start", "start_time", "Between", "end", "end_time", "note"]
+
+
+def test_a_display_element_between_a_drawn_range_start_and_end_draws_after_the_range():
+    body = _page(
+        {
+            "start": {"type": "string", "format": "date"},
+            "end": {"type": "string", "format": "date", "rangeStart": "start"},
+        },
+        pages=[
+            {
+                "title": "When",
+                "elements": [
+                    {"kind": "field", "name": "start"},
+                    {"kind": "body", "text": "Between"},
+                    {"kind": "field", "name": "end"},
+                ],
+            }
+        ],
+    )
+    markup = _markup(body)
+    assert markup.index("</fieldset>") < markup.index("Between")
+    assert _drawn_order(body) == ["start", "end", "Between"]
+
+
+def test_a_review_page_draws_its_display_elements_then_the_readback():
+    body = _page(
+        {"left": {"type": "string"}},
+        pages=[
+            {"title": "One", "elements": [{"kind": "field", "name": "left"}]},
+            {
+                "title": "Check",
+                "kind": "review",
+                "elements": [{"kind": "heading", "text": "Look"}, {"kind": "body", "text": "Confirm?"}],
+            },
+        ],
+    )
+    review = _markup(body).split('data-page-title="Check"', 1)[1]
+    assert review.index("<h3>Look</h3>") < review.index("Confirm?") < review.index("<dl data-readback></dl>")

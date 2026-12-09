@@ -5338,7 +5338,7 @@
       },
       "DisplayBlock": {
         "additionalProperties": false,
-        "description": "One ordered display element shown on a form page beside its input fields. Frozen.\n\n``kind`` chooses the element: ``heading`` and ``body`` carry ``text``; ``image``\ncarries a ``src`` (its reference) and an optional ``alt`` (the text a surface that\ncannot draw the image shows instead). A block is either STATIC — its ``text``/``src``\nis given here — or declares a ``slot``: a name a form reaction's ``display`` update\nfills while the form is open (a computed total is a display slot). A static block\nrequires its content; a slotted block may omit it (the reaction supplies it). A\nblock carries only the content its ``kind`` allows (no ``src``/``alt`` on text, no\n``text`` on an image). Raises ``ValueError`` on any ill-formed combination.",
+        "description": "One display element of a form page, drawn at its place among the page's fields. Frozen.\n\n``kind`` chooses the element: ``heading`` and ``body`` carry ``text``; ``image``\ncarries a ``src`` (its reference) and an optional ``alt`` (the text a surface that\ncannot draw the image shows instead). A block is either STATIC — its ``text``/``src``\nis given here — or declares a ``slot``: a name a form reaction's ``display`` update\nfills while the form is open (a computed total is a display slot). A static block\nrequires its content; a slotted block may omit it (the reaction supplies it). A\nblock carries only the content its ``kind`` allows (no ``src``/``alt`` on text, no\n``text`` on an image). Raises ``ValueError`` on any ill-formed combination.",
         "properties": {
           "alt": {
             "anyOf": [
@@ -5799,6 +5799,27 @@
           "outcome"
         ],
         "title": "FanoutWorkerResult",
+        "type": "object"
+      },
+      "FieldElement": {
+        "additionalProperties": false,
+        "description": "One input field of a form page: the top-level property it collects. Frozen.\n\n``name`` is non-blank; :func:`check_form_pages` checks it names a declared property.",
+        "properties": {
+          "kind": {
+            "const": "field",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "FieldElement",
         "type": "object"
       },
       "FieldWording": {
@@ -6405,7 +6426,7 @@
       },
       "FormPage": {
         "additionalProperties": false,
-        "description": "One step of a stepped form. Frozen.\n\n``title`` heads the step. ``fields`` names the top-level properties collected on an\nINPUT page (``kind == \"input\"``, the default); a REVIEW page (``kind == \"review\"``)\ncarries NO input fields (a terminal/summary step) and so has an empty ``fields``.\n``display`` is the ordered list of :class:`DisplayBlock` shown on the page. Across a\nform's ``pages`` every property appears exactly once on the INPUT pages (the\ninteraction request enforces the coverage); absent ``pages`` means one page.\n\n``button_label`` is the text of the page's primary button — the one that advances from\nan input page or submits from the last — in the sender's own words and the end-user's\nlanguage; absent, the surface shows its own generic word. A page's primary button is\nlabelled HERE, on the page; the texts that are not a page's — the one that opens the form,\nthe one that cancels it, and every other platform-drawn word of the send — are the wording\ncatalogue's (``wording.form`` and its sibling chapters). The platform's word is the default\non every one of them.",
+        "description": "One step of a stepped form. Frozen.\n\n``title`` heads the step. ``elements`` is the page's one ordered list: each element is a\n:class:`FieldElement` (a top-level property collected here) or a :class:`DisplayBlock`,\nand every surface draws them in this order. An INPUT page (``kind == \"input\"``, the\ndefault) carries at least one field element; a REVIEW page (``kind == \"review\"``) carries\nnone (a terminal/summary step). Across a form's ``pages`` every property appears exactly\nonce on the INPUT pages (the interaction request enforces the coverage); absent ``pages``\nmeans one page.\n\n``button_label`` is the text of the page's primary button — the one that advances from\nan input page or submits from the last — in the sender's own words and the end-user's\nlanguage; absent, the surface shows its own generic word. A page's primary button is\nlabelled HERE, on the page; the texts that are not a page's — the one that opens the form,\nthe one that cancels it, and every other platform-drawn word of the send — are the wording\ncatalogue's (``wording.form`` and its sibling chapters). The platform's word is the default\non every one of them.",
         "properties": {
           "button_label": {
             "anyOf": [
@@ -6419,19 +6440,27 @@
             "default": null,
             "title": "Button Label"
           },
-          "display": {
-            "default": [],
+          "elements": {
             "items": {
-              "$ref": "#/components/schemas/DisplayBlock"
+              "discriminator": {
+                "mapping": {
+                  "body": "#/components/schemas/DisplayBlock",
+                  "field": "#/components/schemas/FieldElement",
+                  "heading": "#/components/schemas/DisplayBlock",
+                  "image": "#/components/schemas/DisplayBlock"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/FieldElement"
+                },
+                {
+                  "$ref": "#/components/schemas/DisplayBlock"
+                }
+              ]
             },
-            "title": "Display",
-            "type": "array"
-          },
-          "fields": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Fields",
+            "title": "Elements",
             "type": "array"
           },
           "kind": {
@@ -6450,7 +6479,7 @@
         },
         "required": [
           "title",
-          "fields"
+          "elements"
         ],
         "title": "FormPage",
         "type": "object"
@@ -10162,7 +10191,7 @@
               }
             ],
             "default": null,
-            "description": "Optional stepped layout over schema: each page names the top-level properties shown on one step, and across the pages every property appears exactly once. Rides ONLY a form send — present without schema is a 400. A page that omits, duplicates, or names an unknown property is a 400.",
+            "description": "Optional stepped layout over schema: each page's ordered elements are the fields (top-level properties) and display blocks drawn on one step, in that order, and across the pages every property appears as a field exactly once. Rides ONLY a form send — present without schema is a 400. A page that omits, duplicates, or names an unknown property is a 400.",
             "title": "Pages"
           },
           "recipient": {

@@ -1,8 +1,8 @@
 """Per-send form models and their against-schema validation.
 
 ``FormOption``/``FormData``/``FormPage`` are the per-send data layered over a form's
-published schema; ``DisplayBlock`` is an ordered display element (heading/body/image) a
-page shows beside its input fields.
+published schema. A page is one ordered list of elements: a ``FieldElement`` (an input field)
+or a ``DisplayBlock`` (heading/body/image); a page draws its elements in list order.
 ``check_form_data``/``check_form_pages``/``check_form_reactions`` cross-check that data
 against the schema (prefilled values, per-send option lists, one-page-per-property
 coverage with unique display slots, and reaction triggers that name real fields/pages).
@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tai42_contract.interactions.models.form_dates import check_time_pages
 from tai42_contract.interactions.models.form_reactions import FormReactions
@@ -146,7 +146,7 @@ class FormData(BaseModel):
 
 
 class DisplayBlock(BaseModel):
-    """One ordered display element shown on a form page beside its input fields. Frozen.
+    """One display element of a form page, drawn at its place among the page's fields. Frozen.
 
     ``kind`` chooses the element: ``heading`` and ``body`` carry ``text``; ``image``
     carries a ``src`` (its reference) and an optional ``alt`` (the text a surface that
@@ -189,15 +189,39 @@ class DisplayBlock(BaseModel):
         return self
 
 
+class FieldElement(BaseModel):
+    """One input field of a form page: the top-level property it collects. Frozen.
+
+    ``name`` is non-blank; :func:`check_form_pages` checks it names a declared property.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["field"]
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name_non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("form field element name must be non-blank")
+        return value
+
+
+#: One element of a form page, told apart by its ``kind``: a field or a display block.
+FormPageElement = Annotated[FieldElement | DisplayBlock, Field(discriminator="kind")]
+
+
 class FormPage(BaseModel):
     """One step of a stepped form. Frozen.
 
-    ``title`` heads the step. ``fields`` names the top-level properties collected on an
-    INPUT page (``kind == "input"``, the default); a REVIEW page (``kind == "review"``)
-    carries NO input fields (a terminal/summary step) and so has an empty ``fields``.
-    ``display`` is the ordered list of :class:`DisplayBlock` shown on the page. Across a
-    form's ``pages`` every property appears exactly once on the INPUT pages (the
-    interaction request enforces the coverage); absent ``pages`` means one page.
+    ``title`` heads the step. ``elements`` is the page's one ordered list: each element is a
+    :class:`FieldElement` (a top-level property collected here) or a :class:`DisplayBlock`,
+    and every surface draws them in this order. An INPUT page (``kind == "input"``, the
+    default) carries at least one field element; a REVIEW page (``kind == "review"``) carries
+    none (a terminal/summary step). Across a form's ``pages`` every property appears exactly
+    once on the INPUT pages (the interaction request enforces the coverage); absent ``pages``
+    means one page.
 
     ``button_label`` is the text of the page's primary button — the one that advances from
     an input page or submits from the last — in the sender's own words and the end-user's
@@ -211,10 +235,19 @@ class FormPage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     title: str
-    fields: list[str]
-    display: list[DisplayBlock] = []
+    elements: list[FormPageElement]
     kind: Literal["input", "review"] = "input"
     button_label: str | None = None
+
+    @property
+    def field_names(self) -> tuple[str, ...]:
+        """The names of the page's field elements, in page order."""
+        return tuple(element.name for element in self.elements if isinstance(element, FieldElement))
+
+    @property
+    def display_blocks(self) -> tuple[DisplayBlock, ...]:
+        """The page's display elements, in page order."""
+        return tuple(element for element in self.elements if isinstance(element, DisplayBlock))
 
     @field_validator("title")
     @classmethod
@@ -233,13 +266,12 @@ class FormPage(BaseModel):
     @model_validator(mode="after")
     def _check_fields_for_kind(self) -> FormPage:
         # An input page collects at least one field; a review page carries none (it is a
-        # terminal summary step). An empty ``fields`` is therefore valid iff the page is a
-        # review page, and a review page naming fields is a caller bug.
+        # terminal summary step). Display elements are allowed on both.
         if self.kind == "review":
-            if self.fields:
+            if self.field_names:
                 raise ValueError(f"review form page {self.title!r} carries no input fields")
-        elif not self.fields:
-            raise ValueError("form page fields must be a non-empty list")
+        elif not self.field_names:
+            raise ValueError(f"input form page {self.title!r} carries no field element")
         return self
 
 
@@ -503,22 +535,26 @@ def check_form_pages(schema: dict[str, Any], pages: list[FormPage]) -> None:
     a declared property. A display ``slot`` name is unique across all pages (two blocks
     cannot fill the same slot) and is not ``__proto__``. A ``timeOf`` time sits on the page of its
     date (:func:`~tai42_contract.interactions.models.form_dates.check_time_pages`). Raises
-    ``ValueError`` naming the missing / duplicate / unknown field, the misplaced time, or the
-    repeated or refused slot.
+    ``ValueError`` naming the missing / duplicate / unknown field (a field repeated on one page
+    names that page), the misplaced time, or the repeated or refused slot.
     """
     declared = list(_schema_properties(schema))
     seen: list[str] = []
     for page in pages:
-        for field in page.fields:
+        on_page: list[str] = []
+        for field in page.field_names:
             if field not in declared:
                 raise ValueError(f"form page {page.title!r} names unknown property {field!r}")
+            if field in on_page:
+                raise ValueError(f"form page {page.title!r} names property {field!r} more than once")
             if field in seen:
                 raise ValueError(f"form page property {field!r} appears on more than one page")
-            seen.append(field)
+            on_page.append(field)
+        seen.extend(on_page)
     missing = [name for name in declared if name not in seen]
     if missing:
         raise ValueError(f"form pages omit properties: {missing}")
-    check_time_pages(schema, [(page.title, list(page.fields)) for page in pages])
+    check_time_pages(schema, [(page.title, list(page.field_names)) for page in pages])
     _check_display_slots(pages)
 
 
@@ -526,7 +562,7 @@ def _check_display_slots(pages: list[FormPage]) -> None:
     # Each display slot name is unique across the pages and is not the refused name.
     slots: list[str] = []
     for page in pages:
-        for block in page.display:
+        for block in page.display_blocks:
             if block.slot is None:
                 continue
             if block.slot == _REFUSED_FORM_NAME:

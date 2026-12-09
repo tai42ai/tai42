@@ -151,21 +151,24 @@ async def test_form_cache_miss_creates_publishes_then_sends(waba_env, fake_redis
 async def test_form_with_pages_and_data_publishes_once_and_carries_data_per_send(
     waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    from tai42_contract.interactions.models import FormData, FormOption, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
     schema = {
         "type": "object",
         "properties": {"tier": {"type": "string", "enum": ["g", "s"]}, "note": {"type": "string"}},
     }
     data = FormData(values={"note": "hi"}, options={"tier": [FormOption(value="g", label="Gold")]})
-    pages = [FormPage(title="Plan", fields=["tier"]), FormPage(title="Say", fields=["note"])]
+    pages = [
+        FormPage(title="Plan", elements=[FieldElement(kind="field", name="tier")]),
+        FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+    ]
     # The publish key carries the option-bearing set — here ``{"tier"}`` from the ask's data —
     # and the pages exactly as the channel renders them (each with its input kind + empty display).
     _, ask_hash = build_form_flow(
         schema,
         [
-            {"title": "Plan", "fields": ["tier"], "kind": "input", "display": []},
-            {"title": "Say", "fields": ["note"], "kind": "input", "display": []},
+            {"title": "Plan", "elements": [{"kind": "field", "name": "tier"}], "kind": "input"},
+            {"title": "Say", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
         ],
         {"tier"},
     )
@@ -202,10 +205,15 @@ async def test_form_with_pages_and_data_publishes_once_and_carries_data_per_send
 
 
 def _slot_start_pages():
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     block = DisplayBlock(kind="body", slot="total", text="Total: 0")
-    return [FormPage(title="Form", fields=["note", "qty"], display=[block])]
+    return [
+        FormPage(
+            title="Form",
+            elements=[block, FieldElement(kind="field", name="note"), FieldElement(kind="field", name="qty")],
+        )
+    ]
 
 
 async def test_form_send_starts_a_slot_as_its_blocks_own_text(waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -892,19 +900,22 @@ async def test_notify_form_prefill_and_pages_reach_send_flow(waba_env, fake_redi
     # form ask's do: the notify Flow is the dynamic per-send Flow (keyed on the
     # (schema, pages, option_fields) triple), and the send navigates to the entry screen
     # injecting the values/options — so the participant's form opens already filled in.
-    from tai42_contract.interactions.models import FormData, FormOption, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
     schema = {
         "type": "object",
         "properties": {"tier": {"type": "string", "enum": ["g", "s"]}, "note": {"type": "string"}},
     }
     data = FormData(values={"note": "hi"}, options={"tier": [FormOption(value="g", label="Gold")]})
-    pages = [FormPage(title="Plan", fields=["tier"]), FormPage(title="Say", fields=["note"])]
+    pages = [
+        FormPage(title="Plan", elements=[FieldElement(kind="field", name="tier")]),
+        FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+    ]
     _, schema_hash = build_form_flow(
         schema,
         [
-            {"title": "Plan", "fields": ["tier"], "kind": "input", "display": []},
-            {"title": "Say", "fields": ["note"], "kind": "input", "display": []},
+            {"title": "Plan", "elements": [{"kind": "field", "name": "tier"}], "kind": "input"},
+            {"title": "Say", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
         ],
         {"tier"},
     )
@@ -930,7 +941,14 @@ async def test_notify_form_send_starts_a_slot_as_its_blocks_own_text(
     # An ask-less form's entry screen data starts a slotted block's slot as the block's own text.
     block = {"kind": "body", "slot": "total", "text": "Total: 0"}
     _, schema_hash = build_form_flow(
-        _FORM_SCHEMA, [{"title": "Form", "fields": ["note", "qty"], "kind": "input", "display": [block]}]
+        _FORM_SCHEMA,
+        [
+            {
+                "title": "Form",
+                "elements": [block, {"kind": "field", "name": "note"}, {"kind": "field", "name": "qty"}],
+                "kind": "input",
+            }
+        ],
     )
     fake_redis.store[_flow_cache_key(schema_hash)] = "flow-nf-slot"
     fake_httpx.responses.append(_accepted("wamid.FLOW"))
@@ -947,16 +965,33 @@ async def test_notify_forms_differing_only_in_a_slots_start_text_share_one_flow_
 ):
     # The start text is send data: both sends resolve the one cached Flow (no publish) and write one
     # sidecar value, while each send's data carries its own start text.
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     def pages(text: str) -> list[FormPage]:
         return [
-            FormPage(title="Form", fields=["note", "qty"], display=[DisplayBlock(kind="body", slot="total", text=text)])
+            FormPage(
+                title="Form",
+                elements=[
+                    DisplayBlock(kind="body", slot="total", text=text),
+                    FieldElement(kind="field", name="note"),
+                    FieldElement(kind="field", name="qty"),
+                ],
+            )
         ]
 
     _, schema_hash = build_form_flow(
         _FORM_SCHEMA,
-        [{"title": "Form", "fields": ["note", "qty"], "kind": "input", "display": [{"kind": "body", "slot": "total"}]}],
+        [
+            {
+                "title": "Form",
+                "elements": [
+                    {"kind": "body", "slot": "total"},
+                    {"kind": "field", "name": "note"},
+                    {"kind": "field", "name": "qty"},
+                ],
+                "kind": "input",
+            }
+        ],
     )
     fake_redis.store[_flow_cache_key(schema_hash)] = "flow-nf-shared"
     sidecars = []
@@ -1400,8 +1435,12 @@ _BOOLEAN_SCHEMA = {
     "properties": {"agree": {"type": "boolean", "title": "Agree"}, "note": {"type": "string"}},
 }
 _BOOLEAN_PAGES = [
-    {"title": "Ask", "fields": ["agree", "note"], "kind": "input", "display": []},
-    {"title": "Check", "fields": [], "kind": "review", "display": []},
+    {
+        "title": "Ask",
+        "elements": [{"kind": "field", "name": "agree"}, {"kind": "field", "name": "note"}],
+        "kind": "input",
+    },
+    {"title": "Check", "elements": [], "kind": "review"},
 ]
 
 
@@ -2016,22 +2055,23 @@ _SLOT_PICTURE_LINK = "https://pics.example/slot.png"
 
 
 def _picture_pages():
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     return [
         FormPage(
             title="Form",
-            fields=["tier", "note"],
-            display=[
+            elements=[
                 DisplayBlock(kind="image", src=_PICTURE_LINK, alt="A picture"),
                 DisplayBlock(kind="image", slot="preview", src=_SLOT_PICTURE_LINK),
+                FieldElement(kind="field", name="tier"),
+                FieldElement(kind="field", name="note"),
             ],
         )
     ]
 
 
 def _image_srcs(pages) -> list:
-    return [block.get("src") for page in pages or [] for block in page["display"] if block["kind"] == "image"]
+    return [block.get("src") for page in pages or [] for block in page["elements"] if block["kind"] == "image"]
 
 
 async def test_a_form_ask_with_a_dead_picture_link_reserves_and_sends_nothing(
@@ -2077,15 +2117,27 @@ async def test_a_notify_form_with_a_picture_link_writes_one_sidecar_without_pict
 ):
     import base64
 
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
-    pages = [FormPage(title="Form", fields=["note", "qty"], display=[DisplayBlock(kind="image", src=_PICTURE_LINK)])]
+    pages = [
+        FormPage(
+            title="Form",
+            elements=[
+                DisplayBlock(kind="image", src=_PICTURE_LINK),
+                FieldElement(kind="field", name="note"),
+                FieldElement(kind="field", name="qty"),
+            ],
+        )
+    ]
     embedded = [
         {
             "title": "Form",
-            "fields": ["note", "qty"],
+            "elements": [
+                {"kind": "image", "src": base64.b64encode(PICTURE_JPEG).decode()},
+                {"kind": "field", "name": "note"},
+                {"kind": "field", "name": "qty"},
+            ],
             "kind": "input",
-            "display": [{"kind": "image", "src": base64.b64encode(PICTURE_JPEG).decode()}],
         }
     ]
     _, schema_hash = build_form_flow(_FORM_SCHEMA, embedded)
@@ -2104,11 +2156,20 @@ async def test_a_notify_form_with_a_picture_link_writes_one_sidecar_without_pict
 async def test_a_notify_form_with_a_dead_picture_link_sends_nothing_not_even_its_media(
     waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
     from tai42_kit.net import MediaFetchError
 
     picture_fetch.faults[_PICTURE_LINK] = MediaFetchError(host="pics.example", status_code=503)
-    pages = [FormPage(title="Form", fields=["note", "qty"], display=[DisplayBlock(kind="image", src=_PICTURE_LINK)])]
+    pages = [
+        FormPage(
+            title="Form",
+            elements=[
+                DisplayBlock(kind="image", src=_PICTURE_LINK),
+                FieldElement(kind="field", name="note"),
+                FieldElement(kind="field", name="qty"),
+            ],
+        )
+    ]
     with pytest.raises(ChannelDeliveryError, match=r"form picture could not be fetched \(page 1, picture 1\)"):
         await WhatsAppChannel().notify(
             _form_notification(
@@ -2126,15 +2187,16 @@ _STORED_PICTURE = f"/api/interactions/media/{_STORED_ID}"
 
 
 def _stored_picture_pages():
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     return [
         FormPage(
             title="Form",
-            fields=["tier", "note"],
-            display=[
+            elements=[
                 DisplayBlock(kind="image", src=_STORED_PICTURE, alt="A picture"),
                 DisplayBlock(kind="image", slot="preview", src=_STORED_PICTURE),
+                FieldElement(kind="field", name="tier"),
+                FieldElement(kind="field", name="note"),
             ],
         )
     ]
@@ -2184,10 +2246,19 @@ async def test_a_notify_form_with_an_unknown_stored_picture_sends_nothing_not_ev
     waba_env, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     from tai42_contract.interactions import MediaNotFoundError
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     stub_app.media.read_error = MediaNotFoundError("stored media not found")
-    pages = [FormPage(title="Form", fields=["note", "qty"], display=[DisplayBlock(kind="image", src=_STORED_PICTURE)])]
+    pages = [
+        FormPage(
+            title="Form",
+            elements=[
+                DisplayBlock(kind="image", src=_STORED_PICTURE),
+                FieldElement(kind="field", name="note"),
+                FieldElement(kind="field", name="qty"),
+            ],
+        )
+    ]
     with pytest.raises(ChannelInputError, match=r"^stored form picture was not found \(page 1, picture 1\)"):
         await WhatsAppChannel().notify(
             _form_notification(
@@ -2204,11 +2275,16 @@ _UNPARSABLE_PICTURE_LINK = "http://pics.example:abc/x.png"
 async def test_a_form_ask_with_a_picture_link_that_cannot_be_parsed_reserves_and_sends_nothing(
     reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     pages = [
         FormPage(
-            title="Form", fields=["tier", "note"], display=[DisplayBlock(kind="image", src=_UNPARSABLE_PICTURE_LINK)]
+            title="Form",
+            elements=[
+                DisplayBlock(kind="image", src=_UNPARSABLE_PICTURE_LINK),
+                FieldElement(kind="field", name="tier"),
+                FieldElement(kind="field", name="note"),
+            ],
         )
     ]
     with pytest.raises(ChannelInputError, match=r"^form picture link cannot be parsed \(page 1, picture 1\)$"):
@@ -2222,11 +2298,16 @@ async def test_a_form_ask_with_a_picture_link_that_cannot_be_parsed_reserves_and
 async def test_a_notify_form_with_a_picture_link_that_cannot_be_parsed_sends_nothing(
     waba_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx, picture_fetch: FakePictureFetch
 ):
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     pages = [
         FormPage(
-            title="Form", fields=["note", "qty"], display=[DisplayBlock(kind="image", src=_UNPARSABLE_PICTURE_LINK)]
+            title="Form",
+            elements=[
+                DisplayBlock(kind="image", src=_UNPARSABLE_PICTURE_LINK),
+                FieldElement(kind="field", name="note"),
+                FieldElement(kind="field", name="qty"),
+            ],
         )
     ]
     with pytest.raises(ChannelInputError, match=r"^form picture link cannot be parsed \(page 1, picture 1\)$"):
@@ -2262,10 +2343,19 @@ async def test_a_notify_form_whose_picture_misses_the_time_limit_sends_nothing(
     picture_fetch: FakePictureFetch,
     picture_fetch_limit: float,
 ):
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     picture_fetch.stalled.add(_PICTURE_LINK)
-    pages = [FormPage(title="Form", fields=["note", "qty"], display=[DisplayBlock(kind="image", src=_PICTURE_LINK)])]
+    pages = [
+        FormPage(
+            title="Form",
+            elements=[
+                DisplayBlock(kind="image", src=_PICTURE_LINK),
+                FieldElement(kind="field", name="note"),
+                FieldElement(kind="field", name="qty"),
+            ],
+        )
+    ]
     async with asyncio.timeout(3.0):
         with pytest.raises(ChannelDeliveryError, match=_PICTURE_LIMIT_TEXT):
             await WhatsAppChannel().notify(_form_notification(pages=pages))
@@ -2299,11 +2389,20 @@ async def test_a_notify_form_the_channel_cannot_render_is_refused_before_its_pic
     picture_fetch: FakePictureFetch,
     picture_fetch_limit: float,
 ):
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     picture_fetch.stalled.add(_PICTURE_LINK)
     schema = {**_FORM_SCHEMA, "properties": {**_FORM_SCHEMA["properties"], "flow_token": {"type": "string"}}}
-    pages = [FormPage(title="Form", fields=["note", "qty"], display=[DisplayBlock(kind="image", src=_PICTURE_LINK)])]
+    pages = [
+        FormPage(
+            title="Form",
+            elements=[
+                DisplayBlock(kind="image", src=_PICTURE_LINK),
+                FieldElement(kind="field", name="note"),
+                FieldElement(kind="field", name="qty"),
+            ],
+        )
+    ]
     async with asyncio.timeout(3.0):
         with pytest.raises(ChannelInputError, match=_RESERVED_REFUSAL):
             await WhatsAppChannel().notify(_form_notification(schema=schema, pages=pages))
@@ -2316,11 +2415,16 @@ _LARGE_PICTURE = PICTURE_JPEG + b"x" * (290_000 - len(PICTURE_JPEG))
 
 
 def _slotted_picture_pages(count: int):
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     links = [f"https://pics.example/{n}.jpg" for n in range(count)]
     blocks = [DisplayBlock(kind="image", slot=f"pic{n}", src=link) for n, link in enumerate(links)]
-    return links, [FormPage(title="Form", fields=["tier", "note"], display=blocks)]
+    return links, [
+        FormPage(
+            title="Form",
+            elements=[*blocks, FieldElement(kind="field", name="tier"), FieldElement(kind="field", name="note")],
+        )
+    ]
 
 
 @pytest.mark.parametrize("count", [2, 3])

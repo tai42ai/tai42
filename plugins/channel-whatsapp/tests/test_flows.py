@@ -96,7 +96,10 @@ def test_form_flow_one_page_is_one_dynamic_screen():
 
 def test_form_flow_one_screen_per_page():
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
-    pages = [{"title": "First", "fields": ["a"]}, {"title": "Second", "fields": ["b"]}]
+    pages = [
+        {"title": "First", "elements": [{"kind": "field", "name": "a"}]},
+        {"title": "Second", "elements": [{"kind": "field", "name": "b"}]},
+    ]
 
     flow_json, _ = build_form_flow(schema, pages)
 
@@ -543,7 +546,10 @@ def test_no_screen_carries_a_form_node():
         "type": "object",
         "properties": {"a": {"type": "string"}, "b": {"type": "boolean"}, "c": {"type": "string", "enum": ["x"]}},
     }
-    pages = [{"title": "One", "fields": ["a", "b"]}, {"title": "Two", "fields": ["c"]}]
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "a"}, {"kind": "field", "name": "b"}]},
+        {"title": "Two", "elements": [{"kind": "field", "name": "c"}]},
+    ]
 
     flow_json, _ = build_form_flow(schema, pages)
 
@@ -573,7 +579,7 @@ def test_every_screen_id_is_letters_and_underscores_past_nine():
     # Eleven pages exercise a two-digit index (SCREEN_BA at page 10), proving the
     # scheme stays letters-only past nine.
     props = {f"f{i}": {"type": "string"} for i in range(11)}
-    pages = [{"title": f"P{i}", "fields": [f"f{i}"]} for i in range(11)]
+    pages = [{"title": f"P{i}", "elements": [{"kind": "field", "name": f"f{i}"}]} for i in range(11)]
 
     flow_json, _ = build_form_flow({"type": "object", "properties": props}, pages)
 
@@ -589,7 +595,10 @@ def test_local_field_references_use_the_form_input_spelling():
     # A value on THIS screen is read as ${form.<field>} (Meta's reference for data the
     # user entered); an earlier screen's value rides forward as ${data.<field>__val}.
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
-    pages = [{"title": "1", "fields": ["a"]}, {"title": "2", "fields": ["b"]}]
+    pages = [
+        {"title": "1", "elements": [{"kind": "field", "name": "a"}]},
+        {"title": "2", "elements": [{"kind": "field", "name": "b"}]},
+    ]
 
     flow_json, _ = build_form_flow(schema, pages)
 
@@ -606,7 +615,10 @@ def test_every_reference_in_the_emitted_flow_is_a_form_or_data_reference():
     # every reference the emitted Flow carries is one of those two grammars, so nothing
     # comes back to the sender as a literal, unresolved reference string.
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
-    pages = [{"title": "1", "fields": ["a"]}, {"title": "2", "fields": ["b"]}]
+    pages = [
+        {"title": "1", "elements": [{"kind": "field", "name": "a"}]},
+        {"title": "2", "elements": [{"kind": "field", "name": "b"}]},
+    ]
 
     flow_json, _ = build_form_flow(schema, pages)
 
@@ -700,8 +712,16 @@ def test_reserved_flow_token_property_is_refused():
 def test_form_flow_key_differs_when_pages_differ():
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
     _, key_one_page = build_form_flow(schema)
-    _, key_two_pages = build_form_flow(schema, [{"title": "1", "fields": ["a"]}, {"title": "2", "fields": ["b"]}])
-    _, key_other_split = build_form_flow(schema, [{"title": "1", "fields": ["a", "b"]}])
+    _, key_two_pages = build_form_flow(
+        schema,
+        [
+            {"title": "1", "elements": [{"kind": "field", "name": "a"}]},
+            {"title": "2", "elements": [{"kind": "field", "name": "b"}]},
+        ],
+    )
+    _, key_other_split = build_form_flow(
+        schema, [{"title": "1", "elements": [{"kind": "field", "name": "a"}, {"kind": "field", "name": "b"}]}]
+    )
 
     assert key_one_page != key_two_pages
     assert key_two_pages != key_other_split
@@ -734,21 +754,27 @@ def test_form_flow_option_bearing_string_renders_a_dropdown_and_keys_its_own_flo
 def test_page_button_label_labels_the_footer_else_the_generic_default():
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
     pages = [
-        {"title": "First", "fields": ["a"], "button_label": "Next step"},
-        {"title": "Second", "fields": ["b"], "button_label": "Send it"},
+        {"title": "First", "elements": [{"kind": "field", "name": "a"}], "button_label": "Next step"},
+        {"title": "Second", "elements": [{"kind": "field", "name": "b"}], "button_label": "Send it"},
     ]
     flow_json, _ = build_form_flow(schema, pages)
     assert _screen_children(flow_json, 0)[-1]["label"] == "Next step"  # the step footer
     assert _screen_children(flow_json, 1)[-1]["label"] == "Send it"  # the terminal footer
     # A page with no button_label keeps the generic defaults.
-    plain, _ = build_form_flow(schema, [{"title": "1", "fields": ["a"]}, {"title": "2", "fields": ["b"]}])
+    plain, _ = build_form_flow(
+        schema,
+        [
+            {"title": "1", "elements": [{"kind": "field", "name": "a"}]},
+            {"title": "2", "elements": [{"kind": "field", "name": "b"}]},
+        ],
+    )
     assert _screen_children(plain, 0)[-1]["label"] == "Continue"
     assert _screen_children(plain, 1)[-1]["label"] == "Submit"
 
 
 def test_page_button_label_over_the_cap_is_refused_naming_the_page():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
-    pages = [{"title": "Only", "fields": ["a"], "button_label": "x" * 36}]
+    pages = [{"title": "Only", "elements": [{"kind": "field", "name": "a"}], "button_label": "x" * 36}]
     with pytest.raises(ChannelInputError, match="'Only'"):
         build_form_flow(schema, pages)
 
@@ -768,7 +794,7 @@ def test_form_title_rekeys_a_page_less_flow_but_not_a_paged_one():
     _, plain = build_form_flow(schema)
     _, titled = build_form_flow(schema, form_title="Your details")
     assert plain != titled
-    pages = [{"title": "Step", "fields": ["note"]}]
+    pages = [{"title": "Step", "elements": [{"kind": "field", "name": "note"}]}]
     _, paged = build_form_flow(schema, pages)
     _, paged_titled = build_form_flow(schema, pages, form_title="Ignored")
     assert paged == paged_titled
@@ -779,14 +805,14 @@ def test_form_flow_key_folds_the_emitted_shape():
     # re-keys — a corrected shape can never resolve a Flow published under an old shape.
     schema = {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}
     flow_json, key = build_form_flow(schema)
-    resolved_pages = [{"title": "Form", "fields": ["note"]}]
+    resolved_pages = [{"title": "Form", "elements": [{"kind": "field", "name": "note"}]}]
     assert _canonical_hash_pages(schema, resolved_pages, set(), flow_json) == key
     mutated = {**flow_json, "screens": []}
     assert _canonical_hash_pages(schema, resolved_pages, set(), mutated) != key
     # A date field's bound values ride the send: the key hashes the schema without them.
     bounded = {"type": "object", "properties": {"when": {"type": "string", "format": "date", "minDate": "2026-01-01"}}}
     bounded_json, bounded_key = build_form_flow(bounded)
-    when_pages = [{"title": "Form", "fields": ["when"]}]
+    when_pages = [{"title": "Form", "elements": [{"kind": "field", "name": "when"}]}]
     stripped = {"type": "object", "properties": {"when": {"type": "string", "format": "date"}}}
     assert _canonical_hash_pages(stripped, when_pages, set(), bounded_json) == bounded_key
 
@@ -794,7 +820,7 @@ def test_form_flow_key_folds_the_emitted_shape():
 def test_form_flow_unknown_page_field_raises():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     with pytest.raises(ChannelInputError, match="ghost"):
-        build_form_flow(schema, [{"title": "P", "fields": ["ghost"]}])
+        build_form_flow(schema, [{"title": "P", "elements": [{"kind": "field", "name": "ghost"}]}])
 
 
 # -- build_flow_data (the per-send prefill/option data) ------------------------
@@ -1249,8 +1275,14 @@ def test_odd_named_flow_carries_only_identifier_safe_names_everywhere():
 
 def test_odd_named_multi_page_flow_carries_only_identifier_safe_names():
     pages = [
-        {"title": "One", "fields": ["wamid.HBg=/status/4:language", "a.b=/c/4:d"]},
-        {"title": "Two", "fields": ["a.b", "a_b"]},
+        {
+            "title": "One",
+            "elements": [
+                {"kind": "field", "name": "wamid.HBg=/status/4:language"},
+                {"kind": "field", "name": "a.b=/c/4:d"},
+            ],
+        },
+        {"title": "Two", "elements": [{"kind": "field", "name": "a.b"}, {"kind": "field", "name": "a_b"}]},
     ]
     flow_json, _ = build_form_flow(_ODD_SCHEMA, pages)
     _assert_only_identifier_safe_wire_names(flow_json)
@@ -1511,7 +1543,16 @@ def test_range_pair_with_a_multi_value_visible_when_draws_two_date_controls():
             "end": {"type": "string", "format": "date", "rangeStart": "start", "visibleWhen": predicate},
         },
     }
-    pages = [{"title": "P", "fields": ["mode", "start", "end"]}]
+    pages = [
+        {
+            "title": "P",
+            "elements": [
+                {"kind": "field", "name": "mode"},
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+            ],
+        }
+    ]
     flow_json, _ = build_form_flow(schema, pages)
 
     # The split fields are wrapped in per-value ``If`` nodes; collect every control type and mode.
@@ -1539,7 +1580,10 @@ def test_range_pair_with_a_multi_value_visible_when_draws_two_date_controls():
 
 def test_range_pair_on_different_pages_draws_two_date_controls():
     schema = _range_schema()
-    pages = [{"title": "First", "fields": ["start"]}, {"title": "Second", "fields": ["end"]}]
+    pages = [
+        {"title": "First", "elements": [{"kind": "field", "name": "start"}]},
+        {"title": "Second", "elements": [{"kind": "field", "name": "end"}]},
+    ]
     flow_json, _ = build_form_flow(schema, pages)
     assert _field_by_name(flow_json, "start", 0)["mode"] == "single"
     assert _field_by_name(flow_json, "end", 1)["mode"] == "single"
@@ -1552,8 +1596,12 @@ def test_range_pair_with_a_review_page_draws_two_date_controls():
     # date control whose ``__val`` the readback renders correctly (the documented degrade).
     schema = _range_schema()
     pages = [
-        {"title": "Dates", "fields": ["start", "end"], "kind": "input"},
-        {"title": "Review", "fields": [], "kind": "review"},
+        {
+            "title": "Dates",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     flow_json, _ = build_form_flow(schema, pages)
     start = _field_by_name(flow_json, "start", 0)
@@ -1618,8 +1666,17 @@ def test_a_merged_range_end_time_follows_the_start_time_when_a_field_sits_betwee
 
 def test_a_timed_range_with_a_review_page_draws_and_reads_back_each_time_after_its_date():
     pages = [
-        {"title": "Dates", "fields": ["start", "end", "start_time", "end_time"], "kind": "input"},
-        {"title": "Review", "fields": [], "kind": "review"},
+        {
+            "title": "Dates",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+                {"kind": "field", "name": "start_time"},
+                {"kind": "field", "name": "end_time"},
+            ],
+            "kind": "input",
+        },
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     flow_json, _ = build_form_flow(_timed_range_schema(), pages)
     # No pair merges on a form with a review page: two date pickers, each followed by its time.
@@ -1652,32 +1709,110 @@ def test_merged_range_build_flow_data_empty_object_when_unprefilled():
 # -- D: display blocks + review screen --------------------------------------------
 
 
-def test_display_blocks_render_in_order_ahead_of_the_inputs():
-    schema = {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}
+def _drawn(flow_json: dict, index: int = 0) -> list[str]:
+    # A screen's children in order: a control by its name, a display component by its text or alt.
+    return [
+        child.get("name") or child.get("text") or child.get("alt-text") or child["type"]
+        for child in _screen_children(flow_json, index)
+    ]
+
+
+def _field(name: str) -> dict:
+    return {"kind": "field", "name": name}
+
+
+def test_display_elements_render_in_their_place_among_the_inputs():
+    schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
     pages = [
         {
             "title": "Form",
-            "fields": ["note"],
             "kind": "input",
-            "display": [
+            "elements": [
                 {"kind": "heading", "text": "Welcome"},
-                {"kind": "body", "text": "Please answer"},
+                _field("a"),
+                {"kind": "body", "text": "Between"},
+                _field("b"),
                 {"kind": "image", "src": "BASE64DATA", "alt": "a logo"},
             ],
         }
     ]
     children = _screen_children(build_form_flow(schema, pages)[0])
     assert children[0] == {"type": "TextHeading", "text": "Welcome"}
-    assert children[1] == {"type": "TextBody", "text": "Please answer"}
-    assert children[2] == {"type": "Image", "src": "BASE64DATA", "alt-text": "a logo"}
-    # Then the input control, then the footer.
-    assert children[3]["type"] == "TextInput"
-    assert children[-1]["type"] == "Footer"
+    assert children[1]["name"] == "a"
+    assert children[2] == {"type": "TextBody", "text": "Between"}
+    assert children[3]["name"] == "b"
+    assert children[4] == {"type": "Image", "src": "BASE64DATA", "alt-text": "a logo"}
+    assert children[5]["type"] == "Footer"
+
+
+def test_a_display_element_between_a_date_and_its_time_draws_after_the_time():
+    # A review page keeps the pair unmerged, so each time draws as its own control after its date.
+    pages = [
+        {
+            "title": "Dates",
+            "kind": "input",
+            "elements": [
+                _field("start"),
+                {"kind": "body", "text": "Between"},
+                _field("start_time"),
+                _field("end"),
+                _field("end_time"),
+            ],
+        },
+        {"title": "Review", "kind": "review", "elements": [{"kind": "body", "text": "Check"}]},
+    ]
+    flow_json, _ = build_form_flow(_timed_range_schema(), pages)
+    assert _drawn(flow_json)[:5] == ["start", "start_time", "Between", "end", "end_time"]
+
+
+def test_a_display_element_between_a_merged_ranges_ends_draws_after_the_merged_picker():
+    pages = [
+        {
+            "title": "Dates",
+            "kind": "input",
+            "elements": [_field("start"), {"kind": "body", "text": "Between"}, _field("end")],
+        }
+    ]
+    flow_json, _ = build_form_flow(_range_schema(), pages)
+    assert _drawn(flow_json) == ["start", "Between", "Footer"]
+    assert _field_by_name(flow_json, "start")["mode"] == "range"
+
+
+def test_a_display_element_between_a_merged_timed_ranges_ends_draws_after_both_times():
+    elements = [
+        _field("start"),
+        {"kind": "body", "text": "Between"},
+        _field("start_time"),
+        _field("end"),
+        _field("end_time"),
+    ]
+    flow_json, _ = build_form_flow(_timed_range_schema(), [{"title": "Dates", "kind": "input", "elements": elements}])
+    assert _drawn(flow_json) == ["start", "start_time", "end_time", "Between", "Footer"]
+
+
+def test_a_review_page_draws_its_display_elements_then_the_readback():
+    schema = {"type": "object", "properties": {"a": {"type": "string", "title": "A"}}}
+    pages = [
+        {"title": "Fill", "kind": "input", "elements": [_field("a")]},
+        {
+            "title": "Review",
+            "kind": "review",
+            "elements": [{"kind": "heading", "text": "Look"}, {"kind": "body", "text": "Sure?"}],
+        },
+    ]
+    flow_json, _ = build_form_flow(schema, pages)
+    assert _drawn(flow_json, 1)[:3] == ["Look", "Sure?", "A: ${data.a__val}"]
 
 
 def test_display_slot_reads_dynamic_data_and_declares_its_key():
     schema = {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}
-    pages = [{"title": "Form", "fields": ["note"], "kind": "input", "display": [{"kind": "body", "slot": "total"}]}]
+    pages = [
+        {
+            "title": "Form",
+            "elements": [{"kind": "body", "slot": "total"}, {"kind": "field", "name": "note"}],
+            "kind": "input",
+        }
+    ]
     flow_json, _ = build_form_flow(schema, pages)
     body = _screen_children(flow_json)[0]
     assert body == {"type": "TextBody", "text": "${data.slot_total}"}
@@ -1691,13 +1826,13 @@ def test_send_data_starts_each_slot_as_its_blocks_own_content():
     pages = [
         {
             "title": "Form",
-            "fields": ["amount"],
-            "kind": "input",
-            "display": [
+            "elements": [
                 {"kind": "heading", "slot": "head", "text": "Total: 0"},
                 {"kind": "image", "slot": "pic", "src": "aW1hZ2U=", "alt": "Chart"},
                 {"kind": "body", "slot": "bare"},
+                {"kind": "field", "name": "amount"},
             ],
+            "kind": "input",
         }
     ]
     data = build_flow_data(schema, None, None, pages)
@@ -1711,13 +1846,16 @@ _STATIC_SLOT_SCHEMA = {
     "properties": {"amount": {"type": "string"}, "color": {"type": "string"}, "size": {"type": "string"}},
 }
 _STATIC_SLOT_PAGES = [
-    {"title": "One", "fields": ["amount"], "kind": "input", "display": []},
-    {"title": "Two", "fields": ["color"], "kind": "input", "display": [{"kind": "body", "slot": "mid"}]},
+    {"title": "One", "elements": [{"kind": "field", "name": "amount"}], "kind": "input"},
+    {
+        "title": "Two",
+        "elements": [{"kind": "body", "slot": "mid"}, {"kind": "field", "name": "color"}],
+        "kind": "input",
+    },
     {
         "title": "Three",
-        "fields": ["size"],
+        "elements": [{"kind": "body", "slot": "total", "text": "Total: 0"}, {"kind": "field", "name": "size"}],
         "kind": "input",
-        "display": [{"kind": "body", "slot": "total", "text": "Total: 0"}],
     },
 ]
 
@@ -1751,7 +1889,7 @@ def test_slot_start_value_is_send_data_never_part_of_the_published_flow():
     schema = {"type": "object", "properties": {"amount": {"type": "string"}}}
 
     def pages(block: dict) -> list[dict]:
-        return [{"title": "Form", "fields": ["amount"], "kind": "input", "display": [block]}]
+        return [{"title": "Form", "elements": [block, {"kind": "field", "name": "amount"}], "kind": "input"}]
 
     with_text, _ = build_form_flow(schema, pages({"kind": "body", "slot": "total", "text": "Total: 0"}))
     without_text, _ = build_form_flow(schema, pages({"kind": "body", "slot": "total"}))
@@ -1766,7 +1904,7 @@ def test_form_flow_key_ignores_a_slotted_blocks_own_content_and_folds_a_static_b
     schema = {"type": "object", "properties": {"amount": {"type": "string"}}}
 
     def pages(*blocks: dict) -> list[dict]:
-        return [{"title": "Form", "fields": ["amount"], "kind": "input", "display": list(blocks)}]
+        return [{"title": "Form", "elements": [*blocks, {"kind": "field", "name": "amount"}], "kind": "input"}]
 
     _, total_zero = build_form_flow(schema, pages({"kind": "body", "slot": "total", "text": "Total: 0"}))
     _, total_twelve = build_form_flow(schema, pages({"kind": "body", "slot": "total", "text": "Total: 12"}))
@@ -1782,8 +1920,12 @@ def test_form_flow_key_ignores_a_slotted_blocks_own_content_and_folds_a_static_b
 def test_review_page_renders_a_readback_of_every_field():
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
     pages = [
-        {"title": "Fill", "fields": ["a", "b"], "kind": "input", "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": [{"kind": "heading", "text": "Please review"}]},
+        {
+            "title": "Fill",
+            "elements": [{"kind": "field", "name": "a"}, {"kind": "field", "name": "b"}],
+            "kind": "input",
+        },
+        {"title": "Review", "elements": [{"kind": "heading", "text": "Please review"}], "kind": "review"},
     ]
     flow_json, _ = build_form_flow(schema, pages)
     review_children = _screen_children(flow_json, 1)
@@ -1901,8 +2043,8 @@ def test_a_field_gated_on_a_later_screens_field_is_not_split_and_keeps_the_form_
         },
     }
     pages = [
-        {"title": "First", "fields": ["detail"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["role"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "detail"}], "kind": "input"},
+        {"title": "Second", "elements": [{"kind": "field", "name": "role"}], "kind": "input"},
     ]
     assert form_needs_endpoint(schema, pages) is False
     assert "data_api_version" not in build_form_flow(schema, pages)[0]
@@ -1919,8 +2061,8 @@ def test_a_split_field_on_a_later_screen_makes_the_earlier_step_a_data_exchange(
         },
     }
     pages = [
-        {"title": "First", "fields": ["pick"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["extra"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "pick"}], "kind": "input"},
+        {"title": "Second", "elements": [{"kind": "field", "name": "extra"}], "kind": "input"},
     ]
     flow_json = build_form_flow(schema, pages)[0]
     assert _screen_children(flow_json, 0)[-1]["on-click-action"]["name"] == "data_exchange"
@@ -1967,8 +2109,16 @@ def test_every_action_payload_of_a_split_form_reads_each_reference_on_its_own():
         },
     }
     pages = [
-        {"title": "First", "fields": ["pick", "extra", "extra_note"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["later"], "kind": "input", "display": []},
+        {
+            "title": "First",
+            "elements": [
+                {"kind": "field", "name": "pick"},
+                {"kind": "field", "name": "extra"},
+                {"kind": "field", "name": "extra_note"},
+            ],
+            "kind": "input",
+        },
+        {"title": "Second", "elements": [{"kind": "field", "name": "later"}], "kind": "input"},
     ]
     payloads = _action_payloads(build_form_flow(schema, pages)[0]["screens"])
     assert len(payloads) == 2
@@ -2105,8 +2255,8 @@ def test_visible_when_in_over_an_earlier_screen_controller_reads_its_carrier():
         },
     }
     pages = [
-        {"title": "First", "fields": ["pick"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["extra"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "pick"}], "kind": "input"},
+        {"title": "Second", "elements": [{"kind": "field", "name": "extra"}], "kind": "input"},
     ]
     ifs = [c for c in _screen_children(build_form_flow(schema, pages)[0], 1) if c.get("type") == "If"]
     assert [c["condition"] for c in ifs] == [
@@ -2223,8 +2373,8 @@ def test_reacting_submit_turns_the_terminal_footer_into_a_data_exchange():
 def test_reacting_page_advance_turns_the_step_footer_into_a_data_exchange():
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
     pages = [
-        {"title": "First", "fields": ["a"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["b"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "a"}], "kind": "input"},
+        {"title": "Second", "elements": [{"kind": "field", "name": "b"}], "kind": "input"},
     ]
     reactions = {"field_changed": [], "page_advanced": ["First"], "submitted": False, "choices": []}
     flow_json, _ = build_form_flow(schema, pages, reactions=reactions)
@@ -2273,7 +2423,7 @@ def test_choice_component_type_classifies_an_array_as_checkbox():
 
 
 def test_slot_datanames_disambiguate_a_sanitisation_collision():
-    pages = [{"title": "T", "fields": [], "display": [{"kind": "body", "slot": "a!"}, {"kind": "body", "slot": "a?"}]}]
+    pages = [{"title": "T", "elements": [{"kind": "body", "slot": "a!"}, {"kind": "body", "slot": "a?"}]}]
     mapping = slot_datanames(pages)
     assert len(set(mapping.values())) == 2
 
@@ -2303,8 +2453,8 @@ def test_visible_when_on_earlier_screen_uses_the_val_carrier():
         },
     }
     pages = [
-        {"title": "One", "fields": ["role"], "kind": "input", "display": []},
-        {"title": "Two", "fields": ["detail"], "kind": "input", "display": []},
+        {"title": "One", "elements": [{"kind": "field", "name": "role"}], "kind": "input"},
+        {"title": "Two", "elements": [{"kind": "field", "name": "detail"}], "kind": "input"},
     ]
     conditional = next(c for c in _screen_children(build_form_flow(schema, pages)[0], 1) if c.get("type") == "If")
     assert conditional["condition"] == "${data.role__val} == 'admin'"
@@ -2321,8 +2471,8 @@ def test_visible_when_referencing_a_later_field_is_left_unwrapped():
         },
     }
     pages = [
-        {"title": "One", "fields": ["detail"], "kind": "input", "display": []},
-        {"title": "Two", "fields": ["role"], "kind": "input", "display": []},
+        {"title": "One", "elements": [{"kind": "field", "name": "detail"}], "kind": "input"},
+        {"title": "Two", "elements": [{"kind": "field", "name": "role"}], "kind": "input"},
     ]
     children = _screen_children(build_form_flow(schema, pages)[0], 0)
     assert all(child.get("type") != "If" for child in children)
@@ -2339,8 +2489,8 @@ def test_reacting_optin_field_change_uses_on_click_action():
 def test_reacting_submit_on_multipage_includes_earlier_values_via_val_carrier():
     schema = {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}
     pages = [
-        {"title": "One", "fields": ["a"], "kind": "input", "display": []},
-        {"title": "Two", "fields": ["b"], "kind": "input", "display": []},
+        {"title": "One", "elements": [{"kind": "field", "name": "a"}], "kind": "input"},
+        {"title": "Two", "elements": [{"kind": "field", "name": "b"}], "kind": "input"},
     ]
     reactions = {"field_changed": [], "page_advanced": [], "submitted": True, "choices": []}
     footer = _screen_children(build_form_flow(schema, pages, reactions=reactions)[0], 1)[-1]
@@ -2383,7 +2533,7 @@ def test_plain_string_chips_control_without_an_enum_is_refused():
 
 def test_page_button_label_that_is_not_a_string_is_refused():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["a"], "button_label": 123}]
+    pages = [{"title": "P", "elements": [{"kind": "field", "name": "a"}], "button_label": 123}]
     with pytest.raises(ChannelInputError, match="button_label must be a string"):
         build_form_flow(schema, pages)
 
@@ -2462,8 +2612,12 @@ def test_merged_range_data_model_on_a_later_screen_omits_the_end_init():
         },
     }
     pages = [
-        {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
-        {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
+        {"title": "Note", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
+        {
+            "title": "Dates",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
     ]
     data = build_form_flow(schema, pages)[0]["screens"][1]["data"]
     assert "start__init" in data
@@ -2482,8 +2636,12 @@ def test_merged_range_val_carrier_on_a_later_screen_omits_the_end_val():
         },
     }
     pages = [
-        {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
-        {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
+        {
+            "title": "Dates",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
+        {"title": "Note", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     data = build_form_flow(schema, pages)[0]["screens"][1]["data"]
     assert "start__val" in data
@@ -2504,9 +2662,13 @@ def test_merged_range_step_footer_forwards_only_the_start_carrier():
         },
     }
     pages = [
-        {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
-        {"title": "Mid", "fields": ["mid"], "kind": "input", "display": []},
-        {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
+        {
+            "title": "Dates",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
+        {"title": "Mid", "elements": [{"kind": "field", "name": "mid"}], "kind": "input"},
+        {"title": "Note", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     flow_json = build_form_flow(schema, pages)[0]
     first = _screen_children(flow_json, 0)[-1]["on-click-action"]["payload"]
@@ -2530,9 +2692,13 @@ def test_merged_range_step_footer_forwards_only_the_start_init_to_a_later_pair()
         },
     }
     pages = [
-        {"title": "Mid", "fields": ["mid"], "kind": "input", "display": []},
-        {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
-        {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
+        {"title": "Mid", "elements": [{"kind": "field", "name": "mid"}], "kind": "input"},
+        {
+            "title": "Dates",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
+        {"title": "Note", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     first = _screen_children(build_form_flow(schema, pages)[0], 0)[-1]["on-click-action"]["payload"]
     assert "start__init" in first
@@ -2561,8 +2727,12 @@ def test_submitted_reaction_payload_omits_the_merged_range_end_earlier_screen():
         },
     }
     pages = [
-        {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
-        {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
+        {
+            "title": "Dates",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
+        {"title": "Note", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     reactions = {"field_changed": [], "page_advanced": [], "submitted": True, "choices": []}
     footer = _screen_children(build_form_flow(schema, pages, reactions=reactions)[0], 1)[-1]
@@ -2590,8 +2760,12 @@ _READBACK_SCHEMA = {
     "properties": {"agree": {"type": "boolean", "title": "Agree"}, "note": {"type": "string", "title": "Note"}},
 }
 _READBACK_PAGES = [
-    {"title": "Ask", "fields": ["agree", "note"], "kind": "input"},
-    {"title": "Review", "fields": [], "kind": "review"},
+    {
+        "title": "Ask",
+        "elements": [{"kind": "field", "name": "agree"}, {"kind": "field", "name": "note"}],
+        "kind": "input",
+    },
+    {"title": "Review", "elements": [], "kind": "review"},
 ]
 
 
@@ -2647,8 +2821,8 @@ _LINED_SCHEMA = {
     "required": ["email", "on"],
 }
 _LINED_PAGES = [
-    {"title": "One", "fields": ["email"], "kind": "input"},
-    {"title": "Two", "fields": ["on", "code"], "kind": "input"},
+    {"title": "One", "elements": [{"kind": "field", "name": "email"}], "kind": "input"},
+    {"title": "Two", "elements": [{"kind": "field", "name": "on"}, {"kind": "field", "name": "code"}], "kind": "input"},
 ]
 
 

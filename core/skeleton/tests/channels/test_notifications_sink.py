@@ -147,11 +147,11 @@ async def test_record_notification_stores_full_vocabulary(sink_redis) -> None:
 async def test_record_notification_stores_form_data_and_pages(sink_redis) -> None:
     # Feed parity for the ask-less form: the sink writer serializes and stores the per-send
     # form data (values/options) and pages beside the schema, returned by the read doors.
-    from tai42_contract.interactions.models import FormData, FormOption, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     data = FormData(values={"name": "Ada"}, options={"name": [FormOption(value="Ada")]})
-    pages = [FormPage(title="You", fields=["name"])]
+    pages = [FormPage(title="You", elements=[FieldElement(kind="field", name="name")])]
 
     await notifications_sink.record_notification("fill this in", schema=schema, data=data, pages=pages)
 

@@ -67,7 +67,7 @@ def test_parse_ask_carries_the_form_fields() -> None:
                 "answer_format": "form",
                 "schema": {"type": "object", "properties": {"color": {"type": "string"}}},
                 "data": {"values": {"color": "blue"}},
-                "pages": [{"title": "p1", "fields": ["color"]}],
+                "pages": [{"title": "p1", "elements": [{"kind": "field", "name": "color"}]}],
                 "reaction_tool": "recolor",
                 "reactions": {"field_changed": ["color"], "submitted": True},
             }
@@ -77,7 +77,7 @@ def test_parse_ask_carries_the_form_fields() -> None:
     # The wire key ``schema`` populates ``form_schema`` (no BaseModel.schema shadow).
     assert ask.form_schema == {"type": "object", "properties": {"color": {"type": "string"}}}
     assert ask.data == {"values": {"color": "blue"}}
-    assert ask.pages == [{"title": "p1", "fields": ["color"]}]
+    assert ask.pages == [{"title": "p1", "elements": [{"kind": "field", "name": "color"}]}]
     assert ask.reaction_tool == "recolor"
     assert ask.reactions == {"field_changed": ["color"], "submitted": True}
 

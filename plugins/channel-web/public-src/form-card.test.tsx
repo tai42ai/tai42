@@ -124,8 +124,18 @@ describe('FormCard', () => {
       properties: { first: { type: 'string' }, second: { type: 'string' } },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Your name', fields: ['first'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Your note', fields: ['second'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Your name',
+        elements: [{ kind: 'field', name: 'first' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Your note',
+        elements: [{ kind: 'field', name: 'second' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     const { onSubmitForm } = renderCard(enrichedItem(schema, null, pages));
 
@@ -380,12 +390,18 @@ describe('FormCard — a date range with a time on each end', () => {
     const pages: readonly FormPage[] = [
       {
         title: 'When',
-        fields: ['from', 'to', 'note', 'from_time', 'to_time'],
-        display: [],
+        elements: [
+          { kind: 'field', name: 'from' },
+          { kind: 'field', name: 'to' },
+          { kind: 'field', name: 'note' },
+          { kind: 'field', name: 'from_time' },
+          { kind: 'field', name: 'to_time' },
+        ],
+
         kind: 'input',
         buttonLabel: null,
       },
-      { title: 'Review', fields: [], kind: 'review', display: [], buttonLabel: null },
+      { title: 'Review', elements: [], kind: 'review', buttonLabel: null },
     ];
     renderCard(enrichedItem(TIMED, { values, options: {} }, pages));
     expect(drawnLabels()).toEqual(['From', 'From time', 'To', 'To time', 'Note']);

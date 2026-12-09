@@ -31,7 +31,7 @@ _VALID_BODY: list[tuple[type[BaseModel], dict[str, Any]]] = [
     (FormData, {"values": {"name": "Ada"}}),
     (FormOption, {"value": "gold"}),
     (DisplayBlock, {"kind": "body", "text": "hello"}),
-    (FormPage, {"title": "You", "fields": ["name"]}),
+    (FormPage, {"title": "You", "elements": [{"kind": "field", "name": "name"}]}),
     (ReplyOption, {"text": "Yes"}),
     (LinkOption, {"label": "Docs", "url": "https://cdn.example/d"}),
     (OptionSection, {"title": "Fruit", "rows": [{"kind": "reply", "text": "Apple"}]}),

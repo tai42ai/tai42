@@ -14,10 +14,13 @@ from tai42_kit.interactions import (
     RADIO_OPTION_THRESHOLD,
     TIME_OF_KEY,
     VISIBLE_WHEN_OPS,
+    display_blocks_of,
     display_slot_text,
     drawing_order,
     drawn_number_bounds,
+    element_drawing_order,
     evaluate_visible_when,
+    field_names_of,
     hidden_fields,
 )
 
@@ -199,6 +202,49 @@ def test_drawing_order_of_a_chain_or_cycle_is_idempotent():
     for names, properties in ((["t2", "t1", "d"], _CHAIN), (["c", "b", "a"], _CYCLE)):
         once = drawing_order(names, properties)
         assert drawing_order(once, properties) == once
+
+
+def _field(name: str) -> dict[str, str]:
+    return {"kind": "field", "name": name}
+
+
+_NOTE = {"kind": "body", "text": "A note"}
+_TOTAL = {"kind": "body", "slot": "total"}
+
+
+def test_element_drawing_order_keeps_a_display_element_between_two_fields() -> None:
+    elements = [_field("left"), _NOTE, _field("right")]
+    assert element_drawing_order(elements, {}) == [_field("left"), _NOTE, _field("right")]
+
+
+def test_element_drawing_order_keeps_leading_and_trailing_display_elements() -> None:
+    elements = [_NOTE, _field("left"), _TOTAL]
+    assert element_drawing_order(elements, {}) == [_NOTE, _field("left"), _TOTAL]
+
+
+def test_element_drawing_order_draws_a_display_element_between_a_date_and_its_time_after_the_time() -> None:
+    elements = [_field("start"), _NOTE, _field("start_time")]
+    assert element_drawing_order(elements, _TIMED) == [_field("start"), _field("start_time"), _NOTE]
+
+
+def test_element_drawing_order_moves_a_time_declared_before_its_date_past_display_elements() -> None:
+    elements = [_field("end_time"), _NOTE, _field("end")]
+    assert element_drawing_order(elements, _TIMED) == [_NOTE, _field("end"), _field("end_time")]
+
+
+def test_element_drawing_order_of_display_elements_only_is_unchanged() -> None:
+    assert element_drawing_order([_NOTE, _TOTAL], _TIMED) == [_NOTE, _TOTAL]
+
+
+def test_element_drawing_order_is_idempotent() -> None:
+    once = element_drawing_order([_field("end_time"), _NOTE, _field("end"), _field("start"), _TOTAL], _TIMED)
+    assert element_drawing_order(once, _TIMED) == once
+
+
+def test_field_names_of_and_display_blocks_of_split_the_elements_in_order() -> None:
+    elements = [_NOTE, _field("left"), _TOTAL, _field("right")]
+    assert field_names_of(elements) == ["left", "right"]
+    assert display_blocks_of(elements) == [_NOTE, _TOTAL]
 
 
 @pytest.mark.parametrize(

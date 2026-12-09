@@ -64,7 +64,8 @@ from tai42_skeleton.operations.interactions import (
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
 
 from .callback_envelope import callback_json, callback_post_size_guard
-from .form_render import _FormRenderError, _render_form_page
+from .form_controls import FormRenderError
+from .form_render import _render_form_page
 from .pages import (
     _BASE_HEADERS,
     _FORM_HTML_HEADERS,
@@ -540,7 +541,7 @@ async def _callback_get(request: Request, r: Any, store: InteractionStore, setti
         # answer a loud 500 with a logged reason, never a blank/half-rendered page.
         try:
             page = _render_form_page(state.request.format_payload)
-        except _FormRenderError:
+        except FormRenderError:
             return _callback_fault(settings, interaction_id, "unrenderable schema")
         return HTMLResponse(page, headers=_FORM_HTML_HEADERS)
     if state.request.answer_format in CALLBACK_LINK_FORMATS:

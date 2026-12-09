@@ -183,8 +183,9 @@ with warnings.catch_warnings():
         pages: list[FormPage] | None = Field(
             default=None,
             description=(
-                "Optional stepped layout over schema: each page names the top-level properties shown on one "
-                "step, and across the pages every property appears exactly once. Rides ONLY a form send — "
+                "Optional stepped layout over schema: each page's ordered elements are the fields (top-level "
+                "properties) and display blocks drawn on one step, in that order, and across the pages every "
+                "property appears as a field exactly once. Rides ONLY a form send — "
                 "present without schema is a 400. A page that omits, duplicates, or names an unknown property "
                 "is a 400."
             ),

@@ -52,8 +52,8 @@ describe('applyFrame: chat.question', () => {
     };
     const data = { values: { note: 'hi' }, options: { colour: [{ value: 'r', label: 'Red' }] } };
     const pages = [
-      { title: 'Pick', fields: ['colour'] },
-      { title: 'Say', fields: ['note'] },
+      { title: 'Pick', elements: [{ kind: 'field', name: 'colour' }] },
+      { title: 'Say', elements: [{ kind: 'field', name: 'note' }] },
     ];
     const model = fold(EMPTY_MODEL, questionFrame('form', { schema, data, pages }));
 
@@ -66,12 +66,16 @@ describe('applyFrame: chat.question', () => {
 
   it("carries each page's button_label on a form question", () => {
     const schema = { type: 'object', properties: { note: { type: 'string' } } };
-    const pages = [{ title: 'Say', fields: ['note'], button_label: 'Send it all' }];
+    const pages = [
+      { title: 'Say', elements: [{ kind: 'field', name: 'note' }], button_label: 'Send it all' },
+    ];
     const model = fold(EMPTY_MODEL, questionFrame('form', { schema, pages }));
 
     expect(model.items[0]).toMatchObject({
       answerFormat: 'form',
-      pages: [{ title: 'Say', fields: ['note'], buttonLabel: 'Send it all' }],
+      pages: [
+        { title: 'Say', elements: [{ kind: 'field', name: 'note' }], buttonLabel: 'Send it all' },
+      ],
     });
   });
 
@@ -95,14 +99,14 @@ describe('applyFrame: chat.question', () => {
     const pages = [
       {
         title: 'Say',
-        fields: ['note'],
-        display: [
+        elements: [
           { kind: 'heading', text: 'Heads up' },
           { kind: 'image', src: 'https://example.com/a.png', alt: 'A shot' },
           { kind: 'body', slot: 'total' },
+          { kind: 'field', name: 'note' },
         ],
       },
-      { title: 'Review', fields: [], kind: 'review' },
+      { title: 'Review', elements: [], kind: 'review' },
     ];
     const model = fold(EMPTY_MODEL, questionFrame('form', { schema, reactions, pages }));
 
@@ -117,9 +121,7 @@ describe('applyFrame: chat.question', () => {
       pages: [
         {
           title: 'Say',
-          fields: ['note'],
-          kind: 'input',
-          display: [
+          elements: [
             { kind: 'heading', text: 'Heads up', src: null, alt: null, slot: null },
             {
               kind: 'image',
@@ -129,9 +131,11 @@ describe('applyFrame: chat.question', () => {
               slot: null,
             },
             { kind: 'body', slot: 'total', text: null, src: null, alt: null },
+            { kind: 'field', name: 'note' },
           ],
+          kind: 'input',
         },
-        { title: 'Review', fields: [], kind: 'review', display: [] },
+        { title: 'Review', elements: [], kind: 'review' },
       ],
     });
   });
@@ -272,7 +276,9 @@ describe('applyFrame: chat.question', () => {
     ],
     [
       'form pages on a select question, whose format carries none',
-      questionFrame('select', { pages: [{ title: 'x', fields: ['a'] }] }),
+      questionFrame('select', {
+        pages: [{ title: 'x', elements: [{ kind: 'field', name: 'a' }] }],
+      }),
     ],
     [
       'a form whose per-send option list is empty',
@@ -290,41 +296,49 @@ describe('applyFrame: chat.question', () => {
     ],
     [
       'a form page with no fields',
-      questionFrame('form', { schema: { type: 'object' }, pages: [{ title: 'x', fields: [] }] }),
+      questionFrame('form', { schema: { type: 'object' }, pages: [{ title: 'x', elements: [] }] }),
     ],
     [
       'a form page with an unknown kind',
       questionFrame('form', {
         schema: { type: 'object' },
-        pages: [{ title: 'x', fields: ['a'], kind: 'wizard' }],
+        pages: [{ title: 'x', elements: [{ kind: 'field', name: 'a' }], kind: 'wizard' }],
       }),
     ],
     [
       'a form page with a blank button_label',
       questionFrame('form', {
         schema: { type: 'object' },
-        pages: [{ title: 'x', fields: ['a'], button_label: '   ' }],
+        pages: [{ title: 'x', elements: [{ kind: 'field', name: 'a' }], button_label: '   ' }],
       }),
     ],
     [
-      'a form page whose display is not a list',
+      'a form page whose elements are not a list',
       questionFrame('form', {
         schema: { type: 'object' },
-        pages: [{ title: 'x', fields: ['a'], display: 'nope' }],
+        pages: [{ title: 'x', elements: 'nope' }],
       }),
     ],
     [
       'a form page display block with an unknown kind',
       questionFrame('form', {
         schema: { type: 'object' },
-        pages: [{ title: 'x', fields: ['a'], display: [{ kind: 'banner' }] }],
+        pages: [{ title: 'x', elements: [{ kind: 'banner' }, { kind: 'field', name: 'a' }] }],
       }),
     ],
     [
       'a form page display block whose text is not a string',
       questionFrame('form', {
         schema: { type: 'object' },
-        pages: [{ title: 'x', fields: ['a'], display: [{ kind: 'heading', text: 5 }] }],
+        pages: [
+          {
+            title: 'x',
+            elements: [
+              { kind: 'heading', text: 5 },
+              { kind: 'field', name: 'a' },
+            ],
+          },
+        ],
       }),
     ],
     [
@@ -332,7 +346,13 @@ describe('applyFrame: chat.question', () => {
       questionFrame('form', {
         schema: { type: 'object' },
         pages: [
-          { title: 'x', fields: ['a'], display: [{ kind: 'image', src: 'http://e.test/a.png' }] },
+          {
+            title: 'x',
+            elements: [
+              { kind: 'image', src: 'http://e.test/a.png' },
+              { kind: 'field', name: 'a' },
+            ],
+          },
         ],
       }),
     ],

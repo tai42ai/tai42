@@ -271,10 +271,10 @@ def _form_data_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
 def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
     """The form's step layout as plain JSON, or ``None`` when the ask carried one page.
 
-    Each page is ``{"title", "fields", "kind", "display", "button_label"?}`` — the input/review
-    kind, the ordered display blocks (heading/body/image, each static or slotted) and the page's
-    primary-button label ride alongside the field list, so the modal draws display elements, a
-    review step, and the form's terminal ``submit`` from the LAST page's label.
+    Each page is ``{"title", "elements", "kind", "button_label"?}`` — the ordered elements (each
+    field and each display block, heading/body/image, static or slotted), the input/review kind
+    and the page's primary-button label, so the modal draws every element in its place, a review
+    step, and the form's terminal ``submit`` from the LAST page's label.
     """
     if delivery.pages is None:
         return None
@@ -282,9 +282,8 @@ def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
     for page in delivery.pages:
         entry: dict[str, Any] = {
             "title": page.title,
-            "fields": list(page.fields),
+            "elements": [element.model_dump(exclude_none=True) for element in page.elements],
             "kind": page.kind,
-            "display": [block.model_dump(exclude_none=True) for block in page.display],
         }
         if page.button_label is not None:
             entry["button_label"] = page.button_label

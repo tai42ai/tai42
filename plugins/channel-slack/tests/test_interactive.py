@@ -329,7 +329,10 @@ async def test_block_actions_modal_carries_the_reserved_per_send_data_and_pages(
         "properties": {"full_name": {"type": "string", "title": "Full name"}, "tier": {"type": "string"}},
     }
     data = {"values": {"full_name": "Ada"}, "options": {"tier": [{"value": "g", "label": "Gold"}]}}
-    pages = [{"title": "You", "fields": ["full_name"]}, {"title": "Plan", "fields": ["tier"]}]
+    pages = [
+        {"title": "You", "elements": [{"kind": "field", "name": "full_name"}]},
+        {"title": "Plan", "elements": [{"kind": "field", "name": "tier"}]},
+    ]
     await store_form_record(
         _INTERACTION_ID,
         _CALLBACK,
@@ -921,7 +924,15 @@ async def test_field_change_runs_reaction_and_applies_the_update(fake_redis, htt
         "properties": {"qty": {"type": "integer"}, "plan": {"type": "string", "enum": ["basic"]}},
     }
     pages = [
-        {"title": "Details", "fields": ["qty", "plan"], "kind": "input", "display": [{"kind": "body", "slot": "total"}]}
+        {
+            "title": "Details",
+            "elements": [
+                {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "plan"},
+            ],
+            "kind": "input",
+        }
     ]
     reactions = {"field_changed": ["qty"], "page_advanced": [], "submitted": False, "choices": ["plan"]}
     await store_form_record(_INTERACTION_ID, _CALLBACK, schema, _QUESTION, _future(), pages=pages, reactions=reactions)
@@ -963,8 +974,12 @@ async def test_field_change_reaction_clearing_a_field_drops_it_from_the_re_rende
         "properties": {"qty": {"type": "integer", "title": "Quantity"}, "note": {"type": "string", "title": "Note"}},
     }
     pages = [
-        {"title": "Details", "fields": ["qty", "note"], "kind": "input", "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {
+            "title": "Details",
+            "elements": [{"kind": "field", "name": "qty"}, {"kind": "field", "name": "note"}],
+            "kind": "input",
+        },
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     reactions = {"field_changed": ["note"], "page_advanced": [], "submitted": False, "choices": []}
     await store_form_record(_INTERACTION_ID, _CALLBACK, schema, _QUESTION, _future(), pages=pages, reactions=reactions)
@@ -1273,9 +1288,8 @@ async def test_field_change_picture_slack_cannot_load_draws_the_caller_update_fa
     pages = [
         {
             "title": "P",
-            "fields": ["qty"],
+            "elements": [{"kind": "image", "slot": "chart", "alt": "a chart"}, {"kind": "field", "name": "qty"}],
             "kind": "input",
-            "display": [{"kind": "image", "slot": "chart", "alt": "a chart"}],
         }
     ]
     await store_form_record(
