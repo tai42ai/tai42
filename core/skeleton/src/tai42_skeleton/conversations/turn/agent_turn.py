@@ -35,6 +35,7 @@ from tai42_skeleton.authz.execution import authorize_execution_agent_run, bind_e
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_route
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
+from tai42_skeleton.conversations.turn.dispatch import _VisitActs
 from tai42_skeleton.conversations.turn.outcome import (
     _ResolvedOutcome,
     _serialize_structured,
@@ -55,8 +56,9 @@ if TYPE_CHECKING:
     from tai42_contract.agent import Agent
     from tai42_contract.interactions import VisitOutcome
 
-    from tai42_skeleton.conversations.models import ConversationRecord
+    from tai42_skeleton.conversations.models import ConversationRecord, TargetAction
     from tai42_skeleton.conversations.turn.overlap import Batch
+    from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -205,8 +207,9 @@ async def _run_agent_turn(
     attachments: list[MediaItem] | None = None,
     location: LocationElement | None = None,
     reply_window: ReplyWindow,
-) -> _ToolOutcome:
-    """Run one agent turn as the route's execution key, through the shared visit, and return its outcome.
+    unseen: ThreadUnseen,
+) -> tuple[_ToolOutcome, TargetAction]:
+    """Run one agent turn as the route's execution key, through the shared visit; return its outcome and target action.
 
     The identity is bound for the turn's duration and the run authorized against it before the agent
     runs. The route's door contract (``cancel_expr`` / ``resume_expr`` / ``start_expr`` /
@@ -229,9 +232,10 @@ async def _run_agent_turn(
     it), so the run's first ask records ``asked_by == [agent]``; it mints the run-delivery id and
     reads the bound completion as this run's out-of-band delivery address.
     """
+    acts = _VisitActs()
     agent = accessors._agent_registry().get(route.target_name)
     if agent is None:
-        return _tool_error(f"agent {route.target_name!r} is not registered")
+        return _tool_error(f"agent {route.target_name!r} is not registered"), acts.action
     payload = _tool_payload(
         route,
         text,
@@ -246,6 +250,7 @@ async def _run_agent_turn(
         attachments=attachments,
         location=location,
         reply_window=reply_window,
+        unseen=unseen,
     )
     parked = parked_entries_for_jq(await list_parked())
     try:
@@ -256,14 +261,14 @@ async def _run_agent_turn(
             route.route_name,
             type(exc).__name__,
         )
-        return _tool_error(f"door contract error ({type(exc).__name__})")
+        return _tool_error(f"door contract error ({type(exc).__name__})"), acts.action
     try:
         run_kwargs, start_requested = _agent_run_kwargs(agent, text, contract.start)
     except ValueError as exc:
         logger.warning(
             "conversations: start_expr for agent route %r produced invalid run kwargs: %s", route.route_name, exc
         )
-        return _tool_error(f"start_expr error: {exc}")
+        return _tool_error(f"start_expr error: {exc}"), acts.action
     # A start runs only when the visit does not resume/take first (the pending-caller-ask guard
     # below refuses the actual start). The visit cancels before it starts, so a caller ask this
     # turn's ``cancel_expr`` names leaves nobody owed an answer and does not hold the start back.
@@ -275,7 +280,7 @@ async def _run_agent_turn(
         )
         return _tool_error(
             "a caller question is still pending on this thread; the run cannot start until it is answered"
-        )
+        ), acts.action
     # The caller-ask landing this door declares (it can land IFF the route carries both reply and
     # resume paths). Declared around the drive so the ask park seam fails any caller ask the agent
     # resolves INSIDE itself, at any depth; the fail-fast below uses the same fact where the tool set
@@ -314,7 +319,11 @@ async def _run_agent_turn(
                 await authorize_execution_agent_run(identity, route.target_name)
                 completion_token = set_park_completion(
                     COMPLETION_TOOL_NAME,
-                    {"message_id": record.message_id, "inbound_kind": record.inbound_kind},
+                    {
+                        "message_id": record.message_id,
+                        "inbound_kind": record.inbound_kind,
+                        "target_name": route.target_name,
+                    },
                     thread_id=thread_id,
                 )
                 try:
@@ -335,6 +344,7 @@ async def _run_agent_turn(
                             start=_start if start_requested else None,
                             extras=contract.extras,
                             receives_outcome=True,
+                            on_act=acts.notice,
                         )
                 finally:
                     reset_park_completion(completion_token)
@@ -347,11 +357,14 @@ async def _run_agent_turn(
         # generic arm so the payload is preserved.
         failed = _terminal_failure(exc)
         logger.exception("conversations: agent turn for route %r failed: %s", route.route_name, failed.error)
-        return failed
+        return failed, acts.action
     except PermissionDeniedError as exc:
-        return _tool_error(f"turn denied: {exc}")
+        return _tool_error(f"turn denied: {exc}"), acts.action
     except Exception as exc:
         # A failed turn becomes a logged error OUTCOME, not a swallowed error.
         logger.exception("conversations: turn for route %r failed", route.route_name, exc_info=exc)
-        return _tool_error(f"turn error: {exc}")
-    return await _agent_outcome_of_visit(route, outcome, turn=cast("dict[str, object]", payload["turn"]), parked=parked)
+        return _tool_error(f"turn error: {exc}"), acts.action
+    resolved = await _agent_outcome_of_visit(
+        route, outcome, turn=cast("dict[str, object]", payload["turn"]), parked=parked
+    )
+    return resolved, acts.action

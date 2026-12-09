@@ -1,6 +1,6 @@
 """The operator send (turn seam): a message minted already ``answered`` with
-``origin="operator"``, appended to an agent target's checkpoint as an assistant reply, and
-handed to the delivery machine — sent from the route identity, no turn run.
+``origin="operator"`` and handed to the delivery machine — sent from the route identity, no
+turn run, nothing written to the target's memory (the next turn reads it in ``turn.unseen``).
 """
 
 from __future__ import annotations
@@ -27,9 +27,9 @@ from tai42_skeleton.conversations.caps import ThreadBusyError
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import OperatorAppendError, operator_send
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
+from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
 from .conftest import FakeManager, _settle, rendered_user_message
@@ -44,10 +44,9 @@ class RecordingAgent(MemorylessTestAgent):
     tool_name = "echo"
     ToolInput = _EchoInput
 
-    def __init__(self, *, append_fails: bool = False) -> None:
+    def __init__(self) -> None:
         self.runs: list = []
         self.appended: list[tuple[str, list[dict[str, str]]]] = []
-        self._append_fails = append_fails
 
     async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
         text = rendered_user_message(user_message)
@@ -55,25 +54,7 @@ class RecordingAgent(MemorylessTestAgent):
         return "unexpected"
 
     async def append_thread_messages(self, *, thread_id: str, messages, **kwargs) -> None:
-        if self._append_fails:
-            raise RuntimeError("checkpoint write refused")
         self.appended.append((thread_id, messages))
-
-
-class MemorylessAgent(MemorylessTestAgent):
-    """An agent that leaves ``append_thread_messages`` the ABC default (raises
-    ``NotImplementedError`` if ever called), so it holds no thread memory to feed."""
-
-    tool_name = "echo"
-    ToolInput = _EchoInput
-
-    def __init__(self) -> None:
-        self.runs: list = []
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        self.runs.append((text, thread_id))
-        return "unexpected"
 
 
 class FakeChannel(AddressingChannel):
@@ -145,7 +126,7 @@ def _wire(monkeypatch, manager: FakeManager, agent: Agent | None, channel: FakeC
         monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
 
 
-async def test_operator_send_agent_appends_creates_and_delivers(env, monkeypatch):
+async def test_operator_send_creates_and_delivers_and_writes_no_memory(env, monkeypatch):
     agent = RecordingAgent()
     channel = FakeChannel()
     route = _channel_route()
@@ -167,9 +148,9 @@ async def test_operator_send_agent_appends_creates_and_delivers(env, monkeypatch
     assert record.answer == "on it"
     assert record.inbound_text == ""
     assert record.caller_principal == "op-1"
-    # No turn ran; the operator reply was appended to memory as an assistant message.
+    # No turn ran and nothing was written to the agent's memory.
     assert agent.runs == []
-    assert agent.appended == [("bridge:line:+15550002222", [{"role": "assistant", "content": "on it"}])]
+    assert agent.appended == []
     # Delivered from the ROUTE identity to the client address.
     assert channel.sends[0].sender_identity == "+15550001111"
     assert channel.sends[0].recipient == "+15550002222"
@@ -508,7 +489,7 @@ async def test_operator_send_plain_text_carries_no_parts(env, monkeypatch):
     assert record.answer_parts is None
 
 
-async def test_operator_send_tool_target_appends_nothing(env, monkeypatch):
+async def test_operator_send_to_a_tool_target_creates_and_delivers(env, monkeypatch):
     channel = FakeChannel()
     route = _channel_route(target_kind="tool")
     _wire(monkeypatch, FakeManager(route), None, channel)
@@ -528,83 +509,9 @@ async def test_operator_send_tool_target_appends_nothing(env, monkeypatch):
     assert channel.sends[0].message == "on it"
 
 
-async def test_operator_send_append_failure_raises_and_creates_no_record(env, monkeypatch):
-    agent = RecordingAgent(append_fails=True)
-    channel = FakeChannel()
-    route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
-
-    with pytest.raises(OperatorAppendError, match="appending the operator message"):
-        await operator_send(
-            route=route,
-            thread_id="bridge:line:+15550002222",
-            client_address="+15550002222",
-            text="on it",
-            operator_principal="op-1",
-        )
-    await _settle()
-
-    # Order is append -> create: a failed append leaves nothing in the store and sends nothing.
-    assert channel.sends == []
-    assert env._hashes == {} or all(
-        not key.startswith(ConversationsSettings().keyspace.record_key("")) for key in env._hashes
-    )
-
-
-async def test_operator_send_memoryless_agent_appends_nothing_and_delivers(env, monkeypatch):
-    # A memoryless agent target (leaves append_thread_messages the ABC default) has no thread
-    # memory to feed, so the operator send skips the append and still creates + delivers the
-    # record — no append is attempted (the ABC default would raise) and there is no error.
-    agent = MemorylessAgent()
-    channel = FakeChannel()
-    route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), agent, channel)
-
-    message_id = await operator_send(
-        route=route,
-        thread_id="bridge:line:+15550002222",
-        client_address="+15550002222",
-        text="on it",
-        operator_principal="op-1",
-    )
-    await _settle()
-
-    assert agent.runs == []
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.origin == "operator"
-    assert record.answer == "on it"
-    assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert channel.sends[0].message == "on it"
-
-
-async def test_operator_send_unregistered_agent_appends_nothing_and_delivers(env, monkeypatch):
-    # An unregistered agent target has no thread memory to feed either, so the send skips the
-    # append and still creates + delivers the record — no error.
-    channel = FakeChannel()
-    route = _channel_route()
-    _wire(monkeypatch, FakeManager(route), None, channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", dict)
-
-    message_id = await operator_send(
-        route=route,
-        thread_id="bridge:line:+15550002222",
-        client_address="+15550002222",
-        text="on it",
-        operator_principal="op-1",
-    )
-    await _settle()
-
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.origin == "operator"
-    assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert channel.sends[0].message == "on it"
-
-
 async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
     # A turn holds the thread's per-thread FIFO lock; the operator send takes the SAME lock, so
-    # its append + record write cannot interleave the in-flight turn — it lands only once the
+    # its record write cannot interleave the in-flight turn — it lands only once the
     # turn releases the thread.
     agent = RecordingAgent()
     channel = FakeChannel()
@@ -634,10 +541,9 @@ async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
             operator_principal="op-1",
         )
     )
-    # While the turn holds the thread, the send is blocked before its append: nothing written.
+    # While the turn holds the thread, the send is blocked before its record write: nothing sent.
     await asyncio.sleep(0.05)
     assert not send.done()
-    assert agent.appended == []
     assert channel.sends == []
 
     # The turn finishes and releases the thread; only now does the operator write proceed.
@@ -646,7 +552,6 @@ async def test_operator_send_waits_behind_an_in_flight_turn(env, monkeypatch):
     message_id = await send
     await _settle()
 
-    assert agent.appended == [(thread_id, [{"role": "assistant", "content": "on it"}])]
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.origin == "operator"
@@ -679,6 +584,5 @@ async def test_operator_send_refuses_503_when_a_foreign_worker_holds_the_lease(e
         )
     await _settle()
 
-    assert agent.appended == []
     assert channel.sends == []
     assert env._strings.get(key) == "foreign-token"

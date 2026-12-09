@@ -7,6 +7,7 @@ surfaced LOUDLY as truncated.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator, Sequence
 from typing import Literal
 
 from redis.asyncio import Redis as AsyncRedis
@@ -85,26 +86,66 @@ class RecordQueryMixin(RecordStoreBase):
     async def latest_thread_record(
         self, route_name: str, thread_id: str, *, skip_sends: bool
     ) -> ConversationRecord | None:
-        """The newest readable record of a thread, read through its transcript index (newest first, keyspace 7).
+        """The newest readable record of a thread, read through :meth:`iter_thread_records`.
 
         With ``skip_sends`` it is the newest record that is not a send record (``origin`` ``"send"``).
-        The index is read in batches of ``thread_queue_depth`` until such a record is found or the index
-        ends. ``None`` when the thread has no such readable record — a member whose row is gone or
-        unparseable is logged and skipped by the shared loader, never a silent empty result.
+        ``None`` when the thread has no such readable record.
         """
-        thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
+        async for record in self.iter_thread_records([route_name], thread_id):
+            if not (skip_sends and record.origin == "send"):
+                return record
+        return None
+
+    async def iter_thread_records(
+        self, route_names: Sequence[str], thread_id: str
+    ) -> AsyncIterator[ConversationRecord]:
+        """The readable records of ``thread_id`` across the ``route_names`` indexes, newest first.
+
+        One route is a route-keyed thread; several are a LINKED person's aggregated thread, merged
+        across the person's per-route indexes (keyspace 7) by ``(created_at, message_id)`` descending
+        — the ``message_id`` tie-break mirrors redis's own equal-score member ordering. Each index
+        is read in windows of ``thread_queue_depth``, so the cost is what the caller consumes, never
+        the whole history. A member whose row is gone or unparseable is logged and skipped by the
+        shared loader. No connection is held while the caller consumes a record.
+        """
+        thread_keys = [self.settings.keyspace.thread_index_key(route_name, thread_id) for route_name in route_names]
         depth = self.settings.thread_queue_depth
-        start = 0
+        windows: list[list[tuple[float, str]]] = [[] for _ in thread_keys]
+        starts = [0] * len(thread_keys)
+        exhausted = [False] * len(thread_keys)
+        while True:
+            loaded: list[ConversationRecord] = []
+            async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+                for index, key in enumerate(thread_keys):
+                    if windows[index] or exhausted[index]:
+                        continue
+                    window = await awaited(r.zrevrange(key, starts[index], starts[index] + depth - 1, withscores=True))
+                    starts[index] += len(window)
+                    exhausted[index] = len(window) < depth
+                    windows[index] = [(float(score), _member(member)) for member, score in window]
+                # Merge only while every index that may hold older members has a window to compare.
+                while len(loaded) < depth and all(windows[i] or exhausted[i] for i in range(len(thread_keys))):
+                    heads = [i for i in range(len(thread_keys)) if windows[i]]
+                    if not heads:
+                        break
+                    newest = max(heads, key=lambda i: windows[i][0])
+                    _score, message_id = windows[newest].pop(0)
+                    record = await self._load_searched_record(r, message_id)
+                    if record is not None:
+                        loaded.append(record)
+            for record in loaded:
+                yield record
+            if all(exhausted) and not any(windows):
+                return
+
+    async def load_records(self, message_ids: Sequence[str]) -> list[ConversationRecord]:
+        """The readable records ``message_ids`` name, in the order given, over one connection.
+
+        A row that is gone or unparseable is logged and skipped by the shared loader.
+        """
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            while True:
-                members = await awaited(r.zrevrange(thread_key, start, start + depth - 1))
-                for member in members:
-                    record = await self._load_searched_record(r, _member(member))
-                    if record is not None and not (skip_sends and record.origin == "send"):
-                        return record
-                if len(members) < depth:
-                    return None
-                start += depth
+            loaded = [await self._load_searched_record(r, message_id) for message_id in message_ids]
+        return [record for record in loaded if record is not None]
 
     async def list_route_threads(
         self,

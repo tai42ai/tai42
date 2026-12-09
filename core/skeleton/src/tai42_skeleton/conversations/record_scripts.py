@@ -344,6 +344,16 @@ redis.call('HSET', KEYS[1], 'intake_claim', ARGV[3] .. ':' .. tostring(now + ton
 return 1
 """
 
+# Record the lines the record's turn appended to its agent's thread memory: its own hash field,
+# outside the ``data`` blob, so every later write of the record keeps it. 1 written, -1 gone.
+# KEYS[1]=record key; ARGV[1]=the JSON-encoded lines.
+_MEMORY_APPENDED_LUA = """
+-- conversations:record:memory_appended
+if redis.call('HEXISTS', KEYS[1], 'data') == 0 then return -1 end
+redis.call('HSET', KEYS[1], 'memory_appended', ARGV[1])
+return 1
+"""
+
 # Take (or refresh) the exactly-once delivery lease under a worker token: 1 won, 0 the
 # record is already sent (provisional) or terminal or a DIFFERENT worker holds a live lease,
 # -1 gone, -2 still at intake and carrying no answer. Only a pending_delivery record is

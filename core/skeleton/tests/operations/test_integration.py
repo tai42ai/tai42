@@ -155,6 +155,7 @@ def test_disabled_api_tools_still_fires_the_completion_continuation_via_run_tool
                             "result": "hi",
                             "completion_id": "cmpl-x",
                             "inbound_kind": "message",
+                            "target_name": "echo",
                         },
                     )
             finally:

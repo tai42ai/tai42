@@ -108,13 +108,15 @@ def _event_submission(
     )
 
 
-async def _seed_channel_thread(monkeypatch, fake, channel: FakeChannel) -> str:
+async def _seed_channel_thread(monkeypatch, fake, channel: FakeChannel, *, seed_result: object = "seed") -> str:
     """Open the ``tool-line`` channel thread with one ordinary message turn, returning its
     id. The caller re-wires its own tool afterwards (monkeypatch replaces the seed tool).
-    ``fake`` is the record redis: its routing row must exist for the create to index the
-    thread (the same row the real conversations manager plants at route create)."""
+    ``seed_result`` is the seed tool's result; a route whose ``reply_expr`` reads into the
+    result passes one it maps, so the seed turn answers. ``fake`` is the record redis: its
+    routing row must exist for the create to index the thread (the same row the real
+    conversations manager plants at route create)."""
     fake.seed_route("tool-line")
-    _wire_tool(monkeypatch, lambda kw: "seed")
+    _wire_tool(monkeypatch, lambda kw: seed_result)
     await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -161,6 +163,7 @@ async def test_turn_block_on_the_event_door(env, monkeypatch):
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
     assert kwargs["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"amount": 5}}
     assert result.thread_id == thread_id
@@ -686,7 +689,7 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(env, monk
     channel = FakeChannel()
     route = _tool_channel_route(target_name="relay", reply_expr=".echo.turn.id")
     _wire(monkeypatch, FakeManager(route), channel)
-    thread_id = await _seed_channel_thread(monkeypatch, env, channel)
+    thread_id = await _seed_channel_thread(monkeypatch, env, channel, seed_result={"echo": {"turn": {"id": "seed"}}})
 
     received: dict = {}
     tool = await _payload_arg_preset_tool(received)
@@ -712,6 +715,7 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(env, monk
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
     assert received["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"n": 1}}
     assert received["message"] is None

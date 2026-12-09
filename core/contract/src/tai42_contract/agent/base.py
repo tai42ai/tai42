@@ -259,10 +259,13 @@ class Agent(ABC):
     async def append_thread_messages(self, *, thread_id: str, messages: list[dict[str, str]], **kwargs: Any) -> None:
         """Append ``messages`` to ``thread_id``'s stored history WITHOUT running the agent.
 
-        Each item is ``{"role": "user"|"assistant", "content": str}``. The conversation
-        bridge calls this to record a manual-mode inbound and an operator's outbound reply
-        into the thread's memory, so a later agent turn reads them as prior context. An
-        agent with no thread memory raises :class:`NotImplementedError`.
+        Each item is ``{"role": "user"|"assistant", "content": str}``, oldest first. Before an
+        agent's run on a conversation thread, the conversation bridge calls this once with the
+        thread's exchanges the agent neither produced nor received and no earlier call appended (a
+        participant's message whose turn neither started nor resumed the agent, and every line the
+        participant read that the agent did not produce: a failed turn's line, an operator's
+        message, a send, another target's turn), so the run reads them as prior context. An agent
+        with no thread memory raises :class:`NotImplementedError`.
         """
         raise NotImplementedError
 

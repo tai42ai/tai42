@@ -370,6 +370,7 @@ async def test_the_agent_completion_creates_and_refreshes_in_one_script(env, sit
         await turn_module.deliver_agent_completion(
             thread_id=_THREAD,
             inbound_kind="message",
+            target_name="echo",
             completion_id="c-agent",
             result="done",
             status=PARK_COMPLETION_SUCCEEDED,
@@ -388,6 +389,7 @@ async def test_the_tool_completion_creates_and_refreshes_in_one_script(env, site
         await turn_module.deliver_tool_completion(
             thread_id="bridge:tool-line:+15550002222",
             inbound_kind="message",
+            target_name="echo-tool",
             completion_id="c-tool",
             result={"result": {"reply": "done"}},
             status=PARK_COMPLETION_SUCCEEDED,

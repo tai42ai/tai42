@@ -36,6 +36,7 @@ from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
 from .conftest import (
     NO_REPLY_WINDOW,
+    NO_UNSEEN,
     BlockingAgent,
     EchoAgent,
     FakeChannel,
@@ -577,13 +578,13 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(env, monkeypat
     assert "answer" not in bodies[r_follower.message_id]
 
 
-# -- manual mode appends the whole batch --------------------------------------
+# -- a manual batch reaches the next turn's memory ----------------------------
 
 
-async def test_manual_mode_appends_the_whole_turn_under_cancel_all(env, monkeypatch):
-    # Manual mode appends the WHOLE turn — the superseded texts then the batch texts, the exact
-    # sequence overlap.turn_text computes — as ONE user message, so a cancelled/superseded message
-    # is never lost to the thread's memory.
+async def test_the_next_turn_appends_every_member_of_a_manual_cancel_all_batch(env, monkeypatch):
+    # A manual-mode cancel+all batch runs no target: its lead, its merged follower and the message it
+    # superseded all reach the thread's memory at the next turn that runs, one user line each,
+    # oldest first, so a cancelled or merged message is never lost to memory.
     from tai42_skeleton.conversations import mode as mode_module
     from tai42_skeleton.conversations.turn import target as target_module
 
@@ -595,13 +596,14 @@ async def test_manual_mode_appends_the_whole_turn_under_cancel_all(env, monkeypa
 
     agent = _Memo()
     route = _agent_route(OverlapPolicy(running="cancel", deliver="all"))
+    env.seed_route(route.route_name)
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
     thread_id = f"bridge:line:{_ADDR}"
-    await mode_module.ConversationModeStore(ConversationsSettings()).set_mode(thread_id, "manual")
+    modes = mode_module.ConversationModeStore(ConversationsSettings())
+    await modes.set_mode(thread_id, "manual")
 
-    # A cancel+all batch: message 2 leads, message 3 is merged, message 1 rides ``superseded``.
-    def _rec(mid: str, created: float, text: str) -> ConversationRecord:
+    def _rec(mid: str, created: float, text: str, **update) -> ConversationRecord:
         record = record_module._new_record(
             route=route,
             message_id=mid,
@@ -612,19 +614,36 @@ async def test_manual_mode_appends_the_whole_turn_under_cancel_all(env, monkeypa
             inbound_text=text,
             delivery_status=DeliveryStatus.ACCEPTED,
         )
-        return record.model_copy(update={"created_at": created, "updated_at": created})
+        return record.model_copy(update={"created_at": created, "updated_at": created, **update})
 
+    # Message 2 leads, message 3 merged into it, message 1 was superseded by it.
     lead = _rec("m2", 2.0, "two")
-    follower = _rec("m3", 3.0, "three")
-    superseded = _rec("m1", 1.0, "one")
-    await create_record(_store(), lead, intake_token="tok")
+    follower = _rec("m3", 3.0, "three", delivery_status=DeliveryStatus.MERGED, successor_id="m2")
+    superseded = _rec("m1", 1.0, "one", delivery_status=DeliveryStatus.SUPERSEDED, successor_id="m2")
+    store = _store()
+    await create_record(store, superseded)
+    await create_record(store, lead, intake_token="tok")
+    await create_record(store, follower)
     batch = overlap_module.Batch(lead=lead, members=[lead, follower], superseded=[superseded])
     whole = overlap_module.turn_text(route, batch, lead.inbound_text)
-
     completed = await target_module._complete_turn(route=route, intake=lead, text=whole, batch=batch)
-
     assert completed.delivery_status is DeliveryStatus.SILENT  # manual suppresses the reply
-    assert appended == [[{"role": "user", "content": "one\n\ntwo\n\nthree"}]]
+    assert appended == []
+
+    await modes.set_mode(thread_id, "agent")
+    nxt = _rec("m4", 4.0, "four")
+    await create_record(store, nxt, intake_token="tok")
+    await target_module._complete_turn(
+        route=route, intake=nxt, text="four", batch=overlap_module.Batch(lead=nxt, members=[nxt])
+    )
+
+    assert appended == [
+        [
+            {"role": "user", "content": "one"},
+            {"role": "user", "content": "two"},
+            {"role": "user", "content": "three"},
+        ]
+    ]
 
 
 # -- the ambient turn ref + the yielded tool ----------------------------------
@@ -721,6 +740,7 @@ def test_the_tool_payload_carries_messages_and_superseded_under_deliver_all():
         attachments=None,
         location=None,
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     assert payload["message"] == "one\n\ntwo\n\nthree"
     # A batch member's own form_tag rides its entry beside its form, only when it carried one.
@@ -750,6 +770,7 @@ def test_the_tool_payload_is_byte_identical_under_deliver_one():
         attachments=None,
         location=None,
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     assert "messages" not in payload
     assert "superseded" not in payload

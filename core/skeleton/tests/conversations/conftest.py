@@ -60,6 +60,7 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 from tai42_skeleton.operations import conversations as ops
 
 from .._fakes.recording_storage import MappedStorage
@@ -536,6 +537,10 @@ _TURN_LOGGER = "tai42_skeleton.conversations.turn"
 # The reply window a turn carries when its channel reports none: what a test driving a turn seam
 # directly hands it.
 NO_REPLY_WINDOW = ReplyWindow(state="none", closes_at=None)
+
+# The unseen block a turn carries when nothing on its thread is unseen: what a test driving a turn
+# seam directly hands it.
+NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("agent", "echo"))
 
 
 class _EchoInput(BaseModel):

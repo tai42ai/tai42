@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     AnswerPart,
     AnswerStatus,
@@ -108,6 +109,29 @@ SUCCESSOR_ANSWER_STATUSES: frozenset[AnswerStatus] = frozenset({"merged", "super
 #: interaction's question, ``notice`` a platform notice to the participant, ``channel`` a
 #: channel plugin's own send.
 SentBy = Literal["notify", "ask", "notice", "channel"]
+
+#: What a turn's visit did with the route's target (:attr:`ConversationRecord.target_action`).
+TargetAction = Literal["started", "resumed", "taken", "none"]
+
+#: The target a turn ran against: ``(target_kind, target_name)``.
+TurnTarget = tuple[ConversationTargetKind, str]
+
+#: A line of a thread's memory, by who said it (:attr:`ConversationRecord.memory_appended`).
+MemoryRole = Literal["user", "assistant"]
+
+
+class MemoryAppended(BaseModel):
+    """The lines one turn's catch-up appended to a memory-holding agent's thread memory.
+
+    ``target_kind``/``target_name`` name the agent whose memory received them; ``lines`` maps each
+    record's ``message_id`` to the roles appended for it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    target_kind: ConversationTargetKind
+    target_name: str
+    lines: dict[str, list[MemoryRole]]
 
 
 class SentMessage(BaseModel):
@@ -262,6 +286,30 @@ class ConversationRecord(BaseModel):
     # whether a reachable-channel refusal notifies the participant: a refused turn reply does, a
     # refused operator hand-send does not.
     operator_send: bool = False
+    # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
+    # start (the target received the turn's text as its run input, whether or not it completed),
+    # ``"resumed"`` when it committed a resume claim (the parked run received the turn's inbound as
+    # its answer), ``"taken"`` when it committed a take (the turn delivered an outcome the target had
+    # already settled; the target received nothing of this turn), ``"none"`` when the turn ran and
+    # the target neither started, resumed nor took (manual mode, a pairing or greeting-only turn, a
+    # refusal before the visit, a cancel-only visit). ``None`` on a record that is not a turn (an
+    # operator send, a send record, a completion record) and on a turn whose own completion write
+    # never ran (a re-driven stranded intake, a lead the cancel watcher superseded). The next turn's
+    # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
+    # left pending. Admin read door only; the caller read door withholds it.
+    target_action: TargetAction | None = None
+    # The target the record's turn belongs to: the route's target on every turn that set
+    # ``target_action``, the parked turn's target on a late completion record, which makes that
+    # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
+    # every record no turn ran for (a message no turn has run yet, a re-driven stranded intake, an
+    # operator send, a send record, a lead the cancel watcher superseded). Admin read door only.
+    target_kind: ConversationTargetKind | None = None
+    target_name: str | None = None
+    # The ids of the participant records this turn's ``turn.unseen`` read listed still pending; the
+    # next turn of the same target re-reads them as they stand then. An empty list is a read that
+    # left nothing pending. ``None`` on a record that is not a turn (a late completion's read serves
+    # only the mapping of its reply) and on a turn that made no read. Admin read door only.
+    unseen_pending: list[str] | None = None
 
     # The inbound message this record answers, verbatim — nothing truncates or caps it
     # here, so its size is whatever the door that read it admitted on its own body. A
@@ -342,6 +390,12 @@ class ConversationRecord(BaseModel):
     # the create step's route-gone branch and read back from that hash field; the operator sees
     # the honest marker on the record, not only a log line.
     route_missing: bool = False
+    # The lines this turn's catch-up appended to a memory-holding agent's thread memory, with the
+    # agent whose memory received them. Written ONCE, right after that append returned, onto its own
+    # hash field, so every later write of the record keeps it; a later turn of that agent owes none
+    # of these lines again, whatever target the record's completion writer recorded. ``None`` when
+    # the turn appended nothing. Admin read door only; the caller read door withholds it.
+    memory_appended: MemoryAppended | None = None
     # This record's sent messages, each with its part and the provider ids out-of-band
     # receipts correlate.
     sends: list[SentMessage] = Field(default_factory=list)

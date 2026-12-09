@@ -239,12 +239,8 @@ async def test_an_erase_clears_each_route_thread_of_an_absorbed_api_address_on_i
 
 
 async def _operator_send(world: World, monkeypatch, route, address: str) -> str:
-    """An operator's message into ``bridge:{route}:{address}``, its delivery held; answers its id.
-
-    No agent is registered, so no memory line is appended; the erase forgets the thread's
-    checkpoint either way."""
+    """An operator's message into ``bridge:{route}:{address}``, its delivery held; answers its id."""
     monkeypatch.setattr(operator_send_module, "spawn_delivery", lambda message_id: None)
-    monkeypatch.setattr(operator_send_module.accessors, "_agent_registry", dict)
     return await operator_send_module.operator_send(
         route=route,
         thread_id=route_thread_id(route.route_name, address),
@@ -549,6 +545,7 @@ async def _park_completes(world: World, monkeypatch, thread: str, completion_id:
         out = await completion_delivery_module.deliver_agent_completion(
             thread_id=thread,
             inbound_kind="message",
+            target_name="echo",
             result="done",
             completion_id=completion_id,
             status=PARK_COMPLETION_SUCCEEDED,

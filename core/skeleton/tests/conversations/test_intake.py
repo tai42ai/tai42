@@ -626,6 +626,7 @@ async def test_accept_with_attachments_and_location_stamps_record_and_the_tool_p
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
     assert kwargs == {
         **_BASELINE_CHANNEL_PAYLOAD,

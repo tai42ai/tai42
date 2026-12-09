@@ -150,9 +150,9 @@ async def default_mode_for_routes(manager: BaseConversationsManager, route_names
 def supports_thread_append(agent: Agent) -> bool:
     """Whether ``agent`` implements :meth:`Agent.append_thread_messages` rather than the ABC default.
 
-    A memoryless target (the default) has no thread memory to feed, so a manual-mode
-    inbound and an operator send skip the append and record silently; a memory-holding
-    target has the message appended for a later agent turn to read.
+    A memoryless target (the default) has no thread memory to feed, so its turns skip the
+    memory catch-up; a memory-holding target has the thread's unseen exchanges appended once,
+    right before its run.
     """
     return type(agent).append_thread_messages is not Agent.append_thread_messages
 

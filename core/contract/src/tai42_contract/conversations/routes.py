@@ -208,9 +208,12 @@ RouteStartExpr = Annotated[
                     (
                         "turn",
                         "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, "
-                        "thread, locale}, reply_window: {state, closes_at}}; reply_window.state is open (a "
-                        "free-form reply is allowed until closes_at), closed, or none (no window on this channel "
-                        "or address)",
+                        "thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; "
+                        "reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none "
+                        "(no window on this channel or address); unseen.entries are the thread's exchanges the "
+                        "target has not seen since its own last completed turn, with those that turn left pending "
+                        "as they stand now, oldest first, each {id, origin, target_action, target_kind, "
+                        "target_name, inbound, outcome: {status, answer, parts}}",
                     ),
                     ("event", "an event turn's structured payload {id, kind, payload}; absent on a message turn"),
                 ],
@@ -239,10 +242,14 @@ RouteReplyExpr = Annotated[
                 variables=[
                     (
                         "turn",
-                        "the turn this reply answers ({id, inbound, subject, reply_window}); reply_window "
+                        "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window "
                         "{state, closes_at} is read when the turn starts, or at delivery for a late reply: open "
-                        "until closes_at, closed, or none; null when an out-of-band delivery's originating record "
-                        "has aged out",
+                        "until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges "
+                        "the target has not seen since its own last completed turn, with those that turn left "
+                        "pending as they stand now (a failed turn's line, a manual-mode message, an operator's "
+                        "message, a send, another target's turn), oldest first, each entry "
+                        "{id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an "
+                        "out-of-band delivery's originating record has aged out",
                         {
                             "id": "m-1",
                             "inbound": {"id": "i-1", "kind": "message", "source": "chat-line"},
@@ -254,6 +261,31 @@ RouteReplyExpr = Annotated[
                                 "locale": None,
                             },
                             "reply_window": {"state": "open", "closes_at": "2026-01-02T09:30:00Z"},
+                            "unseen": {
+                                "truncated": False,
+                                "entries": [
+                                    {
+                                        "id": "m-0",
+                                        "origin": "client",
+                                        "target_action": "started",
+                                        "target_kind": "agent",
+                                        "target_name": "assistant",
+                                        "inbound": {
+                                            "id": "i-0",
+                                            "kind": "message",
+                                            "source": "chat-line",
+                                            "text": "show the status",
+                                        },
+                                        "outcome": {
+                                            "status": "error",
+                                            "answer": (
+                                                "Sorry, something went wrong handling your message. Please try again."
+                                            ),
+                                            "parts": None,
+                                        },
+                                    }
+                                ],
+                            },
                         },
                     ),
                     (
