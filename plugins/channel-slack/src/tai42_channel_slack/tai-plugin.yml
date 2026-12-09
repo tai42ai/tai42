@@ -9,7 +9,7 @@ description: >-
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/channel-slack
-contract: '>=31.4,<32'
+contract: '>=32.0,<33'
 categories:
   - channels
 tags:
