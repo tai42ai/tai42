@@ -23,6 +23,7 @@ from tai42_skeleton.states.context import current_state_context
 from .conftest import (
     _BASELINE_CHANNEL_PAYLOAD,
     NO_REPLY_WINDOW,
+    NO_UNSEEN,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -64,6 +65,7 @@ async def test_tool_payload_builder_always_carries_the_thread_id(env, monkeypatc
         record=record,
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
 
     kwargs = tools.calls[0]["arguments"]
@@ -84,6 +86,7 @@ async def test_tool_payload_builder_always_carries_the_thread_id(env, monkeypatc
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
 
 
@@ -123,6 +126,7 @@ async def test_tool_start_expr_by_id_renders_then_maps(env, monkeypatch):
         record=record,
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
 
     assert tools.calls[0]["arguments"] == {"echoed": "hello"}
@@ -348,6 +352,7 @@ async def test_tool_payload_carries_params_when_passed(env, monkeypatch):
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
     assert kwargs == {**_BASELINE_CHANNEL_PAYLOAD, "params": {"token": "abc-123"}}
 
@@ -385,6 +390,7 @@ async def test_tool_payload_omits_params_when_none_or_empty(env, monkeypatch, pa
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
     assert kwargs == _BASELINE_CHANNEL_PAYLOAD
     assert "params" not in kwargs
@@ -501,6 +507,7 @@ async def test_turn_block_on_the_channel_door(env, monkeypatch):
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
     assert "event" not in kwargs
 
@@ -533,6 +540,7 @@ async def test_turn_block_on_the_api_door(env, monkeypatch):
             "locale": None,
         },
         "reply_window": {"state": "none", "closes_at": None},
+        "unseen": {"truncated": False, "entries": []},
     }
     assert "event" not in kwargs
 

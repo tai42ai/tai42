@@ -148,7 +148,12 @@ async def _fail_stranded_turn(store: ConversationRecordStore, record: Conversati
     except Exception:
         route = None
     completed = _outcome_record(
-        record, _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None), route
+        record,
+        _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None),
+        route,
+        target_action=None,
+        target=None,
+        unseen_pending=None,
     )
     outcome = await store.complete_record(completed)
     if outcome != 1:

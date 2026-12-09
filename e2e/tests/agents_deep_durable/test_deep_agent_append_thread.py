@@ -3,14 +3,18 @@
 The durable run/astream drive carries a HARD sandbox dependency, but ``append_thread_messages``
 is a checkpoint-only write that never calls ``require_sandbox`` (``session=None``, the non-sandbox
 ``StateBackend``). This asserts that end to end on the messaging-bridge stack, which registers
-``langchain_deep_agent`` alongside the conversations door but installs NO sandbox provider: a
-MANUAL-mode inbound to the deep-agent target appends the inbound to the agent's thread memory
-WITHOUT a sandbox — a run turn on the same box WOULD raise ``SandboxUnavailableError``, so a
-successful manual-mode append proves the append path is genuinely sandbox-free.
+``langchain_deep_agent`` alongside the conversations door but installs NO sandbox provider.
 
-Manual mode runs no target turn: the inbound is appended as a ``user`` message via
-``append_thread_messages`` and the outcome is silent. A sandbox requirement would surface as a
-loud ``manual-mode append error`` outcome instead, so the SILENT outcome is the proof.
+A MANUAL-mode inbound runs no target turn: its record is silent and its ``target_action`` is
+``"none"``. After a flip to agent mode the next inbound reads that line in ``turn.unseen``, and the
+bridge appends it to the deep agent's thread memory via ``append_thread_messages`` right before the
+run, recording on the turn's record the lines it appended (``memory_appended``). The run itself then raises
+``SandboxUnavailableError`` (no provider), but it was STARTED — its record's ``target_action`` is
+``"started"`` — and the bridge starts the run only after the memory append succeeded (a failed
+append ends the turn as ``memory append failed`` with the target not started). So a started,
+record that appended the manual line proves the append path is genuinely sandbox-free. The turn
+after that failed one appends only the failed turn's line: the failed turn already recorded the
+manual line as appended, so the memory holds each exchange once.
 
 This is the ONE leg on the bridge stack (auth-on, conversations, backend, no sandbox) — the only
 foundation composition that reaches the deep agent's ``append_thread_messages`` door AND runs it
@@ -22,7 +26,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from urllib.parse import urlencode
 
 import pytest
 
@@ -63,7 +66,7 @@ async def _mint_key(stack: TaiStack, root_token: str, user_id: str) -> str:
     return raw
 
 
-async def test_manual_mode_append_to_the_deep_agent_needs_no_sandbox(
+async def test_memory_catch_up_to_the_deep_agent_needs_no_sandbox(
     bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
     stack, root_token = bridge_stack
@@ -74,7 +77,7 @@ async def test_manual_mode_append_to_the_deep_agent_needs_no_sandbox(
 
     route_name = uniq("deep-append-route").replace("_", "-")
     # An api-door route to the deep-agent target, MANUAL from the start: a manual inbound runs no
-    # agent turn — it only appends to thread memory via append_thread_messages.
+    # agent turn.
     await api.post(
         f"/api/conversations/{route_name}",
         json={
@@ -82,8 +85,9 @@ async def test_manual_mode_append_to_the_deep_agent_needs_no_sandbox(
             "target_kind": "agent",
             "target_name": _AGENT,
             "execution_key": execution_user,
-            # An unreachable https loopback callback: manual mode is silent, so the callback is
-            # never fired — the door only validates it is an absolute https URL.
+            # An unreachable https loopback callback: both turns resolve inside their sync-wait
+            # window, so the callback is never fired — the door only validates it is an absolute
+            # https URL.
             "callback_url": "https://127.0.0.1:9/e2e-deep-append-callback",
             "initial_mode": "manual",
         },
@@ -91,25 +95,55 @@ async def test_manual_mode_append_to_the_deep_agent_needs_no_sandbox(
 
     end_user = uniq("deep-append-user")
     remembered = uniq("remember-this")
-    # A manual-mode inbound: appended to the deep agent's thread memory (no sandbox), silent
-    # outcome. wait_seconds resolves it inline so the outcome is observable.
-    outcome = await api.post(
+    # 1. A manual-mode inbound: silent, and its record says the target was not started.
+    manual = await api.post(
         f"/api/conversations/{route_name}/messages",
         json={"external_user_id": end_user, "text": remembered, "wait_seconds": 20},
     )
-    # The manual-mode append succeeded WITHOUT a sandbox: a silent outcome (the sync-wait payload
-    # rides ``answer``), never a loud ``manual-mode append error`` (how a sandbox requirement would
-    # surface).
-    assert outcome["answer"] is not None, f"the manual-mode turn did not resolve inline: {outcome}"
-    assert outcome["answer"]["status"] == "silent", (
-        f"the manual-mode deep-agent append did not run sandbox-free: {outcome}"
-    )
-    assert "append error" not in json.dumps(outcome), f"the append surfaced an error outcome: {outcome}"
+    assert manual["answer"] is not None, f"the manual-mode turn did not resolve inline: {manual}"
+    assert manual["answer"]["status"] == "silent", f"the manual-mode turn was not silent: {manual}"
+    manual_record = await api.get(f"/api/conversations/{route_name}/messages/{manual['message_id']}")
+    assert manual_record["target_action"] == "none", manual_record
 
-    # The inbound landed in the thread's memory: the transcript for this route's single thread
-    # carries the remembered line — the append genuinely wrote, it was not a silent no-op.
-    threads = await api.get(f"/api/conversations/{route_name}/threads")
-    (thread,) = threads["items"]
-    thread_id = thread["thread_id"]
-    transcript = await api.get(f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}")
-    assert remembered in json.dumps(transcript), f"the manual inbound was not appended to the thread: {transcript}"
+    # 2. Flip the thread to agent mode.
+    (thread,) = (await api.get(f"/api/conversations/{route_name}/threads"))["items"]
+    await api.put(
+        f"/api/conversations/{route_name}/thread/mode", json={"thread_id": thread["thread_id"], "mode": "agent"}
+    )
+
+    # 3. The next inbound catches the deep agent's memory up with the manual line, then enters the
+    #    run, which fails on the missing sandbox. A started record that appended the manual line
+    #    proves the catch-up append went through without a sandbox.
+    resumed = await api.post(
+        f"/api/conversations/{route_name}/messages",
+        json={"external_user_id": end_user, "text": uniq("resume"), "wait_seconds": 20},
+    )
+    assert resumed["answer"] is not None, f"the agent-mode turn did not resolve inline: {resumed}"
+    resumed_record = await api.get(f"/api/conversations/{route_name}/messages/{resumed['message_id']}")
+    assert "memory append failed" not in json.dumps(resumed_record), (
+        f"the memory catch-up to the deep agent did not run sandbox-free: {resumed_record}"
+    )
+    assert resumed_record["target_action"] == "started", (
+        f"the agent-mode turn never started the run after the memory catch-up: {resumed_record}"
+    )
+    assert resumed_record["memory_appended"] == {
+        "target_kind": "agent",
+        "target_name": _AGENT,
+        "lines": {manual["message_id"]: ["user"]},
+    }, resumed_record
+
+    # 4. The turn after the failed one owes the agent the failed turn's line only: it appends that
+    #    line, records it and starts the run again.
+    after = await api.post(
+        f"/api/conversations/{route_name}/messages",
+        json={"external_user_id": end_user, "text": uniq("after-failure"), "wait_seconds": 20},
+    )
+    assert after["answer"] is not None, f"the turn after the failed one did not resolve inline: {after}"
+    after_record = await api.get(f"/api/conversations/{route_name}/messages/{after['message_id']}")
+    assert "memory append failed" not in json.dumps(after_record), after_record
+    assert after_record["target_action"] == "started", after_record
+    assert after_record["memory_appended"] == {
+        "target_kind": "agent",
+        "target_name": _AGENT,
+        "lines": {resumed["message_id"]: ["assistant"]},
+    }, after_record

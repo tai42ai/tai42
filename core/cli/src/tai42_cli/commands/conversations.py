@@ -480,9 +480,8 @@ def send_message(
     route's ``bridge:<route_name>:`` prefix (else 400); a person thread not on the named route
     is a 404. ``--address`` picks the send target on a linked person's aggregated thread and
     must be one of the person's addresses; without it the target is the thread's newest
-    record, and an empty person thread with no ``--address`` is a 400. A target that keeps
-    thread memory gets the message appended to that memory as an assistant reply; a target
-    with no thread memory skips it.
+    record, and an empty person thread with no ``--address`` is a 400. The route's target reads
+    the message at its next turn, in that turn's ``turn.unseen``.
 
     The thread id rides the body, so an api-door id — which carries a percent-encoded
     principal — reaches the door spelled exactly as the listing showed it.

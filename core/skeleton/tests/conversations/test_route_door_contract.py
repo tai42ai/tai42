@@ -33,6 +33,7 @@ from tai42_skeleton.conversations.turn import record as record_module
 
 from .conftest import (
     NO_REPLY_WINDOW,
+    NO_UNSEEN,
     FakeChannel,
     FakeManager,
     _settle,
@@ -114,6 +115,7 @@ def _turn_args(route: ConversationRoute):
         "record": record,
         "batch": overlap_module.Batch(lead=record, members=[record]),
         "reply_window": NO_REPLY_WINDOW,
+        "unseen": NO_UNSEEN,
     }
 
 
@@ -162,7 +164,7 @@ async def test_agent_start_expr_owning_thread_id_is_refused(monkeypatch):
     route = _agent_route(start_expr='{user_message: {content: .message}, thread_id: "x"}')
     _wire_agent(monkeypatch, route, agent)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._FailedOutcome)
     assert "start_expr error" in outcome.error
     assert agent.seen == []  # never driven
@@ -215,7 +217,7 @@ async def test_agent_resolving_caller_ask_inside_itself_fails_at_the_seam(monkey
     route = _agent_route()  # no reply_expr, no resume_expr
     _wire_agent(monkeypatch, route, agent)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._FailedOutcome)
     error = outcome.error
     assert "chat" in error
@@ -235,7 +237,7 @@ async def test_agent_run_binding_ask_with_no_reply_resume_fails_fast_at_bind_tim
     route = _agent_route(start_expr='{user_message: {content: .message}, tool_names: ["ask"]}')
     _wire_agent(monkeypatch, route, agent)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._FailedOutcome)
     error = outcome.error
     assert "chat" in error  # the route
@@ -266,7 +268,7 @@ async def test_agent_reply_expr_maps_the_structured_final(monkeypatch):
     route = _agent_route(reply_expr=".answer")
     _wire_agent(monkeypatch, route, agent)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert outcome.parts[0].message == "the mapped reply"
 
@@ -293,7 +295,7 @@ async def test_agent_resume_message_terminal_no_reply_expr(monkeypatch):
     _wire_agent(monkeypatch, route, agent)
     _wire_resumed_result(monkeypatch, "the resumed answer")
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert outcome.parts[0].message == "the resumed answer"
 
@@ -305,7 +307,7 @@ async def test_agent_resume_message_terminal_reply_expr(monkeypatch):
     _wire_agent(monkeypatch, route, agent)
     _wire_resumed_result(monkeypatch, "mapped resume text")
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert outcome.parts[0].message == "mapped resume text"
 
@@ -318,7 +320,7 @@ async def test_agent_resume_structured_terminal_no_reply_expr(monkeypatch):
     _wire_agent(monkeypatch, route, agent)
     _wire_resumed_result(monkeypatch, {"answer": "structured resume"})
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert outcome.parts[0].message == json.dumps({"answer": "structured resume"})
 
@@ -330,7 +332,7 @@ async def test_agent_resume_structured_terminal_reply_expr(monkeypatch):
     _wire_agent(monkeypatch, route, agent)
     _wire_resumed_result(monkeypatch, {"answer": "the mapped resume reply"})
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert outcome.parts[0].message == "the mapped resume reply"
 
@@ -346,7 +348,7 @@ async def test_agent_start_is_refused_while_a_caller_ask_is_pending(monkeypatch)
 
     monkeypatch.setattr(agent_turn_module, "list_parked", _pending)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._FailedOutcome)
     assert "pending" in outcome.error
     assert agent.seen == []  # the start never ran
@@ -371,7 +373,7 @@ async def test_agent_start_runs_after_the_visit_cancels_the_pending_caller_ask(m
 
     monkeypatch.setattr(agent_turn_module, "visit", _visit)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert len(visits) == 1
     assert visits[0]["cancel"] == ["i-1"]
@@ -398,7 +400,7 @@ async def test_agent_route_extras_expr_declared_key_runs(monkeypatch):
     route = _agent_route(extras_expr="{warm_start: .message}")
     _wire_agent_declaring_extras(monkeypatch, route, agent)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert len(agent.seen) == 1
 
@@ -410,7 +412,7 @@ async def test_agent_route_extras_expr_undeclared_key_surfaces_the_refusal(monke
     route = _agent_route(extras_expr="{nope: .message}")
     _wire_agent_declaring_extras(monkeypatch, route, agent)
 
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._FailedOutcome)
     assert "turn error" in outcome.error
     # The refusal names the undeclared key, so no unrelated fault can satisfy this assertion.
@@ -459,7 +461,7 @@ async def test_agent_turn_on_the_shipped_checkpoint_default_with_no_store_return
     agent = _RecordingAgent(MessageFinal(text="the agent reply"))
     route = _agent_route()
     _wire_agent(monkeypatch, route, agent)
-    outcome = await _run_agent(route)
+    outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
     assert outcome.parts[0].message == "the agent reply"
     assert [seen["thread_id"] for seen in agent.seen] == ["bridge:chat:+15550002222"]

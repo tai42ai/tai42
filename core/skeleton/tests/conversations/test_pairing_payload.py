@@ -48,7 +48,7 @@ from tai42_skeleton.conversations.turn import record as turn_record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
-from .conftest import NO_REPLY_WINDOW, FakeManager, _connected, _settle, rendered_user_message
+from .conftest import NO_REPLY_WINDOW, NO_UNSEEN, FakeManager, _connected, _settle, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 _CODE_RE = re.compile(r"LINK-[A-Z0-9]{8}")
@@ -546,14 +546,16 @@ class _StreamAgent(MemorylessTestAgent):
             yield event
 
 
-def _answered(outcome) -> str:
-    """Assert an answered outcome and return its joined answer text."""
+def _answered(turn) -> str:
+    """Assert an agent turn's answered outcome and return its joined answer text."""
+    outcome, _ = turn
     assert isinstance(outcome, outcome_module._ResolvedOutcome), outcome
     return outcome.answer
 
 
-def _failed(outcome) -> str:
-    """Assert a failed outcome the target gave no reply for and return its internal detail."""
+def _failed(turn) -> str:
+    """Assert an agent turn's failed outcome the target gave no reply for and return its internal detail."""
+    outcome, _ = turn
     assert isinstance(outcome, outcome_module._FailedOutcome), outcome
     assert outcome.reply is None
     return outcome.error
@@ -578,6 +580,7 @@ def _agent_turn_args(route, thread_id="bridge:x:y"):
         "record": record,
         "batch": overlap_module.Batch(lead=record, members=[record]),
         "reply_window": NO_REPLY_WINDOW,
+        "unseen": NO_UNSEEN,
     }
 
 
@@ -613,7 +616,9 @@ async def test_agent_drain_async_park_is_a_silent_outcome(env, monkeypatch):
     route = _api_route()
     agent = _StreamAgent(SuspendedFinal(interaction_ids=["i1"], thread_id="t"))
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"assistant": agent})
-    outcome = await agent_turn_module._run_agent_turn(route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route))
+    outcome, _ = await agent_turn_module._run_agent_turn(
+        route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route)
+    )
     assert isinstance(outcome, outcome_module._SilentOutcome)
 
 

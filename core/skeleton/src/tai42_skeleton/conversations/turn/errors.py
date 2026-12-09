@@ -42,14 +42,6 @@ class EventTargetNotToolError(NotSupportedError):
     """
 
 
-class OperatorAppendError(RuntimeError):
-    """Appending an operator's message to the thread's agent checkpoint failed, so the send is refused.
-
-    NO record is created — the operator's reply must not stand in the transcript while it is absent from the
-    memory a later agent turn reads.
-    """
-
-
 class CompletionDeliveryError(RuntimeError):
     """The resumed answer of an async-parked agent turn could not be delivered.
 

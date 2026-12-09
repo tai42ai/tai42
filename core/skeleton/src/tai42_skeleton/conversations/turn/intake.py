@@ -361,7 +361,12 @@ async def _shed_with_reply(
     if owner != message_id:
         return owner
     completed = _outcome_record(
-        intake, _ResolvedOutcome(parts=[_text_part(reply_text(route, "slow_down", _SLOW_DOWN_TEXT))]), route
+        intake,
+        _ResolvedOutcome(parts=[_text_part(reply_text(route, "slow_down", _SLOW_DOWN_TEXT))]),
+        route,
+        target_action="none",
+        target=(route.target_kind, route.target_name),
+        unseen_pending=None,
     )
     outcome = await store.complete_turn(completed)
     if outcome != 1:

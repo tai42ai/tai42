@@ -9,6 +9,9 @@ reaches the visitor (a live turn keeps it in the record's admin-only ``error`` f
   continuation raises the failure, delivered back through ``deliver_tool_completion`` into the
   completion record it mints.
 
+The turn after a failed turn reads the failed turn's exchange in ``turn.unseen``: the participant's
+message and the line they were shown, which the target never produced.
+
 Generic throughout: a plain probe tool with no driver of its own.
 """
 
@@ -120,3 +123,52 @@ async def test_a_resumed_tool_turn_failing_with_a_reply_shows_the_visitor_the_re
     # The completion record the ladder minted answers with the reply, never the internal reason.
     record = await _record_answering(bridge, route_name, _ABORT_REPLY)
     assert "aborted" not in record["answer"]
+
+
+async def test_the_turn_after_a_failed_turn_reads_its_line_in_turn_unseen(
+    bridge: BridgeHarness, uniq: Callable[[str], str]
+) -> None:
+    identity = uniq("ttunseen-site").replace("_", "-")
+    route_name = uniq("ttunseen-route").replace("_", "-")
+    execution_key = uniq("ttunseen-exec")
+    probe = uniq("ttunseen-probe")
+    failing_text = uniq("ttunseen-fail")
+    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    # A message starting with the failing marker starts the tool without its required ``value``, so the
+    # tool seam fails the turn; any other message records the turn's ``unseen`` block under ``probe``.
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool="e2e_record",
+        execution_key=execution_key,
+        channel="web",
+        our_identity=identity,
+        start_expr=(
+            f"if (.message | startswith({json.dumps(failing_text)})) then {{key: {json.dumps(probe)}}} "
+            f"else {{key: {json.dumps(probe)}, value: (.turn.unseen | tojson)}} end"
+        ),
+        reply_expr="null",
+    )
+    base_url = bridge.stack.origin(bridge.stack.port_b)
+    web, page = await WebChatClient.open_page(base_url, identity, store_url=bridge.stack.resources.redis_url)
+    assert page.status_code == 200, page.text
+
+    # 1. The failed turn: the visitor reads the door's fixed line.
+    failed = await web.send(failing_text)
+    assert failed.status_code == 200, failed.text
+    failed_id = failed.json()["data"]["message_id"]
+    out_texts = _out_texts(await web.frames(until=outbound_message(ERROR_ANSWER_TEXT), deadline=40.0))
+    assert ERROR_ANSWER_TEXT in out_texts, f"the failed turn's line was not delivered, saw {out_texts!r}"
+
+    # 2. The next turn reads the failed turn's exchange as its one unseen entry.
+    sent = await web.send(uniq("ttunseen-next"))
+    assert sent.status_code == 200, sent.text
+    (entry,) = await wait_probe_record(bridge, probe, deadline=20.0)
+    unseen = json.loads(entry["value"])
+    assert unseen["truncated"] is False, unseen
+    (seen,) = unseen["entries"]
+    assert seen["id"] == failed_id
+    assert seen["origin"] == "client"
+    assert seen["target_action"] == "started"
+    assert seen["inbound"]["text"] == failing_text
+    assert seen["outcome"]["status"] == "error"
+    assert seen["outcome"]["answer"] == ERROR_ANSWER_TEXT

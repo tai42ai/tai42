@@ -28,6 +28,7 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .conftest import (
     NO_REPLY_WINDOW,
+    NO_UNSEEN,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -84,6 +85,7 @@ async def test_tool_target_delivers_its_string_reply(env, monkeypatch):
                         "locale": None,
                     },
                     "reply_window": {"state": "none", "closes_at": None},
+                    "unseen": {"truncated": False, "entries": []},
                 },
             },
             "offload_sync": True,
@@ -179,7 +181,7 @@ async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(env, monk
     monkeypatch.setattr(tool_turn_module, "visit", _asks)
 
     record = _asks_record(route)
-    outcome = await tool_turn_module._run_tool_turn(
+    outcome, _ = await tool_turn_module._run_tool_turn(
         route,
         "hi",
         "bridge:tool-line:+15550002222",
@@ -187,6 +189,7 @@ async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(env, monk
         record=record,
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     # The caller-ask is dropped silently — it parks nowhere.
     assert isinstance(outcome, outcome_module._SilentOutcome)
@@ -209,7 +212,7 @@ async def test_a_tool_caller_ask_with_reply_and_resume_lands(env, monkeypatch):
     monkeypatch.setattr(tool_turn_module, "visit", _asks)
 
     record = _asks_record(route)
-    outcome = await tool_turn_module._run_tool_turn(
+    outcome, _ = await tool_turn_module._run_tool_turn(
         route,
         "hi",
         "bridge:tool-line:+15550002222",
@@ -217,6 +220,7 @@ async def test_a_tool_caller_ask_with_reply_and_resume_lands(env, monkeypatch):
         record=record,
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
 
@@ -895,6 +899,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
         record=record,
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     assert seen["binding"] == binding
 

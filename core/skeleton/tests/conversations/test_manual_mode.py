@@ -1,7 +1,9 @@
-"""Manual-mode inbound: the target turn is suppressed, an agent target has the inbound
-appended to its checkpoint, a tool target has nothing appended, no turn runs, and the record
-terminalises silent (channel door) or delivers the silent marker (api door). An append that
-fails is a loud error outcome. Pairing turns stay live under manual mode.
+"""Manual-mode inbound: the target turn is suppressed, nothing is appended to any target's
+memory, no turn runs, and the record says the target did not run and terminalises silent
+(channel door) or delivers the silent marker (api door). The next turn that runs on the thread
+appends the manual-period inbound to an agent target's memory once, right before the run; an
+append that fails there is a loud error outcome and the target does not run. Pairing turns stay
+live under manual mode.
 """
 
 from __future__ import annotations
@@ -216,7 +218,7 @@ def _wire(monkeypatch, manager: FakeManager, agent: Agent | None = None, channel
 # -- channel door ------------------------------------------------------------
 
 
-async def test_manual_channel_agent_appends_the_inbound_and_runs_no_turn(env, monkeypatch):
+async def test_manual_channel_agent_runs_no_turn_and_appends_nothing(env, monkeypatch):
     agent = ManualAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
@@ -233,15 +235,80 @@ async def test_manual_channel_agent_appends_the_inbound_and_runs_no_turn(env, mo
     )
     await _settle()
 
-    # No agent turn ran; the inbound was appended as a user message to the thread's memory.
+    # No agent turn ran and nothing reached the thread's memory yet.
     assert agent.runs == []
-    assert agent.appended == [("bridge:line:+15550002222", [{"role": "user", "content": "help"}])]
-    # The record is terminal silent and nothing was sent on the channel.
+    assert agent.appended == []
+    # The record is terminal silent, says the target did not run, and nothing was sent.
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
     assert record.origin == "client"
+    assert record.target_action == "none"
     assert channel.sends == []
+
+
+async def _accept(text: str, provider_message_id: str) -> str:
+    return await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        text,
+        provider_message_id,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+
+
+async def test_the_next_agent_turn_appends_the_manual_period_inbound_once(env, monkeypatch):
+    env.seed_route("line")
+    agent = ManualAgent()
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
+    thread_id = "bridge:line:+15550002222"
+
+    await _accept("help", "PID1")
+    await _settle()
+    await ConversationModeStore(ConversationsSettings()).set_mode(thread_id, "agent")
+
+    # The next turn appends the manual-period inbound right before its run, then runs.
+    await _accept("still there?", "PID2")
+    await _settle()
+    assert agent.appended == [(thread_id, [{"role": "user", "content": "help"}])]
+    assert agent.runs == [("still there?", thread_id)]
+
+    # The turn after that has nothing unseen: its predecessor ran and answered.
+    await _accept("thanks", "PID3")
+    await _settle()
+    assert len(agent.appended) == 1
+    assert agent.runs[-1] == ("thanks", thread_id)
+
+
+async def test_the_next_agent_turn_appends_an_operator_message_as_an_assistant_line(env, monkeypatch):
+    env.seed_route("line")
+    agent = ManualAgent()
+    channel = FakeChannel()
+    route = _channel_route(initial_mode="manual")
+    _wire(monkeypatch, FakeManager(route), agent, channel)
+    thread_id = "bridge:line:+15550002222"
+
+    await _accept("help", "PID1")
+    await _settle()
+    await turn_module.operator_send(
+        route=route, thread_id=thread_id, client_address="+15550002222", text="on it", operator_principal="op-1"
+    )
+    await _settle()
+    assert agent.appended == []
+
+    await ConversationModeStore(ConversationsSettings()).set_mode(thread_id, "agent")
+    await _accept("thanks", "PID2")
+    await _settle()
+
+    # One append, right before the run: the manual-period inbound then the operator's line.
+    assert agent.appended == [
+        (thread_id, [{"role": "user", "content": "help"}, {"role": "assistant", "content": "on it"}])
+    ]
+    assert agent.runs == [("thanks", thread_id)]
 
 
 async def test_manual_channel_tool_appends_nothing_and_dispatches_no_tool(env, monkeypatch):
@@ -277,8 +344,8 @@ async def test_manual_channel_tool_appends_nothing_and_dispatches_no_tool(env, m
 
 async def test_manual_channel_memoryless_agent_appends_nothing_and_records_silent(env, monkeypatch):
     # Manual is valid for EVERY target: a memoryless agent (leaves append_thread_messages the
-    # ABC default) has no thread memory to feed, so its manual-mode inbound records silently —
-    # no append is attempted (the ABC default would raise), and there is NO error outcome.
+    # ABC default) has no thread memory to feed, so its manual-mode inbound records silently
+    # and there is NO error outcome.
     agent = MemorylessAgent()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
@@ -306,8 +373,7 @@ async def test_manual_channel_memoryless_agent_appends_nothing_and_records_silen
 
 async def test_person_thread_manual_fold_to_a_memoryless_target_records_silent_not_error(env, monkeypatch):
     # A LINKED person's aggregated thread folds to manual when ANY spanned route defaults
-    # manual. Reaching the route's MEMORYLESS agent target that way records silent — no append
-    # (it cannot serve one), no error.
+    # manual. Reaching the route's MEMORYLESS agent target that way records silent, no error.
     from datetime import UTC, datetime
 
     from tai42_contract.conversations import Person, PersonAddress
@@ -401,7 +467,7 @@ async def test_manual_mode_via_a_thread_override_over_an_agent_default_route(env
     await _settle()
 
     assert agent.runs == []
-    assert len(agent.appended) == 1
+    assert agent.appended == []
     assert channel.sends == []
 
 
@@ -428,29 +494,27 @@ async def test_agent_default_route_still_runs_the_turn(env, monkeypatch):
     assert channel.sends[0].message == "echo: help"
 
 
-async def test_manual_channel_append_failure_is_a_loud_error_outcome(env, monkeypatch):
+async def test_a_failed_memory_catch_up_is_a_loud_error_outcome_and_the_target_does_not_run(env, monkeypatch):
+    env.seed_route("line")
     agent = ManualAgent(append_fails=True)
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual")), agent, channel)
+    thread_id = "bridge:line:+15550002222"
 
-    message_id = await turn_module.accept(
-        "twilio",
-        "+15550001111",
-        "+15550002222",
-        "+15550002222",
-        "help",
-        "PID1",
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
+    await _accept("help", "PID1")
+    await _settle()
+    await ConversationModeStore(ConversationsSettings()).set_mode(thread_id, "agent")
+    message_id = await _accept("still there?", "PID2")
     await _settle()
 
-    # An append that fails is never a silent drop: the record takes the error outcome and the
-    # client-safe error text is delivered.
+    # An append that fails is never a silent drop: the record takes the error outcome, says the
+    # target did not run, and the client-safe error text is delivered.
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert "manual-mode append error" in (record.error or "")
+    assert "memory append failed (RuntimeError)" in (record.error or "")
+    assert record.target_action == "none"
+    assert agent.runs == []
     assert len(channel.sends) == 1
 
 
@@ -466,13 +530,13 @@ async def test_manual_api_agent_delivers_the_silent_marker(env, monkeypatch):
     )
     await _settle()
 
-    # The sync-wait returns the silent marker (no answer text), the turn never ran, and the
-    # inbound was appended to the thread's memory.
+    # The sync-wait returns the silent marker (no answer text), the turn never ran, and nothing
+    # reached the thread's memory.
     assert result.answer is not None
     assert result.answer.status == "silent"
     assert result.answer.answer is None
     assert agent.runs == []
-    assert agent.appended == [(result.thread_id, [{"role": "user", "content": "help"}])]
+    assert agent.appended == []
 
 
 # -- pairing stays live ------------------------------------------------------

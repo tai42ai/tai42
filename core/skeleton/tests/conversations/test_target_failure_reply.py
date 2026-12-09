@@ -383,7 +383,8 @@ async def test_a_failed_completion_carrying_a_reply_delivers_the_reply(
     env, monkeypatch, tool, make_route, thread_id, inbound_kind
 ):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(make_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))), channel)
+    route = make_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))
+    _wire(monkeypatch, FakeManager(route), channel)
 
     out = await _fire(
         tool,
@@ -393,6 +394,7 @@ async def test_a_failed_completion_carrying_a_reply_delivers_the_reply(
         status=PARK_COMPLETION_FAILED,
         reply=_REPLY,
         inbound_kind=inbound_kind,
+        target_name=route.target_name,
     )
     await _settle()
 
@@ -408,7 +410,8 @@ async def test_a_failed_completion_carrying_a_reply_delivers_the_reply(
 @pytest.mark.parametrize(("tool", "make_route", "thread_id"), _COMPLETION_TOOLS)
 async def test_a_failed_completion_without_a_reply_keeps_the_route_text(env, monkeypatch, tool, make_route, thread_id):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(make_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))), channel)
+    route = make_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))
+    _wire(monkeypatch, FakeManager(route), channel)
 
     out = await _fire(
         tool,
@@ -417,6 +420,7 @@ async def test_a_failed_completion_without_a_reply_keeps_the_route_text(env, mon
         result=_OUTCOME,
         status=PARK_COMPLETION_FAILED,
         inbound_kind="message",
+        target_name=route.target_name,
     )
     await _settle()
 
@@ -434,7 +438,8 @@ async def test_a_failed_completion_of_an_event_turn_without_a_reply_records_the_
     env, monkeypatch, caplog, tool, make_route, thread_id
 ):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(make_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))), channel)
+    route = make_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))
+    _wire(monkeypatch, FakeManager(route), channel)
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.turn"):
         out = await _fire(
@@ -444,6 +449,7 @@ async def test_a_failed_completion_of_an_event_turn_without_a_reply_records_the_
             result=_OUTCOME,
             status=PARK_COMPLETION_FAILED,
             inbound_kind="event",
+            target_name=route.target_name,
         )
         await _settle()
 
@@ -464,11 +470,8 @@ async def test_a_completion_of_an_event_turn_whose_result_cannot_be_mapped_recor
     env, monkeypatch
 ):
     channel = FakeChannel()
-    _wire(
-        monkeypatch,
-        FakeManager(_tool_channel_route(reply_expr=".count", reply_texts=ReplyTexts(error=_ROUTE_TEXT))),
-        channel,
-    )
+    route = _tool_channel_route(reply_expr=".count", reply_texts=ReplyTexts(error=_ROUTE_TEXT))
+    _wire(monkeypatch, FakeManager(route), channel)
 
     out = await _fire(
         turn_module.deliver_tool_completion,
@@ -477,6 +480,7 @@ async def test_a_completion_of_an_event_turn_whose_result_cannot_be_mapped_recor
         result={"count": 42},
         status=PARK_COMPLETION_SUCCEEDED,
         inbound_kind="event",
+        target_name=route.target_name,
     )
     await _settle()
 
@@ -490,7 +494,8 @@ async def test_a_completion_of_an_event_turn_whose_result_cannot_be_mapped_recor
 
 
 async def test_an_api_completion_of_an_event_turn_without_a_reply_posts_an_error_with_no_answer(env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))))
+    route = _tool_api_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))
+    _wire(monkeypatch, FakeManager(route))
     env.seed_route("tool-api")
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
@@ -502,6 +507,7 @@ async def test_an_api_completion_of_an_event_turn_without_a_reply_posts_an_error
         result=_OUTCOME,
         status=PARK_COMPLETION_FAILED,
         inbound_kind="event",
+        target_name=route.target_name,
     )
     await _settle()
 
@@ -518,7 +524,8 @@ async def test_a_completion_refuses_an_invalid_reply_and_writes_no_record(
     env, monkeypatch, tool, make_route, thread_id, reply
 ):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(make_route()), channel)
+    route = make_route()
+    _wire(monkeypatch, FakeManager(route), channel)
 
     with pytest.raises(ValidationError):
         await _fire(
@@ -529,6 +536,7 @@ async def test_a_completion_refuses_an_invalid_reply_and_writes_no_record(
             status=PARK_COMPLETION_FAILED,
             reply=reply,
             inbound_kind="message",
+            target_name=route.target_name,
         )
     await _settle()
 
@@ -542,7 +550,8 @@ async def test_a_completion_refuses_a_reply_on_a_non_failed_status(
     env, monkeypatch, tool, make_route, thread_id, status
 ):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(make_route()), channel)
+    route = make_route()
+    _wire(monkeypatch, FakeManager(route), channel)
 
     with pytest.raises(ValueError, match="only a failed terminal carries a reply"):
         await _fire(
@@ -553,6 +562,7 @@ async def test_a_completion_refuses_a_reply_on_a_non_failed_status(
             status=status,
             reply=_REPLY,
             inbound_kind="message",
+            target_name=route.target_name,
         )
     await _settle()
 

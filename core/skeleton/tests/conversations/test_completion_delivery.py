@@ -30,14 +30,17 @@ from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import thread_lease as thread_lease_module
-from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import CompletionDeliveryError, deliver_agent_completion
 from tai42_skeleton.conversations.turn import outcome as outcome_module
+from tai42_skeleton.conversations.turn import reply_window as reply_window_module
+from tai42_skeleton.conversations.turn.completion_delivery import _parked_turn, _rebuilt_turn
+from tai42_skeleton.conversations.turn.unseen import read_unseen
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
-from .conftest import FakeManager, _settle
+from .conftest import FakeManager, _settle, create_record
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 
@@ -121,16 +124,29 @@ def _completion_warnings(caplog, completion_id: str) -> list[str]:
 
 
 async def _fire(
-    thread_id: str | None, result: object, completion_id: str, status: str | None = PARK_COMPLETION_SUCCEEDED
+    thread_id: str | None,
+    result: object,
+    completion_id: str,
+    status: str | None = PARK_COMPLETION_SUCCEEDED,
+    *,
+    message_id: str | None = None,
 ):
     """Drive the delivery tool exactly as a resuming driver does: inside the platform's delivery-fire
-    context (as the ladder sets it), the bound completion context (``{thread_id, inbound_kind}``,
-    a message turn here) merged with the terminal outcome ``{result, completion_id, status}`` — the
-    generic payload shape the contract pins."""
+    context (as the ladder sets it), the bound completion context (``{thread_id, inbound_kind,
+    target_name}``, a message turn of the line route's agent here, plus the parked turn's
+    ``message_id`` when given) merged with the terminal outcome ``{result, completion_id, status}``
+    — the generic payload shape the contract pins."""
     context = {} if thread_id is None else {"thread_id": thread_id}
+    if message_id is not None:
+        context["message_id"] = message_id
     with delivery_fire(completion_id):
         return await deliver_agent_completion(
-            **context, inbound_kind="message", result=result, completion_id=completion_id, status=status
+            **context,
+            inbound_kind="message",
+            target_name="echo",
+            result=result,
+            completion_id=completion_id,
+            status=status,
         )
 
 
@@ -227,6 +243,7 @@ async def test_completion_success_with_no_result_delivers_the_notice_and_warns(e
         out = await deliver_agent_completion(
             thread_id="bridge:line:+15550002222",
             inbound_kind="message",
+            target_name="echo",
             completion_id="cmpl-no-result",
             status=PARK_COMPLETION_SUCCEEDED,
         )
@@ -340,6 +357,7 @@ async def test_completion_unstamped_fire_delivers_the_notice_and_warns(env, monk
         out = await deliver_agent_completion(
             thread_id="bridge:line:+15550002222",
             inbound_kind="message",
+            target_name="echo",
             result="would-deliver-if-success",
             completion_id="cmpl-unstamped",
         )
@@ -407,7 +425,11 @@ async def test_completion_without_a_bound_thread_is_a_logged_no_op(env, monkeypa
         # completion-id guard is — never a thread id the reversal would then reject.
         with delivery_fire("cmpl-blank-thread"):
             blank = await deliver_agent_completion(
-                thread_id="", inbound_kind="message", result="also orphaned", completion_id="cmpl-blank-thread"
+                thread_id="",
+                inbound_kind="message",
+                target_name="echo",
+                result="also orphaned",
+                completion_id="cmpl-blank-thread",
             )
     await _settle()
 
@@ -430,7 +452,9 @@ async def test_completion_without_a_completion_id_raises(env, monkeypatch):
     _wire(monkeypatch, FakeManager(_channel_route()), channel)
 
     with pytest.raises(ParkDeliveryUnauthorizedError):
-        await deliver_agent_completion(thread_id="bridge:line:+15550002222", inbound_kind="message", result="hi")
+        await deliver_agent_completion(
+            thread_id="bridge:line:+15550002222", inbound_kind="message", target_name="echo", result="hi"
+        )
     assert channel.sends == []
 
 
@@ -449,3 +473,212 @@ async def test_completion_unresolvable_thread_raises(env, monkeypatch):
     with pytest.raises(CompletionDeliveryError, match="not a route-keyed bridge thread"):
         await _fire("bridge:line:", "hi", "cmpl-bad-3")
     assert channel.sends == []
+
+
+# -- the rebuilt ``$turn`` block's ``unseen`` -----------------------------------------------
+
+_THREAD = "bridge:line:+15550002222"
+_T = 1_700_000_000.0
+
+
+def _thread_record(message_id: str, at: float, **fields: object) -> ConversationRecord:
+    """A record of the line route's thread with the client at ``at``; ``fields`` set its origin and outcome."""
+    base: dict[str, object] = {
+        "message_id": message_id,
+        "route_name": "line",
+        "door": "channel",
+        "thread_id": _THREAD,
+        "client_address": "+15550002222",
+        "channel": "twilio",
+        "our_identity": "+15550001111",
+        "origin": "client",
+        "inbound_text": f"text {message_id}",
+        "created_at": at,
+        "updated_at": at,
+    }
+    return ConversationRecord(**(base | fields))  # type: ignore[arg-type]
+
+
+async def _seed_thread(*records: ConversationRecord) -> None:
+    store = _store()
+    for record in records:
+        # A pending intake record is created holding its intake lease, as the door creates it.
+        lease = "intake-1" if record.delivery_status is DeliveryStatus.ACCEPTED else None
+        await create_record(store, record, intake_token=lease)
+
+
+def _parked(message_id: str, at: float, **fields: object) -> ConversationRecord:
+    """A participant turn the line route's target ran and parked: a silent outcome on the channel door."""
+    turn: dict[str, object] = {
+        "target_action": "started",
+        "target_kind": "agent",
+        "target_name": "echo",
+        "delivery_status": DeliveryStatus.SILENT,
+    }
+    return _thread_record(message_id, at, **(turn | fields))
+
+
+async def _rebuilt_unseen(monkeypatch, originating_id: str) -> dict[str, object]:
+    channel = FakeChannel()
+    route = _channel_route()
+    _wire(monkeypatch, FakeManager(route), channel)
+    monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
+    parked = await _parked_turn(originating_id)
+    turn = await _rebuilt_turn(
+        parked, route, target=("agent", "echo"), delivery_route=route, client_address="+15550002222"
+    )
+    assert turn is not None
+    unseen = turn["unseen"]
+    assert isinstance(unseen, dict)
+    return unseen
+
+
+async def test_rebuilt_turn_unseen_holds_the_lines_since_the_parked_turn(env, monkeypatch):
+    await _seed_thread(
+        _thread_record(
+            "c0",
+            _T,
+            target_action="started",
+            answer_status="answered",
+            answer="answer c0",
+            delivery_status=DeliveryStatus.DELIVERED,
+        ),
+        _parked("parked", _T + 1),
+        _thread_record(
+            "op-1",
+            _T + 2,
+            origin="operator",
+            operator_send=True,
+            caller_principal="operator-1",
+            inbound_text="",
+            answer_status="answered",
+            answer="an operator line",
+            delivery_status=DeliveryStatus.DELIVERED,
+        ),
+        _thread_record(
+            "failed",
+            _T + 3,
+            target_action="started",
+            answer_status="error",
+            answer="Sorry, something went wrong.",
+            error="internal detail",
+            delivery_status=DeliveryStatus.DELIVERED,
+        ),
+    )
+
+    unseen = await _rebuilt_unseen(monkeypatch, "parked")
+
+    # The parked originating turn is the target's own and ends the read: the turn completed before
+    # it is not listed, the lines the participant read since it are, oldest first.
+    assert unseen["truncated"] is False
+    entries = unseen["entries"]
+    assert isinstance(entries, list)
+    assert [entry["id"] for entry in entries] == ["op-1", "failed"]
+    assert entries[0]["origin"] == "operator"
+    assert entries[0]["outcome"]["answer"] == "an operator line"
+    assert entries[1]["outcome"]["status"] == "error"
+    assert entries[1]["outcome"]["answer"] == "Sorry, something went wrong."
+    assert "internal detail" not in repr(entries)
+
+
+async def test_rebuilt_turn_unseen_leaves_out_a_queued_message_newer_than_the_parked_turn(env, monkeypatch):
+    await _seed_thread(
+        _parked("parked", _T),
+        _thread_record(
+            "op-1",
+            _T + 1,
+            origin="operator",
+            operator_send=True,
+            caller_principal="operator-1",
+            inbound_text="",
+            answer_status="answered",
+            answer="an operator line",
+            delivery_status=DeliveryStatus.DELIVERED,
+        ),
+        _thread_record("queued", _T + 2, target_action=None, delivery_status=DeliveryStatus.ACCEPTED),
+    )
+
+    unseen = await _rebuilt_unseen(monkeypatch, "parked")
+
+    # A message accepted after the parked turn and still pending awaits its own turn.
+    entries = unseen["entries"]
+    assert isinstance(entries, list)
+    assert [entry["id"] for entry in entries] == ["op-1"]
+
+
+async def test_a_late_completion_carries_the_parked_turn_target_and_no_pending_list(env, monkeypatch):
+    channel = FakeChannel()
+    route = _channel_route()
+    _wire(monkeypatch, FakeManager(route), channel)
+    await _seed_thread(
+        _thread_record(
+            "c0",
+            _T,
+            target_action="started",
+            target_kind="agent",
+            target_name="echo",
+            answer_status="error",
+            answer="Sorry, something went wrong.",
+            delivery_status=DeliveryStatus.DELIVERED,
+        ),
+        _parked("parked", _T + 1),
+        _thread_record(
+            "op-1",
+            _T + 2,
+            origin="operator",
+            operator_send=True,
+            caller_principal="operator-1",
+            inbound_text="",
+            answer_status="answered",
+            answer="an operator line",
+            delivery_status=DeliveryStatus.DELIVERED,
+        ),
+    )
+
+    await _fire(_THREAD, "here is your answer", "cmpl-late", message_id="parked")
+    await _settle()
+
+    record = await _store().get_record("cmpl-late")
+    assert record is not None
+    assert (record.target_kind, record.target_name, record.target_action, record.unseen_pending) == (
+        "agent",
+        "echo",
+        None,
+        None,
+    )
+    after_all = (record.created_at + 1, "")
+    own = await read_unseen("line", _THREAD, target=("agent", "echo"), skip=frozenset(), after=after_all)
+    other = await read_unseen("line", _THREAD, target=("agent", "prior"), skip=frozenset(), after=after_all)
+    # The late reply is the target's own output; what landed after the parked turn is still owed.
+    assert [entry.message_id for entry in own.records] == ["op-1"]
+    assert [entry.message_id for entry in other.records] == ["c0", "parked", "op-1", "cmpl-late"]
+
+
+async def test_a_late_completion_whose_parked_record_expired_still_carries_its_target(env, monkeypatch):
+    channel = FakeChannel()
+    route = _channel_route()
+    _wire(monkeypatch, FakeManager(route), channel)
+    # The parked turn's own record aged out of retention; only the target's turn before it remains.
+    await _seed_thread(
+        _thread_record(
+            "c0",
+            _T,
+            target_action="started",
+            target_kind="agent",
+            target_name="echo",
+            answer_status="answered",
+            answer="answer c0",
+            delivery_status=DeliveryStatus.DELIVERED,
+        ),
+    )
+
+    await _fire(_THREAD, "here is your answer", "cmpl-expired", message_id="expired")
+    await _settle()
+
+    record = await _store().get_record("cmpl-expired")
+    assert record is not None
+    assert (record.target_kind, record.target_name) == ("agent", "echo")
+    after_all = (record.created_at + 1, "")
+    own = await read_unseen("line", _THREAD, target=("agent", "echo"), skip=frozenset(), after=after_all)
+    # The late reply is the target's own output, whether or not the parked turn's record is still held.
+    assert [entry.message_id for entry in own.records] == []

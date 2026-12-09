@@ -191,32 +191,18 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkey
     assert agent.calls == [("hi", "bridge:line:+15550002222")]
 
 
-class _ManualAgentSeeingTheLoops(ManualAgent):
-    """A memory-holding agent that records which working-signal loops run while the manual turn appends."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.loops_at_append: list[str] = []
-
-    async def append_thread_messages(self, *, thread_id: str, messages, **kwargs) -> None:
-        self.loops_at_append = list(working_signal._SIGNALS)
-        await super().append_thread_messages(thread_id=thread_id, messages=messages, **kwargs)
-
-
 async def test_a_manual_mode_thread_shows_no_indicator(env, monkeypatch):
     # A thread in manual mode runs no target and produces no reply: no loop runs and no frame is sent.
     signal_channel = _SignalChannel()
     monkeypatch.setattr(instance_module, "app", _SignalApp(signal_channel))
     _wire(monkeypatch, FakeManager(_moded_channel_route("manual")), FakeChannel())
-    agent = _ManualAgentSeeingTheLoops()
+    agent = ManualAgent()
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
 
     message_id = await _accept_hi()
     await _settle()
 
     assert agent.runs == []
-    assert agent.appended == [("bridge:line:+15550002222", [{"role": "user", "content": "hi"}])]
-    assert agent.loops_at_append == []
     assert not working_signal.has_loop(message_id)
     assert signal_channel.calls == []
 

@@ -18,6 +18,7 @@ from tai42_skeleton.conversations.models import (
     TERMINAL_STATUSES,
     ConversationRecord,
     DeliveryStatus,
+    MemoryAppended,
     PersonThreadClosedError,
 )
 from tai42_skeleton.conversations.persons import thread_door
@@ -34,6 +35,7 @@ from tai42_skeleton.conversations.record_scripts import (
     _F_STATUS,
     _F_UPDATED,
     _INDEXED_STATUSES,
+    _MEMORY_APPENDED_LUA,
     _MERGE_RECORD_LUA,
     _NO_EXPIRY_SCORE,
     _SUPERSEDE_RECORD_LUA,
@@ -107,6 +109,7 @@ class RecordWriteMixin(RecordStoreBase):
             "attempts",
             "updated_at",
             "route_missing",
+            "memory_appended",
             "pending_receipt",
         ):
             content.pop(control, None)
@@ -376,6 +379,19 @@ class RecordWriteMixin(RecordStoreBase):
                 )
             )
 
+    async def mark_memory_appended(self, message_id: str, appended: MemoryAppended) -> None:
+        """Record the lines ``message_id``'s turn appended to an agent's thread memory, and that agent.
+
+        Written once, after the turn's catch-up append returned; every later write of the record
+        keeps it. A record that is gone raises.
+        """
+        encoded = json.dumps(appended.model_dump())
+        key = self.settings.keyspace.record_key(message_id)
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            written = int(await eval_script(r, _MEMORY_APPENDED_LUA, 1, key, encoded))
+        if written != 1:
+            raise RuntimeError(f"conversations: record {message_id!r} is gone; its memory lines cannot be recorded")
+
     async def delete_record(self, record: ConversationRecord) -> bool:
         """Delete a record and its index membership outright, returning whether one was removed.
 
@@ -413,6 +429,8 @@ class RecordWriteMixin(RecordStoreBase):
         data[_F_ATTEMPTS] = int(hashed[_F_ATTEMPTS])
         data[_F_UPDATED] = float(hashed[_F_UPDATED])
         data["route_missing"] = hashed.get("route_missing") == "1"
+        appended = hashed.get("memory_appended")
+        data["memory_appended"] = json.loads(appended) if appended else None
         parked = hashed.get("pending_receipt")
         data["pending_receipt"] = DeliveryStatus(parked) if parked else None
         return ConversationRecord.model_validate(data)

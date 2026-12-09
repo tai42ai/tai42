@@ -288,6 +288,10 @@ async def _seed_intake(route) -> None:
         provider_message_id="PID1",
         inbound_text="hi",
         delivery_status=DeliveryStatus.SILENT,
+        # The parked turn ran against the route's target.
+        target_action="started",
+        target_kind=route.target_kind,
+        target_name=route.target_name,
     )
     await create_record(_store(), intake, route=route)
 
@@ -317,6 +321,7 @@ async def test_a_late_tool_reply_reads_the_window_fresh(env, monkeypatch):
         out = await turn_module.deliver_tool_completion(
             thread_id=f"bridge:tool-line:{CLIENT}",
             inbound_kind="message",
+            target_name="echo-tool",
             completion_id="c-late",
             result={"x": 1},
             status=PARK_COMPLETION_SUCCEEDED,
@@ -342,6 +347,7 @@ async def test_a_late_agent_reply_reads_the_window_fresh(env, monkeypatch):
         out = await turn_module.deliver_agent_completion(
             thread_id=f"bridge:line:{CLIENT}",
             inbound_kind="message",
+            target_name="echo",
             completion_id="c-late",
             result={"final": "done"},
             status=PARK_COMPLETION_SUCCEEDED,
@@ -372,6 +378,7 @@ async def test_a_late_read_fault_delivers_the_client_safe_notice(env, monkeypatc
         out = await deliver(
             thread_id=f"bridge:{route.route_name}:{CLIENT}",
             inbound_kind="message",
+            target_name=route.target_name,
             completion_id="c-fault",
             result={"x": 1},
             status=PARK_COMPLETION_SUCCEEDED,

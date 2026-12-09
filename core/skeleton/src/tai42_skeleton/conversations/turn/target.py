@@ -6,7 +6,7 @@ Builds the completed record the transition persists.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from tai42_contract.conversations import (
     ConversationRoute,
@@ -19,7 +19,7 @@ from tai42_contract.interactions import LocationElement, MediaItem
 
 from tai42_skeleton.conversations import cache, working_signal
 from tai42_skeleton.conversations.mode import effective_mode, supports_thread_append
-from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppended
 from tai42_skeleton.conversations.pairing import Passthrough, classify
 from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.conversations.thread_ids import person_id_of
@@ -30,13 +30,27 @@ from tai42_skeleton.conversations.turn.outcome import _SilentOutcome, _tool_erro
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.routing import _Multichannel
+from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_unseen
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.attribution import run_attribution
 
 if TYPE_CHECKING:
+    from tai42_skeleton.conversations.models import MemoryRole, TargetAction
     from tai42_skeleton.conversations.turn.overlap import Batch
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
+
+
+class _TargetTurn(NamedTuple):
+    """A target turn's outcome and the facts its record keeps.
+
+    What its visit did with the target, and the ids its unseen read left pending (``None`` when it
+    made no unseen read).
+    """
+
+    outcome: _ToolOutcome
+    target_action: TargetAction
+    unseen_pending: list[str] | None
 
 
 async def _target_outcome(
@@ -50,8 +64,12 @@ async def _target_outcome(
     form_tag: str | None = None,
     attachments: list[MediaItem] | None = None,
     location: LocationElement | None = None,
-) -> _ToolOutcome:
+) -> _TargetTurn:
     """The route's TARGET turn as an outcome: a tool dispatch (which may be silent) or an agent run.
+
+    Returned with what the turn's visit did with the target — the record's ``target_action``
+    (``"none"`` on every return here that runs no target) — and the ids the unseen read listed still
+    pending, the record's ``unseen_pending`` (``None`` when no read was made or it failed).
 
     An agent run is always answered/error. The single dispatch both the plain and the
     multichannel paths route ordinary text to. ``person``, ``params``, ``form`` (the structured
@@ -62,7 +80,17 @@ async def _target_outcome(
 
     A thread whose effective mode is ``manual`` runs NO target turn: this is where the
     suppression lives, so a pairing turn — dispatched on its own path, never through here —
-    stays live and a first-contact greeting still prepends onto the silent outcome.
+    stays live and a first-contact greeting still prepends onto the silent outcome. The
+    suppressed turn records ``target_action="none"``, so the next turn the target runs reads it in
+    its ``turn.unseen``.
+
+    The thread's unseen (:func:`read_unseen`) is read HERE, once per tool or agent turn, without
+    the turn's own batch; it rides the payload's ``turn`` block. An agent target that HOLDS thread
+    memory (``supports_thread_append``) is caught up first: the unseen's
+    :meth:`~ThreadUnseen.memory_lines` are appended to its thread in one call before its run, and
+    the turn's record keeps which lines it appended (``memory_appended``). A failed read, a failed
+    append or a failed write of those lines runs no target: it is logged and the turn takes the
+    recorded client-safe ``error`` outcome.
 
     The run's generic attribution is deposited HERE — the single seam both the tool and
     agent target turns route through — so whichever run chokepoint the target reaches (the
@@ -89,7 +117,25 @@ async def _target_outcome(
     )
     try:
         if await effective_mode(route, intake.thread_id) == "manual":
-            return await _manual_target_outcome(route, intake, text)
+            return _TargetTurn(_SilentOutcome(), "none", None)
+        try:
+            unseen = await read_unseen(
+                route.route_name,
+                intake.thread_id,
+                target=(route.target_kind, route.target_name),
+                skip=frozenset(record.message_id for record in [*batch.members, *batch.superseded]),
+                after=batch.newest,
+            )
+        except Exception as exc:
+            # No turn runs without what the participant saw since the target's last turn.
+            logger.exception(
+                "conversations: reading the unseen of thread %r on route %r failed with %s",
+                intake.thread_id,
+                route.route_name,
+                type(exc).__name__,
+            )
+            return _TargetTurn(_tool_error(f"unseen read failed ({type(exc).__name__})"), "none", None)
+        pending = unseen.pending_ids
         try:
             window = await read_turn_reply_window(intake.channel, intake.our_identity, intake.client_address)
         except Exception as exc:
@@ -100,13 +146,17 @@ async def _target_outcome(
                 route.route_name,
                 type(exc).__name__,
             )
-            return _tool_error(f"reply window read failed ({type(exc).__name__})")
+            return _TargetTurn(_tool_error(f"reply window read failed ({type(exc).__name__})"), "none", pending)
+        if route.target_kind == "agent":
+            refused = await _catch_up_agent_memory(route, intake, unseen)
+            if refused is not None:
+                return _TargetTurn(refused, "none", pending)
         attribution = _conversation_attribution(route, intake, person)
         context = _conversation_state_context(route, intake, person, actor=attribution.user_id)
         working_signal.start_turn(intake)
         with run_attribution(attribution), state_context(context):
             if route.target_kind == "tool":
-                return await tool_turn._run_tool_turn(
+                outcome, action = await tool_turn._run_tool_turn(
                     route,
                     text,
                     intake.thread_id,
@@ -120,8 +170,10 @@ async def _target_outcome(
                     record=intake,
                     batch=batch,
                     reply_window=window,
+                    unseen=unseen,
                 )
-            return await agent_turn._run_agent_turn(
+                return _TargetTurn(outcome, action, pending)
+            outcome, action = await agent_turn._run_agent_turn(
                 route,
                 text,
                 intake.thread_id,
@@ -135,45 +187,58 @@ async def _target_outcome(
                 attachments=attachments,
                 location=location,
                 reply_window=window,
+                unseen=unseen,
             )
+            return _TargetTurn(outcome, action, pending)
     finally:
         reset_conversation_turn(turn_token)
 
 
-async def _manual_target_outcome(route: ConversationRoute, intake: ConversationRecord, text: str) -> _ToolOutcome:
-    """The target turn SUPPRESSED for a manual-mode thread — no agent run, no tool dispatch.
+async def _catch_up_agent_memory(
+    route: ConversationRoute, intake: ConversationRecord, unseen: ThreadUnseen
+) -> _ToolOutcome | None:
+    """Append the unseen's thread messages to a memory-holding agent target, once, before its run.
 
-    An agent target that HOLDS thread memory (implements ``append_thread_messages``) has the
-    inbound appended to its checkpoint as a ``user`` message, so a later agent turn (once the
-    thread returns to ``agent`` mode) reads it as prior context; a memoryless agent target
-    (leaves the ABC default), an unregistered agent and a tool target have no thread memory to
-    feed, so nothing is appended. ``text`` is the WHOLE turn ``overlap.turn_text`` already computed
-    — under ``deliver="all"`` the superseded texts then the batch texts, in acceptance order — so
-    the whole turn is appended as one user message and no message, including a superseded one, is
-    lost to memory. Either way the turn produces
-    no reply: the outcome is silent
-    (terminal on the channel door, a delivered marker on the api door). An append that FAILS on
-    a memory-holding target is a loud client-safe ``error`` outcome, never a silent skip that
-    would drop the inbound out of the thread's memory unremarked. A turn that dies after the
-    append takes an error outcome without re-running, so the redrive adds no duplicate; an
-    api-door caller retrying the same inbound submits a fresh turn (new ``message_id``, no
-    inbound dedup there) that appends the line again — accepted over losing the inbound from
-    memory.
+    A memoryless agent (leaves the ``append_thread_messages`` default), an unregistered agent and an
+    unseen with nothing to add append nothing and write nothing. When the append returns, the
+    intake's record keeps the ``(record id, role)`` lines it appended and the agent whose memory took
+    them (``memory_appended``): a later turn of that agent owes none of them again. ``None`` when the
+    agent may run; a failed append or a failed write is the client-safe ``error`` outcome the turn
+    takes instead, never a run on a memory missing what the participant saw.
     """
-    if route.target_kind == "agent":
-        agent = accessors._agent_registry().get(route.target_name)
-        if agent is not None and supports_thread_append(agent):
-            try:
-                await agent.append_thread_messages(
-                    thread_id=intake.thread_id,
-                    messages=[{"role": "user", "content": text}],
-                )
-            except Exception as exc:
-                logger.exception(
-                    "conversations: manual-mode inbound append for route %r failed", route.route_name, exc_info=exc
-                )
-                return _tool_error(f"manual-mode append error: {exc}")
-    return _SilentOutcome()
+    agent = accessors._agent_registry().get(route.target_name)
+    if agent is None or not supports_thread_append(agent):
+        return None
+    lines = unseen.memory_lines()
+    if not lines:
+        return None
+    try:
+        await agent.append_thread_messages(thread_id=intake.thread_id, messages=[line.message for line in lines])
+    except Exception as exc:
+        logger.exception(
+            "conversations: appending the unseen of thread %r to agent %r on route %r failed with %s",
+            intake.thread_id,
+            route.target_name,
+            route.route_name,
+            type(exc).__name__,
+        )
+        return _tool_error(f"memory append failed ({type(exc).__name__})")
+    appended: dict[str, list[MemoryRole]] = {}
+    for line in lines:
+        appended.setdefault(line.record_id, []).append(line.role)
+    stamp = MemoryAppended(target_kind=route.target_kind, target_name=route.target_name, lines=appended)
+    try:
+        await cache.get_conversations_manager().records.mark_memory_appended(intake.message_id, stamp)
+    except Exception as exc:
+        # The append landed: the next turn appends these lines again, a duplicate over a loss.
+        logger.exception(
+            "conversations: recording the memory lines of record %r on route %r failed with %s",
+            intake.message_id,
+            route.route_name,
+            type(exc).__name__,
+        )
+        return _tool_error(f"memory stamp failed ({type(exc).__name__})")
+    return None
 
 
 async def _resolve_event_person(
@@ -239,34 +304,22 @@ async def _resolve_turn_record(
     """
     if intake.inbound_kind == "event":
         person = await _resolve_event_person(route, intake, multichannel)
-        return (
-            _outcome_record(
-                intake,
-                await _target_outcome(route, intake, text, batch, person, params, form, form_tag),
-                route,
-            ),
-            None,
-        )
+        turn = await _target_outcome(route, intake, text, batch, person, params, form, form_tag)
+        return _turn_record(intake, route, turn), None
 
     if multichannel is None:
-        return (
-            _outcome_record(
-                intake,
-                await _target_outcome(
-                    route,
-                    intake,
-                    text,
-                    batch,
-                    params=params,
-                    form=form,
-                    form_tag=form_tag,
-                    attachments=attachments,
-                    location=location,
-                ),
-                route,
-            ),
-            None,
+        turn = await _target_outcome(
+            route,
+            intake,
+            text,
+            batch,
+            params=params,
+            form=form,
+            form_tag=form_tag,
+            attachments=attachments,
+            location=location,
         )
+        return _turn_record(intake, route, turn), None
 
     try:
         person, created = await cache.get_conversations_manager().persons.ensure_provisional(
@@ -276,20 +329,31 @@ async def _resolve_turn_record(
         # The sender's person is being erased: the turn takes the error outcome with the refusal
         # as its detail. Sent again after the erase, the address starts a fresh person.
         logger.warning("conversations: turn on route %r refused: %s", route.route_name, exc)
-        return _outcome_record(intake, _tool_error(str(exc)), route), None
+        return _turn_record(intake, route, _TargetTurn(_tool_error(str(exc)), "none", None)), None
     greeting_code = await pairing._mint_and_owe_greeting(multichannel, intake.thread_id) if created else None
     action = classify(text)
     if isinstance(action, Passthrough):
-        outcome = await _target_outcome(
-            route, intake, text, batch, person, params, form, form_tag, attachments, location
-        )
+        turn = await _target_outcome(route, intake, text, batch, person, params, form, form_tag, attachments, location)
     else:
         # ``greeting_code`` is the greeting's already-minted code, if any: a first-contact
         # ``/link`` reuses it rather than minting a SECOND code that rotation would delete,
         # leaving the greeting carrying a now-dead code (a Redeem/Unlink ignore it).
         outcome = await pairing._run_pairing_turn(multichannel, person, action, greeting_code, route)
-    outcome, owed_greeting_thread_id = await pairing._deliver_with_owed_greeting(intake.thread_id, outcome)
-    return _outcome_record(intake, outcome, route), owed_greeting_thread_id
+        turn = _TargetTurn(outcome, "none", None)
+    outcome, owed_greeting_thread_id = await pairing._deliver_with_owed_greeting(intake.thread_id, turn.outcome)
+    return _turn_record(intake, route, turn._replace(outcome=outcome)), owed_greeting_thread_id
+
+
+def _turn_record(intake: ConversationRecord, route: ConversationRoute, turn: _TargetTurn) -> ConversationRecord:
+    """``intake`` completed with ``turn``: its outcome and the facts of the turn ran against ``route``'s target."""
+    return _outcome_record(
+        intake,
+        turn.outcome,
+        route,
+        target_action=turn.target_action,
+        target=(route.target_kind, route.target_name),
+        unseen_pending=turn.unseen_pending,
+    )
 
 
 async def _complete_turn(

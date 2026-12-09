@@ -1,15 +1,15 @@
-"""Overlap door: manual mode under ``deliver=all`` appends every message of the batch to memory.
+"""Overlap door: every message of a manual-mode batch reaches the agent's memory at the next turn.
 
-A manual-mode thread runs no target turn, but an agent target that holds thread memory still has
-the inbound appended to its checkpoint. The manual append runs on the WHOLE turn ``overlap.turn_text``
-computes — under ``deliver=all`` the superseded texts then the batch texts, in acceptance order — so no
-message is lost to memory, whether it merged or was superseded:
+A manual-mode thread runs no target turn, and its records say the target did not run. The next turn
+that runs reads them in ``turn.unseen`` — a merged or superseded message rides its batch lead — and an
+agent target that holds thread memory has each of them appended, oldest first, right before its run,
+so no message is lost to memory, whether it merged or was superseded:
 
 * three messages that batch inside a settle window all reach the agent's memory (the merge case), and
-* a first message whose turn is CANCELLED by a newer one rides the surviving batch turn's ``superseded``
-  into the same append, so its text reaches memory ahead of the batch texts (the supersede case).
+* a first message whose turn is CANCELLED by a newer one rides the surviving batch lead, so its text
+  reaches memory ahead of the batch texts (the supersede case).
 
-Both are proven by a later (agent-mode) resume turn whose model request replays the appended memory.
+Both are proven by a later (agent-mode) resume turn whose model request replays the caught-up memory.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness, cancel_and_join, request_mentions, script_reply, wait_record_status
-from ._overlap_support import joined, open_visitor, reply_matching, send_web
+from ._overlap_support import open_visitor, reply_matching, send_web
 
 pytestmark = [
     pytest.mark.needs(
@@ -49,11 +49,13 @@ _SETTLE_SECONDS = 2
 _HELD_SECONDS = 30.0
 
 
-def _request_content_mentions(llm_request: dict, needle: str) -> bool:
-    """Whether any message content in a recorded model request contains ``needle`` as a real string, so a
-    joined text with its literal blank-line joins is matched, not its escaped JSON form."""
-    contents = [m.get("content") for m in llm_request.get("messages", []) if isinstance(m.get("content"), str)]
-    return any(needle in content for content in contents)
+def _first_message_index(llm_request: dict, needle: str) -> int:
+    """The index of the first message in a recorded model request whose string content holds ``needle``."""
+    for index, message in enumerate(llm_request.get("messages", [])):
+        content = message.get("content")
+        if isinstance(content, str) and needle in content:
+            return index
+    raise AssertionError(f"no message of the model request holds {needle!r}")
 
 
 async def _manual_agent_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
@@ -85,8 +87,8 @@ async def test_manual_mode_appends_every_message_of_the_batch(
     # Only the agent-mode resume turn runs a model turn; the three manual messages run none.
     script_reply(bridge.llm_stub, resume_answer)
 
-    # 1. Three manual messages batch inside the settle window into ONE suppressed append: the lead
-    #    is silent, the followers merged, and all three are appended to the agent's memory.
+    # 1. Three manual messages batch inside the settle window into ONE suppressed turn: the lead
+    #    is silent and the followers merged.
     id1 = await send_web(web, t1)
     id2 = await send_web(web, t2)
     id3 = await send_web(web, t3)
@@ -104,7 +106,7 @@ async def test_manual_mode_appends_every_message_of_the_batch(
     )
 
     # 3. A resume turn runs an agent turn whose request carries all three manual-period messages —
-    #    every batch member reached memory through the append.
+    #    every batch member reached memory through the unseen catch-up.
     tail = asyncio.create_task(web.frames(until=reply_matching(resume_answer), deadline=45.0))
     try:
         await send_web(web, resume_text)
@@ -123,8 +125,9 @@ async def test_manual_mode_carries_a_cancelled_message_into_memory(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     """Under ``running=cancel`` + ``deliver=all``, message 1's turn is cancelled and messages 2+3 form the
-    batch: the surviving manual-mode turn appends the WHOLE ``overlap.turn_text`` — the superseded text then
-    the batch texts — so the cancelled message's text is not lost from memory. The route starts in AGENT
+    batch: the surviving manual-mode lead runs no target turn, and the next turn that runs catches the agent's
+    memory up with every one of them — the cancelled text first, then the batch texts — so the cancelled
+    message's text is not lost from memory. The route starts in AGENT
     mode so message 1's turn holds on its model call (the only holdable seam), is flipped to MANUAL before
     the batch turn runs, and the memory is proven by a later agent-mode resume turn."""
     identity = uniq("ov-manual-cancel-site").replace("_", "-")
@@ -163,7 +166,7 @@ async def test_manual_mode_carries_a_cancelled_message_into_memory(
         )
 
         # Flip to manual BEFORE the batch turn runs. The surviving lead reads this mode when its turn runs
-        # (after message 1 releases the FIFO), so it appends instead of running a model turn.
+        # (after message 1 releases the FIFO), so it runs no model turn.
         (thread,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
         thread_id = thread["thread_id"]
         await bridge.api().put(
@@ -186,8 +189,8 @@ async def test_manual_mode_carries_a_cancelled_message_into_memory(
     finally:
         bridge.llm_stub.set_response_delay(0.0)
 
-    # Flip back to agent and resume: the model turn replays the checkpoint, which now carries the whole
-    # cancelled-then-batched turn as one appended user message — the superseded text first, then the batch.
+    # Flip back to agent and resume: the model turn replays the checkpoint, caught up right before the run
+    # with one user message per manual-period record — the cancelled text first, then the batch, in order.
     await bridge.api().put(
         f"/api/conversations/{route_name}/thread/mode", json={"thread_id": thread_id, "mode": "agent"}
     )
@@ -203,6 +206,7 @@ async def test_manual_mode_carries_a_cancelled_message_into_memory(
         assert request_mentions(bridge.llm_stub, len(bridge.llm_stub.requests) - 1, text), (
             f"the resume turn did not see message {text!r}; the cancelled-then-batched turn was lost to memory"
         )
-    assert _request_content_mentions(resume_request, joined(t1, t2, t3)), (
-        "the manual turn did not append the whole cancelled-then-batched turn as one joined message"
+    positions = [_first_message_index(resume_request, text) for text in (t1, t2, t3)]
+    assert positions[0] < positions[1] < positions[2], (
+        f"the caught-up memory does not carry one message per record in acceptance order: {positions}"
     )

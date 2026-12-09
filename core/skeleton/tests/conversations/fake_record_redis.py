@@ -541,6 +541,12 @@ class FakeRecordRedis:
             _Writers(self, argv[17]).stamp(thread_id, argv[16], record_key)
         return [indexed, message_id]
 
+    def _memory_appended_script(self, keys: list[str], argv: list[str]) -> int:
+        if "data" not in self._hashes.get(keys[0], {}):
+            return -1
+        self._hset(keys[0], "memory_appended", argv[0])
+        return 1
+
     def _delete_script(self, keys: list[str], argv: list[str]) -> int:
         removed = self._delete_row(keys, keys[0], argv[0])
         thread_key, route_threads_key = keys[_N + 1], keys[_N + 2]
@@ -900,6 +906,7 @@ class FakeRecordRedis:
             "conversations:record:ask_reply": self._ask_reply_script,
             "conversations:record:forget_sending": self._forget_sending_script,
             "conversations:record:index_outbound": self._index_outbound_script,
+            "conversations:record:memory_appended": self._memory_appended_script,
             "conversations:person:merge": self._merge_script,
             "conversations:person:erase": self._erase_script,
             "conversations:person:read_for_erase": self._read_for_erase_script,

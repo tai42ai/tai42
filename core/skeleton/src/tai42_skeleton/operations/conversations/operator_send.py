@@ -25,7 +25,7 @@ from tai42_skeleton.conversations.thread_ids import (
     route_thread_id,
 )
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
-from tai42_skeleton.operations.errors import NotSupportedError, OperationFailedError
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import ThreadMessageAck
 
 from .backend import _require_backend, _require_route, _thread_not_found
@@ -142,7 +142,7 @@ async def _resolve_operator_target(
     summary="Send an operator message into a conversation thread",
     tags=["conversations"],
     destructive=True,
-    errors=[BadRequestError, NotFoundError, NotSupportedError, OperationFailedError, UnavailableError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, UnavailableError],
     request_model=ThreadMessageSend,
     response_model=ThreadMessageAck,
 )
@@ -195,9 +195,8 @@ async def send_conversation_thread_message(
     the send target on a LINKED person's aggregated thread — it must be one of the person's
     addresses (400 otherwise); with no ``address`` the target is the thread's newest record
     that is not a send record, and a person thread with no such record and no ``address`` is a
-    400. For an agent target that holds thread memory the message is appended to the thread's
-    checkpoint as an ``assistant`` reply BEFORE the record is created; an append that fails is a
-    loud 500 and no record is created.
+    400. The send writes the transcript only: the route's target reads the message at its next
+    turn, in that turn's ``turn.unseen``.
     The send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and
     never interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the
     wait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a
@@ -280,24 +279,21 @@ async def send_conversation_thread_message(
         except ValueError as exc:
             raise BadRequestError(f"invalid address: {exc}") from exc
     target_route, client_address = await _resolve_operator_target(manager, named_route, thread_id, address)
-    from tai42_skeleton.conversations.turn import OperatorAppendError, operator_send
+    from tai42_skeleton.conversations.turn import operator_send
 
-    try:
-        message_id = await operator_send(
-            route=target_route,
-            thread_id=thread_id,
-            client_address=client_address,
-            text=text,
-            operator_principal=operator_principal,
-            media=media_items,
-            template=template_item,
-            options=option_items,
-            location=location_item,
-            sections=section_items,
-            header=header_item,
-            footer=footer,
-            schema=schema,
-        )
-    except OperatorAppendError as exc:
-        raise OperationFailedError(str(exc)) from exc
+    message_id = await operator_send(
+        route=target_route,
+        thread_id=thread_id,
+        client_address=client_address,
+        text=text,
+        operator_principal=operator_principal,
+        media=media_items,
+        template=template_item,
+        options=option_items,
+        location=location_item,
+        sections=section_items,
+        header=header_item,
+        footer=footer,
+        schema=schema,
+    )
     return {"message_id": message_id, "thread_id": thread_id}

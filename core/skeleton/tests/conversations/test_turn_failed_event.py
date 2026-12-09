@@ -208,6 +208,7 @@ async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(env, mo
         result=_OUTCOME,
         status=PARK_COMPLETION_FAILED,
         inbound_kind="event",
+        target_name="echo-tool",
     )
     await _settle()
 

@@ -3,11 +3,12 @@
 A thread runs in one of two modes. In ``agent`` mode (the route default) an inbound client
 message buys a target turn whose answer is delivered back. In ``manual`` mode the target
 turn is SUPPRESSED: the inbound terminalizes ``silent`` on the channel door, no answer
-goes out, and — for an agent target — the inbound is appended to the agent's thread memory
-so a later agent turn reads it as prior context. Between the two an operator answers by
-hand: ``POST /thread/messages`` mints an ``operator`` record, delivers it into the same
-visitor surface as the route identity, and appends an ``assistant`` line to the thread's
-memory. It works in either mode and never flips the mode.
+goes out, and the record says the target did not run. Between the two an operator answers
+by hand: ``POST /thread/messages`` mints an ``operator`` record and delivers it into the same
+visitor surface as the route identity. It works in either mode and never flips the mode. The
+next turn that runs reads both in ``turn.unseen``; for an agent target with thread memory
+they are appended to that memory once, right before the run, so the agent reads them as
+prior context.
 
 The web channel is driven because it has no vendor: its own public doors ARE the medium, so
 the visitor's SSE stream is the client-side surface an answer either does or does not reach.
@@ -198,8 +199,9 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
 
     # 4. Flip back to agent — the override now sources ``agent`` from the thread (not the
     #    route), a client message buys a turn again, and that turn's request carries the whole
-    #    manual-period exchange: the suppressed inbound AND the operator's reply are in the
-    #    agent's memory. The scripted answer is fixed regardless, so the request is the proof.
+    #    manual-period exchange: the suppressed inbound AND the operator's reply reach the
+    #    agent's memory before this run. The scripted answer is fixed regardless, so the
+    #    request is the proof.
     restored = await bridge.api().put(
         f"/api/conversations/{route_name}/thread/mode", json={"thread_id": thread_id, "mode": "agent"}
     )
@@ -215,10 +217,10 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
         "the resumed agent turn did not see the manual-mode inbound; the suppressed message was not remembered"
     )
     assert request_mentions(bridge.llm_stub, 1, operator_text), (
-        "the resumed agent turn did not see the operator's reply; the operator send did not enter thread memory"
+        "the resumed agent turn did not see the operator's reply; the unseen catch-up did not append it"
     )
     # The manual-period inbound was NOT answered by an agent (request index 0 is the baseline,
-    # which predates it), so the memory came from the append, not from a turn that ran.
+    # which predates it), so the memory came from the unseen catch-up, not from a turn that ran.
     assert not request_mentions(bridge.llm_stub, 0, manual_text)
 
 
