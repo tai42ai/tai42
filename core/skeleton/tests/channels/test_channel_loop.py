@@ -495,7 +495,17 @@ _TIMED_RANGE = {
         ),
         (
             _TIMED_RANGE,
-            [{"title": "Dates", "fields": ["start", "start_time", "end"]}, {"title": "Late", "fields": ["end_time"]}],
+            [
+                {
+                    "title": "Dates",
+                    "elements": [
+                        {"kind": "field", "name": "start"},
+                        {"kind": "field", "name": "start_time"},
+                        {"kind": "field", "name": "end"},
+                    ],
+                },
+                {"title": "Late", "elements": [{"kind": "field", "name": "end_time"}]},
+            ],
             "form schema property 'end_time' is the time of 'end' and must sit on the same page",
         ),
     ],

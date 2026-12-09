@@ -220,7 +220,9 @@ def test_notifications_notify_data_and_pages_ride_validated_body(monkeypatch: py
             "channel": "whatsapp",
             "schema": {"type": "object", "properties": {"name": {"type": "string"}}},
             "data": {"values": {"name": "Ada"}, "options": {}},
-            "pages": [{"title": "You", "fields": ["name"], "display": [], "kind": "input", "button_label": None}],
+            "pages": [
+                {"title": "You", "elements": [{"kind": "field", "name": "name"}], "kind": "input", "button_label": None}
+            ],
         }
         return data_response("notification sent via 'whatsapp'")
 
@@ -238,7 +240,7 @@ def test_notifications_notify_data_and_pages_ride_validated_body(monkeypatch: py
             "--data",
             '{"values": {"name": "Ada"}}',
             "--pages",
-            '[{"title": "You", "fields": ["name"]}]',
+            '[{"title": "You", "elements": [{"kind": "field", "name": "name"}]}]',
         ],
     )
     assert result.exit_code == 0, result.output
@@ -639,7 +641,11 @@ def test_notifications_notify_unknown_location_key_raises_before_request(monkeyp
             '[{"title": "Fruit", "rows": [{"kind": "reply", "text": "Apple"}], "subtitle": "x"}]',
             "invalid sections",
         ),
-        ("--pages", '[{"title": "You", "fields": ["name"], "hint": "x"}]', "invalid form pages"),
+        (
+            "--pages",
+            '[{"title": "You", "elements": [{"kind": "field", "name": "name"}], "hint": "x"}]',
+            "invalid form pages",
+        ),
     ],
 )
 def test_notifications_notify_unknown_key_in_a_list_option_raises_before_request(

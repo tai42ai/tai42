@@ -116,7 +116,7 @@ async def e2e_image_slot_form_ask(
 ) -> dict:
     """Park an async paged form ask over ``channel`` whose open form runs ``e2e_form_image_reaction``.
 
-    ``pages`` carries the display blocks whose ``chart`` image slot and ``total`` text slot the
+    ``pages`` carries the display elements whose ``chart`` image slot and ``total`` text slot the
     handler fills. Returns the parked ``interaction_id``; the answer fires ``e2e_async_resume``.
     """
     return await _park_reacting_form(

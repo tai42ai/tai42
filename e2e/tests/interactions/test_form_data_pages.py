@@ -95,7 +95,10 @@ async def test_form_data_pages_render_prefilled_stepped_and_the_post_carries_eve
         "values": {"label": label, "color": "green", "when": "2024-01-15"},
         "options": {"color": [{"value": "green", "label": "Green"}, {"value": "amber", "label": "Amber"}]},
     }
-    pages = [{"title": "Who", "fields": ["label", "color"]}, {"title": "How many", "fields": ["count", "when"]}]
+    pages = [
+        {"title": "Who", "elements": [{"kind": "field", "name": "label"}, {"kind": "field", "name": "color"}]},
+        {"title": "How many", "elements": [{"kind": "field", "name": "count"}, {"kind": "field", "name": "when"}]},
+    ]
     answer = {"label": label, "color": "green", "count": 4, "when": "2024-01-15"}
 
     async def ask() -> object:
@@ -284,7 +287,16 @@ async def test_bad_form_data_and_pages_are_refused_at_the_ask_door_before_any_st
             "channel": "stub",
             "answer_format": "form",
             "schema": _SCHEMA,
-            "pages": [{"title": "Only", "fields": ["label", "color", "when"]}],
+            "pages": [
+                {
+                    "title": "Only",
+                    "elements": [
+                        {"kind": "field", "name": "label"},
+                        {"kind": "field", "name": "color"},
+                        {"kind": "field", "name": "when"},
+                    ],
+                }
+            ],
         }
     )
     assert missing_field.is_error

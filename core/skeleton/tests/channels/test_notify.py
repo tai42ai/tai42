@@ -32,6 +32,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 from tai42_contract.interactions.models import (
+    FieldElement,
     FormData,
     FormOption,
     FormPage,
@@ -704,7 +705,10 @@ _TIMED_RANGE_PROPS = {
         ),
         (
             _TIMED_RANGE_PROPS,
-            [{"title": "Dates", "fields": ["start", "end"]}, {"title": "Late", "fields": ["end_time"]}],
+            [
+                {"title": "Dates", "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}]},
+                {"title": "Late", "elements": [{"kind": "field", "name": "end_time"}]},
+            ],
             "form schema property 'end_time' is the time of 'end' and must sit on the same page",
         ),
     ],
@@ -842,7 +846,7 @@ _FORM_DATA = FormData(
     values={"name": "Ada"},
     options={"name": [FormOption(value="Ada"), FormOption(value="Bob")]},
 )
-_FORM_PAGES = [FormPage(title="You", fields=["name"])]
+_FORM_PAGES = [FormPage(title="You", elements=[FieldElement(kind="field", name="name")])]
 
 
 async def test_notify_threads_form_data_and_pages_to_a_capable_channel(register_channel):
@@ -867,12 +871,12 @@ async def test_notify_coerces_form_data_and_pages_from_dicts(register_channel):
         channel="rich",
         schema=_FORM_SCHEMA,
         data={"values": {"name": "Ada"}},
-        pages=[{"title": "You", "fields": ["name"]}],
+        pages=[{"title": "You", "elements": [{"kind": "field", "name": "name"}]}],
     )
 
     note = channel.notifications[0]
     assert note.data == FormData(values={"name": "Ada"})
-    assert note.pages == [FormPage(title="You", fields=["name"])]
+    assert note.pages == [FormPage(title="You", elements=[FieldElement(kind="field", name="name")])]
 
 
 async def test_form_data_prefill_against_unknown_property_raises(register_channel):
@@ -890,7 +894,10 @@ async def test_form_page_duplicate_property_raises(register_channel):
     # The pages cross-check refuses a property that appears on more than one page — a
     # ValueError (→ 400) before the send.
     channel = register_channel("rich", RichChannel())
-    dup = [FormPage(title="A", fields=["name"]), FormPage(title="B", fields=["name"])]
+    dup = [
+        FormPage(title="A", elements=[FieldElement(kind="field", name="name")]),
+        FormPage(title="B", elements=[FieldElement(kind="field", name="name")]),
+    ]
 
     with pytest.raises(ValueError, match="more than one page"):
         await notify_user("fill this in", channel="rich", schema=_FORM_SCHEMA, pages=dup)

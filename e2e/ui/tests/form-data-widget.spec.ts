@@ -76,10 +76,10 @@ const DATA = {
 const PAGES = [
   {
     title: 'Basics',
-    fields: ['date', 'count', 'contact', 'code', 'colour', 'start', 'end'],
+    elements: ['date', 'count', 'contact', 'code', 'colour', 'start', 'end'].map((name) => ({ kind: 'field', name })),
     button_label: 'Next step',
   },
-  { title: 'Extras', fields: ['notes'], button_label: 'Send it all' },
+  { title: 'Extras', elements: [{ kind: 'field', name: 'notes' }], button_label: 'Send it all' },
 ];
 
 test('a per-send form with data + pages renders in the widget, steps, and resolves with the union', async ({
@@ -395,8 +395,8 @@ test.describe('the web widget draws the per-send wording catalogue', () => {
     // (it is vacuous on a one-page form). The terminal button of a paged form is the widget's own
     // stepped word ("Submit" on an ask), so `form.submit` is not set here.
     const pages = [
-      { title: 'One', fields: ['count'] },
-      { title: 'Two', fields: ['notes'] },
+      { title: 'One', elements: [{ kind: 'field', name: 'count' }] },
+      { title: 'Two', elements: [{ kind: 'field', name: 'notes' }] },
     ];
     const wording = { form: { back: 'Atrás' } };
 
@@ -829,7 +829,13 @@ test('a timed range draws each time after its date in the widget and stops an ea
         recipient: `${identity}:${visitorId}`,
         answer_format: 'form',
         schema: TIMED_RANGE_SCHEMA,
-        pages: [{ title: 'When', fields: ['start', 'end', 'start_time', 'end_time'], button_label: 'Send times' }],
+        pages: [
+          {
+            title: 'When',
+            elements: ['start', 'end', 'start_time', 'end_time'].map((name) => ({ kind: 'field', name })),
+            button_label: 'Send times',
+          },
+        ],
         timeout: 120,
       },
     },
@@ -888,5 +894,76 @@ test('a timed range draws each time after its date in the widget and stops an ea
       reply_to: null,
       params: null,
     },
+  });
+});
+
+test('a display element placed between two fields draws between them in the widget', async ({
+  page,
+  request,
+  browserName,
+}) => {
+  test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
+
+  const identity = uniq('formbetween').replace(/_/g, '-');
+  const question = uniq('form_between_q');
+
+  await page.goto(`/api/channels/web/chat/${identity}`);
+  const cookies = await page.context().cookies();
+  const token = cookies.find((c) => c.name === WEB_SESSION_COOKIE)?.value;
+  expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
+  const visitorId = await resolveWebVisitorId(token as string);
+
+  const askPromise = request.post('/api/run-tool', {
+    headers: apiHeaders(),
+    timeout: 90_000,
+    data: {
+      tool_name: 'ask',
+      arguments: {
+        question,
+        channel: 'web',
+        recipient: `${identity}:${visitorId}`,
+        answer_format: 'form',
+        schema: {
+          type: 'object',
+          required: [] as string[],
+          properties: { first: { type: 'string', title: 'First' }, second: { type: 'string', title: 'Second' } },
+        },
+        pages: [
+          {
+            title: 'Order',
+            elements: [
+              { kind: 'field', name: 'first' },
+              { kind: 'body', text: 'Between the fields' },
+              { kind: 'field', name: 'second' },
+            ],
+          },
+        ],
+        timeout: 120,
+      },
+    },
+  });
+
+  // In document order: the first field's input, then the body text, then the second field's input.
+  const card = page.locator('.tcw-question-form');
+  await expect(card.getByText('Between the fields')).toBeVisible();
+  const drawn = await card
+    .locator('input, .tcw-form-display-body')
+    .evaluateAll((nodes) =>
+      nodes.map((node) =>
+        node instanceof HTMLInputElement ? node.labels?.[0]?.textContent?.trim() : node.textContent,
+      ),
+    );
+  expect(drawn).toEqual(['First', 'Between the fields', 'Second']);
+
+  await card.getByLabel('First', { exact: true }).fill('one');
+  await card.getByLabel('Second', { exact: true }).fill('two');
+  await card.getByRole('button', { name: 'Answer', exact: true }).click();
+  await expect(page.getByText('Answered')).toBeVisible();
+  const askRes = await askPromise;
+  expect(askRes.status(), await askRes.text()).toBe(200);
+  const body = (await askRes.json()) as { data: { kind: string; result?: unknown } };
+  expect(body.data).toEqual({
+    kind: 'result',
+    result: { answer: { first: 'one', second: 'two' }, reply_to: null, params: null },
   });
 });

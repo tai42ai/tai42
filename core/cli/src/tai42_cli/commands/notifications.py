@@ -146,9 +146,10 @@ def notify(
         typer.Option(
             "--pages",
             help=(
-                'JSON array of stepped-form pages over --schema, each ``{"title":"…","fields":[…]}`` '
-                "naming the properties on one step (every property appears exactly once), e.g. "
-                '\'[{"title":"You","fields":["name"]}]\'.'
+                'JSON array of stepped-form pages over --schema, each ``{"title":"…","elements":[…]}`` '
+                'listing one step\'s fields (``{"kind":"field","name":…}``, every property exactly once) and '
+                "display blocks (heading/body/image) in drawing order, e.g. "
+                '\'[{"title":"You","elements":[{"kind":"field","name":"name"}]}]\'.'
             ),
         ),
     ] = None,

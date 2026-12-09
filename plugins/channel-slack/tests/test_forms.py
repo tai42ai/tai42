@@ -190,7 +190,10 @@ def test_pages_render_as_titled_header_sections_in_one_modal():
         "type": "object",
         "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
     }
-    pages = [{"title": "First", "fields": ["a"]}, {"title": "Second", "fields": ["b"]}]
+    pages = [
+        {"title": "First", "elements": [{"kind": "field", "name": "a"}]},
+        {"title": "Second", "elements": [{"kind": "field", "name": "b"}]},
+    ]
     blocks = build_modal_blocks(schema, {}, {}, pages)
 
     kinds = [(b["type"], b.get("text", {}).get("text") or b.get("block_id")) for b in blocks]
@@ -200,7 +203,7 @@ def test_pages_render_as_titled_header_sections_in_one_modal():
 def test_pages_naming_an_unknown_property_raise():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     with pytest.raises(FormSchemaError, match="ghost"):
-        build_modal_blocks(schema, {}, {}, [{"title": "P", "fields": ["ghost"]}])
+        build_modal_blocks(schema, {}, {}, [{"title": "P", "elements": [{"kind": "field", "name": "ghost"}]}])
 
 
 def test_modal_blocks_map_each_supported_type():
@@ -524,15 +527,15 @@ _PAGE_SCHEMA: dict[str, Any] = {
 
 def test_submit_reads_the_last_pages_button_label():
     pages = [
-        {"title": "You", "fields": ["full_name"], "button_label": "Keep going"},
-        {"title": "Done", "fields": ["tier"], "button_label": "Send it"},
+        {"title": "You", "elements": [{"kind": "field", "name": "full_name"}], "button_label": "Keep going"},
+        {"title": "Done", "elements": [{"kind": "field", "name": "tier"}], "button_label": "Send it"},
     ]
     view = build_modal_view("int", "Q", _PAGE_SCHEMA, None, None, pages)
     assert view["submit"] == {"type": "plain_text", "text": "Send it"}
 
 
 def test_submit_defaults_when_the_last_page_sets_no_button_label():
-    pages = [{"title": "You", "fields": ["full_name", "tier"]}]
+    pages = [{"title": "You", "elements": [{"kind": "field", "name": "full_name"}, {"kind": "field", "name": "tier"}]}]
     view = build_modal_view("int", "Q", _PAGE_SCHEMA, None, None, pages)
     assert view["submit"] == {"type": "plain_text", "text": "Submit"}
 
@@ -543,7 +546,13 @@ def test_submit_defaults_without_pages():
 
 
 def test_submit_label_over_24_characters_is_refused():
-    pages = [{"title": "Done", "fields": ["full_name", "tier"], "button_label": "x" * 25}]
+    pages = [
+        {
+            "title": "Done",
+            "elements": [{"kind": "field", "name": "full_name"}, {"kind": "field", "name": "tier"}],
+            "button_label": "x" * 25,
+        }
+    ]
     with pytest.raises(FormSchemaError, match=r"submit|24"):
         build_modal_view("int", "Q", _PAGE_SCHEMA, None, None, pages)
 
@@ -586,7 +595,13 @@ def test_paged_form_submit_takes_the_last_page_label_not_the_form_submit():
     # With pages present the terminal button is the LAST page's button_label; a page-less
     # ``form.submit`` is refused beside pages at the ask door, so it never reaches here, and
     # the page label wins regardless.
-    pages = [{"title": "Done", "fields": ["full_name", "tier"], "button_label": "Finish"}]
+    pages = [
+        {
+            "title": "Done",
+            "elements": [{"kind": "field", "name": "full_name"}, {"kind": "field", "name": "tier"}],
+            "button_label": "Finish",
+        }
+    ]
     view = build_modal_view("int", "Q", _PAGE_SCHEMA, None, None, pages, form_wording={"submit": "ignored"})
     assert view["submit"] == {"type": "plain_text", "text": "Finish"}
 
@@ -891,40 +906,46 @@ def test_date_range_renders_two_bare_datepickers():
 # -- D: display blocks + review step ---------------------------------------------------------
 
 
-def test_display_blocks_and_review_render_interleaved_by_page_order():
-    schema = {"type": "object", "properties": {"name": {"type": "string", "title": "Name"}}}
+def test_display_elements_draw_in_their_place_among_the_fields():
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string", "title": "A"}, "b": {"type": "string", "title": "B"}},
+    }
     pages = [
         {
             "title": "Intro",
-            "fields": ["name"],
-            "display": [
+            "elements": [
                 {"kind": "heading", "text": "Welcome"},
-                {"kind": "body", "text": "Fill this in"},
+                {"kind": "field", "name": "a"},
+                {"kind": "body", "text": "Between"},
+                {"kind": "field", "name": "b"},
                 {"kind": "image", "src": "https://x/y.png", "alt": "logo"},
             ],
         },
-        {"title": "Review", "fields": [], "kind": "review", "display": [{"kind": "body", "text": "Confirm below"}]},
+    ]
+    blocks = build_modal_blocks(schema, {"a": "x"}, None, pages)
+    assert [b["type"] for b in blocks] == ["header", "header", "input", "section", "input", "image"]
+    assert blocks[3]["text"]["text"] == "Between"
+    assert blocks[5] == {"type": "image", "image_url": "https://x/y.png", "alt_text": "logo"}
+
+
+def test_a_review_page_draws_its_display_elements_then_the_readback():
+    schema = {"type": "object", "properties": {"name": {"type": "string", "title": "Name"}}}
+    pages = [
+        {"title": "Intro", "elements": [{"kind": "field", "name": "name"}]},
+        {"title": "Review", "kind": "review", "elements": [{"kind": "body", "text": "Confirm below"}]},
     ]
     blocks = build_modal_blocks(schema, {"name": "Ada"}, None, pages)
-    assert [b["type"] for b in blocks] == [
-        "header",  # page title Intro
-        "header",  # heading display
-        "section",  # body display
-        "image",  # image display
-        "input",  # name
-        "header",  # page title Review
-        "section",  # body display
-        "section",  # the review readback
-    ]
-    assert blocks[3] == {"type": "image", "image_url": "https://x/y.png", "alt_text": "logo"}
+    assert [b["type"] for b in blocks] == ["header", "input", "header", "section", "section"]
+    assert blocks[3]["text"]["text"] == "Confirm below"
     assert blocks[-1]["text"] == {"type": "mrkdwn", "text": "*Name*: Ada"}
 
 
 def test_review_readback_shows_a_placeholder_when_nothing_is_entered():
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     pages = [
-        {"title": "Fill", "fields": ["name"], "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {"title": "Fill", "elements": [{"kind": "field", "name": "name"}]},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     blocks = build_modal_blocks(schema, {}, None, pages)
     assert blocks[-1]["text"]["text"] == "No answers to review yet."
@@ -934,8 +955,8 @@ def test_review_readback_empty_line_reads_the_caller_review_empty():
     # The caller's ``wording.form.review_empty`` replaces the platform's empty-readback line.
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     pages = [
-        {"title": "Fill", "fields": ["name"], "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {"title": "Fill", "elements": [{"kind": "field", "name": "name"}]},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     blocks = build_modal_blocks(schema, {}, None, pages, review_empty="Nothing filled in yet.")
     assert blocks[-1]["text"]["text"] == "Nothing filled in yet."
@@ -946,8 +967,8 @@ def test_build_modal_view_threads_review_empty_from_form_wording():
     # every re-render draw the caller's line, not the default.
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     pages = [
-        {"title": "Fill", "fields": ["name"], "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {"title": "Fill", "elements": [{"kind": "field", "name": "name"}]},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     view = build_modal_view("int", "Q", schema, {}, None, pages, form_wording={"review_empty": "Nothing yet."})
     assert view["blocks"][-1]["text"]["text"] == "Nothing yet."
@@ -955,7 +976,7 @@ def test_build_modal_view_threads_review_empty_from_form_wording():
 
 def test_slotted_display_block_is_empty_until_a_value_fills_it():
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["x"], "display": [{"kind": "body", "slot": "total"}]}]
+    pages = [{"title": "P", "elements": [{"kind": "body", "slot": "total"}, {"kind": "field", "name": "x"}]}]
     # No value for the slot yet -> the block renders nothing (it fills on a reaction).
     assert [b["type"] for b in build_modal_blocks(schema, {}, None, pages)] == ["header", "input"]
     # A filled slot renders the body section (a computed total shows here).
@@ -969,8 +990,11 @@ def test_a_null_slot_value_shows_the_block_own_text_or_nothing():
     pages = [
         {
             "title": "P",
-            "fields": ["x"],
-            "display": [{"kind": "heading", "slot": "title", "text": "Your entry"}, {"kind": "body", "slot": "total"}],
+            "elements": [
+                {"kind": "heading", "slot": "title", "text": "Your entry"},
+                {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "x"},
+            ],
         }
     ]
     blocks = build_modal_blocks(schema, {}, None, pages, display_values={"title": None, "total": None})
@@ -980,7 +1004,7 @@ def test_a_null_slot_value_shows_the_block_own_text_or_nothing():
 
 def test_a_zero_slot_value_is_drawn():
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["x"], "display": [{"kind": "body", "slot": "total"}]}]
+    pages = [{"title": "P", "elements": [{"kind": "body", "slot": "total"}, {"kind": "field", "name": "x"}]}]
     blocks = build_modal_blocks(schema, {}, None, pages, display_values={"total": 0})
     assert blocks[1] == {"type": "section", "text": {"type": "mrkdwn", "text": "0"}}
 
@@ -994,14 +1018,19 @@ def test_a_scalar_slot_value_reads_as_the_widget_writes_it(value: Any, text: str
     # A boolean or number in a text slot reads as JSON writes it, the text the widget and the
     # hosted page show for the same value.
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["x"], "display": [{"kind": "body", "slot": "total"}]}]
+    pages = [{"title": "P", "elements": [{"kind": "body", "slot": "total"}, {"kind": "field", "name": "x"}]}]
     blocks = build_modal_blocks(schema, {}, None, pages, display_values={"total": value})
     assert blocks[1] == {"type": "section", "text": {"type": "mrkdwn", "text": text}}
 
 
 def test_slotted_image_with_no_source_degrades_to_its_alt_text():
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["x"], "display": [{"kind": "image", "slot": "chart", "alt": "a chart"}]}]
+    pages = [
+        {
+            "title": "P",
+            "elements": [{"kind": "image", "slot": "chart", "alt": "a chart"}, {"kind": "field", "name": "x"}],
+        }
+    ]
     blocks = build_modal_blocks(schema, {}, None, pages)
     assert blocks[1] == {"type": "context", "elements": [{"type": "mrkdwn", "text": "a chart"}]}
 
@@ -1018,7 +1047,9 @@ _UNLOADABLE_PICTURE = (
 )
 def test_a_static_picture_slack_cannot_load_is_refused(src: str):
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["x"], "display": [{"kind": "image", "src": src, "alt": "a chart"}]}]
+    pages = [
+        {"title": "P", "elements": [{"kind": "image", "src": src, "alt": "a chart"}, {"kind": "field", "name": "x"}]}
+    ]
     with pytest.raises(
         FormSchemaError,
         match=r"^form picture cannot be drawn on slack \(static picture\): its source is not an absolute "
@@ -1030,14 +1061,24 @@ def test_a_static_picture_slack_cannot_load_is_refused(src: str):
 @pytest.mark.parametrize("value", [_SERVED_PICTURE, "https://@/x.png", "http://:80/x.png"])
 def test_a_slotted_picture_value_slack_cannot_load_is_refused(value: str):
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["x"], "display": [{"kind": "image", "slot": "chart", "alt": "a chart"}]}]
+    pages = [
+        {
+            "title": "P",
+            "elements": [{"kind": "image", "slot": "chart", "alt": "a chart"}, {"kind": "field", "name": "x"}],
+        }
+    ]
     with pytest.raises(FormSchemaError, match=_UNLOADABLE_PICTURE):
         build_modal_blocks(schema, {}, None, pages, display_values={"chart": value})
 
 
 def test_a_slotted_picture_link_is_drawn():
     schema = {"type": "object", "properties": {"x": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["x"], "display": [{"kind": "image", "slot": "chart", "alt": "a chart"}]}]
+    pages = [
+        {
+            "title": "P",
+            "elements": [{"kind": "image", "slot": "chart", "alt": "a chart"}, {"kind": "field", "name": "x"}],
+        }
+    ]
     blocks = build_modal_blocks(schema, {}, None, pages, display_values={"chart": "https://x/c.png"})
     assert blocks[1] == {"type": "image", "image_url": "https://x/c.png", "alt_text": "a chart"}
 
@@ -1172,7 +1213,7 @@ def test_empty_per_send_option_list_is_refused_naming_the_field():
 
 def test_over_long_page_title_is_a_loud_cap_error():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
-    pages = [{"title": "t" * 151, "fields": ["a"]}]
+    pages = [{"title": "t" * 151, "elements": [{"kind": "field", "name": "a"}]}]
     with pytest.raises(FormSchemaError, match="page title"):
         build_modal_blocks(schema, {}, {}, pages)
 
@@ -1200,8 +1241,8 @@ def test_non_object_property_with_values_still_raises():
 def test_review_readback_renders_a_boolean_as_yes_no():
     schema = {"type": "object", "properties": {"ok": {"type": "boolean", "title": "OK"}}}
     pages = [
-        {"title": "Fill", "fields": ["ok"], "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {"title": "Fill", "elements": [{"kind": "field", "name": "ok"}]},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     blocks = build_modal_blocks(schema, {"ok": True}, None, pages)
     assert blocks[-1]["text"]["text"] == "*OK*: Yes"
@@ -1213,8 +1254,8 @@ def test_review_readback_renders_a_boolean_in_the_caller_words():
         "properties": {"ok": {"type": "boolean", "title": "OK"}, "late": {"type": "boolean", "title": "Late"}},
     }
     pages = [
-        {"title": "Fill", "fields": ["ok", "late"], "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {"title": "Fill", "elements": [{"kind": "field", "name": "ok"}, {"kind": "field", "name": "late"}]},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     view = build_modal_view(
         "i1",
@@ -1256,8 +1297,8 @@ def test_boolean_radio_label_over_75_is_a_loud_cap_error(member):
 def test_over_long_review_readback_is_a_loud_cap_error():
     schema = {"type": "object", "properties": {"note": {"type": "string", "title": "N"}}}
     pages = [
-        {"title": "Fill", "fields": ["note"], "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {"title": "Fill", "elements": [{"kind": "field", "name": "note"}]},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     with pytest.raises(FormSchemaError, match="review readback exceeds"):
         build_modal_blocks(schema, {"note": "x" * 3001}, None, pages)
@@ -1267,11 +1308,17 @@ def test_over_long_display_heading_and_body_are_loud_cap_errors():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     with pytest.raises(FormSchemaError, match="display heading exceeds"):
         build_modal_blocks(
-            schema, {}, None, [{"title": "P", "fields": ["a"], "display": [{"kind": "heading", "text": "h" * 151}]}]
+            schema,
+            {},
+            None,
+            [{"title": "P", "elements": [{"kind": "heading", "text": "h" * 151}, {"kind": "field", "name": "a"}]}],
         )
     with pytest.raises(FormSchemaError, match="display body exceeds"):
         build_modal_blocks(
-            schema, {}, None, [{"title": "P", "fields": ["a"], "display": [{"kind": "body", "text": "b" * 3001}]}]
+            schema,
+            {},
+            None,
+            [{"title": "P", "elements": [{"kind": "body", "text": "b" * 3001}, {"kind": "field", "name": "a"}]}],
         )
 
 
@@ -1283,7 +1330,7 @@ def test_over_long_reaction_error_message_is_a_loud_cap_error():
 
 def test_image_display_with_no_source_and_no_alt_renders_nothing():
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
-    pages = [{"title": "P", "fields": ["a"], "display": [{"kind": "image", "slot": "pic"}]}]
+    pages = [{"title": "P", "elements": [{"kind": "image", "slot": "pic"}, {"kind": "field", "name": "a"}]}]
     # No static src, no slot value, no alt -> nothing to draw, so the block is skipped.
     assert [b["type"] for b in build_modal_blocks(schema, {}, None, pages)] == ["header", "input"]
 
@@ -1486,14 +1533,52 @@ def test_a_page_less_form_draws_each_timepicker_right_after_its_datepicker():
 
 
 def test_a_page_draws_each_timepicker_right_after_its_datepicker():
-    pages = [{"title": "When", "fields": ["start", "end", "start_time", "end_time"]}]
+    pages = [
+        {
+            "title": "When",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+                {"kind": "field", "name": "start_time"},
+                {"kind": "field", "name": "end_time"},
+            ],
+        }
+    ]
     assert _drawn(build_modal_blocks(_TIMED_RANGE, {}, None, pages)) == _TIMED_DRAWN
+
+
+def test_a_display_element_between_a_date_and_its_time_draws_after_the_time():
+    pages = [
+        {
+            "title": "When",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "body", "text": "Then"},
+                {"kind": "field", "name": "start_time"},
+            ],
+        }
+    ]
+    blocks = build_modal_blocks(_TIMED_RANGE, {}, None, pages)
+    assert [(b["type"], b.get("block_id", b.get("text", {}).get("text"))) for b in blocks[1:]] == [
+        ("input", "start"),
+        ("input", "start_time"),
+        ("section", "Then"),
+    ]
 
 
 def test_a_review_readback_lists_each_time_right_after_its_date():
     pages = [
-        {"title": "When", "fields": ["start", "end", "start_time", "end_time", "note"], "display": []},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {
+            "title": "When",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+                {"kind": "field", "name": "start_time"},
+                {"kind": "field", "name": "end_time"},
+                {"kind": "field", "name": "note"},
+            ],
+        },
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
     values = {"start": "2026-05-01", "end": "2026-05-02", "note": "hi", "start_time": "09:00", "end_time": "10:00"}
     blocks = build_modal_blocks(_TIMED_RANGE, values, None, pages)

@@ -246,7 +246,18 @@ async def test_update_options_on_a_choice_field_pass(wired, monkeypatch):
 
 
 async def test_update_display_requires_a_declared_slot(wired, monkeypatch):
-    pages = [{"title": "P", "fields": ["name", "slot", "tags", "n"], "display": [{"kind": "body", "slot": "total"}]}]
+    pages = [
+        {
+            "title": "P",
+            "elements": [
+                {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "name"},
+                {"kind": "field", "name": "slot"},
+                {"kind": "field", "name": "tags"},
+                {"kind": "field", "name": "n"},
+            ],
+        }
+    ]
     await wired.store.add(
         wired.fake,
         _reacting(wired.store, reactions={"field_changed": ["name"]}, pages=pages),
@@ -384,8 +395,9 @@ def test_declared_slots():
     payload = {
         "pages": [
             {
-                "display": [
+                "elements": [
                     {"kind": "body", "slot": "total"},
+                    {"kind": "field", "name": "name"},
                     {"kind": "heading", "text": "x"},
                     {"kind": "image", "slot": "photo"},
                 ]
@@ -399,7 +411,7 @@ def test_declared_slots():
 _SLOTTED = {
     "pages": [
         {
-            "display": [
+            "elements": [
                 {"kind": "heading", "slot": "title"},
                 {"kind": "body", "slot": "total"},
                 {"kind": "image", "slot": "photo"},

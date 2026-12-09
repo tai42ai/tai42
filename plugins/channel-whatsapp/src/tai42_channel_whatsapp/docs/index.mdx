@@ -95,7 +95,9 @@ per-send prefill values and option lists open the form already filled in. A shor
 string `enum` renders a radio group (longer, a dropdown), an array of strings a
 checkbox group, a `format: date` a calendar picker (bounded by its date constraints); a page's
 display blocks and a review page render too, and a `visibleWhen` field is shown or
-hidden client-side. A display block that names a `slot` shows its own `text` (an image
+hidden client-side. A screen draws its page's `elements` in list order, so a display
+block sits where it is placed among the fields; when a range's two dates draw as one
+range control (below), a block placed between them draws after that control. A display block that names a `slot` shows its own `text` (an image
 its `src`) until a reaction's `display` update replaces it, and is empty until then when
 it carries none. A field shown for several values of its controlling field is drawn
 as one control per value; such a form is endpoint-driven (below), and the data endpoint

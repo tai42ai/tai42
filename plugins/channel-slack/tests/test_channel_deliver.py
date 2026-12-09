@@ -16,6 +16,7 @@ from tai42_contract.channels import (
 from tai42_contract.interactions import FORM_REACTION_REASON_MAX_CHARS
 from tai42_contract.interactions.models import (
     AnswerMismatchPolicy,
+    FieldElement,
     FormData,
     FormOption,
     FormPage,
@@ -407,7 +408,10 @@ async def test_deliver_form_stores_the_per_send_data_and_pages_on_the_record(htt
         answer_format="form",
         schema=schema,
         data=FormData(values={"note": "hi"}, options={"colour": [FormOption(value="r", label="Red")]}),
-        pages=[FormPage(title="Pick", fields=["colour"]), FormPage(title="Say", fields=["note"])],
+        pages=[
+            FormPage(title="Pick", elements=[FieldElement(kind="field", name="colour")]),
+            FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+        ],
     )
 
     await SlackChannel().deliver(delivery)
@@ -415,8 +419,8 @@ async def test_deliver_form_stores_the_per_send_data_and_pages_on_the_record(htt
     record = json.loads(fake_redis.store[_FORM_KEY])
     assert record["data"] == {"values": {"note": "hi"}, "options": {"colour": [{"value": "r", "label": "Red"}]}}
     assert record["pages"] == [
-        {"title": "Pick", "fields": ["colour"], "kind": "input", "display": []},
-        {"title": "Say", "fields": ["note"], "kind": "input", "display": []},
+        {"title": "Pick", "elements": [{"kind": "field", "name": "colour"}], "kind": "input"},
+        {"title": "Say", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     # A static form carries no reaction triggers on the record.
     assert "reactions" not in record
@@ -486,8 +490,10 @@ async def test_deliver_form_with_a_picture_slack_cannot_load_refused_before_any_
     pages = [
         {
             "title": "P",
-            "fields": list(_FORM_SCHEMA["properties"]),
-            "display": [{"kind": "image", "src": "/api/interactions/media/" + "S" * 43}],
+            "elements": [
+                {"kind": "image", "src": "/api/interactions/media/" + "S" * 43},
+                *({"kind": "field", "name": name} for name in _FORM_SCHEMA["properties"]),
+            ],
         }
     ]
     delivery = make_delivery(answer_format="form", schema=_FORM_SCHEMA, pages=pages)

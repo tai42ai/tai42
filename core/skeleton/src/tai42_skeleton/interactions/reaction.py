@@ -57,7 +57,7 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions import display_slot_text
+from tai42_kit.interactions import display_blocks_of, display_slot_text
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
@@ -124,11 +124,11 @@ def _declared_slots(payload: dict[str, Any]) -> dict[str, str]:
     for page in pages:
         if not isinstance(page, dict):
             continue
-        display = page.get("display")
-        if not isinstance(display, list):
+        elements = page.get("elements")
+        if not isinstance(elements, list):
             continue
-        for block in display:
-            if isinstance(block, dict) and isinstance(block.get("slot"), str):
+        for block in display_blocks_of([element for element in elements if isinstance(element, dict)]):
+            if isinstance(block.get("slot"), str):
                 slots[block["slot"]] = str(block.get("kind"))
     return slots
 

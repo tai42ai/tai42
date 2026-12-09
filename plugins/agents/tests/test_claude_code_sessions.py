@@ -451,7 +451,7 @@ def test_async_reacting_form_ask_forwards_schema_data_pages_and_reaction(monkeyp
     assert captured["answer_format"] == "form"
     assert captured["schema"] == {"type": "object", "properties": {"color": {"type": "string"}}}
     assert captured["data"] == {"values": {}}
-    assert captured["pages"] == [{"title": "p1", "fields": ["color"]}]
+    assert captured["pages"] == [{"title": "p1", "elements": [{"kind": "field", "name": "color"}]}]
     assert captured["reaction_tool"] == "recolor"
     assert captured["reactions"] == {"field_changed": ["color"], "submitted": True}
     suspended = [e for e in events if isinstance(e, SuspendedFinal)]

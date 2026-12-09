@@ -602,7 +602,18 @@ async def test_form_over_slack_draws_the_caller_chrome_labels(
     stack = channel_stack
     question = uniq("slack_chrome_q")
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
-    pages = [{"title": "Only", "fields": ["label", "amount", "contact", "code"], "button_label": "Send request"}]
+    pages = [
+        {
+            "title": "Only",
+            "elements": [
+                {"kind": "field", "name": "label"},
+                {"kind": "field", "name": "amount"},
+                {"kind": "field", "name": "contact"},
+                {"kind": "field", "name": "code"},
+            ],
+            "button_label": "Send request",
+        }
+    ]
 
     async def ask() -> object:
         async with stack.mcp(port=stack.port_a) as mcp:
@@ -643,6 +654,76 @@ async def test_form_over_slack_draws_the_caller_chrome_labels(
         assert view["title"]["text"] == "Please fill this in"
         assert view["close"]["text"] == "Dismiss"
         assert view["submit"]["text"] == "Send request"
+    finally:
+        await cancel_and_join(ask_task)
+
+
+@pytest.mark.needs(
+    "kind:channels:slack",
+    "topology:replicas",
+    "helper:channel-fake:slack",
+    "setting:CHANNEL_SLACK_SIGNING_SECRET",
+    "setting:TAI_PUBLIC_BASE_URL",
+)
+async def test_form_over_slack_draws_a_display_element_between_the_fields_it_sits_between(
+    channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
+) -> None:
+    stack = channel_stack
+    question = uniq("slack_between_q")
+    signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
+    pages = [
+        {
+            "title": "Details",
+            "elements": [
+                {"kind": "field", "name": "label"},
+                {"kind": "field", "name": "amount"},
+                {"kind": "body", "text": "Between the fields"},
+                {"kind": "field", "name": "contact"},
+                {"kind": "field", "name": "code"},
+            ],
+        }
+    ]
+
+    async def ask() -> object:
+        async with stack.mcp(port=stack.port_a) as mcp:
+            result = await mcp.call_tool(
+                "ask",
+                {
+                    "question": question,
+                    "channel": "slack",
+                    "answer_format": "form",
+                    "schema": _FORM_SCHEMA,
+                    "pages": pages,
+                },
+            )
+        return result.data.answer
+
+    ask_task = asyncio.create_task(ask())
+    try:
+        post = await _wait_one_send(fake_slack, question)
+        interaction_id = _form_open_value(post["blocks"])
+        opened = await post_inbound(
+            stack,
+            "/api/channels/slack/interactive",
+            fake_slack.build_interactive(
+                signing_secret=signing_secret,
+                payload={
+                    "type": "block_actions",
+                    "trigger_id": uniq("slack_between_trigger"),
+                    "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
+                },
+            ),
+        )
+        assert opened.status_code == 200, opened.text
+        view = fake_slack.views[-1]
+        # The modal's blocks keep the page's element order: the question's section leads, then the
+        # body section sits between the second and the third field's input blocks.
+        drawn = [
+            block["block_id"] if block["type"] == "input" else block["text"]["text"]
+            for block in view["blocks"]
+            if block["type"] in ("input", "section")
+        ]
+        assert drawn == [question, "label", "amount", "Between the fields", "contact", "code"], view["blocks"]
     finally:
         await cancel_and_join(ask_task)
 
@@ -727,8 +808,8 @@ async def test_form_over_slack_review_page_draws_the_caller_empty_line(
     signing_secret = stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
     # A stepped form with a review page and no prefilled values, so the review readback is empty.
     pages = [
-        {"title": "Fill", "fields": ["label"]},
-        {"title": "Review", "fields": [], "kind": "review", "display": []},
+        {"title": "Fill", "elements": [{"kind": "field", "name": "label"}]},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
 
     async def ask() -> object:
@@ -1048,7 +1129,10 @@ async def test_notify_form_over_a_channel_carries_the_prefilled_values_and_pages
         "values": {"label": label, "color": "blue"},
         "options": {"color": [{"value": "blue", "label": "Blue"}, {"value": "red", "label": "Red"}]},
     }
-    pages = [{"title": "Who", "fields": ["label", "color"]}, {"title": "How many", "fields": ["count"]}]
+    pages = [
+        {"title": "Who", "elements": [{"kind": "field", "name": "label"}, {"kind": "field", "name": "color"}]},
+        {"title": "How many", "elements": [{"kind": "field", "name": "count"}]},
+    ]
 
     result = await _notify(
         stack,
@@ -1070,7 +1154,7 @@ async def test_notify_form_over_a_channel_carries_the_prefilled_values_and_pages
     form = await wait_for_async(_captured, deadline=15.0, message="the form notification was never delivered")
     # The delivered form carries the prefilled values and the stepped pages the send named.
     assert form["data"]["values"] == {"label": label, "color": "blue"}, form
-    assert [p["fields"] for p in form["pages"]] == [["label", "color"], ["count"]], form
+    assert [[e["name"] for e in p["elements"]] for p in form["pages"]] == [["label", "color"], ["count"]], form
     assert form["schema"] == _NOTIFY_FORM_SCHEMA, form
 
 
@@ -1105,7 +1189,9 @@ async def test_notify_form_bad_prefill_and_bad_page_are_refused_and_nothing_sent
             "channel": "stub_form",
             "recipient": bad_page_rcpt,
             "schema": _NOTIFY_FORM_SCHEMA,
-            "pages": [{"title": "Only", "fields": ["label", "color"]}],
+            "pages": [
+                {"title": "Only", "elements": [{"kind": "field", "name": "label"}, {"kind": "field", "name": "color"}]}
+            ],
         },
     )
     assert bad_page.is_error

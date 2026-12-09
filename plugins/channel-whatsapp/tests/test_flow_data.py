@@ -450,8 +450,12 @@ async def test_page_advance_moves_to_the_next_screen_with_collected_values(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     pages = [
-        {"title": "First", "fields": ["tier", "qty"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["total"], "kind": "input", "display": []},
+        {
+            "title": "First",
+            "elements": [{"kind": "field", "name": "tier"}, {"kind": "field", "name": "qty"}],
+            "kind": "input",
+        },
+        {"title": "Second", "elements": [{"kind": "field", "name": "total"}], "kind": "input"},
     ]
     await _seed(fake_redis, pages=pages)
     stub = stub_app.interactions
@@ -476,8 +480,20 @@ async def test_page_advance_answers_the_next_screens_display_slots(
     # The next screen's data is whole: a later slot whose block carries no content reads empty, and
     # this screen's own slot is not the next screen's.
     pages = [
-        {"title": "First", "fields": ["tier", "qty"], "kind": "input", "display": [{"kind": "body", "slot": "a"}]},
-        {"title": "Second", "fields": ["total"], "kind": "input", "display": [{"kind": "body", "slot": "b"}]},
+        {
+            "title": "First",
+            "elements": [
+                {"kind": "body", "slot": "a"},
+                {"kind": "field", "name": "tier"},
+                {"kind": "field", "name": "qty"},
+            ],
+            "kind": "input",
+        },
+        {
+            "title": "Second",
+            "elements": [{"kind": "body", "slot": "b"}, {"kind": "field", "name": "total"}],
+            "kind": "input",
+        },
     ]
     await _seed(fake_redis, pages=pages)
     stub_app.interactions.react_result = {}
@@ -497,15 +513,17 @@ async def test_page_advance_answers_the_next_screens_display_slots(
 _START_PAGES = [
     {
         "title": "First",
-        "fields": ["tier", "qty"],
+        "elements": [
+            {"kind": "body", "slot": "a", "text": "A: 0"},
+            {"kind": "field", "name": "tier"},
+            {"kind": "field", "name": "qty"},
+        ],
         "kind": "input",
-        "display": [{"kind": "body", "slot": "a", "text": "A: 0"}],
     },
     {
         "title": "Second",
-        "fields": ["total"],
+        "elements": [{"kind": "body", "slot": "b", "text": "B: 0"}, {"kind": "field", "name": "total"}],
         "kind": "input",
-        "display": [{"kind": "body", "slot": "b", "text": "B: 0"}],
     },
 ]
 
@@ -605,11 +623,14 @@ def _first_page_picture_pages(src: str) -> list[dict[str, Any]]:
     return [
         {
             "title": "First",
-            "fields": ["tier", "total"],
+            "elements": [
+                {"kind": "image", "slot": "preview", "src": src},
+                {"kind": "field", "name": "tier"},
+                {"kind": "field", "name": "total"},
+            ],
             "kind": "input",
-            "display": [{"kind": "image", "slot": "preview", "src": src}],
         },
-        {"title": "Second", "fields": ["qty"], "kind": "input", "display": []},
+        {"title": "Second", "elements": [{"kind": "field", "name": "qty"}], "kind": "input"},
     ]
 
 
@@ -716,9 +737,13 @@ async def test_display_slot_update_fills_the_slot_data_key(
     pages = [
         {
             "title": "Form",
-            "fields": ["tier", "qty", "total"],
+            "elements": [
+                {"kind": "body", "slot": "summary"},
+                {"kind": "field", "name": "tier"},
+                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "total"},
+            ],
             "kind": "input",
-            "display": [{"kind": "body", "slot": "summary"}],
         }
     ]
     await _seed(fake_redis, pages=pages)
@@ -767,9 +792,14 @@ async def test_display_slot_update_writes_text_the_slot_data_declares(
     pages = [
         {
             "title": "Form",
-            "fields": ["tier", "qty", "total"],
+            "elements": [
+                {"kind": "body", "slot": "summary"},
+                {"kind": "image", "slot": "preview", "alt": "Preview"},
+                {"kind": "field", "name": "tier"},
+                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "total"},
+            ],
             "kind": "input",
-            "display": [{"kind": "body", "slot": "summary"}, {"kind": "image", "slot": "preview", "alt": "Preview"}],
         }
     ]
     await _seed(fake_redis, pages=pages)
@@ -837,8 +867,8 @@ async def test_page_advance_carries_a_single_pick_chips_val_as_a_one_element_lis
     # forwarded ``__val`` on a page advance must be a one-element LIST, not a scalar string — a scalar
     # would mismatch the published ChipsSelector's array carrier and fail the advance.
     pages = [
-        {"title": "First", "fields": ["pick"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["note"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "pick"}], "kind": "input"},
+        {"title": "Second", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     await cache_endpoint_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, pages), datetime.now(UTC) + timedelta(minutes=5))
     stub_app.interactions.react_result = {}
@@ -929,8 +959,12 @@ async def test_page_advance_applies_reaction_options_and_defaults_unfilled_val(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     pages = [
-        {"title": "First", "fields": ["tier"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["qty", "total"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "tier"}], "kind": "input"},
+        {
+            "title": "Second",
+            "elements": [{"kind": "field", "name": "qty"}, {"kind": "field", "name": "total"}],
+            "kind": "input",
+        },
     ]
     await _seed(fake_redis, pages=pages)
     stub_app.interactions.react_result = {"options": {"tier": [{"value": "s", "label": "Silver"}]}}
@@ -1016,8 +1050,12 @@ async def test_a_page_advance_replacing_lists_drops_the_collected_and_the_later_
     # The collected pick rides forward as its ``__val``; the later field's pick is the ``__init``
     # carrier the send started it with.
     pages = [
-        {"title": "First", "fields": ["plan"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["extras", "note"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "plan"}], "kind": "input"},
+        {
+            "title": "Second",
+            "elements": [{"kind": "field", "name": "extras"}, {"kind": "field", "name": "note"}],
+            "kind": "input",
+        },
     ]
     out = await _replaced_list_answer(
         flow_handler,
@@ -1163,8 +1201,12 @@ async def test_a_page_advance_reaction_dropping_a_multi_pick_under_its_min_items
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     pages = [
-        {"title": "First", "fields": ["extras"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["plan", "note"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "extras"}], "kind": "input"},
+        {
+            "title": "Second",
+            "elements": [{"kind": "field", "name": "plan"}, {"kind": "field", "name": "note"}],
+            "kind": "input",
+        },
     ]
     out = await _demanding_answer(
         flow_handler,
@@ -1183,8 +1225,12 @@ async def test_a_page_advance_reaction_dropping_a_required_pick_stays_on_the_scr
 ):
     # The answer a reaction folded demands this screen's required fields: a withdrawn pick is missing.
     pages = [
-        {"title": "First", "fields": ["plan"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["extras", "note"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "plan"}], "kind": "input"},
+        {
+            "title": "Second",
+            "elements": [{"kind": "field", "name": "extras"}, {"kind": "field", "name": "note"}],
+            "kind": "input",
+        },
     ]
     out = await _demanding_answer(
         flow_handler,
@@ -1207,8 +1253,12 @@ async def test_a_page_advance_without_a_reaction_checks_the_screen_with_nothing_
     # WhatsApp demands the screen's required controls itself; the person's own values are checked
     # for their shapes only, and the form moves on.
     pages = [
-        {"title": "First", "fields": ["extras"], "kind": "input", "display": []},
-        {"title": "Second", "fields": ["plan", "note"], "kind": "input", "display": []},
+        {"title": "First", "elements": [{"kind": "field", "name": "extras"}], "kind": "input"},
+        {
+            "title": "Second",
+            "elements": [{"kind": "field", "name": "plan"}, {"kind": "field", "name": "note"}],
+            "kind": "input",
+        },
     ]
     form = dataclasses.replace(
         _reacting_form(_DEMANDING_SCHEMA, pages), reactions=None, required={"plan": "Choose a plan"}
@@ -1288,8 +1338,12 @@ async def test_page_advance_forwards_a_merged_range_val_carrier(
         },
     }
     pages = [
-        {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
-        {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
+        {
+            "title": "Dates",
+            "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+            "kind": "input",
+        },
+        {"title": "Note", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
     ]
     await cache_endpoint_form(_TOKEN, _reacting_form(schema, pages), datetime.now(UTC) + timedelta(minutes=5))
     stub_app.interactions.react_result = {}
@@ -1319,8 +1373,12 @@ _DATES_SCHEMA = {
     },
 }
 _DATES_PAGES = [
-    {"title": "Dates", "fields": ["start", "end"], "kind": "input", "display": []},
-    {"title": "Note", "fields": ["note"], "kind": "input", "display": []},
+    {
+        "title": "Dates",
+        "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+        "kind": "input",
+    },
+    {"title": "Note", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
 ]
 
 
@@ -1412,8 +1470,16 @@ _SHAPE_SCHEMA = {
     "required": ["name", "email"],
 }
 _SHAPE_PAGES = [
-    {"title": "Contact", "fields": ["name", "email"], "kind": "input", "display": []},
-    {"title": "Amounts", "fields": ["qty", "note"], "kind": "input", "display": []},
+    {
+        "title": "Contact",
+        "elements": [{"kind": "field", "name": "name"}, {"kind": "field", "name": "email"}],
+        "kind": "input",
+    },
+    {
+        "title": "Amounts",
+        "elements": [{"kind": "field", "name": "qty"}, {"kind": "field", "name": "note"}],
+        "kind": "input",
+    },
 ]
 
 
@@ -1695,12 +1761,28 @@ _RANGE_SCHEMA = {
     },
 }
 _RANGE_FIRST = [
-    {"title": "Dates", "fields": ["name", "start", "end"], "kind": "input", "display": []},
-    {"title": "Notes", "fields": ["note"], "kind": "input", "display": []},
+    {
+        "title": "Dates",
+        "elements": [
+            {"kind": "field", "name": "name"},
+            {"kind": "field", "name": "start"},
+            {"kind": "field", "name": "end"},
+        ],
+        "kind": "input",
+    },
+    {"title": "Notes", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
 ]
 _RANGE_LATER = [
-    {"title": "Contact", "fields": ["name"], "kind": "input", "display": []},
-    {"title": "Dates", "fields": ["start", "end", "note"], "kind": "input", "display": []},
+    {"title": "Contact", "elements": [{"kind": "field", "name": "name"}], "kind": "input"},
+    {
+        "title": "Dates",
+        "elements": [
+            {"kind": "field", "name": "start"},
+            {"kind": "field", "name": "end"},
+            {"kind": "field", "name": "note"},
+        ],
+        "kind": "input",
+    },
 ]
 _NO_RANGE_ERROR = {"start-date": "", "end-date": ""}
 _PICKED = {"start-date": "2026-05-04", "end-date": "2026-05-01"}
@@ -1864,8 +1946,17 @@ _MULTI_SCHEMA = {
     "required": ["kind", "target", "day"],
 }
 _MULTI_PAGES = [
-    {"title": "First", "fields": ["kind", "target", "day", "note"], "kind": "input", "display": []},
-    {"title": "Second", "fields": ["email"], "kind": "input", "display": []},
+    {
+        "title": "First",
+        "elements": [
+            {"kind": "field", "name": "kind"},
+            {"kind": "field", "name": "target"},
+            {"kind": "field", "name": "day"},
+            {"kind": "field", "name": "note"},
+        ],
+        "kind": "input",
+    },
+    {"title": "Second", "elements": [{"kind": "field", "name": "email"}], "kind": "input"},
 ]
 
 
@@ -2021,8 +2112,8 @@ _LATER_SCHEMA = {
     "required": ["kind", "later"],
 }
 _LATER_PAGES = [
-    {"title": "First", "fields": ["kind"], "kind": "input", "display": []},
-    {"title": "Second", "fields": ["later"], "kind": "input", "display": []},
+    {"title": "First", "elements": [{"kind": "field", "name": "kind"}], "kind": "input"},
+    {"title": "Second", "elements": [{"kind": "field", "name": "later"}], "kind": "input"},
 ]
 
 
@@ -2090,8 +2181,17 @@ _TIMED_SCHEMA = {
     },
 }
 _TIMED_PAGES = [
-    {"title": "Dates", "fields": ["start", "end", "start_time", "end_time"], "kind": "input", "display": []},
-    {"title": "Notes", "fields": ["note"], "kind": "input", "display": []},
+    {
+        "title": "Dates",
+        "elements": [
+            {"kind": "field", "name": "start"},
+            {"kind": "field", "name": "end"},
+            {"kind": "field", "name": "start_time"},
+            {"kind": "field", "name": "end_time"},
+        ],
+        "kind": "input",
+    },
+    {"title": "Notes", "elements": [{"kind": "field", "name": "note"}], "kind": "input"},
 ]
 
 
@@ -2453,7 +2553,13 @@ _PICTURE_LINK = "https://pics.example/a.jpg"
 
 def _picture_slot_pages(*slots: str) -> list[dict[str, Any]]:
     display = [{"kind": "image", "slot": slot} for slot in slots] + [{"kind": "body", "slot": "caption"}]
-    return [{"title": "Form", "fields": ["tier", "qty", "total"], "kind": "input", "display": display}]
+    return [
+        {
+            "title": "Form",
+            "elements": [*display, *({"kind": "field", "name": name} for name in ("tier", "qty", "total"))],
+            "kind": "input",
+        }
+    ]
 
 
 async def _seed_pictures(*slots: str, lines: dict[str, str] | None = None) -> None:
@@ -2736,8 +2842,16 @@ _BOUND_SIDECAR_SCHEMA = {
     },
 }
 _BOUND_PAGES = [
-    {"title": "One", "fields": ["label", "when"], "kind": "input", "display": []},
-    {"title": "Two", "fields": ["email", "later"], "kind": "input", "display": []},
+    {
+        "title": "One",
+        "elements": [{"kind": "field", "name": "label"}, {"kind": "field", "name": "when"}],
+        "kind": "input",
+    },
+    {
+        "title": "Two",
+        "elements": [{"kind": "field", "name": "email"}, {"kind": "field", "name": "later"}],
+        "kind": "input",
+    },
 ]
 _BOUND_CARRIED = {
     "when__min": "2026-03-01",
@@ -2864,7 +2978,17 @@ async def test_an_ask_less_merged_pair_checks_both_ends_against_the_starts_carri
         },
         "required": ["start", "end"],
     }
-    pages = [{"title": "Dates", "fields": ["start", "end", "email"], "kind": "input", "display": []}]
+    pages = [
+        {
+            "title": "Dates",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+                {"kind": "field", "name": "email"},
+            ],
+            "kind": "input",
+        }
+    ]
     names = {"From": "start", "To": "end", "Email": "email"}
     await cache_flow_form("waba-1", "hash1", schema, names, pages, [], {"start": ["maxDate"]})
     stub_app.interactions.shape_errors = [_shape_error("end", FormShapeKind.MAX_DATE, "Too late", maxDate="2026-06-30")]
@@ -2917,8 +3041,16 @@ _AT_STALE_SIDECAR_SCHEMA = {
     },
 }
 _AT_PAGES = [
-    {"title": "One", "fields": ["label", "at"], "kind": "input", "display": []},
-    {"title": "Two", "fields": ["email", "later"], "kind": "input", "display": []},
+    {
+        "title": "One",
+        "elements": [{"kind": "field", "name": "label"}, {"kind": "field", "name": "at"}],
+        "kind": "input",
+    },
+    {
+        "title": "Two",
+        "elements": [{"kind": "field", "name": "email"}, {"kind": "field", "name": "later"}],
+        "kind": "input",
+    },
 ]
 _AT_CARRIED = {
     "at__min": "2026-03-01",

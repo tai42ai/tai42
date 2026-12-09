@@ -101,7 +101,7 @@ async def test_append_question_omits_the_schema_when_none(fake_redis: FakeRedis)
 async def test_append_question_carries_form_data_and_pages_only_when_given(fake_redis: FakeRedis):
     schema = {"type": "object", "properties": {"colour": {"type": "string"}}}
     form_data = {"values": {"colour": "r"}, "options": {"colour": [{"value": "r", "label": "Red"}]}}
-    pages = [{"title": "Pick", "fields": ["colour"]}]
+    pages = [{"title": "Pick", "elements": [{"kind": "field", "name": "colour"}]}]
     await append_question(
         IDENTITY,
         VISITOR_ID,

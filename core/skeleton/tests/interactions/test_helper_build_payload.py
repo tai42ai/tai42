@@ -59,11 +59,11 @@ def test_form_rejects_bad_schema_type():
 
 
 def test_form_payload_carries_data_and_pages():
-    from tai42_contract.interactions import FormData, FormOption, FormPage
+    from tai42_contract.interactions import FieldElement, FormData, FormOption, FormPage
 
     schema = {"type": "object", "properties": {"c": {"type": "string"}}}
     data = FormData(values={"c": "x"}, options={"c": [FormOption(value="x", label="X")]})
-    pages = [FormPage(title="A", fields=["c"])]
+    pages = [FormPage(title="A", elements=[FieldElement(kind="field", name="c")])]
     payload = build_payload(AnswerFormat.FORM, None, schema, data=data, pages=pages)
     assert payload is not None
     assert payload["schema"] == schema
@@ -71,7 +71,9 @@ def test_form_payload_carries_data_and_pages():
         "values": {"c": "x"},
         "options": {"c": [{"value": "x", "label": "X", "description": None}]},
     }
-    assert payload["pages"] == [{"title": "A", "fields": ["c"], "display": [], "kind": "input", "button_label": None}]
+    assert payload["pages"] == [
+        {"title": "A", "elements": [{"kind": "field", "name": "c"}], "kind": "input", "button_label": None}
+    ]
 
 
 def test_form_payload_accepts_dict_data_and_pages():
@@ -81,11 +83,13 @@ def test_form_payload_accepts_dict_data_and_pages():
         None,
         schema,
         data={"values": {"c": "x"}, "options": {}},
-        pages=[{"title": "A", "fields": ["c"]}],
+        pages=[{"title": "A", "elements": [{"kind": "field", "name": "c"}]}],
     )
     assert payload is not None
     assert payload["data"] == {"values": {"c": "x"}, "options": {}}
-    assert payload["pages"] == [{"title": "A", "fields": ["c"], "display": [], "kind": "input", "button_label": None}]
+    assert payload["pages"] == [
+        {"title": "A", "elements": [{"kind": "field", "name": "c"}], "kind": "input", "button_label": None}
+    ]
 
 
 def test_form_payload_omits_absent_data_and_pages():
@@ -97,7 +101,12 @@ async def test_ask_rejects_data_on_non_form():
     with pytest.raises(ValueError, match="data and pages are not valid"):
         await ask("q", answer_format="text", data={"values": {}})
     with pytest.raises(ValueError, match="data and pages are not valid"):
-        await ask("q", answer_format="select", options=["a"], pages=[{"title": "A", "fields": ["a"]}])
+        await ask(
+            "q",
+            answer_format="select",
+            options=["a"],
+            pages=[{"title": "A", "elements": [{"kind": "field", "name": "a"}]}],
+        )
 
 
 async def test_ask_rejects_unknown_format():

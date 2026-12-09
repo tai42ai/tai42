@@ -227,7 +227,10 @@ def test_the_send_data_clears_a_merged_range_error_object():
 
 
 def test_a_range_split_over_two_controls_keeps_a_string_error_per_end():
-    split = [{"title": "A", "fields": ["start"]}, {"title": "B", "fields": ["end"]}]
+    split = [
+        {"title": "A", "elements": [{"kind": "field", "name": "start"}]},
+        {"title": "B", "elements": [{"kind": "field", "name": "end"}]},
+    ]
     flow, _ = build_form_flow(_schema(_RANGE_PAIR), split)
     assert _control(flow, "start")["error-message"] == "${data.start__err}"
     assert _control(flow, "end", 1)["error-message"] == "${data.end__err}"
@@ -243,7 +246,10 @@ def test_a_merged_range_on_a_later_screen_carries_its_error_object_forward(endpo
     properties = {"name": {"type": "string", "title": "Name"}, **_RANGE_PAIR}
     if endpoint:
         properties["name"] = {**properties["name"], "format": "email"}
-    pages = [{"title": "One", "fields": ["name"]}, {"title": "Two", "fields": ["start", "end"]}]
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "name"}]},
+        {"title": "Two", "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}]},
+    ]
     flow, _ = build_form_flow(_schema(properties), pages)
     assert _bound_error_objects(flow) == []
     first, second = flow["screens"][0]["data"], flow["screens"][1]["data"]
@@ -262,9 +268,9 @@ def test_a_merged_range_on_a_later_screen_carries_its_error_object_forward(endpo
 
 
 _PAGES = [
-    {"title": "One", "fields": ["name"]},
-    {"title": "Two", "fields": ["email"]},
-    {"title": "Three", "fields": ["qty"]},
+    {"title": "One", "elements": [{"kind": "field", "name": "name"}]},
+    {"title": "Two", "elements": [{"kind": "field", "name": "email"}]},
+    {"title": "Three", "elements": [{"kind": "field", "name": "qty"}]},
 ]
 _STEPPED = _schema(
     {
@@ -326,7 +332,10 @@ def test_a_range_merged_into_one_control_is_native_and_a_split_one_is_not():
         "end": {"type": "string", "format": "date", "rangeStart": "start", "minDays": 2},
     }
     assert form_needs_endpoint(_schema(pair)) is False
-    split = [{"title": "A", "fields": ["start"]}, {"title": "B", "fields": ["end"]}]
+    split = [
+        {"title": "A", "elements": [{"kind": "field", "name": "start"}]},
+        {"title": "B", "elements": [{"kind": "field", "name": "end"}]},
+    ]
     assert form_needs_endpoint(_schema(pair), split) is True
 
 
@@ -421,8 +430,15 @@ _REACTING = _schema(
     }
 )
 _REACTING_PAGES = [
-    {"title": "One", "fields": ["size", "name"], "display": [{"kind": "body", "slot": "total"}]},
-    {"title": "Two", "fields": ["email"], "display": [{"kind": "body", "slot": "summary"}]},
+    {
+        "title": "One",
+        "elements": [
+            {"kind": "body", "slot": "total"},
+            {"kind": "field", "name": "size"},
+            {"kind": "field", "name": "name"},
+        ],
+    },
+    {"title": "Two", "elements": [{"kind": "body", "slot": "summary"}, {"kind": "field", "name": "email"}]},
 ]
 
 
@@ -460,7 +476,16 @@ def test_the_send_data_supplies_every_pages_contentless_display_slot_empty():
 
 def test_an_endpoint_driven_form_refuses_a_property_named_like_a_display_slot():
     schema = _schema({"a": {"type": "string", "format": "email"}, "slot_total": {"type": "string"}})
-    pages = [{"title": "One", "fields": ["a", "slot_total"], "display": [{"kind": "body", "slot": "total"}]}]
+    pages = [
+        {
+            "title": "One",
+            "elements": [
+                {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "a"},
+                {"kind": "field", "name": "slot_total"},
+            ],
+        }
+    ]
     with pytest.raises(ChannelInputError, match="collide"):
         build_form_flow(schema, pages)
 

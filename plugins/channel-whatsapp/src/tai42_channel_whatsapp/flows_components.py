@@ -663,8 +663,8 @@ def forward_field_data(
     return forwarded
 
 
-def _display_component(block: dict[str, Any], slots: dict[str, str]) -> dict[str, Any]:
-    """One Flow display component (TextHeading / TextBody / Image) for a page display block.
+def display_component(block: dict[str, Any], slots: dict[str, str]) -> dict[str, Any]:
+    """One Flow display component (TextHeading / TextBody / Image) for a page display element.
 
     A static block carries its own ``text``/``src``; a slotted block reads ``${data.<slot>}``,
     which starts as the block's own content (or empty when it carries none) and a reaction may
@@ -685,8 +685,3 @@ def _display_component(block: dict[str, Any], slots: dict[str, str]) -> dict[str
 def display_content_member(block: dict[str, Any]) -> str:
     """The display block member that holds its own content: ``src`` for an image, ``text`` for a heading or body."""
     return "src" if block.get("kind") == "image" else "text"
-
-
-def display_component_list(page: dict[str, Any], slots: dict[str, str]) -> list[dict[str, Any]]:
-    """The ordered display components for a page (empty when it carries none)."""
-    return [_display_component(block, slots) for block in (page.get("display") or [])]

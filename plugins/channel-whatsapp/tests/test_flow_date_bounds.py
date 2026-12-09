@@ -73,7 +73,10 @@ def test_a_date_with_only_a_min_date_binds_only_the_min_date():
 
 
 def test_a_later_screens_date_has_its_bound_carriers_forwarded_by_the_navigate_payload():
-    pages = [{"title": "One", "fields": ["label"]}, {"title": "Two", "fields": ["when"]}]
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "label"}]},
+        {"title": "Two", "elements": [{"kind": "field", "name": "when"}]},
+    ]
     flow_json, _ = build_form_flow(_schema(_BOUNDED), pages)
     assert "data_api_version" not in flow_json
     forward = _footer_payload(flow_json, 0)
@@ -83,7 +86,10 @@ def test_a_later_screens_date_has_its_bound_carriers_forwarded_by_the_navigate_p
     assert _control(flow_json, "when", 1)["min-date"] == "${data.when__min}"
 
 
-_PAIR_PAGES = [{"title": "One", "fields": ["label"]}, {"title": "Two", "fields": ["start", "end"]}]
+_PAIR_PAGES = [
+    {"title": "One", "elements": [{"kind": "field", "name": "label"}]},
+    {"title": "Two", "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}]},
+]
 
 
 def _pair_schema(start: dict, end: dict) -> dict:
@@ -114,7 +120,10 @@ def test_a_merged_pair_on_a_later_screen_binds_declares_and_forwards_a_bound_onl
 
 def test_an_ask_less_endpoint_form_declares_every_date_fields_bound_carriers_on_every_screen():
     schema = _schema(_BOUNDED, email={"type": "string", "format": "email"})
-    pages = [{"title": "One", "fields": ["when"]}, {"title": "Two", "fields": ["label", "email"]}]
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "when"}]},
+        {"title": "Two", "elements": [{"kind": "field", "name": "label"}, {"kind": "field", "name": "email"}]},
+    ]
     flow_json, _ = build_form_flow(schema, pages, askless=True)
     assert flow_json["data_api_version"] == "3.0"
     for index in range(2):
@@ -254,7 +263,10 @@ def test_a_date_time_field_without_bounds_carries_none():
 
 
 def test_an_ask_less_form_declares_a_date_time_fields_bound_carriers_on_every_screen():
-    pages = [{"title": "One", "fields": ["at"]}, {"title": "Two", "fields": ["label"]}]
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "at"}]},
+        {"title": "Two", "elements": [{"kind": "field", "name": "label"}]},
+    ]
     flow_json, _ = build_form_flow(_at_schema(_BOUNDED), pages, askless=True)
     for index in range(2):
         assert set(_AT_CARRIERS) <= set(flow_json["screens"][index]["data"]), index
@@ -263,7 +275,10 @@ def test_an_ask_less_form_declares_a_date_time_fields_bound_carriers_on_every_sc
 
 
 def test_an_asks_later_screen_date_time_field_has_no_bound_carriers_carried_to_its_screen():
-    pages = [{"title": "One", "fields": ["label"]}, {"title": "Two", "fields": ["at"]}]
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "label"}]},
+        {"title": "Two", "elements": [{"kind": "field", "name": "at"}]},
+    ]
     flow_json, _ = build_form_flow(_at_schema(_BOUNDED), pages)
     for index in range(2):
         assert not set(_AT_CARRIERS) & set(flow_json["screens"][index]["data"]), index
@@ -292,7 +307,10 @@ def test_a_date_field_with_an_enum_draws_a_choice_control_with_no_bound_carriers
 
 def test_a_date_field_with_per_send_options_draws_a_dropdown_with_no_bound_carriers():
     schema = _schema({"minDate": "2026-01-01"})
-    pages = [{"title": "One", "fields": ["label"]}, {"title": "Two", "fields": ["when"]}]
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "label"}]},
+        {"title": "Two", "elements": [{"kind": "field", "name": "when"}]},
+    ]
     flow_json, _ = build_form_flow(schema, pages, option_fields={"when"})
     assert _control(flow_json, "when", 1)["type"] == "Dropdown"
     for index in range(2):

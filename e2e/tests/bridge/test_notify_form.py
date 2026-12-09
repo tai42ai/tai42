@@ -300,7 +300,10 @@ async def test_web_form_reply_part_opens_the_card_prefilled(bridge: BridgeHarnes
             "values": {"count": 7},
             "options": {"topic": [{"value": "red", "label": "Red"}, {"value": "blue", "label": "Blue"}]},
         },
-        "pages": [{"title": "Choose", "fields": ["topic"]}, {"title": "How many", "fields": ["count"]}],
+        "pages": [
+            {"title": "Choose", "elements": [{"kind": "field", "name": "topic"}]},
+            {"title": "How many", "elements": [{"kind": "field", "name": "count"}]},
+        ],
     }
     exec_key = uniq("l27-reply-exec")
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
@@ -332,7 +335,10 @@ async def test_web_form_reply_part_opens_the_card_prefilled(bridge: BridgeHarnes
         "values": {"count": 7},
         "options": {"topic": [{"value": "red", "label": "Red"}, {"value": "blue", "label": "Blue"}]},
     }
-    assert card["pages"] == [{"title": "Choose", "fields": ["topic"]}, {"title": "How many", "fields": ["count"]}]
+    assert card["pages"] == [
+        {"title": "Choose", "elements": [{"kind": "field", "name": "topic"}]},
+        {"title": "How many", "elements": [{"kind": "field", "name": "count"}]},
+    ]
 
 
 @_whatsapp_mock_leg
@@ -366,8 +372,11 @@ async def test_whatsapp_notify_form_sends_namespaced_flow_and_reply_bridges_coer
             "pages": [
                 {
                     "title": "Answer",
-                    "fields": ["topic", "amount"],
-                    "display": [{"kind": "image", "src": picture_link, "alt": "A picture"}],
+                    "elements": [
+                        {"kind": "image", "src": picture_link, "alt": "A picture"},
+                        {"kind": "field", "name": "topic"},
+                        {"kind": "field", "name": "amount"},
+                    ],
                 }
             ],
             "form_tag": form_tag,
@@ -458,8 +467,11 @@ async def test_whatsapp_notify_form_embeds_a_picture_given_as_a_stored_reference
             "pages": [
                 {
                     "title": "Answer",
-                    "fields": ["topic", "amount"],
-                    "display": [{"kind": "image", "src": stored_reference, "alt": "A picture"}],
+                    "elements": [
+                        {"kind": "image", "src": stored_reference, "alt": "A picture"},
+                        {"kind": "field", "name": "topic"},
+                        {"kind": "field", "name": "amount"},
+                    ],
                 }
             ],
         },
@@ -768,8 +780,11 @@ async def test_whatsapp_notify_form_starts_a_slot_as_its_blocks_own_text_and_sha
         pages = [
             {
                 "title": "Note",
-                "fields": ["topic", "amount"],
-                "display": [{"kind": "body", "slot": "status", "text": start_text}],
+                "elements": [
+                    {"kind": "body", "slot": "status", "text": start_text},
+                    {"kind": "field", "name": "topic"},
+                    {"kind": "field", "name": "amount"},
+                ],
             }
         ]
         await bridge.api().post(

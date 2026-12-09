@@ -64,7 +64,7 @@ import json
 from typing import Any, NamedTuple
 
 from tai42_contract.interactions import FORM_REACTION_REASON_MAX_CHARS
-from tai42_kit.interactions import display_slot_text, drawing_order, hidden_fields
+from tai42_kit.interactions import display_slot_text, drawing_order, element_drawing_order, hidden_fields
 
 from tai42_channel_slack.form_blocks import (
     FormSchemaError,
@@ -380,21 +380,31 @@ def _page_blocks(
     review_empty: str | None,
     field_wording: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    # One page: its title header, its ordered display blocks, then either a review readback
-    # (a review page) or its input fields (an input page) in drawing order, each ``timeOf`` time
-    # right after its date.
+    # One page: its title header, then its elements in drawing order (each ``timeOf`` time right
+    # after its date, every other element in its place) — a display element as its block, a field
+    # as its input group — then, on a review page, the readback.
     blocks: list[dict[str, Any]] = [_page_header(str(page["title"]))]
-    for display in page.get("display") or []:
-        rendered = _display_block(display, display_values)
+    for element in element_drawing_order(page["elements"], properties):
+        if element["kind"] == "field":
+            blocks.extend(
+                _field_group(
+                    str(element["name"]),
+                    properties,
+                    required,
+                    values,
+                    options,
+                    hidden,
+                    triggers,
+                    field_errors,
+                    field_wording,
+                )
+            )
+            continue
+        rendered = _display_block(element, display_values)
         if rendered is not None:
             blocks.append(rendered)
     if page.get("kind") == "review":
         blocks.append(_readback_section(properties, values or {}, hidden, review_empty, field_wording))
-        return blocks
-    for field in drawing_order([str(field) for field in page["fields"]], properties):
-        blocks.extend(
-            _field_group(field, properties, required, values, options, hidden, triggers, field_errors, field_wording)
-        )
     return blocks
 
 
@@ -413,9 +423,10 @@ def build_modal_blocks(
     """The input/display blocks of a form modal.
 
     Each property renders one prefilled input block (per-send ``options`` build its choice
-    list). With ``pages`` the blocks are grouped under a ``header`` per page, interleaved with
-    the page's ordered ``display`` blocks, and a ``review`` page shows a generic readback of
-    the entered values; without ``pages`` the properties render in schema order (no display).
+    list). With ``pages`` the blocks are grouped under a ``header`` per page, each page's display
+    elements drawn in their place among its fields, and a ``review`` page shows its display
+    elements then a generic readback of the entered values; without ``pages`` the properties
+    render in schema order (no display).
     Either way the fields draw in drawing order: each ``timeOf`` time right after its date.
     A property's ``visibleWhen`` predicate, evaluated here against ``values`` (``None`` =
     evaluate against nothing, so every field shows — the cap upper bound and the show-all

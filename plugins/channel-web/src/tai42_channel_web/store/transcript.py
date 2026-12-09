@@ -242,7 +242,7 @@ async def append_question(
     the known values shown filled in and the per-send choice lists (``{"value", "label"?}``
     each) that replace a property's choices for this send — carried under the frame key
     ``data`` ONLY when present. ``pages`` is the form's step layout — each ``{"title",
-    "fields"}`` — carried ONLY when present (absent means one page). Both ride the ``form``
+    "elements"}`` — carried ONLY when present (absent means one page). Both ride the ``form``
     format alone, display-input material the widget renders, never part of the answer.
 
     ``reactions`` is the ``form`` question's reaction triggers — ``{"field_changed",

@@ -384,56 +384,109 @@ describe('formPagesOf', () => {
     expect(formPagesOf([123])).toBeUndefined();
   });
 
-  it('rejects a page with a blank title, a non-array or blank field, or an input page with no fields', () => {
-    expect(formPagesOf([{ title: '', fields: ['a'] }])).toBeUndefined();
-    expect(formPagesOf([{ title: 'T', fields: 123 }])).toBeUndefined();
-    expect(formPagesOf([{ title: 'T', fields: [123] }])).toBeUndefined();
-    expect(formPagesOf([{ title: 'T', fields: [] }])).toBeUndefined();
+  it('rejects a page with a blank title, a missing or non-array element list, a blank or non-string field name, or an input page with no field', () => {
+    expect(formPagesOf([{ title: '', elements: [{ kind: 'field', name: 'a' }] }])).toBeUndefined();
+    expect(formPagesOf([{ title: 'T' }])).toBeUndefined();
+    expect(formPagesOf([{ title: 'T', elements: 123 }])).toBeUndefined();
+    expect(formPagesOf([{ title: 'T', elements: [{ kind: 'field', name: 123 }] }])).toBeUndefined();
+    expect(formPagesOf([{ title: 'T', elements: [{ kind: 'field', name: ' ' }] }])).toBeUndefined();
+    expect(formPagesOf([{ title: 'T', elements: [] }])).toBeUndefined();
+    expect(formPagesOf([{ title: 'T', elements: [{ kind: 'body', text: 'x' }] }])).toBeUndefined();
   });
 
   it('rejects an unknown kind and an off-shape display block', () => {
-    expect(formPagesOf([{ title: 'T', fields: ['a'], kind: 'wizard' }])).toBeUndefined();
-    expect(formPagesOf([{ title: 'T', fields: ['a'], display: [123] }])).toBeUndefined();
     expect(
-      formPagesOf([{ title: 'T', fields: ['a'], display: [{ kind: 'photo' }] }]),
+      formPagesOf([{ title: 'T', elements: [{ kind: 'field', name: 'a' }], kind: 'wizard' }]),
+    ).toBeUndefined();
+    expect(
+      formPagesOf([{ title: 'T', elements: [123, { kind: 'field', name: 'a' }] }]),
+    ).toBeUndefined();
+    expect(
+      formPagesOf([{ title: 'T', elements: [{ kind: 'photo' }, { kind: 'field', name: 'a' }] }]),
     ).toBeUndefined();
   });
 
   it('rejects a display block with a non-string text/src/alt/slot or an off-scheme image src', () => {
     expect(
-      formPagesOf([{ title: 'T', fields: ['a'], display: [{ kind: 'body', text: 123 }] }]),
-    ).toBeUndefined();
-    expect(
-      formPagesOf([{ title: 'T', fields: ['a'], display: [{ kind: 'image', src: 123 }] }]),
+      formPagesOf([
+        {
+          title: 'T',
+          elements: [
+            { kind: 'body', text: 123 },
+            { kind: 'field', name: 'a' },
+          ],
+        },
+      ]),
     ).toBeUndefined();
     expect(
       formPagesOf([
         {
           title: 'T',
-          fields: ['a'],
-          display: [{ kind: 'image', src: 'http://example.test/x.png' }],
+          elements: [
+            { kind: 'image', src: 123 },
+            { kind: 'field', name: 'a' },
+          ],
         },
       ]),
     ).toBeUndefined();
     expect(
-      formPagesOf([{ title: 'T', fields: ['a'], display: [{ kind: 'body', alt: 123 }] }]),
+      formPagesOf([
+        {
+          title: 'T',
+          elements: [
+            { kind: 'image', src: 'http://example.test/x.png' },
+            { kind: 'field', name: 'a' },
+          ],
+        },
+      ]),
     ).toBeUndefined();
     expect(
-      formPagesOf([{ title: 'T', fields: ['a'], display: [{ kind: 'body', slot: 123 }] }]),
+      formPagesOf([
+        {
+          title: 'T',
+          elements: [
+            { kind: 'body', alt: 123 },
+            { kind: 'field', name: 'a' },
+          ],
+        },
+      ]),
+    ).toBeUndefined();
+    expect(
+      formPagesOf([
+        {
+          title: 'T',
+          elements: [
+            { kind: 'body', slot: 123 },
+            { kind: 'field', name: 'a' },
+          ],
+        },
+      ]),
     ).toBeUndefined();
   });
 
-  it('allows an empty review page and parses a populated input page', () => {
-    expect(formPagesOf([{ title: 'Review', fields: [], kind: 'review' }])).toEqual([
-      { title: 'Review', fields: [], display: [], kind: 'review', buttonLabel: null },
+  it('allows an empty review page and parses an input page keeping its elements in order', () => {
+    expect(formPagesOf([{ title: 'Review', elements: [], kind: 'review' }])).toEqual([
+      { title: 'Review', elements: [], kind: 'review', buttonLabel: null },
     ]);
     expect(
-      formPagesOf([{ title: 'Step', fields: ['a'], display: [{ kind: 'heading', text: 'Hi' }] }]),
+      formPagesOf([
+        {
+          title: 'Step',
+          elements: [
+            { kind: 'field', name: 'a' },
+            { kind: 'heading', text: 'Hi' },
+            { kind: 'field', name: 'b' },
+          ],
+        },
+      ]),
     ).toEqual([
       {
         title: 'Step',
-        fields: ['a'],
-        display: [{ kind: 'heading', text: 'Hi', src: null, alt: null, slot: null }],
+        elements: [
+          { kind: 'field', name: 'a' },
+          { kind: 'heading', text: 'Hi', src: null, alt: null, slot: null },
+          { kind: 'field', name: 'b' },
+        ],
         kind: 'input',
         buttonLabel: null,
       },
@@ -441,12 +494,27 @@ describe('formPagesOf', () => {
   });
 
   it('parses a page button_label and rejects a blank one', () => {
-    expect(formPagesOf([{ title: 'Step', fields: ['a'], button_label: 'Send it all' }])).toEqual([
-      { title: 'Step', fields: ['a'], display: [], kind: 'input', buttonLabel: 'Send it all' },
+    expect(
+      formPagesOf([
+        { title: 'Step', elements: [{ kind: 'field', name: 'a' }], button_label: 'Send it all' },
+      ]),
+    ).toEqual([
+      {
+        title: 'Step',
+        elements: [{ kind: 'field', name: 'a' }],
+        kind: 'input',
+        buttonLabel: 'Send it all',
+      },
     ]);
     // Blank or non-string is malformed, like every other wording field.
-    expect(formPagesOf([{ title: 'Step', fields: ['a'], button_label: '   ' }])).toBeUndefined();
-    expect(formPagesOf([{ title: 'Step', fields: ['a'], button_label: 123 }])).toBeUndefined();
+    expect(
+      formPagesOf([
+        { title: 'Step', elements: [{ kind: 'field', name: 'a' }], button_label: '   ' },
+      ]),
+    ).toBeUndefined();
+    expect(
+      formPagesOf([{ title: 'Step', elements: [{ kind: 'field', name: 'a' }], button_label: 123 }]),
+    ).toBeUndefined();
   });
 });
 

@@ -9,6 +9,8 @@
 import type { FieldWords, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
 import {
   defaultValueForSchema,
+  displayBlocksOf,
+  elementDrawingOrder,
   errorPathField,
   fieldDrawingOrder,
   schemaWithSendOptions,
@@ -26,8 +28,8 @@ export function propertyOrder(schema: JsonSchema): readonly string[] {
 }
 
 /** The pages to render: the per-send steps when set, else one page carrying every
- * top-level property in schema order (the whole form on one step). Each page's fields are
- * in drawing order, each `timeOf` time right after its date. */
+ * top-level property as a field (the whole form on one step). Each page's elements are in
+ * drawing order: each `timeOf` time right after its date, every other element in its place. */
 export function resolvePages(
   schema: JsonSchema,
   pages: readonly FormPage[] | null,
@@ -39,14 +41,19 @@ export function resolvePages(
     return [
       {
         title: '',
-        fields: fieldDrawingOrder(propertyOrder(schema), properties),
-        display: [],
+        elements: fieldDrawingOrder(propertyOrder(schema), properties).map((name) => ({
+          kind: 'field' as const,
+          name,
+        })),
         kind: 'input',
         buttonLabel: null,
       },
     ];
   }
-  return pages.map((page) => ({ ...page, fields: fieldDrawingOrder(page.fields, properties) }));
+  return pages.map((page) => ({
+    ...page,
+    elements: elementDrawingOrder(page.elements, properties),
+  }));
 }
 
 /** The slot names the pages' image blocks fill — the display keys a reaction's update
@@ -54,7 +61,7 @@ export function resolvePages(
 export function imageSlotsOf(pages: readonly FormPage[]): ReadonlySet<string> {
   const slots = new Set<string>();
   for (const page of pages)
-    for (const block of page.display)
+    for (const block of displayBlocksOf(page.elements))
       if (block.kind === 'image' && block.slot !== null) slots.add(block.slot);
   return slots;
 }

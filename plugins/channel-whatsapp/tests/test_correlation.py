@@ -236,7 +236,7 @@ async def test_form_pending_round_trips_the_per_send_inputs(fake_redis: FakeRedi
     # are carried on the pending record so a door-rejection re-send reproduces the same
     # Flow — the codec round-trips them, and a counted rejection preserves them.
     schema = {"type": "object", "properties": {"note": {"type": "string"}, "tier": {"type": "string"}}}
-    pages = [{"title": "One", "fields": ["note", "tier"]}]
+    pages = [{"title": "One", "elements": [{"kind": "field", "name": "note"}, {"kind": "field", "name": "tier"}]}]
     values = {"note": "hi"}
     options = {"tier": [{"value": "g", "label": "Gold"}]}
     await reserve_pending(

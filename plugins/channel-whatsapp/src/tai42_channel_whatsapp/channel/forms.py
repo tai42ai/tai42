@@ -236,9 +236,9 @@ def _reverse_payload_labels(schema: dict[str, Any]) -> dict[str, str]:
 def _form_pages_list(send: ChannelDelivery | ChannelNotification) -> list[dict[str, Any]] | None:
     """The form's step layout as plain JSON, or ``None`` when the send carried one page.
 
-    Each page is ``{"title", "fields", "display", "kind"}`` — the display blocks (heading/body/
-    image, each static or slotted) and the input/review kind ride alongside the field list, so
-    the renderer draws display elements and a review screen. Shared by the form
+    Each page is ``{"title", "elements", "kind"}`` — the ordered elements (each field and each
+    display block, heading/body/image, static or slotted) and the input/review kind, so the
+    renderer draws every element in its place and a review screen. Shared by the form
     ask and the ask-less form notification, whose ``pages`` field is the identical shape.
     """
     if send.pages is None:
@@ -246,9 +246,8 @@ def _form_pages_list(send: ChannelDelivery | ChannelNotification) -> list[dict[s
     return [
         {
             "title": page.title,
-            "fields": list(page.fields),
+            "elements": [element.model_dump(exclude_none=True) for element in page.elements],
             "kind": page.kind,
-            "display": [block.model_dump(exclude_none=True) for block in page.display],
             **({"button_label": page.button_label} if page.button_label is not None else {}),
         }
         for page in send.pages

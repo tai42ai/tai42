@@ -148,7 +148,8 @@ longer one to a select, an array of strings to a checkbox group or multi-select,
 date to a date picker, a boolean to a two-option radio (Yes/No, or the caller's words), a
 number to a number input — and the
 per-send layout drives display blocks, a review step, conditional fields and mid-form
-reactions. A string field may name an `inputMode` for the kind of text it collects:
+reactions; a modal draws its page's `elements` in list order, display blocks in their place
+among the fields. A string field may name an `inputMode` for the kind of text it collects:
 `email` draws an email text input and `url` a url text input; a `format: email` field
 draws the email text input too. A property may also name a `control`: `chips` on a
 choice, `textarea` on a `string`.

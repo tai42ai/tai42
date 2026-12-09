@@ -185,7 +185,7 @@ def test_interaction_form_submit_refused_with_pages():
             answer_format=AnswerFormat.FORM,
             format_payload={
                 "schema": schema,
-                "pages": [{"title": "Step", "fields": ["name"]}],
+                "pages": [{"title": "Step", "elements": [{"kind": "field", "name": "name"}]}],
                 "wording": {"form": {"submit": "Go"}},
             },
         )

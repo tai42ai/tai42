@@ -136,13 +136,13 @@ def test_part_notification_form_prefill_rides_the_final_chunk():
     # A form part's per-send prefill (values + options) and step layout reach the form send
     # on the FINAL chunk, so the channel opens the form already filled in; an earlier chunk
     # carries neither.
-    from tai42_contract.interactions.models import FormData, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormPage
 
     part = AnswerPart(
         message="fill this in",
         schema=_FORM_SCHEMA,
         data=FormData(values={"name": "Ada"}),
-        pages=[FormPage(title="Details", fields=["name"])],
+        pages=[FormPage(title="Details", elements=[FieldElement(kind="field", name="name")])],
     )
     record = _channel_record()
     early = _part_notification(part, "fill th", record, final=False)
@@ -152,7 +152,7 @@ def test_part_notification_form_prefill_rides_the_final_chunk():
     assert last.data is not None
     assert last.data.values == {"name": "Ada"}
     assert last.pages is not None
-    assert last.pages[0].fields == ["name"]
+    assert last.pages[0].field_names == ("name",)
 
 
 def test_part_notification_form_tag_rides_the_final_chunk_only():
