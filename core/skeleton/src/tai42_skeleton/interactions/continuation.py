@@ -48,7 +48,7 @@ from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, fire_park_giveup
+from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, fire_park_giveup
 from tai42_kit.presets import PresetOutputError, run_output_stages
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 
@@ -60,6 +60,7 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import delivery_fire, resume_lineage, resume_origin
 from tai42_skeleton.states.context import current_state_context, state_context
+from tai42_skeleton.tools.run_value import tool_run_value
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
 
 # The out-of-band delivery address the platform captured on a resumed interaction: the door that
@@ -231,7 +232,7 @@ async def _run_continuation(
             except PresetOutputError as exc:
                 refusal = exc
             if refusal is not None:
-                return await _give_up_on_answer_stage(interaction_id, refusal)
+                return await _give_up_on_answer_stage(tool, interaction_id, refusal)
         arguments = {"interaction_id": interaction_id, "ask_result": ask_result}
         return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
 
@@ -253,13 +254,14 @@ async def _ask_answer_json(
     return AskAnswer(answer=answer, reply_to=reply_to, params=params).model_dump(mode="json")
 
 
-async def _give_up_on_answer_stage(interaction_id: str, refusal: PresetOutputError) -> Any:
+async def _give_up_on_answer_stage(tool: str, interaction_id: str, refusal: PresetOutputError) -> Any:
     """End a park whose answer stage refused the answer, through its driver's give-up handlers.
 
     Each handler is handed the refusal as a :class:`ParkGiveUpFailure` (an upstream error, no
     transport). A handler's returned ``RunFailed`` is the run's failed terminal, raised as
-    :class:`RunTerminalFailed` with its ``reply``; any other return is the drive's result. With
-    no handler owning the park the run fails with the preset's FAILED outcome and no ``reply``.
+    :class:`RunTerminalFailed` with its ``reply``; any other return is the drive's result, as the
+    continuation ``tool`` would return it (:func:`giveup_drive_value`). With no handler owning the
+    park the run fails with the preset's FAILED outcome and no ``reply``.
     """
     text = str(refusal)
     outcome = preset_output_failed_outcome(refusal.preset, text)
@@ -268,9 +270,23 @@ async def _give_up_on_answer_stage(interaction_id: str, refusal: PresetOutputErr
     )
     if handled is None:
         raise RunTerminalFailed(outcome)
+    result = giveup_drive_value(tool, handled)
+    if isinstance(result, RunFailed):
+        raise RunTerminalFailed(result.outcome, reply=result.reply)
+    return result
+
+
+def giveup_drive_value(tool: str, handled: ParkGiveUpOutcome) -> Any:
+    """A give-up handler's outcome as the value a drive of the park through its continuation ``tool`` returns.
+
+    A drive's value is what ``run_tool`` returns for ``tool``; a handler's return never passes
+    ``run_tool``, so it takes the same :func:`tool_run_value` here, and a value a drive would refuse
+    raises the same :class:`~tai42_skeleton.tools.run_value.ToolResultEncodingError`. A ``RunFailed``
+    is the run's failure, read by type, and passes as it is.
+    """
     if isinstance(handled.result, RunFailed):
-        raise RunTerminalFailed(handled.result.outcome, reply=handled.result.reply)
-    return handled.result
+        return handled.result
+    return tool_run_value(tool, handled.result)
 
 
 async def apply_terminal_stages(stages: PresetParkStages | None, result: Any) -> Any:
@@ -411,6 +427,7 @@ async def _deliver_receiverless_outcome(
     delivery: DeliveryAddress | None,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
+    park_context: StateContext | None,
     deferred_binding: StateBinding | None,
     run_input: Mapping[str, Any] | None,
     door_id: str | None,
@@ -425,6 +442,7 @@ async def _deliver_receiverless_outcome(
         delivery=delivery,
         run_delivery_id=run_delivery_id,
         candidates=candidates,
+        park_context=park_context,
         deferred_binding=deferred_binding,
         run_input=run_input,
         door_id=door_id,
@@ -609,6 +627,7 @@ async def drive_and_deliver(
                 door_id=door_id,
                 output=result,
                 run_delivery_id=run_delivery_id,
+                park_context=park_context,
             )
             await _clear_due(store, interaction_id)
             return result
@@ -620,6 +639,7 @@ async def drive_and_deliver(
             delivery=delivery,
             run_delivery_id=run_delivery_id,
             candidates=candidates,
+            park_context=park_context,
             deferred_binding=deferred_binding,
             run_input=run_input,
             door_id=door_id,
@@ -635,6 +655,7 @@ async def _deliver_run_outcome(
     delivery: _Delivery,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
+    park_context: StateContext | None,
     deferred_binding: StateBinding | None,
     run_input: Mapping[str, Any] | None,
     door_id: str | None,
@@ -643,7 +664,7 @@ async def _deliver_run_outcome(
 
     A still-parked step (a re-park, a buffered step) delivers nothing; a :class:`RunFailed` delivers
     FAILED with its outcome and its ``reply``; any other value is a SUCCESS: the run's deferred door binding updates
-    apply over it, then SUCCEEDED is delivered.
+    apply over it under the park's state context ``park_context``, then SUCCEEDED is delivered.
     """
     if _is_nonterminal(result):
         return
@@ -665,6 +686,7 @@ async def _deliver_run_outcome(
         door_id=door_id,
         output=result,
         run_delivery_id=run_delivery_id,
+        park_context=park_context,
     )
     await _deliver_terminal(
         store,

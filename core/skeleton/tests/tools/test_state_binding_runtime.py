@@ -296,6 +296,18 @@ def test_merge_scope_expr_door_wins_when_present_else_preset() -> None:
     assert fell_back.states[0].scope_expr == TemplatedText(content=".p")  # preset's used when door names none
 
 
+def test_merge_subject_expr_door_wins_when_present_else_preset() -> None:
+    # A door attach that omits subject_expr takes the preset's for the same state.
+    door = StateBinding(states=[StateAttach(state="status", templates=["t1"])])
+    preset = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".b"))])
+    merged = merge_bindings(door, preset)
+    assert merged is not None
+    assert merged.states[0].subject_expr == TemplatedText(content=".b")
+    both_omit = merge_bindings(door, StateBinding(states=[StateAttach(state="status")]))
+    assert both_omit is not None
+    assert both_omit.states[0].subject_expr is None
+
+
 # -- subject resolution -------------------------------------------------------
 async def test_subject_from_full_object_expression() -> None:
     states = FakeStates(record={"seen": True})
@@ -407,6 +419,42 @@ async def test_subject_uses_ambient_context_scope_and_default_kind() -> None:
     assert name == "bound"
     assert params == {}
     assert args["c"] == {"evaluated": "bound"}
+
+
+async def test_an_omitted_subject_takes_the_ambient_candidate_of_the_default_kind() -> None:
+    ctx = StateContext(
+        door="conversation",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "th-1"}),
+    )
+    states = FakeStates(record={}, ctx=ctx)
+    b = StateBinding(
+        states=[StateAttach(state="status", input_injections=[StateInjection(template_jq="bound", into="c")])]
+    )
+    await apply_binding_injections(_app(states), b, {})
+    _state, subject, _name, _params = states.eval_calls[0]
+    assert subject == StateSubject(target_kind="agent", target_name="a", kind="thread", key="th-1")
+
+
+async def test_an_omitted_subject_with_no_ambient_candidate_is_the_platforms_subject_refusal() -> None:
+    ctx = StateContext(door="conversation", candidates=SubjectCandidates(target_kind="agent", target_name="a"))
+    states = FakeStates(record={}, ctx=ctx)
+    b = StateBinding(
+        states=[StateAttach(state="status", input_injections=[StateInjection(template_jq="bound", into="c")])]
+    )
+    with pytest.raises(SubjectRefusedError, match="resolved no subject of kind 'thread'"):
+        await apply_binding_injections(_app(states), b, {})
+
+
+async def test_validate_binding_accepts_an_omitted_subject() -> None:
+    states = FakeStates(attached={"status": []})
+    await validate_binding(
+        _app(states),
+        StateBinding(
+            states=[
+                StateAttach(state="status", input_injections=[StateInjection(jq=TemplatedText(content="."), into="x")])
+            ]
+        ),
+    )
 
 
 async def test_subject_kind_key_object_takes_the_ambient_target() -> None:

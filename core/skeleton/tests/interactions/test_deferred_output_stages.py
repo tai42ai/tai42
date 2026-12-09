@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.agent.events import RecursionLimitFinal
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
@@ -45,6 +46,7 @@ from tai42_skeleton.interactions import ask, giveup_delivery
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions.store import ContinuationDue
+from tai42_skeleton.tools.run_value import ToolResultEncodingError
 from tai42_skeleton.tools.stage_frames import (
     drive_output_stages,
     run_stage_scope,
@@ -272,6 +274,50 @@ async def test_a_handlers_success_after_an_answer_stage_refusal_passes_the_termi
     fire = _delivered(tools)
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == {"v": "recovered"}
+
+
+async def test_a_handlers_typed_outcome_after_an_answer_stage_refusal_reaches_the_terminal_stage_as_json(
+    wired, monkeypatch
+) -> None:
+    tools = _wire_tools(monkeypatch, {})
+
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
+        return ParkGiveUpOutcome(RecursionLimitFinal(limit=25))
+
+    register_park_giveup_handler(_handler)
+    await _drive(wired, PresetParkStages(answer=[_failing()], terminal=[_mapping("{v: .limit}", "door")]))
+    fire = _delivered(tools)
+    assert fire["status"] == PARK_COMPLETION_SUCCEEDED
+    assert fire["result"] == {"v": 25}
+
+
+async def _ending_of(wired: SimpleNamespace, tools: _Tools, stages: PresetParkStages, receives_outcome: bool) -> Any:
+    """How a drive ends: its raise, what it delivered and whether its continuation-due record stands."""
+    with pytest.raises(ToolResultEncodingError) as raised:
+        await _drive(wired, stages, receives_outcome=receives_outcome)
+    due_stands = bool(await wired.fake.exists(wired.store.continuation_due_key("iid-1")))
+    return str(raised.value), tools.arguments_of("deliver_tool"), due_stands
+
+
+@pytest.mark.parametrize("receives_outcome", [False, True], ids=["receiver-less", "live receiver"])
+async def test_a_handlers_value_a_drive_would_refuse_ends_the_park_as_the_refused_drive_does(
+    wired, monkeypatch, receives_outcome
+) -> None:
+    def _refused_drive(_arguments: dict[str, Any]) -> Any:
+        raise ToolResultEncodingError("resume_tool", "$.text")
+
+    drive_tools = _wire_tools(monkeypatch, {"resume_tool": _refused_drive})
+    refused_drive = await _ending_of(wired, drive_tools, PresetParkStages(), receives_outcome)
+
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
+        return ParkGiveUpOutcome({"text": "a\ud800b"})
+
+    register_park_giveup_handler(_handler)
+    giveup_tools = _wire_tools(monkeypatch, {})
+    refused_giveup = await _ending_of(wired, giveup_tools, PresetParkStages(answer=[_failing()]), receives_outcome)
+
+    assert refused_giveup == refused_drive
+    assert refused_giveup[1] == []
 
 
 # --- the terminal stage ----------------------------------------------------------------------------

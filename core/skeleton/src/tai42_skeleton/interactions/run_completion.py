@@ -7,10 +7,13 @@ binding apply keys on the same id, so a redelivery of the same terminal lands on
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
-from tai42_contract.states import StateBinding
+from tai42_contract.states import StateBinding, StateContext
+
+from tai42_skeleton.states.context import state_context
 
 __all__ = ["apply_deferred_binding", "run_completion_id"]
 
@@ -32,15 +35,19 @@ async def apply_deferred_binding(
     door_id: str | None,
     output: Any,
     run_delivery_id: str | None,
+    park_context: StateContext | None,
 ) -> None:
     """Apply a parked run's DEFERRED door binding UPDATES at its real terminal, once per run.
 
     The door that STARTED the run dropped its binding updates on the park (a pause is not a clean
     output); they are applied HERE, over the run's real terminal ``output``, exactly as the live
-    dispatch would have. Keyed on the run's completion id so an at-least-once redelivery
-    re-driving the same terminal replays the same ops idempotently. A run that carried no binding
-    (``deferred_binding`` None — a bindingless door) is a no-op; a stored binding with no run input
-    or door id is a torn record and raises.
+    dispatch would have. The apply belongs to the resumed run, so it runs under the state context
+    the park captured (``park_context``): a subject the binding leaves to the ambient context — an
+    omitted one, a bare key, a ``{kind, key}`` mapping — resolves to the park's subject on every end
+    path. Keyed on the run's completion id so an at-least-once redelivery re-driving the same
+    terminal replays the same ops idempotently. A run that carried no binding (``deferred_binding``
+    None — a bindingless door) is a no-op; a stored binding with no run input or door id is a torn
+    record and raises.
     """
     if deferred_binding is None:
         return
@@ -56,11 +63,13 @@ async def apply_deferred_binding(
     from tai42_skeleton.app.instance import build_app
     from tai42_skeleton.tools.state_binding import apply_binding_updates
 
-    await apply_binding_updates(
-        build_app(),
-        deferred_binding,
-        dict(run_input),
-        output,
-        door_id,
-        idempotency_scope=run_completion_id(run_delivery_id),
-    )
+    park_scope: AbstractContextManager[Any] = state_context(park_context) if park_context is not None else nullcontext()
+    with park_scope:
+        await apply_binding_updates(
+            build_app(),
+            deferred_binding,
+            dict(run_input),
+            output,
+            door_id,
+            idempotency_scope=run_completion_id(run_delivery_id),
+        )

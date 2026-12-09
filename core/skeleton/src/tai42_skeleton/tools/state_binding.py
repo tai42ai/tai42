@@ -134,8 +134,8 @@ def merge_bindings(door: StateBinding | None, preset: StateBinding | None) -> St
     ``None`` on either side yields the other unchanged.
 
     DOOR-FIRST: door :class:`StateAttach` entries come first, then the preset's. For a state
-    named by BOTH, ``subject_expr`` is always the DOOR's; ``scope_expr`` is the door's when
-    present, else the preset's; ``templates`` are UNIONED (door order first, deduplicated);
+    named by BOTH, ``subject_expr`` and ``scope_expr`` are each the door's when present, else the
+    preset's; ``templates`` are UNIONED (door order first, deduplicated);
     and ``input_injections``/``updates`` are CONCATENATED door-first then preset. No cross-check
     between the two definitions — each validated on its own save.
     """
@@ -155,8 +155,8 @@ def merge_bindings(door: StateBinding | None, preset: StateBinding | None) -> St
         merged[attach.state] = existing.model_copy(
             update={
                 "templates": templates,
-                # ``subject_expr`` is required, so the DOOR's (``existing``) always wins;
-                # ``scope_expr`` is optional, so the door's wins WHEN PRESENT, else the preset's.
+                # Both optional expressions: the door's (``existing``) wins WHEN PRESENT, else the preset's.
+                "subject_expr": existing.subject_expr if existing.subject_expr is not None else attach.subject_expr,
                 "scope_expr": existing.scope_expr if existing.scope_expr is not None else attach.scope_expr,
                 "input_injections": [*existing.input_injections, *attach.input_injections],
                 "updates": [*existing.updates, *attach.updates],
@@ -186,12 +186,16 @@ async def _scope_engaged(app: TaiMCP, attach: StateAttach, run_input: dict[str, 
 async def _resolve_subject(app: TaiMCP, attach: StateAttach, run_input: dict[str, Any]) -> StateSubject:
     """Resolve the record subject for ``attach`` from its ``subject_expr`` over the run input.
 
+    An absent ``subject_expr`` is the resolver's omitted reference: the ambient context's candidate
+    of the state's declared subject kind, refused loudly where the door deposited none. A present
     ``subject_expr`` must yield something: a jq ``null`` is a loud refusal here. Any other value
     is a subject reference the platform's :meth:`app.states.resolve_subject` resolves — a full
     subject object, a ``{kind, key}`` object or a bare key string under the ambient
     :class:`~tai42_contract.states.StateContext` — refusing an unresolvable one with
     :class:`~tai42_contract.states.SubjectRefusedError`.
     """
+    if attach.subject_expr is None:
+        return await app.states.resolve_subject(attach.state, None)
     expr = await _render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr)
     resolved = await run_jq_first(expr, run_input)
     if resolved is None:
@@ -504,7 +508,10 @@ async def _validate_binding(app: TaiMCP, binding: StateBinding, *, do_attach: bo
     await assert_templates_stored(app.storage.provider, binding_template_refs(binding), ValueValidationError)
     for attach in binding.states:
         await _validate_templates(app, attach, do_attach=do_attach)
-        await compile_check(await _render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr))
+        if attach.subject_expr is not None:
+            await compile_check(
+                await _render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr)
+            )
         if attach.scope_expr is not None:
             await compile_check(await _render_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr))
         resolutions = await _resolve_named_references(app, attach)

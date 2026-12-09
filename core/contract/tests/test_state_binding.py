@@ -63,6 +63,7 @@ def test_a_jq_slot_carries_a_stored_id_source() -> None:
     )
     again = StateBinding.model_validate(binding.model_dump())
     assert again == binding
+    assert again.states[0].subject_expr is not None
     assert again.states[0].subject_expr.id == "subject-program"
     assert again.states[0].updates[0].jq is not None
     assert again.states[0].updates[0].jq.id == "batch-program"
@@ -82,11 +83,21 @@ def test_update_sets_exactly_one_source_and_custom_has_no_adapter() -> None:
         StateUpdate(jq=TemplatedText(content="[]"), adapter=TemplatedText(content="{x: .output}"))
 
 
-def test_attach_refuses_a_bad_state_name_and_requires_a_subject() -> None:
+def test_attach_refuses_a_bad_state_name() -> None:
     with pytest.raises(ValidationError):
         StateAttach(state="Bad Name", subject_expr=TemplatedText(content=".id"))
-    with pytest.raises(ValidationError):
-        StateAttach.model_validate({"state": "status"})
+
+
+def test_attach_with_no_subject_expr_validates() -> None:
+    # An omitted subject takes the ambient candidate of the state's declared subject kind at run time.
+    attach = StateAttach.model_validate({"state": "status"})
+    assert attach.subject_expr is None
+
+
+def test_an_agent_target_config_carries_a_state_binding() -> None:
+    binding = StateBinding(states=[StateAttach(state="status")])
+    config = TargetConversationConfig(target_kind="agent", target_name="assistant", state_binding=binding)
+    assert config.state_binding == binding
 
 
 def test_binding_requires_at_least_one_state() -> None:

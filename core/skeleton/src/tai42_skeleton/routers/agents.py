@@ -77,6 +77,7 @@ from tai42_skeleton.operations.agents import list_agents as _list_agents_op
 from tai42_skeleton.operations.agents import list_spec_runnable_agents as _list_spec_runnable_agents_op
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers.paths import AGENT_RUNS_TEMPLATE
+from tai42_skeleton.tools.door_run import door_run
 from tai42_skeleton.tools.turn_budget import drive_live_caller_astream
 
 logger = logging.getLogger(__name__)
@@ -298,16 +299,21 @@ async def _produce(
     normalise; ``_produce`` then emits EXACTLY ONE terminal frame mapped from the outcome kind before
     ``("end", None)``. A PUSH ``tool_call_frame`` of the target agent's name wraps the whole visit —
     the outermost run start, so it mints the run-delivery id an async park captures — under the
-    caller's opportunistically bound identity and the ``door="api"`` subject context. The live-caller
-    budget/attribution seam stays inside the drive. A cancellation (client disconnect) propagates into
-    ``astream`` and re-raises so the abandoned run stops.
+    caller's opportunistically bound identity and the ``door="api"`` subject context. The drive runs
+    inside the door run (:func:`~tai42_skeleton.tools.door_run.door_run`, no binding), so the agent
+    run is the request's outermost run. The live-caller budget/attribution seam stays inside the
+    drive. A cancellation (client disconnect) propagates into ``astream`` and re-raises so the
+    abandoned run stops.
     """
     from tai42_skeleton.states.api_context import live_door_scope
 
     captured: dict[str, StreamEvent] = {}
 
     async def start(_extras: Any) -> Any:
-        return await _drive_capturing_terminal(agent, run_kwargs, queue, captured)
+        # The agent run is the request's outermost run: a tool it calls is a nested dispatch and
+        # applies no state binding of its own. This door carries no binding.
+        async with door_run(instance.app, None, {}, target_name):
+            return await _drive_capturing_terminal(agent, run_kwargs, queue, captured)
 
     try:
         async with live_door_scope(subject, caller_key, attribute=False):

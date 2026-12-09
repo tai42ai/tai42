@@ -548,7 +548,7 @@ async def test_background_submit_of_an_unencodable_result_records_failed_read_at
     # A tool whose result cannot be JSON-encoded is refused at the dispatch seam with the named
     # ``ToolResultEncodingError``; the background supervisor's terminal-write path records the run
     # ``failed`` with that message, read cleanly at the poll door — never a 500 at the poll read.
-    from tai42_skeleton.tools.binding import ToolResultEncodingError
+    from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
     tools = wired.install()
 

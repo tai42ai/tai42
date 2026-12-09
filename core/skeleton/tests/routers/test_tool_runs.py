@@ -699,6 +699,7 @@ def _real_binding_for(fn) -> ToolBinding:
     # A mock app answers every property with a Mock; the dispatch seam must see a
     # REAL empty retry registry (no declarations), never a Mock "policy".
     app_mock._tool_retry_registry = ToolRetryRegistry()
+    app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
 
     async def _get_tool(_key: str):

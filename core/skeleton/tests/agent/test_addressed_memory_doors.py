@@ -130,7 +130,7 @@ def test_the_deposited_session_thread_yields_to_a_thread_the_agent_reports():
 
 
 def test_the_conversation_door_asks_the_agent_about_the_raw_start_before_validating():
-    from tai42_skeleton.conversations.turn.agent_turn import _agent_run_kwargs
+    from tai42_skeleton.conversations.turn.agent_turn import AgentStartError, _agent_run_kwargs
 
     async def run() -> None:
         async with app.app_context(_manifest()):
@@ -139,28 +139,28 @@ def test_the_conversation_door_asks_the_agent_about_the_raw_start_before_validat
             seen.clear()
             # ``resume_from`` steers the run's own continuity, so the route owns it.
             start = {"text": "hi", "resume_from": "cp-1", "not_a_field": True}
-            with pytest.raises(ValueError, match=r"must not set the route-owned key\(s\) \['resume_from'\]"):
-                _agent_run_kwargs(agent, "turn text", start)
+            with pytest.raises(AgentStartError, match=r"must not set the route-owned key\(s\) \['resume_from'\]"):
+                _agent_run_kwargs(agent, start)
             assert seen == [start]
             # The contract thread id is the route's own, refused before any validation too.
-            with pytest.raises(ValueError, match=r"route-owned key\(s\) \['thread_id'\]"):
-                _agent_run_kwargs(agent, "turn text", {"text": "hi", "thread_id": "t"})
+            with pytest.raises(AgentStartError, match=r"route-owned key\(s\) \['thread_id'\]"):
+                _agent_run_kwargs(agent, {"text": "hi", "thread_id": "t"})
 
     asyncio.run(run())
 
 
-def test_a_conversation_start_that_fails_the_agent_input_is_a_value_error():
+def test_a_conversation_start_that_fails_the_agent_input_is_an_agent_start_error():
     from pydantic import ValidationError
 
-    from tai42_skeleton.conversations.turn.agent_turn import _agent_run_kwargs
+    from tai42_skeleton.conversations.turn.agent_turn import AgentStartError, _agent_run_kwargs
 
     async def run() -> None:
         async with app.app_context(_manifest()):
             agent = app.agents.get_agent("scoped_memory")
-            with pytest.raises(ValidationError):
-                _agent_run_kwargs(agent, "turn text", {"engine_options": {}})
-            run_kwargs, start = _agent_run_kwargs(agent, "turn text", {"text": "hi"})
-            assert (run_kwargs, start) == ({"text": "hi"}, True)
+            with pytest.raises(AgentStartError) as refused:
+                _agent_run_kwargs(agent, {"engine_options": {}})
+            assert isinstance(refused.value.__cause__, ValidationError)
+            assert _agent_run_kwargs(agent, {"text": "hi"}) == {"text": "hi"}
 
     asyncio.run(run())
 

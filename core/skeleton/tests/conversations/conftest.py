@@ -236,7 +236,7 @@ def durable_manager(**stores: object) -> RedisConversationsManager:
 
 
 class _AgentInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class _MemoryAgent(MemorylessTestAgent):
@@ -544,7 +544,7 @@ NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("agent", "echo"))
 
 
 class _EchoInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class EchoAgent(MemorylessTestAgent):
@@ -558,6 +558,29 @@ class EchoAgent(MemorylessTestAgent):
         text = rendered_user_message(user_message)
         self.calls.append((text, thread_id))
         return f"echo: {text}"
+
+
+class _ProbeInput(BaseModel):
+    user_message: TemplatedText | None = None
+    context: str | None = None
+
+
+class ProbeAgent(MemorylessTestAgent):
+    """A neutral agent: records the run kwargs each drive receives and returns the chosen ``answer``.
+
+    A ``str`` answer ends the run as a message final, any other value as a structured final.
+    """
+
+    tool_name = "probe"
+    ToolInput = _ProbeInput
+
+    def __init__(self, answer: Any = "done") -> None:
+        self.answer = answer
+        self.calls: list[dict[str, Any]] = []
+
+    async def run(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return self.answer
 
 
 class FakeManager(BaseConversationsManager):

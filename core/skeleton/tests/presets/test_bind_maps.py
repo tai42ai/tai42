@@ -23,9 +23,9 @@ from tai42_kit.utils.data import JqBudgetExceededError
 from tai42_skeleton.presets import bind as bind_module
 from tai42_skeleton.presets.bind import merge_fixed, preset_bind
 from tai42_skeleton.presets.maps import PresetMapError
-from tai42_skeleton.tools.binding.result import _serialize_result, _tool_result_value
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
+from tai42_skeleton.tools.run_value import _tool_result_value, serialize_tool_result
 
 
 class _FakeTools:
@@ -424,7 +424,7 @@ async def test_an_error_result_passes_the_output_stage_untouched():
         assert [block.text for block in edge.content if isinstance(block, mcp.types.TextContent)] == [
             "hub-err:upstream down"
         ]
-        assert _tool_result_value(result) == _serialize_result(result.to_mcp_result())
+        assert _tool_result_value(result) == serialize_tool_result(result.to_mcp_result())
 
 
 # -- agent bases -----------------------------------------------------------------------------------

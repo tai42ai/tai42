@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from tai42_contract.agent import AddressedMemory, Agent
 from tai42_contract.agent.events import StreamEvent
 from tai42_contract.app import tai42_app
+from tai42_contract.template import TemplatedText
 
 AGENT_NAME = "e2e_park_agent"
 
@@ -33,9 +34,11 @@ BAKED_TOOL_NAMES = ["e2e_agent_async_ask", "e2e_record_identity", "e2e_chained_p
 
 
 class _ParkAgentInput(BaseModel):
-    """The run-tool face. Only the two kwargs a conversation agent target is invoked with."""
+    """The run-tool face: the kwargs a conversation agent target is invoked with, plus the system
+    message a route's state binding may inject into the run."""
 
-    user_message: str = Field(default="", description="The visitor's message for this turn.")
+    user_message: TemplatedText | None = Field(default=None, description="The visitor's message for this turn.")
+    system_message: TemplatedText | None = Field(default=None, description="The run's system message.")
     thread_id: str | None = Field(default=None, description="The conversation thread the turn runs on.")
 
 

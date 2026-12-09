@@ -649,9 +649,9 @@ _SCHEMA_REFERENCE = {"id": "schema_template", "kwargs": {"n": 1}}
 _STATE_BINDING = {
     "states": [
         {
-            "template": "counter",
+            "state": "status",
             "subject_expr": {"content": ".subject", "kwargs": {}},
-            "inject": [{"program": {"id": "inject_program", "kwargs": {}}}],
+            "input_injections": [{"jq": {"id": "inject_program", "kwargs": {}}, "into": "context"}],
         }
     ]
 }

@@ -585,7 +585,7 @@ async def test_an_unseen_read_that_fails_is_a_client_safe_error(env, monkeypatch
 
 
 class _EchoInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class _CatchUpAgent(MemorylessTestAgent):

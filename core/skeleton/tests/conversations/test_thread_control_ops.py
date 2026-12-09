@@ -51,7 +51,7 @@ def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_id
 
 
 class _AgentInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class _MemoryAgent(MemorylessTestAgent):

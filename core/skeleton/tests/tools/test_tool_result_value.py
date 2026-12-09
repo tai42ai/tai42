@@ -18,8 +18,8 @@ from pydantic_core import to_jsonable_python
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding import result as result_module
-from tai42_skeleton.tools.binding.result import _tool_result_value
+from tai42_skeleton.tools import dispatch_scope, run_value
+from tai42_skeleton.tools.run_value import _tool_result_value
 
 _MARK = "reduce-probe"
 
@@ -60,7 +60,7 @@ def test_a_media_result_is_its_wire_blocks() -> None:
 def test_an_error_result_is_the_error_envelope_a_direct_call_returns() -> None:
     result = ToolResult(content=[TextContent(type="text", text="upstream down")], is_error=True)
     value = _tool_result_value(result)
-    assert value == result_module._serialize_result(result.to_mcp_result())
+    assert value == run_value.serialize_tool_result(result.to_mcp_result())
     assert value["isError"] is True
     assert value["content"][0]["text"] == "upstream down"
 
@@ -83,7 +83,7 @@ class _ReductionCounter:
 @pytest.fixture
 def seam_reductions(monkeypatch: pytest.MonkeyPatch) -> _ReductionCounter:
     counter = _ReductionCounter()
-    monkeypatch.setattr(result_module, "to_jsonable_python", counter)
+    monkeypatch.setattr(run_value, "to_jsonable_python", counter)
     return counter
 
 
@@ -142,7 +142,7 @@ def test_the_mcp_edge_observes_without_a_reduction_and_the_wire_result_is_unchan
 ) -> None:
     observed: list[Any] = []
     wire_before: list[Any] = []
-    real_value = result_module._tool_result_value
+    real_value = run_value._tool_result_value
 
     def recording_value(result: ToolResult) -> Any:
         wire_before.append(to_jsonable_python(result.structured_content))
@@ -150,7 +150,7 @@ def test_the_mcp_edge_observes_without_a_reduction_and_the_wire_result_is_unchan
         observed.append(value)
         return value
 
-    monkeypatch.setattr(result_module, "_tool_result_value", recording_value)
+    monkeypatch.setattr(dispatch_scope, "_tool_result_value", recording_value)
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):

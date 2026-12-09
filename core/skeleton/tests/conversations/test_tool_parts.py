@@ -66,6 +66,7 @@ async def test_tool_payload_builder_always_carries_the_thread_id(env, monkeypatc
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
+        state_binding=None,
     )
 
     kwargs = tools.calls[0]["arguments"]
@@ -127,6 +128,7 @@ async def test_tool_start_expr_by_id_renders_then_maps(env, monkeypatch):
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
+        state_binding=None,
     )
 
     assert tools.calls[0]["arguments"] == {"echoed": "hello"}

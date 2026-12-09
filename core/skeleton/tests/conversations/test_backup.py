@@ -13,6 +13,7 @@ from typing import ClassVar
 import pytest
 from pydantic import BaseModel
 from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute
+from tai42_contract.template import TemplatedText
 from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.authz.execution import ExecutionKeyAuthorityError
@@ -364,7 +365,7 @@ async def test_import_under_overwrite_replaces_route_and_remints_secret(wired):
 
 
 class _AskerInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class _AskingAgent(MemorylessTestAgent):

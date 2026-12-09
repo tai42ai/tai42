@@ -25,14 +25,13 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_lone_surrogate
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
     from contextlib import AbstractContextManager
 
     from tai42_contract.states import StateSubject
-
-    from tai42_skeleton.tools.binding import ToolResultEncodingError
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +140,6 @@ def unencodable_outcome(tool_name: str, outcome: Any) -> ToolResultEncodingError
     names the tool and the offending JSON path, and the finding is logged at WARNING. Each door
     raises it through its own error.
     """
-    from tai42_skeleton.tools.binding import ToolResultEncodingError, find_lone_surrogate
-
     offending_path = find_lone_surrogate(outcome)
     if offending_path is None:
         return None

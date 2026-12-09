@@ -147,6 +147,9 @@ async def _target_outcome(
                 type(exc).__name__,
             )
             return _TargetTurn(_tool_error(f"reply window read failed ({type(exc).__name__})"), "none", pending)
+        # The route's optional door state binding, read once for whichever target turn runs.
+        target_config = await cache.get_conversations_manager().target_configs.get(route.target_kind, route.target_name)
+        state_binding = target_config.state_binding if target_config is not None else None
         if route.target_kind == "agent":
             refused = await _catch_up_agent_memory(route, intake, unseen)
             if refused is not None:
@@ -171,6 +174,7 @@ async def _target_outcome(
                     batch=batch,
                     reply_window=window,
                     unseen=unseen,
+                    state_binding=state_binding,
                 )
                 return _TargetTurn(outcome, action, pending)
             outcome, action = await agent_turn._run_agent_turn(
@@ -188,6 +192,7 @@ async def _target_outcome(
                 location=location,
                 reply_window=window,
                 unseen=unseen,
+                state_binding=state_binding,
             )
             return _TargetTurn(outcome, action, pending)
     finally:

@@ -14,16 +14,11 @@ from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.result import (
-    ToolResultEncodingError,
-    UnencodableLeafError,
-    _serialize_result,
-    find_lone_surrogate,
-)
 from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 from tai42_skeleton.tools.retry import dispatch_with_retry
+from tai42_skeleton.tools.run_value import naming_unencodable_leaf, refuse_unencodable, tool_run_value
 from tai42_skeleton.tools.tier import enforce_run_tier
 
 
@@ -90,29 +85,20 @@ class _DispatchMixin(_ResolutionMixin):
         # here so only supplied arguments reach the tool and its own defaults apply.
         arguments = without_unset(arguments)
         async with dispatch_scope(self._app, key, arguments, continues_chain=continues_chain, extras=extras) as scope:
-            # Refuse a result no JSON encoder can render (a lone UTF-16 surrogate) HERE, at the
-            # shared seam every ``run_tool`` door flows through, so the innermost tool that
+            # The run's value is reduced and refused when no JSON encoder can render it (a lone
+            # UTF-16 surrogate, a leaf the reduction cannot render) inside :meth:`_dispatch_tool`,
+            # at the shared seam every ``run_tool`` door flows through, so the innermost tool that
             # produced the bad leaf is named (a nested dispatch raises before its parent re-walks)
-            # and no door reaches its wire encode with an un-encodable value. A reduction that
-            # could not even render a leaf (an un-encodable model/dataclass) surfaces as
-            # ``UnencodableLeafError`` carrying that leaf's path; a surrogate the reduction kept
-            # walkable is found by the detector. Either becomes the named error naming the tool
-            # and the path. A park sentinel is a marker object, never a wire result, so it is
-            # skipped. The raise unwinds the scope before ``observe``, so no state binding update
-            # applies and the run's row records the failure, not a success.
-            try:
+            # and no door reaches its wire encode with an un-encodable value. A leaf a transformed
+            # tool's own reduction cannot render is named here. The raise unwinds the scope before
+            # ``observe``, so no state binding update applies and the run's row records the failure.
+            with naming_unencodable_leaf(key):
                 result = await self._dispatch_tool(key, arguments, offload_sync=offload_sync)
-            except UnencodableLeafError as exc:
-                raise ToolResultEncodingError(key, exc.path) from exc
             # Only a tool that declares it can pause may return a park signal: an undeclared
             # one is refused here, inside the scope, so its row records ``error`` and no
             # binding update applies — never a park a caller would resume into a second run.
             if isinstance(result, (SuspendedInteraction, ResumeBuffered)) and not await self.pauses(key):
                 raise UndeclaredPauseError(key)
-            if not isinstance(result, (SuspendedInteraction, ResumeBuffered)):
-                offending_path = find_lone_surrogate(result)
-                if offending_path is not None:
-                    raise ToolResultEncodingError(key, offending_path)
             scope.observe(result)
             return result
 
@@ -128,6 +114,9 @@ class _DispatchMixin(_ResolutionMixin):
         the authorization + resolution below, which run ONCE per dispatch: the
         decision was made for this call, and every attempt re-fires the same
         resolved target. No policy = the loop degenerates to a single plain await.
+
+        Returns the run's value: a callable's return reduced and checked by :func:`tool_run_value`,
+        a transformed tool's value (reduced by its own run) checked by :func:`refuse_unencodable`.
         """
         # Execution-identity seam: decided at INVOCATION, before the tool is resolved, on
         # the exact arguments this call fires. With no identity bound it is a contextvar
@@ -146,7 +135,9 @@ class _DispatchMixin(_ResolutionMixin):
             async def run_transformed_attempt() -> Any:
                 return await run_transformed_tool(fastmcp, mcp_tool, arguments)
 
-            return await dispatch_with_retry(key, retry_policy, run_transformed_attempt)
+            value = await dispatch_with_retry(key, retry_policy, run_transformed_attempt)
+            refuse_unencodable(key, value)
+            return value
         if not isinstance(mcp_tool, FunctionTool):
             raise RuntimeError(f"Tool {key!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
 
@@ -188,5 +179,4 @@ class _DispatchMixin(_ResolutionMixin):
             with bridge_context(self._app.fastmcp):
                 return await run_validated_adapter(arguments)
 
-        result = await dispatch_with_retry(key, retry_policy, run_function_attempt)
-        return _serialize_result(result)
+        return tool_run_value(key, await dispatch_with_retry(key, retry_policy, run_function_attempt))

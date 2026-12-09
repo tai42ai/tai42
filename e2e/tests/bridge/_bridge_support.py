@@ -368,16 +368,17 @@ class BridgeHarness:
         target_name: str,
         multichannel: bool = False,
         greeting_template: str | None = None,
+        state_binding: dict[str, Any] | None = None,
         token: str | None = None,
         expect: int = 200,
     ) -> Any:
-        """Create-or-replace the per-target conversation config (the multichannel opt-in +
-        first-contact greeting) over the admin door, keyed ``(target_kind, target_name)``.
-        The target agent/tool must already exist (the operation checks it, as route create
-        does)."""
+        """Create-or-replace the per-target conversation config (the multichannel opt-in,
+        first-contact greeting and state binding) over the admin door, keyed
+        ``(target_kind, target_name)``. The target agent/tool must already exist (the operation
+        checks it, as route create does)."""
         return await self.api(token=token).put(
             f"/api/conversation-configs/{target_kind}/{target_name}",
-            json={"multichannel": multichannel, "greeting_template": greeting_template},
+            json={"multichannel": multichannel, "greeting_template": greeting_template, "state_binding": state_binding},
             expect=expect,
         )
 

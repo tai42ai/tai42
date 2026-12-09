@@ -516,7 +516,8 @@ async def _run_start(
 
     The binding rides the ambient invoked-tool seam to the dispatch chokepoint, which applies it
     around the started target and never around a resume/take/cancel continuation. ``None`` deposits
-    nothing (every agent target, a bindingless door). Token discipline: reset in the ``finally``.
+    nothing: a bindingless door, or a door whose start applies its binding around its own drive.
+    Token discipline: reset in the ``finally``.
     """
     if state_binding is None:
         return await start(extras)

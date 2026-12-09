@@ -21,17 +21,16 @@ so the assertion is on what the store persisted, not on what the tool returned.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.settings import HarnessSettings
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
+from ._state_record_support import declare_state, record_path, record_writes, wait_subjects
 
 # The web channel has no vendor (always real); the twilio leg is the 'twilio' mock leg. No
 # scripted-LLM turn runs — a tool target dispatches directly — so the 'llm' seam is unused.
@@ -54,18 +53,7 @@ _MERGE_TOOL = "state_merge"
 # The inbound text maps to the ``patch`` the preset's ``state_merge`` writes; the preset
 # already fixes ``state``, so the turn call is ``state_merge(state=…, patch={last: <text>})``.
 _PAYLOAD_EXPR = "{patch: {last: .message}}"
-
-
-async def _declare_state(api: ApiClient, name: str, default_kind: str) -> None:
-    await api.put(
-        f"/api/states/{name}",
-        json={
-            "description": "e2e conversation-keyed status",
-            "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
-            "subject_kinds": [default_kind],
-            "default_subject_kind": default_kind,
-        },
-    )
+_STATUS_PROPERTIES = {"last": {"type": "string"}}
 
 
 async def _create_merge_preset(api: ApiClient, name: str, state: str) -> None:
@@ -80,22 +68,6 @@ async def _create_merge_preset(api: ApiClient, name: str, state: str) -> None:
     )
 
 
-async def _wait_subjects(api: ApiClient, state: str, count: int) -> list[dict[str, Any]]:
-    async def probe() -> list[dict[str, Any]] | None:
-        page = await api.get(f"/api/states/{state}/subjects")
-        subjects = page["subjects"]
-        return subjects if len(subjects) >= count else None
-
-    return await wait_for_async(probe, deadline=30.0, message=f"state {state!r} never reached {count} subject(s)")
-
-
-def _record_path(state: str, subject: dict[str, Any]) -> str:
-    return (
-        f"/api/states/{state}/records/"
-        f"{subject['target_kind']}/{subject['target_name']}/{subject['kind']}/{subject['key']}"
-    )
-
-
 @pytest.mark.needs("kind:channels:web", "store:redis")
 async def test_web_participant_turn_keys_state_on_thread_and_ledgers_the_conversation_door(
     bridge: BridgeHarness, uniq: Callable[[str], str]
@@ -103,7 +75,7 @@ async def test_web_participant_turn_keys_state_on_thread_and_ledgers_the_convers
     api = bridge.api()  # root client on replica B
     state = uniq("web_status")
     preset = uniq("merge-web").replace("_", "-")
-    await _declare_state(api, state, "thread")
+    await declare_state(api, state, "thread", _STATUS_PROPERTIES)
     await _create_merge_preset(api, preset, state)
 
     identity = uniq("l-web-site").replace("_", "-")
@@ -127,19 +99,19 @@ async def test_web_participant_turn_keys_state_on_thread_and_ledgers_the_convers
     sent = await participant_a.send(marker_a)
     assert sent.status_code == 200, sent.text
 
-    subjects = await _wait_subjects(api, state, 1)
+    subjects = await wait_subjects(api, state, 1)
     subject = subjects[0]["subject"]
     # The turn named no subject; the platform resolved the state's default kind (thread).
     assert subject["kind"] == "thread"
     assert subject["target_kind"] == "tool"
     assert subject["target_name"] == preset
 
-    record = await api.get(_record_path(state, subject))
+    record = await api.get(record_path(state, subject))
     assert record["data"]["last"] == marker_a
 
     # The write ledger carries the conversation door, the turn id, and the actor (the
     # route's execution key the turn ran as) — none of it forgeable by the tool.
-    writes = (await api.get(f"{_record_path(state, subject)}/writes"))["items"]
+    writes = await record_writes(api, record_path(state, subject))
     assert writes, "the conversation turn wrote no ledger row"
     origin = writes[0]["origin"]
     assert origin["door"] == "conversation"
@@ -162,7 +134,7 @@ async def test_web_participant_turn_keys_state_on_thread_and_ledgers_the_convers
     marker_b = uniq("web-b")
     assert (await participant_b.send(marker_b)).status_code == 200
 
-    two = await _wait_subjects(api, state, 2)
+    two = await wait_subjects(api, state, 2)
     keys = {s["subject"]["key"] for s in two}
     assert len(keys) == 2, f"the second participant did not get its own thread record: {two!r}"
 
@@ -172,7 +144,7 @@ async def test_multichannel_target_turn_keys_state_on_person(bridge: BridgeHarne
     api = bridge.api()
     state = uniq("person_status")
     preset = uniq("merge-person").replace("_", "-")
-    await _declare_state(api, state, "person")
+    await declare_state(api, state, "person", _STATUS_PROPERTIES)
     await _create_merge_preset(api, preset, state)
 
     # The target is multichannel, so the door carries a person candidate; the state's
@@ -198,14 +170,14 @@ async def test_multichannel_target_turn_keys_state_on_person(bridge: BridgeHarne
     )
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
 
-    subjects = await _wait_subjects(api, state, 1)
+    subjects = await wait_subjects(api, state, 1)
     subject = subjects[0]["subject"]
     assert subject["kind"] == "person"
     assert subject["key"], "the multichannel turn recorded no person id"
 
-    record = await api.get(_record_path(state, subject))
+    record = await api.get(record_path(state, subject))
     assert record["data"]["last"] == marker
-    writes = (await api.get(f"{_record_path(state, subject)}/writes"))["items"]
+    writes = await record_writes(api, record_path(state, subject))
     assert writes[0]["origin"]["door"] == "conversation"
     # The accountable principal of a person-keyed turn is that very person — the actor the
     # platform stamps equals the subject's person id.
