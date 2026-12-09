@@ -17386,7 +17386,7 @@
       },
       "StateAttach-Input": {
         "additionalProperties": false,
-        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nthe ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject object\nor the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
+        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nan optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject\nobject or the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind; absent, the subject is the ambient door context's candidate of the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
         "properties": {
           "input_injections": {
             "items": {
@@ -17420,12 +17420,20 @@
             "type": "string"
           },
           "subject_expr": {
-            "$ref": "#/components/schemas/TemplatedText-Input",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "x-tai42-expression": {
               "blurb": "the run input the dispatch is about to run on",
               "label": "subject expression",
               "language": "jq",
-              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string",
+              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string — absent, the ambient candidate of the state's declared subject kind",
               "sample": {
                 "account_id": "acct_42"
               }
@@ -17447,15 +17455,14 @@
           }
         },
         "required": [
-          "state",
-          "subject_expr"
+          "state"
         ],
         "title": "StateAttach",
         "type": "object"
       },
       "StateAttach-Output": {
         "additionalProperties": false,
-        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nthe ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject object\nor the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
+        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nan optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject\nobject or the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind; absent, the subject is the ambient door context's candidate of the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
         "properties": {
           "input_injections": {
             "items": {
@@ -17489,12 +17496,20 @@
             "type": "string"
           },
           "subject_expr": {
-            "$ref": "#/components/schemas/TemplatedText-Output",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "x-tai42-expression": {
               "blurb": "the run input the dispatch is about to run on",
               "label": "subject expression",
               "language": "jq",
-              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string",
+              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string — absent, the ambient candidate of the state's declared subject kind",
               "sample": {
                 "account_id": "acct_42"
               }
@@ -17516,8 +17531,7 @@
           }
         },
         "required": [
-          "state",
-          "subject_expr"
+          "state"
         ],
         "title": "StateAttach",
         "type": "object"

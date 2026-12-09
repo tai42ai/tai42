@@ -116,6 +116,7 @@ def _turn_args(route: ConversationRoute):
         "batch": overlap_module.Batch(lead=record, members=[record]),
         "reply_window": NO_REPLY_WINDOW,
         "unseen": NO_UNSEEN,
+        "state_binding": None,
     }
 
 
@@ -166,7 +167,7 @@ async def test_agent_start_expr_owning_thread_id_is_refused(monkeypatch):
 
     outcome, _ = await _run_agent(route)
     assert isinstance(outcome, outcome_module._FailedOutcome)
-    assert "start_expr error" in outcome.error
+    assert "start error" in outcome.error
     assert agent.seen == []  # never driven
 
 

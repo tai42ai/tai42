@@ -28,7 +28,6 @@ from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT, evaluate_do
 from tai42_kit.utils.data import run_jq_bounded
 
 from tai42_skeleton.authz.execution import bind_execution_identity
-from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_tool_route
 from tai42_skeleton.conversations.turn import accessors
@@ -295,6 +294,7 @@ async def _run_tool_turn(
     batch: Batch,
     reply_window: ReplyWindow,
     unseen: ThreadUnseen,
+    state_binding: StateBinding | None,
 ) -> tuple[_ToolOutcome, TargetAction]:
     """Dispatch one tool turn as the route's execution key; return its resolved outcome and target action.
 
@@ -341,6 +341,9 @@ async def _run_tool_turn(
     posted back here. A tool that never parks never fires it; the turn stays byte-identical to
     a plain dispatch. The platform learns nothing of the tool's resume machinery — only that a
     park may deliver later through this bound address.
+
+    ``state_binding`` is the route's door state binding (``None`` for none), handed to ``visit``,
+    which applies it around the start alone.
     """
     acts = _VisitActs()
     payload = _tool_payload(
@@ -377,10 +380,6 @@ async def _run_tool_turn(
         )
         return _tool_error(f"door contract error ({type(exc).__name__})"), acts.action
     kwargs, start_requested = _start_kwargs(payload, contract.start)
-    # The route's optional door binding, read from the target config; handed to ``visit``, which
-    # deposits it around ``start`` alone. A route with no binding deposits nothing.
-    target_config = await cache.get_conversations_manager().target_configs.get(route.target_kind, route.target_name)
-    route_state_binding = target_config.state_binding if target_config is not None else None
     try:
         outcome = await _drive_visit(
             route,
@@ -390,7 +389,7 @@ async def _run_tool_turn(
             contract=contract,
             kwargs=kwargs,
             start_requested=start_requested,
-            route_state_binding=route_state_binding,
+            route_state_binding=state_binding,
             on_act=acts.notice,
         )
     except TurnSupersededError as exc:

@@ -43,11 +43,16 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.settings import HarnessSettings
-from tai42_e2e.webchat import WebChatClient
 
+from ._agent_target_park_support import (
+    ASK_RECORD_PREFIX,
+    PARK_EXPIRY_SECONDS,
+    open_agent_target_web_visitor,
+    park_agent_target_message,
+    park_keys,
+)
 from ._bridge_support import BridgeHarness
 
 # The stack runs no backend worker (every moving part of this leg is in-process), so the module
@@ -74,71 +79,6 @@ pytestmark = [
     ),
 ]
 
-# The registered park-capable agent the route targets: a ``tools_agent`` with the async-ask probe
-# tools baked in (a conversation agent target is invoked with no tool_names, so a bare tools_agent
-# route could never reach a parking tool). Kept in step with ``tai42_e2e_fixtures.park_agent``.
-_PARK_AGENT = "e2e_park_agent"
-
-# The probe-record key prefix ``e2e_agent_async_ask`` writes its one-per-park record under. The
-# parked interaction id is the key's suffix — the id this spec cannot know before the run.
-_ASK_RECORD_PREFIX = "agent_async_ask:"
-
-# Far enough out that the answer always resolves the park first — the expiry reaper never races
-# this leg.
-_PARK_EXPIRY_SECONDS = 3600
-
-
-def _park_keys(bridge: BridgeHarness) -> set[str]:
-    """Every ``e2e_agent_async_ask`` record key currently present."""
-    return {key for key in bridge.stack.record_keys() if key.startswith(_ASK_RECORD_PREFIX)}
-
-
-async def _open_agent_target_web_visitor(bridge: BridgeHarness, uniq: Callable[[str], str], tag: str) -> WebChatClient:
-    """Create a ``target_kind=agent`` web route onto the park-capable probe agent and open its
-    chat page as a first-time visitor, returning the door client bound to the minted session."""
-    identity = uniq(f"{tag}-site").replace("_", "-")
-    route_name = uniq(f"{tag}-route").replace("_", "-")
-    execution_key = uniq(f"{tag}-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=route_name,
-        agent=_PARK_AGENT,
-        execution_key=execution_key,
-        channel="web",
-        our_identity=identity,
-    )
-    base_url = bridge.stack.origin(bridge.stack.port_b)
-    web, page = await WebChatClient.open_page(base_url, identity, store_url=bridge.stack.resources.redis_url)
-    assert page.status_code == 200, page.text
-    return web
-
-
-async def _park_a_message(bridge: BridgeHarness, web: WebChatClient, marker: str, before: set[str]) -> str:
-    """Send ``marker`` into the visitor's conversation, assert the AGENT turn PARKED SILENTLY, and
-    return the parked ``interaction_id``.
-
-    The park barrier is the probe tool's own record: the async ask ran, so the turn reached the
-    park. For a silent turn (no outbound send, no readable channel id) that side effect is the
-    completion barrier the turn otherwise lacks. ``before`` is the key set captured ahead of the
-    send, so the ONE new key names THIS park on a stack shared with other specs."""
-    sent = await web.send(marker)
-    assert sent.status_code == 200, sent.text
-
-    async def fresh() -> str | None:
-        new = _park_keys(bridge) - before
-        assert len(new) <= 1, f"more than one park was raised while this spec ran: {new!r}"
-        return next(iter(new)) if new else None
-
-    key = await wait_for_async(fresh, deadline=40.0, message="the agent turn never reached its async park")
-    interaction_id = key[len(_ASK_RECORD_PREFIX) :]
-
-    # Silent: the parked turn posted nothing back — the transcript holds only the inbound message.
-    replayed = await web.frames()
-    exchange = [(data["direction"], data["text"]) for event, data in replayed if event == "chat.message"]
-    assert [direction for direction, _text in exchange] == ["in"], f"a parked turn must post no reply, saw {exchange!r}"
-    assert marker in exchange[0][1]
-    return interaction_id
-
 
 async def test_agent_target_park_delivers_its_resumed_answer_back_to_the_conversation(
     agent_route_bridge: BridgeHarness, llm_stub: LlmStub, uniq: Callable[[str], str]
@@ -152,17 +92,17 @@ async def test_agent_target_park_delivers_its_resumed_answer_back_to_the_convers
             {
                 "tool_call": {
                     "name": "e2e_agent_async_ask",
-                    "arguments": {"question": uniq("atdeliver-q"), "expiry_seconds": _PARK_EXPIRY_SECONDS},
+                    "arguments": {"question": uniq("atdeliver-q"), "expiry_seconds": PARK_EXPIRY_SECONDS},
                 }
             },
             {"content": answer},
         ]
     )
 
-    web = await _open_agent_target_web_visitor(bridge, uniq, "atdeliver")
-    before = _park_keys(bridge)
+    web = await open_agent_target_web_visitor(bridge, uniq, "atdeliver")
+    before = park_keys(bridge)
     marker = uniq("atdeliver-msg")
-    interaction_id = await _park_a_message(bridge, web, marker, before)
+    interaction_id = await park_agent_target_message(bridge, web, marker, before)
 
     # Answer the park out of band through replica A's interactions door. That door claims the
     # answer and fires the AGENTS PLUGIN's ``agent_resume``, which drives the parked graph to its
@@ -187,7 +127,7 @@ async def test_agent_target_park_delivers_its_resumed_answer_back_to_the_convers
     )
 
     # The parked tool's ask ran EXACTLY ONCE — the resume substituted the answer, never re-ran it.
-    assert len(bridge.stack.records(f"{_ASK_RECORD_PREFIX}{interaction_id}")) == 1
+    assert len(bridge.stack.records(f"{ASK_RECORD_PREFIX}{interaction_id}")) == 1
 
     # The park resolved exactly once: a second answer through the door is refused, and the
     # transcript still holds ONE copy of the delivered answer.

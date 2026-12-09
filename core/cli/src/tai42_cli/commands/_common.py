@@ -307,6 +307,12 @@ def load_json_object_arg(
     return None
 
 
+def refuse_value_with_its_clear(option: str, *, given: bool, cleared: bool) -> None:
+    """Refuse ``option`` given together with its ``--clear-*`` twin: setting and removing a field at once."""
+    if given and cleared:
+        raise typer.BadParameter(f"pass either {option} or --clear-{option.removeprefix('--')}, not both")
+
+
 def load_text_arg(
     inline: str | None,
     file: str | None,

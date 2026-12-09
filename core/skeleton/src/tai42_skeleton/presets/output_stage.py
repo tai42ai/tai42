@@ -17,13 +17,13 @@ from tai42_contract.presets import PresetOutputStage
 from tai42_kit.interactions.park_marker import read_resume_buffered_marker, read_suspended_interaction_marker
 from tai42_kit.presets import PresetOutputError, run_output_stage
 
-from tai42_skeleton.tools.binding.result import _tool_result_value
 from tai42_skeleton.tools.reveal_gate import (
     inprocess_reveal_gate,
     secret_was_revealed,
     stowed_park,
     stowed_reveal_payload,
 )
+from tai42_skeleton.tools.run_value import _tool_result_value
 from tai42_skeleton.tools.stage_frames import StageFrame
 
 

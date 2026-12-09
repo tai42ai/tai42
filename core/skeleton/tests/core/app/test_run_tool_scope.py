@@ -57,6 +57,7 @@ class TestRunToolMonitoring:
         # see a REAL empty retry registry (no declarations), never a Mock
         # "policy" — this test proves the no-policy path opens no span.
         app_mock._tool_retry_registry = ToolRetryRegistry()
+        app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
         binding = ToolBinding(app_mock)
         binding.get_tool = _async_return(_function_tool(my_tool))
 
@@ -89,6 +90,7 @@ def test_run_tool_resolves_fastmcp_context_injection():
     function_tool = FunctionTool.from_function(ctx_tool)
     app_mock = MagicMock(spec=server_module.TaiMCP)
     app_mock._tool_retry_registry = ToolRetryRegistry()
+    app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
     binding.get_tool = _async_return(function_tool)
 

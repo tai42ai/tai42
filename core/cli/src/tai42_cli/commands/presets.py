@@ -20,8 +20,10 @@ from tai42_cli.commands._common import (
     load_text_arg,
     parse_extension_combos,
     parse_json_object,
+    refuse_value_with_its_clear,
     seg,
 )
+from tai42_cli.commands._state_binding_options import StateBindingFileOption, StateBindingOption, load_state_binding
 
 app = typer.Typer(
     name="presets",
@@ -51,7 +53,6 @@ _KWARGS_HELP = f"Baked fixed kwargs as a JSON object. {_KWARGS_REFERENCE_SENTENC
 
 
 _SCHEMA_HELP = "A JSON Schema object, or a template reference object."
-_STATE_BINDING_HELP = 'The preset\'s state binding as a JSON object: {"states": [...]}.'
 _INPUT_MAP_HELP = (
     "A jq program that turns the caller's input (.) into the base tool's arguments; $fixed holds the "
     "preset's fixed kwargs. Needs --input-schema."
@@ -66,8 +67,6 @@ _OutputSchema = Annotated[str | None, typer.Option("--output-schema", help=_SCHE
 _OutputSchemaFile = Annotated[str | None, typer.Option("--output-schema-file", help=_OBJECT_FILE_HELP)]
 _InputSchema = Annotated[str | None, typer.Option("--input-schema", help=_SCHEMA_HELP)]
 _InputSchemaFile = Annotated[str | None, typer.Option("--input-schema-file", help=_OBJECT_FILE_HELP)]
-_StateBinding = Annotated[str | None, typer.Option("--state-binding", help=_STATE_BINDING_HELP)]
-_StateBindingFile = Annotated[str | None, typer.Option("--state-binding-file", help=_OBJECT_FILE_HELP)]
 _InputMap = Annotated[str | None, typer.Option("--input-map", help=_INPUT_MAP_HELP)]
 _InputMapFile = Annotated[str | None, typer.Option("--input-map-file", help=_TEXT_FILE_HELP)]
 _InputMapTemplate = Annotated[str | None, typer.Option("--input-map-template", help=_MAP_TEMPLATE_HELP)]
@@ -146,12 +145,7 @@ def _body_fields(options: _BodyFieldOptions, *, kwargs_file: str | None) -> dict
             param_hint="--input-schema",
             file_param_hint="--input-schema-file",
         ),
-        "state_binding": load_json_object_arg(
-            options.state_binding,
-            options.state_binding_file,
-            param_hint="--state-binding",
-            file_param_hint="--state-binding-file",
-        ),
+        "state_binding": load_state_binding(options.state_binding, options.state_binding_file),
         "input_map": _map_arg(
             options.input_map, options.input_map_file, options.input_map_template, option="--input-map"
         ),
@@ -166,9 +160,7 @@ def _cleared_fields(options: _BodyFieldOptions, clears: dict[str, bool]) -> dict
     """The cleared fields, each sent as ``null``; a field given with its clear is a usage error."""
     given = options.given()
     for field, clear in clears.items():
-        if clear and given[field]:
-            option = "--" + field.replace("_", "-")
-            raise typer.BadParameter(f"pass either {option} or --clear-{option[2:]}, not both")
+        refuse_value_with_its_clear("--" + field.replace("_", "-"), given=given[field], cleared=clear)
     return {field: None for field, clear in clears.items() if clear}
 
 
@@ -214,8 +206,8 @@ def create_preset(
     output_schema_file: _OutputSchemaFile = None,
     input_schema: _InputSchema = None,
     input_schema_file: _InputSchemaFile = None,
-    state_binding: _StateBinding = None,
-    state_binding_file: _StateBindingFile = None,
+    state_binding: StateBindingOption = None,
+    state_binding_file: StateBindingFileOption = None,
     input_map: _InputMap = None,
     input_map_file: _InputMapFile = None,
     input_map_template: _InputMapTemplate = None,
@@ -327,8 +319,8 @@ def save_version(
     output_schema_file: _OutputSchemaFile = None,
     input_schema: _InputSchema = None,
     input_schema_file: _InputSchemaFile = None,
-    state_binding: _StateBinding = None,
-    state_binding_file: _StateBindingFile = None,
+    state_binding: StateBindingOption = None,
+    state_binding_file: StateBindingFileOption = None,
     input_map: _InputMap = None,
     input_map_file: _InputMapFile = None,
     input_map_template: _InputMapTemplate = None,
@@ -468,8 +460,8 @@ def validate_preset(
     output_schema_file: _OutputSchemaFile = None,
     input_schema: _InputSchema = None,
     input_schema_file: _InputSchemaFile = None,
-    state_binding: _StateBinding = None,
-    state_binding_file: _StateBindingFile = None,
+    state_binding: StateBindingOption = None,
+    state_binding_file: StateBindingFileOption = None,
     input_map: _InputMap = None,
     input_map_file: _InputMapFile = None,
     input_map_template: _InputMapTemplate = None,

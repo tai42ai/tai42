@@ -8,12 +8,10 @@ from contextlib import asynccontextmanager
 import pytest
 from tai42_contract.conversations import (
     ReplyTexts,
-    TargetConversationConfig,
 )
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils import render as door_contract_module
 
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
@@ -40,7 +38,6 @@ from .conftest import (
     _tool_channel_route,
     _wire,
     _wire_tool,
-    durable_manager,
 )
 
 
@@ -190,6 +187,7 @@ async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(env, monk
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
+        state_binding=None,
     )
     # The caller-ask is dropped silently — it parks nowhere.
     assert isinstance(outcome, outcome_module._SilentOutcome)
@@ -221,6 +219,7 @@ async def test_a_tool_caller_ask_with_reply_and_resume_lands(env, monkeypatch):
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
+        state_binding=None,
     )
     assert isinstance(outcome, outcome_module._ResolvedOutcome)
 
@@ -854,20 +853,13 @@ async def test_tool_target_over_the_api_door_silent_sync_wait_returns_the_marker
 
 
 async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocation(env, monkeypatch) -> None:
-    # The real ``_run_tool_turn`` seam reads the target config's binding and deposits it on the
-    # ambient ToolInvocation around the tool dispatch, so the chokepoint carries it forward.
+    # The real ``_run_tool_turn`` seam deposits the route's binding it is handed on the ambient
+    # ToolInvocation around the tool dispatch, so the chokepoint carries it forward.
     from tai42_contract.states import StateAttach, StateBinding
     from tai42_contract.tools import current_tool_invocation
 
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
     route = _tool_channel_route(start_expr=".")
-
-    class _Cfg:
-        async def get(self, target_kind, target_name):
-            return TargetConversationConfig(target_kind=target_kind, target_name=target_name, state_binding=binding)
-
-    manager = durable_manager(target_configs=_Cfg())
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(tool_turn_module, "tai42_app", _FakeTemplateApp())
     monkeypatch.setattr(door_contract_module, "tai42_app", _FakeTemplateApp())
 
@@ -900,6 +892,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
+        state_binding=binding,
     )
     assert seen["binding"] == binding
 

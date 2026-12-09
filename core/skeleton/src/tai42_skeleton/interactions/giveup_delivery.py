@@ -25,6 +25,7 @@ from tai42_skeleton.interactions.continuation import (
     _deliver_run_outcome,
     _deliver_terminal,
     apply_terminal_stages,
+    giveup_drive_value,
 )
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.tools.stage_frames import drive_output_stages
@@ -64,14 +65,16 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     and deferred binding, and the park's continuation identity (``fingerprint`` is the key
     fingerprint the park captured), origin, chain lineage, state context, caller-ask landing and
     captured preset output stages (a handler settling a chained terminal applies the chained stages).
-    The outermost outcome a handler returns is delivered exactly as a drive's would be: a handled
-    answer SUCCEEDED after the park's terminal stages map it (a stage's refusal is delivered as the
+    The outermost outcome a handler returns is delivered exactly as a drive's would be: reduced to
+    the value a drive returns (:func:`giveup_drive_value`), a handled answer is delivered SUCCEEDED
+    after the park's terminal stages map it (a stage's refusal is delivered as the
     preset's FAILED), a ``RunFailed`` FAILED, a re-park nothing.
 
     When no driver owns a record of the park, the platform delivers the run's single FAILED itself —
     fire the run's address, else a ``failed`` waiting outcome on its subject, else drop — keyed by the
     run's ``completion_id``. A park of a torn-down run never reaches the give-up: the kill walk clears
-    its ticket. A handler that raises
+    its ticket. A handler that raises, or returns a value a drive would refuse (the
+    :class:`~tai42_skeleton.tools.run_value.ToolResultEncodingError` of :func:`giveup_drive_value`),
     is logged, the FAILED is still delivered so the door learns the run failed, and the error is
     re-raised.
     """
@@ -80,8 +83,8 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     candidates = (
         request.continuation_state_context.candidates if request.continuation_state_context is not None else None
     )
-    if request.continuation_identity is None:
-        raise RuntimeError(f"async interaction {request.interaction_id!r} carries no continuation identity")
+    if request.continuation_identity is None or request.continuation_tool is None:
+        raise RuntimeError(f"async interaction {request.interaction_id!r} lacks its continuation identity or tool")
     deferred_ctx: AbstractContextManager[Any] = (
         deferred_binding_scope(request.deferred_binding, dict(request.run_input), request.door_id)
         if request.deferred_binding is not None and request.run_input is not None and request.door_id is not None
@@ -102,10 +105,11 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
                 mark_detached=True,
             ):
                 handled = await fire_park_giveup(request.interaction_id, _abandoned_failure(request.interaction_id))
+        value = None if handled is None else giveup_drive_value(request.continuation_tool, handled)
     except Exception:
         logger.error(
-            "park give-up for interaction %s failed in its driver's give-up handler; delivering FAILED to the "
-            "run's address",
+            "park give-up for interaction %s failed in its driver's give-up handler or its value; delivering "
+            "FAILED to the run's address",
             request.interaction_id,
             exc_info=True,
         )
@@ -115,7 +119,7 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
         await _deliver_abandoned(store, request, candidates)
         return
     try:
-        result = await apply_terminal_stages(request.deferred_output_stages, handled.result)
+        result = await apply_terminal_stages(request.deferred_output_stages, value)
     except RunTerminalFailed as exc:
         result = RunFailed(outcome=exc.outcome, reply=exc.reply)
     await _deliver_run_outcome(
@@ -125,6 +129,7 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
         delivery=request.delivery,
         run_delivery_id=request.run_delivery_id,
         candidates=candidates,
+        park_context=request.continuation_state_context,
         deferred_binding=request.deferred_binding,
         run_input=request.run_input,
         door_id=request.door_id,

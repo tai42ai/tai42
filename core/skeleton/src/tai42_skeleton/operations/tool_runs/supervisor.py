@@ -42,7 +42,7 @@ from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
-from tai42_skeleton.tools.binding import ToolResultEncodingError, find_lone_surrogate
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_lone_surrogate
 
 from .models import _DEFAULT_CANCEL_REASON, _FAILED, _PARKED, _SUCCEEDED
 from .store import ToolRunStore

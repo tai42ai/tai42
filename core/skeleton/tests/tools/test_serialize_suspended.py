@@ -1,5 +1,5 @@
 """A ``SuspendedInteraction`` (the async-park sentinel) survives BOTH tool-dispatch
-paths by TYPE — the direct FunctionTool run (``_serialize_result``) and the preset
+paths by TYPE — the direct FunctionTool run (``serialize_tool_result``) and the preset
 (``TransformedTool``) run — never flattened to a plain dict.
 
 If the preset path flattened it, the turn engine's type-based park recognition would
@@ -21,22 +21,22 @@ from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.result import _serialize_result
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
+from tai42_skeleton.tools.run_value import serialize_tool_result
 
 _MOD = "tests.app._fixtures.suspend_tool"
 
 
 def test_serialize_result_preserves_suspended_interaction():
     sentinel = SuspendedInteraction(interaction_id="i1")
-    assert _serialize_result(sentinel) is sentinel
+    assert serialize_tool_result(sentinel) is sentinel
 
 
 def test_serialize_result_preserves_resume_buffered():
     # The other non-terminal park signal (a resume that left sibling asks open) is kept BY TYPE too,
     # so the delivery chokepoint and the visit recognise a still-parked step, never a terminal.
     buffered = ResumeBuffered(remaining_ids=["r1"])
-    assert _serialize_result(buffered) is buffered
+    assert serialize_tool_result(buffered) is buffered
 
 
 def test_preset_path_preserves_resume_buffered():
@@ -54,8 +54,8 @@ def test_preset_path_preserves_resume_buffered():
 
 
 def test_serialize_result_still_serializes_plain_values():
-    assert _serialize_result({"a": 1}) == {"a": 1}
-    assert _serialize_result("hi") == "hi"
+    assert serialize_tool_result({"a": 1}) == {"a": 1}
+    assert serialize_tool_result("hi") == "hi"
 
 
 def _manifest() -> dict:

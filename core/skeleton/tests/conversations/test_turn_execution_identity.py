@@ -70,7 +70,7 @@ def _manifest() -> Manifest:
 
 
 class _ToolInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class ToolCallingAgent(MemorylessTestAgent):

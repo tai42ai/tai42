@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import BaseModel
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
+from tai42_contract.template import TemplatedText
 from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
@@ -57,7 +58,7 @@ class _DictManager(BaseConversationsManager):
 
 
 class _RelayInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class _RelayAgent(MemorylessTestAgent):

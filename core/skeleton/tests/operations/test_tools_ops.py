@@ -272,7 +272,7 @@ async def test_run_tool_unencodable_result_is_a_502_bad_tool_output(monkeypatch:
     # naming the tool and the offending JSON path — the tool's OUTPUT is at fault, never the
     # 500 the wire encode would otherwise trigger.
     from tai42_skeleton.operations.errors import UpstreamError
-    from tai42_skeleton.tools.binding import ToolResultEncodingError
+    from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
     tools = _Tools({"emits"}, run_exc=ToolResultEncodingError("emits", "$.token"))
     _install(monkeypatch, tools=tools)
@@ -296,7 +296,7 @@ async def test_run_tool_unencodable_key_502_body_is_ascii_safe_and_encodes(monke
     import json
 
     from tai42_skeleton.operations.errors import UpstreamError
-    from tai42_skeleton.tools.binding import ToolResultEncodingError
+    from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
     safe_key_path = f"$.{chr(0xD83D)!a}"
     tools = _Tools({"emits"}, run_exc=ToolResultEncodingError("emits", safe_key_path))

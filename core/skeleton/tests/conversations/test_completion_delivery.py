@@ -21,6 +21,7 @@ import pytest
 from pydantic import BaseModel
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute, ReplyTexts
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
+from tai42_contract.template import TemplatedText
 from tests._helpers import AddressingChannel
 
 from tai42_skeleton.conversations import cache as cache_module
@@ -45,7 +46,7 @@ from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 
 class _EchoInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class FakeChannel(AddressingChannel):

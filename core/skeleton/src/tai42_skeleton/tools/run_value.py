@@ -3,6 +3,8 @@
 Keeps ``SecretValue`` wrapped.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import orjson
@@ -24,7 +26,7 @@ class ToolResultEncodingError(Exception):
     Carries the ``tool_name`` that produced it and the ``json_path`` of the offending
     string leaf, so each door refuses loudly — naming the tool and the location — without
     ever putting the un-encodable value into the error (which would itself fail to encode).
-    A standalone exception rather than an ``OperationError``: the ``tools/binding`` layer
+    A standalone exception rather than an ``OperationError``: this module
     does not import ``operations``; each door maps it to its own edge error.
     """
 
@@ -40,7 +42,7 @@ class UnencodableLeafError(Exception):
 
     Raised inside the fallback walk when a leaf (a pydantic model / dataclass holding a lone
     surrogate in a dict key it owns, or another member JSON cannot encode) fails to reduce —
-    WITHOUT deep-reducing its internals. Never leaves ``result.py`` as itself: each reduction
+    WITHOUT deep-reducing its internals. Never leaves ``run_value`` as itself: each reduction
     point catches it and re-raises the door-appropriate named error (``ToolResultEncodingError``
     / edge error) carrying the same path, so a bad leaf becomes the named refusal, never a 500.
     """
@@ -148,7 +150,7 @@ def _tool_result_value(result: Any) -> Any:
     included, the value a direct call of that base returns.
     """
     if result.is_error:
-        return _serialize_result(result.to_mcp_result())
+        return serialize_tool_result(result.to_mcp_result())
     structured = result.structured_content
     meta = result.meta or {}
     # ``ToolResult.__init__`` already reduced ``structured_content`` with ``to_jsonable_python``
@@ -207,7 +209,7 @@ def _jsonable_or_keep_walkable(value: Any) -> Any:
         return _jsonable_keeping_secrets(value)
 
 
-def _serialize_result(result: Any) -> Any:
+def serialize_tool_result(result: Any) -> Any:
     """Reduce a direct tool-run return to a JSON-native value.
 
     A live fastmcp media object (``Image`` / ``Audio`` / ``File``) is NOT
@@ -241,3 +243,38 @@ def _serialize_result(result: Any) -> Any:
     elif isinstance(result, File):
         result = result.to_resource_content()
     return _jsonable_or_keep_walkable(result)
+
+
+@contextmanager
+def naming_unencodable_leaf(tool_name: str) -> Iterator[None]:
+    """Re-raise an :class:`UnencodableLeafError` raised inside as ``tool_name``'s :class:`ToolResultEncodingError`."""
+    try:
+        yield
+    except UnencodableLeafError as exc:
+        raise ToolResultEncodingError(tool_name, exc.path) from exc
+
+
+def refuse_unencodable(tool_name: str, value: Any) -> None:
+    """Refuse a reduced run value no JSON encoder can render: a lone UTF-16 surrogate it kept walkable.
+
+    Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path. A park signal is a
+    marker object, never a wire result, and is not checked.
+    """
+    if isinstance(value, (SuspendedInteraction, ResumeBuffered)):
+        return
+    offending_path = find_lone_surrogate(value)
+    if offending_path is not None:
+        raise ToolResultEncodingError(tool_name, offending_path)
+
+
+def tool_run_value(tool_name: str, result: Any) -> Any:
+    """The value a run of ``tool_name`` returns when its callable body returned ``result``.
+
+    ``result`` reduced by :func:`serialize_tool_result`, refused with the
+    :class:`ToolResultEncodingError` naming ``tool_name`` and the path when no JSON encoder can
+    render it: a leaf the reduction cannot render, or a lone surrogate (:func:`refuse_unencodable`).
+    """
+    with naming_unencodable_leaf(tool_name):
+        value = serialize_tool_result(result)
+    refuse_unencodable(tool_name, value)
+    return value

@@ -34,10 +34,10 @@ from tai42_kit.utils.unset import UNSET, without_unset
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.result import UnencodableLeafError, _serialize_result, find_lone_surrogate
 from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _resolved_signature
 from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
 from tai42_skeleton.tools.tier import enforce_run_tier
 
 logger = logging.getLogger(__name__)
@@ -102,20 +102,15 @@ def _validated_arguments(tool_name: str, target: Callable[..., Any], arguments: 
 def _refuse_unencodable_client_result(tool_name: str, result: Any) -> None:
     """Raise a model-visible :class:`ClientToolError` if ``result`` cannot be JSON-encoded.
 
-    The RAW return is reduced FIRST (so a pydantic/dataclass return cannot slip a surrogate
-    through un-walked) and walked for a lone UTF-16 surrogate; on a hit the model receives a
-    named tool error identifying the tool and the JSON path, never a crash when an engine later
-    encodes the value. A leaf the reduction cannot render at all surfaces as
-    ``UnencodableLeafError`` carrying that leaf's path — the same named refusal.
+    The RAW return takes the reduction and the check a ``run_tool`` value takes
+    (:func:`tool_run_value`), so a pydantic/dataclass return cannot slip a surrogate through
+    un-walked; a refusal reaches the model as a named tool error identifying the tool and the JSON
+    path, never a crash when an engine later encodes the value.
     """
     try:
-        offending_path = find_lone_surrogate(_serialize_result(result))
-    except UnencodableLeafError as exc:
-        offending_path = exc.path
-    if offending_path is not None:
-        raise ClientToolError(
-            tool_name, f"tool {tool_name!r} produced a result that cannot be JSON-encoded at {offending_path}"
-        )
+        tool_run_value(tool_name, result)
+    except ToolResultEncodingError as exc:
+        raise ClientToolError(tool_name, str(exc)) from exc
 
 
 async def _invoke_tool_body(target: Callable[..., Any], kwargs: dict[str, Any], tool_name: str) -> Any:

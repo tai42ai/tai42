@@ -142,8 +142,9 @@ class StateAttach(BaseModel):
     """One state attached by a binding.
 
     Carries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),
-    the ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject object
-    or the record KEY, its scope taken from the ambient door context and its kind from the state's
+    an optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject
+    object or the record KEY, its scope taken from the ambient door context and its kind from the state's
+    declared subject kind; absent, the subject is the ambient door context's candidate of the state's
     declared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate
     over the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud
     error, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.
@@ -154,18 +155,21 @@ class StateAttach(BaseModel):
     state: str
     templates: list[str] = Field(default_factory=list[str])
     subject_expr: Annotated[
-        TemplatedText,
+        TemplatedText | None,
         Field(
             json_schema_extra={
                 EXPRESSION_ANNOTATION_KEY: expression_annotation(
                     label="subject expression",
                     blurb="the run input the dispatch is about to run on",
-                    returns="a full subject object {target_kind, target_name, kind, key}, or a bare key string",
+                    returns=(
+                        "a full subject object {target_kind, target_name, kind, key}, or a bare key string — "
+                        "absent, the ambient candidate of the state's declared subject kind"
+                    ),
                     sample={"account_id": "acct_42"},
                 )
             }
         ),
-    ]
+    ] = None
     scope_expr: Annotated[
         TemplatedText | None,
         Field(

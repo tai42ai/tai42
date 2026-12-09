@@ -253,6 +253,7 @@ Each `(target_kind, target_name)` may carry a `TargetConversationConfig`:
 |---|---|
 | `multichannel` | `bool`, default `false`. Opts the target into person linking. With it off, `/link`, `/unlink` and any pair code reach the target as ordinary text — no behavior change. |
 | `greeting_template` | `str \| None`, default `None`. A first-contact greeting. `None` means no greeting; a blank string is refused — `null` is the spelling for "no greeting". |
+| `state_binding` | `StateBinding \| None`, default `None`. The state binding the route applies around each turn of its target, agent or tool: its injections land in the run input before the run, and its updates evaluate over the run's value after a successful run. A `subject_expr` may be omitted: the subject is then the turn's own conversation (the ambient door context's candidate of the state's declared subject kind). |
 
 `greeting_template` may reference **only** the `{pairing_code}` placeholder; any
 other `{...}` field is refused at write time so a typo cannot render literally.
@@ -264,13 +265,23 @@ from the same address carries no greeting. It also fires **only on a
 a greeting set on a target with multichannel off stays inert until multichannel is
 enabled (the two fields are accepted independently).
 
-Set it over the config API / CLI (`config-set` is an upsert and requires the agent
-or tool target to exist):
+Set it over the config API / CLI. The `PUT` replaces the whole config; `config-set`
+reads the stored config first and changes only the fields given, so every omitted
+field keeps its stored value (a config that does not exist yet is created, the rest
+at their defaults; the agent or tool target must exist). `--state-binding` takes the
+binding as a JSON object and `--state-binding-file` reads it from a file (`-` for
+stdin); the two are mutually exclusive. `--clear-greeting-template` and
+`--clear-state-binding` remove the field, and each is refused together with its own
+value option:
 
 ```bash
 # PUT /api/conversation-configs/{target_kind}/{target_name}
 tai conversations config-set agent assistant --multichannel \
   --greeting-template 'Hi! Pair another channel with {pairing_code}'
+tai conversations config-set agent assistant \
+  --state-binding '{"states": [{"state": "status", "input_injections": [{"jq": {"content": ".note"}, "into": "context"}]}]}'
+tai conversations config-set agent assistant --state-binding-file binding.json
+tai conversations config-set agent assistant --clear-state-binding --clear-greeting-template
 tai conversations config-list                  # GET /api/conversation-configs
 tai conversations config-get agent assistant   # GET .../{target_kind}/{target_name}
 tai conversations config-delete agent assistant # DELETE .../{target_kind}/{target_name}

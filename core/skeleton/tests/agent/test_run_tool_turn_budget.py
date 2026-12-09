@@ -266,6 +266,27 @@ def test_nested_turn_budget_reuses_outer_window_and_disarms_cleanly(set_turn_tim
     asyncio.run(run())
 
 
+def test_live_caller_turn_arms_the_budget_once_and_a_nested_astream_drive_opens_no_second_window(set_turn_timeout):
+    from tai42_skeleton.tools.turn_budget import drive_live_caller_astream, live_caller_turn
+
+    set_turn_timeout("5")
+
+    async def _events():
+        assert _turn_budget_armed.get() is True
+        yield "event"
+
+    async def run() -> None:
+        assert _turn_budget_armed.get() is False
+        async with live_caller_turn():
+            assert _turn_budget_armed.get() is True
+            async with drive_live_caller_astream(_events()) as events:
+                assert [event async for event in events] == ["event"]
+            assert _turn_budget_armed.get() is True
+        assert _turn_budget_armed.get() is False
+
+    asyncio.run(run())
+
+
 def test_turn_budget_unset_runs_unbounded():
     # No env set: the budget is None, so the arming primitive is a pure pass-through —
     # it never arms and a block far slower than any nonexistent limit still completes.

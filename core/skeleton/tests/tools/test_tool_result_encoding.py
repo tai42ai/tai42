@@ -20,8 +20,8 @@ from tai42_contract.tools import TOOL_META_PAUSES
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding import result as result_module
-from tai42_skeleton.tools.binding.result import (
+from tai42_skeleton.tools import run_value
+from tai42_skeleton.tools.run_value import (
     ToolResultEncodingError,
     UnencodableLeafError,
     _jsonable_or_keep_walkable,
@@ -264,7 +264,7 @@ def test_the_encoder_fast_path_answers_exactly_as_the_walk(case: str) -> None:
 
 def test_a_clean_result_is_decided_without_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
     walked: list[object] = []
-    monkeypatch.setattr(result_module, "_walk_lone_surrogate", lambda value, path: walked.append(value))
+    monkeypatch.setattr(run_value, "_walk_lone_surrogate", lambda value, path: walked.append(value))
 
     assert find_lone_surrogate({"rows": [{"id": 1, "token": SecretValue("plain")}], "t": ("a", "b")}) is None
     assert walked == []

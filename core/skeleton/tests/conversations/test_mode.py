@@ -86,7 +86,7 @@ def _route_named(route_name: str, initial_mode: str, our_identity: str) -> Conve
 
 
 class _AgentInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class _MemoryAgent(MemorylessTestAgent):

@@ -742,7 +742,7 @@ def test_conversations_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 0, result.output
 
 
-def test_conversations_config_list_get_set_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_conversations_config_list_get_delete(monkeypatch: pytest.MonkeyPatch) -> None:
     def list_handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/conversation-configs"
         return data_response({"items": [{"target_name": "assistant"}]})
@@ -755,34 +755,155 @@ def test_conversations_config_list_get_set_delete(monkeypatch: pytest.MonkeyPatc
 
     assert run_cli(monkeypatch, get_handler, ["conversations", "config-get", "agent", "assistant"]).exit_code == 0
 
-    def set_handler(request: httpx.Request) -> httpx.Response:
-        assert request.method == "PUT"
-        assert request.url.path == "/api/conversation-configs/agent/assistant"
-        body = json.loads(request.content)
-        assert body["multichannel"] is True
-        assert body["greeting_template"] == "Hi {pairing_code}"
-        return data_response({"created": True})
-
-    assert (
-        run_cli(
-            monkeypatch,
-            set_handler,
-            [
-                "conversations",
-                "config-set",
-                "agent",
-                "assistant",
-                "--multichannel",
-                "--greeting-template",
-                "Hi {pairing_code}",
-            ],
-        ).exit_code
-        == 0
-    )
-
     def delete_handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "DELETE"
         assert request.url.path == "/api/conversation-configs/agent/assistant"
         return data_response({"deleted": True})
 
     assert run_cli(monkeypatch, delete_handler, ["conversations", "config-delete", "agent", "assistant"]).exit_code == 0
+
+
+_CONFIG_PATH = "/api/conversation-configs/tool/relay"
+_BINDING = {"states": [{"state": "status", "input_injections": [{"jq": {"content": ".note"}, "into": "context"}]}]}
+_STORED_CONFIG = {
+    "target_kind": "tool",
+    "target_name": "relay",
+    "multichannel": True,
+    "greeting_template": "Hi {pairing_code}",
+    "state_binding": _BINDING,
+}
+
+
+def _config_server(stored: dict | None, puts: list[dict]):
+    """A fake config door: GET serves ``stored`` (a 404 when ``None``), PUT records its body."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == _CONFIG_PATH
+        if request.method == "GET":
+            if stored is None:
+                return error_response("conversation config not found: tool/relay", 404)
+            return data_response(stored)
+        assert request.method == "PUT"
+        body = json.loads(request.content)
+        puts.append(body)
+        return data_response({"created": stored is None, "target_kind": "tool", "target_name": "relay", "config": body})
+
+    return handler
+
+
+def _config_set(
+    monkeypatch: pytest.MonkeyPatch, stored: dict | None, extra: list[str], *, stdin: str | None = None
+) -> dict:
+    puts: list[dict] = []
+    result = run_cli(
+        monkeypatch, _config_server(stored, puts), ["conversations", "config-set", "tool", "relay", *extra], stdin=stdin
+    )
+    assert result.exit_code == 0, result.output
+    assert len(puts) == 1
+    return puts[0]
+
+
+def _config_set_refused(monkeypatch: pytest.MonkeyPatch, extra: list[str]) -> str:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never reached
+        raise AssertionError("a refused command sent a request")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "config-set", "tool", "relay", *extra])
+    assert result.exit_code != 0
+    return visible(result.output)
+
+
+@pytest.mark.parametrize(
+    ("extra", "changed"),
+    [
+        (["--greeting-template", "Hello {pairing_code}"], {"greeting_template": "Hello {pairing_code}"}),
+        (["--no-multichannel"], {"multichannel": False}),
+        (
+            ["--state-binding", '{"states": [{"state": "other"}]}'],
+            {"state_binding": {"states": [{"state": "other"}]}},
+        ),
+        ([], {}),
+    ],
+    ids=["greeting", "multichannel", "binding", "nothing"],
+)
+def test_config_set_keeps_every_stored_field_it_is_not_given(
+    monkeypatch: pytest.MonkeyPatch, extra: list[str], changed: dict
+) -> None:
+    body = _config_set(monkeypatch, _STORED_CONFIG, extra)
+    assert body == {
+        "multichannel": True,
+        "greeting_template": "Hi {pairing_code}",
+        "state_binding": _BINDING,
+        **changed,
+    }
+
+
+def test_config_set_reads_the_state_binding_inline_from_a_file_and_from_stdin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    assert _config_set(monkeypatch, None, ["--state-binding", json.dumps(_BINDING)])["state_binding"] == _BINDING
+    source = tmp_path / "binding.json"
+    source.write_text(json.dumps(_BINDING))
+    assert _config_set(monkeypatch, None, ["--state-binding-file", str(source)])["state_binding"] == _BINDING
+    assert (
+        _config_set(monkeypatch, None, ["--state-binding-file", "-"], stdin=json.dumps(_BINDING))["state_binding"]
+        == _BINDING
+    )
+
+
+@pytest.mark.parametrize("field", ["state_binding", "greeting_template"])
+def test_config_set_clear_sends_the_field_as_null_and_keeps_the_rest(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    body = _config_set(monkeypatch, _STORED_CONFIG, ["--clear-" + field.replace("_", "-")])
+    expected = {key: value for key, value in _STORED_CONFIG.items() if key not in ("target_kind", "target_name")}
+    assert body == {**expected, field: None}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--state-binding", "{}", "--clear-state-binding"],
+        ["--state-binding-file", "-", "--clear-state-binding"],
+        ["--greeting-template", "Hi", "--clear-greeting-template"],
+    ],
+)
+def test_config_set_a_value_with_its_clear_is_a_usage_error(monkeypatch: pytest.MonkeyPatch, extra: list[str]) -> None:
+    named = extra[0].removesuffix("-file")
+    assert f"pass either {named} or --clear-{named.removeprefix('--')}, not both" in _config_set_refused(
+        monkeypatch, extra
+    )
+
+
+def test_config_set_inline_and_file_state_binding_is_a_usage_error(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    source = tmp_path / "binding.json"
+    source.write_text("{}")
+    output = _config_set_refused(monkeypatch, ["--state-binding", "{}", "--state-binding-file", str(source)])
+    assert "give only one of --state-binding or --state-binding-file" in output
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ([], {}),
+        (
+            ["--multichannel", "--greeting-template", "Hi {pairing_code}", "--state-binding", json.dumps(_BINDING)],
+            {"multichannel": True, "greeting_template": "Hi {pairing_code}", "state_binding": _BINDING},
+        ),
+    ],
+    ids=["defaults", "given"],
+)
+def test_config_set_creates_a_missing_config_from_the_given_fields(
+    monkeypatch: pytest.MonkeyPatch, extra: list[str], expected: dict
+) -> None:
+    assert _config_set(monkeypatch, None, extra) == expected
+
+
+@pytest.mark.parametrize("status", [400, 403, 500])
+def test_config_set_surfaces_a_read_failure_other_than_not_found(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET", "a failed read must not be followed by a write"
+        return error_response("the config read failed", status)
+
+    result = run_cli(monkeypatch, handler, ["conversations", "config-set", "tool", "relay", "--multichannel"])
+    assert result.exit_code != 0
+    assert "the config read failed" in visible(result.output)

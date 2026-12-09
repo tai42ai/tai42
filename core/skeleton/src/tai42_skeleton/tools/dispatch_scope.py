@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +26,6 @@ from tai42_contract.interactions import (
     RESUME_BUFFERED_MARKER_SCHEMA,
     SUSPENDED_INTERACTION_MARKER_SCHEMA,
     ResumeBuffered,
-    SuspendedInteraction,
 )
 from tai42_contract.tools import (
     ToolInvocation,
@@ -44,14 +43,15 @@ from tai42_skeleton.tools.attribution import (
     stamp_preset_attribution,
     stamp_run_attribution,
 )
+from tai42_skeleton.tools.door_run import DoorRun, door_run, outermost_run
 from tai42_skeleton.tools.retry import dispatch_with_retry
-from tai42_skeleton.tools.stage_frames import run_stage_scope
-from tai42_skeleton.tools.state_binding import (
-    apply_binding_injections,
-    apply_binding_updates,
-    deferred_binding_scope,
-    merge_bindings,
+from tai42_skeleton.tools.run_value import (
+    UnencodableLeafError,
+    _jsonable_or_keep_walkable,
+    _tool_result_value,
+    find_lone_surrogate,
 )
+from tai42_skeleton.tools.state_binding import merge_bindings
 from tai42_skeleton.tools.turn_budget import turn_budget
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
     from fastmcp.server.middleware import MiddlewareContext
     from fastmcp.tools import Tool
-    from tai42_contract.states import StateSubject
+    from tai42_contract.states import StateBinding, StateSubject
 
     from tai42_skeleton.app.server import TaiMCP
 
@@ -99,12 +99,6 @@ def _refuse_unencodable_mcp_result(name: str, result: Any) -> None:
     fastmcp's wire serialization would throw an unnamed transport error on the same value.
     """
     from fastmcp.exceptions import ToolError
-
-    from tai42_skeleton.tools.binding.result import (
-        UnencodableLeafError,
-        _jsonable_or_keep_walkable,
-        find_lone_surrogate,
-    )
 
     path = find_lone_surrogate(getattr(result, "structured_content", None))
     if path is None:
@@ -171,36 +165,24 @@ def declared_schema_listing() -> Iterator[None]:
 class DispatchScope:
     """The handle a dispatch entrance drives to record the run's terminal outcome.
 
-    Invariant both dispatch doors share: binding UPDATES apply ONLY on a real output. A
-    park signal — an async-suspend ``SuspendedInteraction`` or a ``ResumeBuffered`` (a resume
-    that left sibling asks open) returned up through the in-process door, or their wire
-    markers at the MCP edge — is NOT a clean output, so it applies no updates (its
-    injections, which ran before the dispatch, still stand). :meth:`observe` takes the raw
-    in-process result and treats either park signal as a park by TYPE (the MCP edge observes
-    a resume-buffered marker as the ``ResumeBuffered`` it carries); :meth:`observe_park`
-    records a suspended park recognized from the MCP wire marker by its interaction id. Both
-    record the park on the runs-index row and no-op when no row was opened — a
+    Invariant both dispatch doors share: binding UPDATES apply ONLY on a real output, a rule the
+    outermost dispatch's :class:`~tai42_skeleton.tools.door_run.DoorRun` owns. :meth:`observe`
+    takes the raw in-process result (the MCP edge observes a resume-buffered marker as the
+    ``ResumeBuffered`` it carries); :meth:`observe_park` records a suspended park recognized from
+    the MCP wire marker by its interaction id. Both forward to the door run when this dispatch is
+    the outermost one, and record the park on the runs-index row when one was opened — never for a
     non-preset/draft dispatch, a nested sub-preset dispatch, or the store OFF.
     """
 
     def __init__(self) -> None:
-        """Start with no open run and no observed dispatch result."""
+        """Start with no open run and no door run (a nested dispatch keeps none)."""
         self._run: RunRecord | None = None
-        # The dispatch's terminal result and whether it was a clean (non-park) success —
-        # read by the binding apply-after so state updates run ONLY on a real output. A
-        # raised dispatch never reaches ``observe`` (its exception unwinds the scope), so an
-        # errored run applies no updates.
-        self._result: object = None
-        self._succeeded: bool = False
+        self._door: DoorRun | None = None
 
     def observe(self, result: object) -> None:
-        """Record the in-process ``result`` and whether it was a clean (non-park) success."""
-        self._result = result
-        # A park signal (a ``SuspendedInteraction`` or a ``ResumeBuffered`` return) is not a
-        # clean output — no updates apply. Mirrors ``RunRecord.observe``, so the in-process door
-        # and the MCP edge (via ``observe_park``) share one invariant: updates run ONLY on a real
-        # output.
-        self._succeeded = not isinstance(result, (SuspendedInteraction, ResumeBuffered))
+        """Record the in-process ``result`` on the door run and the runs-index row."""
+        if self._door is not None:
+            self._door.observe(result)
         if self._run is not None:
             self._run.observe(result)
 
@@ -209,50 +191,10 @@ class DispatchScope:
 
         ``output`` is the serialized result that carried the marker.
         """
-        # A park is not a clean output — no updates apply to a suspended run.
-        self._succeeded = False
+        if self._door is not None:
+            self._door.observe_park()
         if self._run is not None:
             self._run.observe_park(interaction_id, output=output)
-
-
-# Armed for the span of a dispatch so a NESTED dispatch (a tool that itself dispatches a
-# tool) never re-applies the binding — it is applied ONCE, at the outermost dispatch (the
-# door target). Independent of the preset attribution guard, which the runs-index/trace root
-# uses and which arms only for registered presets.
-_binding_scope_armed: ContextVar[bool] = ContextVar("tai42_binding_scope_armed", default=False)
-
-
-@asynccontextmanager
-async def _binding_application(
-    app: TaiMCP, merged: object, arguments: dict[str, Any] | None, scope: DispatchScope, door_id: str
-) -> AsyncIterator[None]:
-    """Apply the merged binding ONCE around the dispatch.
-
-    Injections write ``arguments`` (in place) BEFORE it, updates apply through the store AFTER a clean
-    success. A ``None`` merge — no binding, or a nested dispatch that is not the outermost — is a guarded
-    no-op, so a pure tool is byte-for-byte untouched.
-
-    Injections and updates share ONE guard: whenever the merge is a binding they both engage,
-    over ``arguments`` itself (an empty dict kept by identity, so an in-place injection reaches
-    the dispatch) or a fresh ``{}`` when the door carried none. A dispatch with no arguments
-    never silently skips its injections.
-
-    The merged binding (+ its post-injection input + the door id) is also DEPOSITED for the span of
-    the dispatch, so a run that PARKS deep inside captures it and applies the UPDATES once at its
-    real terminal (``interactions.continuation.drive_and_deliver``) rather than dropping them on the
-    pause.
-    """
-    from tai42_contract.states import StateBinding
-
-    args = arguments if arguments is not None else {}
-    if not isinstance(merged, StateBinding):
-        yield
-        return
-    await apply_binding_injections(app, merged, args)
-    with deferred_binding_scope(merged, args, door_id):
-        yield
-    if scope._succeeded:
-        await apply_binding_updates(app, merged, args, scope._result, door_id)
 
 
 @asynccontextmanager
@@ -298,10 +240,8 @@ async def dispatch_scope(
     scope = DispatchScope()
     prior = current_tool_invocation()
     door_binding = prior.state_binding if prior is not None else None
-    outermost_binding = not _binding_scope_armed.get()
+    outermost = outermost_run()
     invocation_token = set_current_tool_invocation(ToolInvocation(tool_name=key, state_binding=door_binding))
-    binding_token = _binding_scope_armed.set(True)
-    stage_scope: AbstractContextManager[None] = run_stage_scope() if outermost_binding else nullcontext()
     try:
         # The run entry waits for the outstanding pending saves of the door's subjects first,
         # outside the turn budget (the wait is an earlier save's, not this turn's work); a held
@@ -314,17 +254,13 @@ async def dispatch_scope(
             with (
                 tool_call_frame(name=key, extras=extras, continues_chain=continues_chain),
                 stamp_run_attribution(),
-                stage_scope,
             ):
                 async with turn_budget():
                     manager = app.preset_manager
                     is_preset = manager.is_registered(key)
                     version = manager.active_version(key) if is_preset else None
-                    # The preset's own binding merges only when THIS dispatch is the door target
-                    # (outermost) AND a registered preset; the door binding is carried in ``prior``.
-                    preset_binding = manager.get_spec(key).state_binding if (is_preset and outermost_binding) else None
-                    merged = merge_bindings(door_binding, preset_binding) if outermost_binding else None
-                    async with _binding_application(app, merged, arguments, scope, key):
+                    async with _outermost_door_run(app, key, arguments, door_binding, outermost) as door:
+                        scope._door = door
                         if version is None:
                             yield scope
                             return
@@ -339,8 +275,32 @@ async def dispatch_scope(
                                 scope._run = run
                                 yield scope
     finally:
-        _binding_scope_armed.reset(binding_token)
         reset_current_tool_invocation(invocation_token)
+
+
+@asynccontextmanager
+async def _outermost_door_run(
+    app: TaiMCP,
+    key: str,
+    arguments: dict[str, Any] | None,
+    door_binding: StateBinding | None,
+    outermost: bool,
+) -> AsyncIterator[DoorRun | None]:
+    """The door run of an OUTERMOST dispatch, over the door binding merged with the preset's own.
+
+    The preset's own binding merges only when this dispatch is the door target and a registered
+    preset. The run input is ``arguments`` itself (an empty dict kept by identity, so an in-place
+    injection reaches the dispatch) or a fresh ``{}`` when the door carried none, so a dispatch
+    with no arguments never silently skips its injections. A NESTED dispatch opens none.
+    """
+    if not outermost:
+        yield None
+        return
+    manager = app.preset_manager
+    preset_binding = manager.get_spec(key).state_binding if manager.is_registered(key) else None
+    merged = merge_bindings(door_binding, preset_binding)
+    async with door_run(app, merged, arguments if arguments is not None else {}, key) as run:
+        yield run
 
 
 async def _refuse_undeclared_mcp_park(app: TaiMCP, name: str) -> None:
@@ -420,8 +380,6 @@ class DispatchScopeMiddleware(Middleware):
         a raised error is recorded ``error`` by the chokepoint's exception path, so a park is never
         silently recorded as success.
         """
-        from tai42_skeleton.tools.binding.result import _tool_result_value
-
         structured = getattr(result, "structured_content", None)
         marker = read_suspended_interaction_marker(structured)
         buffered = read_resume_buffered_marker(structured) if marker is None else None

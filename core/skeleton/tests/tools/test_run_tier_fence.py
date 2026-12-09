@@ -90,6 +90,7 @@ def _binding(
     def _get_spec(name: str) -> MagicMock:
         spec = MagicMock()
         spec.base_tool = presets[name]
+        spec.state_binding = None
         return spec
 
     app_mock.preset_manager.get_spec.side_effect = _get_spec

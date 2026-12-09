@@ -62,7 +62,7 @@ _CODE_RE = re.compile(r"LINK-[A-Z0-9]{8}")
 
 
 class _EchoInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class EchoAgent(MemorylessTestAgent):

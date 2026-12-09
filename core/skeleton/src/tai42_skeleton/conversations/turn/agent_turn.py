@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from tai42_contract.agent.events import (
@@ -50,11 +51,14 @@ from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.interactions.visit import visit
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.tools.turn_budget import drive_live_caller_astream
+from tai42_skeleton.tools.door_run import door_run
+from tai42_skeleton.tools.run_value import serialize_tool_result
+from tai42_skeleton.tools.turn_budget import drive_live_caller_astream, live_caller_turn
 
 if TYPE_CHECKING:
     from tai42_contract.agent import Agent
     from tai42_contract.interactions import VisitOutcome
+    from tai42_contract.states import StateBinding
 
     from tai42_skeleton.conversations.models import ConversationRecord, TargetAction
     from tai42_skeleton.conversations.turn.overlap import Batch
@@ -63,26 +67,62 @@ if TYPE_CHECKING:
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
 
-def _agent_run_kwargs(agent: Agent, text: str, start: Any) -> tuple[dict[str, Any], bool]:
-    """The ``astream`` kwargs to drive with and whether a start runs at all.
+class AgentStartError(ValueError):
+    """An agent start input the route refuses or the agent's ``ToolInput`` rejects: the author's error."""
 
-    :data:`DOOR_START_DEFAULT` (no ``start_expr``) → the default ``{user_message}`` from the rendered
-    turn text, start runs; ``None`` (``start_expr`` yielded null) → start nothing; a dict → a mapping
-    of run-kwarg names, start runs. The route owns the run's identity — its thread and the keys the
-    agent reports steer the run's own continuity (``Agent.addressed_memory(...).keys``) — so a start
-    naming one is refused on the RAW start, before validation; the start then validates against the
-    agent's ``ToolInput`` and maps through the one reservation seam every door uses. A start that does
-    not validate, or names a reserved thread, raises a ``ValueError``.
+
+def _agent_start_input(text: str, start: Any) -> dict[str, Any] | None:
+    """The agent's run-tool input for this turn, or ``None`` when no start runs.
+
+    :data:`DOOR_START_DEFAULT` (no ``start_expr``) → ``{"user_message": ...}`` from the rendered turn
+    text, in the template's JSON wire shape; ``None`` (``start_expr`` yielded null) → no start; a dict
+    (the ``start_expr`` object) → that dict. It is plain JSON: the door's state binding runs its
+    expressions over it and writes its injections into it.
     """
     if start is DOOR_START_DEFAULT:
-        return {"user_message": TemplatedText(content=text)}, True
-    if start is None:
-        return {}, False
+        return {"user_message": TemplatedText(content=text).model_dump(mode="json")}
+    return start
+
+
+def _agent_run_kwargs(agent: Agent, run_input: dict[str, Any]) -> dict[str, Any]:
+    """Map the run input to the agent's ``astream`` kwargs, as every door maps an agent's run-tool input.
+
+    The route owns the run's identity — its thread and the keys the agent reports steer the run's own
+    continuity (``Agent.addressed_memory(...).keys``) — so an input naming one is refused, whichever
+    author slot (``start_expr`` or a binding injection) set it; the input then validates against the
+    agent's ``ToolInput`` and maps through the one reservation seam every door uses. Any refusal raises
+    :class:`AgentStartError`.
+    """
     agent_cls = type(agent)
-    owned = sorted(({"thread_id"} & set(start)) | agent_cls.addressed_memory(start).keys)
+    owned = sorted(({"thread_id"} & set(run_input)) | agent_cls.addressed_memory(run_input).keys)
     if owned:
-        raise ValueError(f"start_expr for an agent target must not set the route-owned key(s) {owned}")
-    return run_kwargs_from_tool_input(agent, agent_cls.ToolInput.model_validate(start)), True
+        raise AgentStartError(f"an agent target's start input must not set the route-owned key(s) {owned}")
+    try:
+        return run_kwargs_from_tool_input(agent, agent_cls.ToolInput.model_validate(run_input))
+    except ValueError as exc:
+        raise AgentStartError(str(exc)) from exc
+
+
+def _binding_output(terminal: Any) -> Any:
+    """The drive's terminal as the value a run of the agent's tool returns on every other door.
+
+    A door binding's updates evaluate over it, so an update's ``.`` is the same whichever door ran
+    the agent — live here, or deferred to a parked run's terminal, which run_tool reduced: the
+    run's value (a message final → its text; a structured final → its data; a typed non-fatal
+    outcome as it is; no terminal → ``""``) goes through the same tool-result reduction
+    :func:`serialize_tool_result`. A park passes through (not a success, so no update applies).
+    """
+    if isinstance(terminal, MessageFinal):
+        value: Any = terminal.text
+    elif isinstance(terminal, StructuredFinal):
+        value = terminal.data
+    elif isinstance(terminal, StructuredOutputUnresolvedFinal | RecursionLimitFinal):
+        value = terminal
+    elif terminal is None:
+        value = ""
+    else:
+        return terminal
+    return serialize_tool_result(value)
 
 
 def _has_pending_caller_ask(parked: list[dict[str, Any]]) -> bool:
@@ -208,17 +248,22 @@ async def _run_agent_turn(
     location: LocationElement | None = None,
     reply_window: ReplyWindow,
     unseen: ThreadUnseen,
+    state_binding: StateBinding | None,
 ) -> tuple[_ToolOutcome, TargetAction]:
     """Run one agent turn as the route's execution key, through the shared visit; return its outcome and target action.
 
     The identity is bound for the turn's duration and the run authorized against it before the agent
     runs. The route's door contract (``cancel_expr`` / ``resume_expr`` / ``start_expr`` /
     ``extras_expr``) is evaluated over the turn payload with the run's parked interactions bound as
-    ``$parked``; ``start_expr`` builds the ``astream`` kwargs (default ``{user_message}``), the
-    cancel/resume jqs act on the parked interactions, and the terminal maps to a reply. A denied run,
-    a mid-turn error, an interrupt or an empty answer becomes a client-safe ``error`` outcome; a run
-    that parks a USER ask is a silent outcome, its resumed answer delivered out of band through the
-    bound completion continuation; a run that asks its CALLER maps through ``reply_expr``.
+    ``$parked``; ``start_expr`` builds the agent's run-tool input (default ``{user_message}``), the
+    cancel/resume jqs act on the parked interactions, and the terminal maps to a reply. A start runs
+    inside the route's ``state_binding`` (``None`` for none), applied around the drive: its injections
+    write the run input before it maps to the agent's kwargs, the binding is deposited so a park
+    inside the run carries it to the resume, and its updates apply over the run's value after a clean
+    terminal. A denied run, an invalid start input, a mid-turn error (a failed injection or update
+    included), an interrupt or an empty answer becomes a client-safe ``error`` outcome; a run that
+    parks a USER ask is a silent outcome, its resumed answer delivered out of band through the bound
+    completion continuation; a run that asks its CALLER maps through ``reply_expr``.
 
     The turn-scoped bridge context is established around the agent invocation so an in-process builtin
     the agent calls (``set_conversation_mode``) reads the current conversation's thread from it. The
@@ -262,19 +307,13 @@ async def _run_agent_turn(
             type(exc).__name__,
         )
         return _tool_error(f"door contract error ({type(exc).__name__})"), acts.action
-    try:
-        run_kwargs, start_requested = _agent_run_kwargs(agent, text, contract.start)
-    except ValueError as exc:
-        logger.warning(
-            "conversations: start_expr for agent route %r produced invalid run kwargs: %s", route.route_name, exc
-        )
-        return _tool_error(f"start_expr error: {exc}"), acts.action
+    run_input = _agent_start_input(text, contract.start)
     # A start runs only when the visit does not resume/take first (the pending-caller-ask guard
     # below refuses the actual start). The visit cancels before it starts, so a caller ask this
     # turn's ``cancel_expr`` names leaves nobody owed an answer and does not hold the start back.
     cancelled = set(contract.cancel)
     still_parked = [entry for entry in parked if entry.get("id") not in cancelled]
-    if start_requested and not contract.resume and _has_pending_caller_ask(still_parked):
+    if run_input is not None and not contract.resume and _has_pending_caller_ask(still_parked):
         logger.warning(
             "conversations: agent route %r cannot start a turn while a caller ask is pending", route.route_name
         )
@@ -294,24 +333,28 @@ async def _run_agent_turn(
         client_address=client_address,
     )
 
-    async def _start(_extras: Any) -> Any:
+    async def _start(start_input: dict[str, Any], _extras: Any) -> Any:
         # The agent frame (opened below) carries the door's extras, so the drive reads them off the
-        # ambient frame; the visit-validated ``extras`` argument is unused here.
-        return await _drive_agent_terminal(agent, {**run_kwargs, "thread_id": thread_id})
+        # ambient frame; the visit-validated ``extras`` argument is unused here. The door run applies
+        # the route's state binding around the drive, under the turn's budget: its injections write
+        # the run input before it maps to the agent's kwargs, and its updates apply over the run's
+        # value after a clean terminal.
+        async with (
+            live_caller_turn(),
+            door_run(accessors._app(), state_binding, start_input, route.target_name) as run,
+        ):
+            run_kwargs = _agent_run_kwargs(agent, start_input)
+            # FAIL FAST where the run's tool set is EXACT: the per-call set the input carries, else
+            # the agent's statically-declared one. A run that WILL bind the caller-ask tool on a door
+            # with no landing is failed as the typed run failure before the drive — the SAME failure
+            # the seam raises, so a door that cannot host a caller ask never drives one.
+            if binds_caller_ask(run_kwargs.get("tool_names", agent.tool_names)) and not landing.can_land:
+                raise RunTerminalFailed(caller_ask_no_landing_outcome(landing.label))
+            terminal = await _drive_agent_terminal(agent, {**run_kwargs, "thread_id": thread_id})
+            run.observe(_binding_output(terminal))
+            return terminal
 
     try:
-        # FAIL FAST where the run's tool set is EXACT: the per-call set a ``start_expr`` injected,
-        # else the agent's statically-declared one. A run that WILL bind the caller-ask tool on a
-        # door with no landing is failed as the typed run failure before any side effect — the SAME
-        # failure the seam raises, so a door that cannot host a caller ask never drives one.
-        if (
-            start_requested
-            and binds_caller_ask(run_kwargs.get("tool_names", agent.tool_names))
-            and not landing.can_land
-        ):
-            # Raised to be surfaced by THIS door's ``except RunTerminalFailed`` below — the same path
-            # the seam's raise takes, so the fail-fast and the seam produce one identical failure.
-            raise RunTerminalFailed(caller_ask_no_landing_outcome(landing.label))  # noqa: TRY301
         with bridge_turn_context(turn_context):
             async with bind_execution_identity(
                 route.execution_key, bound_fingerprint=route.execution_key_fingerprint
@@ -330,9 +373,10 @@ async def _run_agent_turn(
                     # The outermost minting call frame as a PUSH of the agent's name, under the
                     # bound identity and completion, carrying the door's extras: it mints the
                     # run-delivery id and reads the completion as the run's out-of-band address, and
-                    # wraps the whole visit (a start OR a resume). The agent target carries no state
-                    # binding, so ``visit`` deposits none. The declared landing wraps the drive so a
-                    # caller ask the agent resolves inside itself is judged by this door's fact.
+                    # wraps the whole visit (a start OR a resume). ``visit`` gets no state binding: the
+                    # start applies the route's binding around its own drive. The declared landing wraps
+                    # the drive so a caller ask the agent resolves inside itself is judged by this door's
+                    # fact.
                     with (
                         tool_call_frame(name=route.target_name, extras=contract.extras),
                         declare_caller_ask_landing(landing),
@@ -341,7 +385,7 @@ async def _run_agent_turn(
                             target_name=route.target_name,
                             cancel=contract.cancel,
                             resume=contract.resume,
-                            start=_start if start_requested else None,
+                            start=None if run_input is None else partial(_start, run_input),
                             extras=contract.extras,
                             receives_outcome=True,
                             on_act=acts.notice,
@@ -360,6 +404,9 @@ async def _run_agent_turn(
         return failed, acts.action
     except PermissionDeniedError as exc:
         return _tool_error(f"turn denied: {exc}"), acts.action
+    except AgentStartError as exc:
+        logger.warning("conversations: agent route %r built an invalid start input: %s", route.route_name, exc)
+        return _tool_error(f"start error: {exc}"), acts.action
     except Exception as exc:
         # A failed turn becomes a logged error OUTCOME, not a swallowed error.
         logger.exception("conversations: turn for route %r failed", route.route_name, exc_info=exc)

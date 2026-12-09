@@ -55,7 +55,7 @@ _CODE_RE = re.compile(r"LINK-[A-Z0-9]{8}")
 
 
 class _EchoInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class EchoAgent(MemorylessTestAgent):
@@ -562,7 +562,10 @@ def _failed(turn) -> str:
 
 
 def _agent_turn_args(route, thread_id="bridge:x:y"):
-    """The ``record``/``batch``/``reply_window`` an agent turn needs, for the drain tests that drive it directly."""
+    """The ``record``/``batch``/``reply_window``/``state_binding`` an agent turn needs.
+
+    For the drain tests that drive the turn directly.
+    """
     from tai42_skeleton.conversations.models import DeliveryStatus
 
     record = turn_record_module._new_record(
@@ -581,6 +584,7 @@ def _agent_turn_args(route, thread_id="bridge:x:y"):
         "batch": overlap_module.Batch(lead=record, members=[record]),
         "reply_window": NO_REPLY_WINDOW,
         "unseen": NO_UNSEEN,
+        "state_binding": None,
     }
 
 
@@ -589,7 +593,9 @@ async def test_agent_drain_serializes_structured_finals(env, monkeypatch):
     cases = {
         "raw string": StructuredFinal(data="raw string"),  # str passes through
         '{"ok": true}': StructuredFinal(data={"ok": True}),  # json.dumps default
-        '{"user_message":"m"}': StructuredFinal(data=_EchoInput(user_message="m")),  # model_dump_json
+        '{"user_message":{"content":"m"}}': StructuredFinal(
+            data=_EchoInput(user_message=TemplatedText(content="m"))
+        ),  # model_dump_json
     }
     for expected, event in cases.items():
         monkeypatch.setattr(accessors_module, "_agent_registry", lambda event=event: {"assistant": _StreamAgent(event)})

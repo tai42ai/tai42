@@ -92,6 +92,20 @@ async def turn_budget() -> AsyncIterator[None]:
 
 
 @asynccontextmanager
+async def live_caller_turn() -> AsyncIterator[None]:
+    """Open a live-caller agent run's turn: the attribution scope and the turn budget.
+
+    A door whose run does work before the agent stream — a door run's binding injections — enters
+    this around the whole run, so that work is budgeted and attributed with the stream; the
+    :func:`drive_live_caller_astream` nested inside it opens no second window (``turn_budget``'s
+    re-entrancy guard) and its attribution nests harmlessly.
+    """
+    with stamp_run_attribution():
+        async with turn_budget():
+            yield
+
+
+@asynccontextmanager
 async def drive_live_caller_astream[EventT](stream: AsyncIterator[EventT]) -> AsyncIterator[AsyncIterator[EventT]]:
     """Drive a live-caller agent ``astream`` under the turn budget and the attribution scope.
 
@@ -118,11 +132,10 @@ async def drive_live_caller_astream[EventT](stream: AsyncIterator[EventT]) -> As
     ``stream`` is an agent's ``astream``, an async iterator: one with an ``aclose`` (an async
     generator) is closed by it; a plain async iterator has nothing to close and is left as is.
     """
-    with stamp_run_attribution():
-        async with turn_budget():
-            try:
-                yield stream
-            finally:
-                aclose = getattr(stream, "aclose", None)
-                if aclose is not None:
-                    await aclose()
+    async with live_caller_turn():
+        try:
+            yield stream
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                await aclose()

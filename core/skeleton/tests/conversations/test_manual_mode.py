@@ -53,7 +53,7 @@ from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
 
 
 class _EchoInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class ManualAgent(MemorylessTestAgent):

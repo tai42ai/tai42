@@ -538,7 +538,7 @@ def test_the_conversation_door_refuses_a_route_owned_key_on_the_real_tools_agent
     from tai42_agents.tools_agent import ToolsAgent
 
     with pytest.raises(ValueError, match=rf"must not set the route-owned key\(s\) \['{key}'\]"):
-        _agent_run_kwargs(ToolsAgent(), "hi", {"user_message": {"content": "hi"}, key: "x"})
+        _agent_run_kwargs(ToolsAgent(), {"user_message": {"content": "hi"}, key: "x"})
 
 
 def test_the_conversation_door_drives_a_voting_role_config_carrying_a_thread() -> None:
@@ -549,8 +549,7 @@ def test_the_conversation_door_drives_a_voting_role_config_carrying_a_thread() -
     from tai42_agents.voting_agent.agent import VotingAgent
 
     start = {"judge_message": {"content": "decide"}, "judge_langgraph_config": {"configurable": {"thread_id": "t-1"}}}
-    run_kwargs, starts = _agent_run_kwargs(VotingAgent(), "hi", start)
-    assert starts is True
+    run_kwargs = _agent_run_kwargs(VotingAgent(), start)
     assert run_kwargs["judge_langgraph_config"] == {"configurable": {"thread_id": "t-1"}}
 
 

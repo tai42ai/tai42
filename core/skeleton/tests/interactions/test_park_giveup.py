@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -47,6 +48,7 @@ from tai42_skeleton.interactions import giveup_delivery
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.runs.chokepoint import get_resume_origin
+from tai42_skeleton.tools.run_value import ToolResultEncodingError
 from tai42_skeleton.tools.state_binding import current_deferred_binding
 
 from ._continuation_support import configure_interactions_store, make_wired
@@ -252,6 +254,7 @@ async def test_a_handled_answer_is_delivered_succeeded_with_the_deferred_binding
             "door_id": "door-1",
             "output": "the caller's on_error answer",
             "run_delivery_id": "rd-g",
+            "park_context": None,
         }
     ]
     (fire,) = _door_fires(tools)
@@ -279,6 +282,33 @@ async def test_a_raising_handler_is_logged_the_failed_still_delivered_and_the_er
     with pytest.raises(RuntimeError, match="lease held"):
         await giveup_delivery.deliver_park_giveup(wired.store, _request(), fingerprint=None)
     assert any("give-up handler" in r.getMessage() for r in caplog.records)
+    (fire,) = _door_fires(tools)
+    assert fire["status"] == PARK_COMPLETION_FAILED
+    assert fire["result"] == ABANDONED
+
+
+@dataclass
+class _Leaf:
+    keyed: dict[str, int]
+
+
+@pytest.mark.parametrize(
+    ("value", "path"),
+    [
+        pytest.param({"text": "a\ud800b"}, "$.text", id="lone surrogate"),
+        pytest.param({"leaf": _Leaf({"\ud800": 1})}, "$.leaf", id="leaf the reduction cannot render"),
+    ],
+)
+async def test_a_handled_value_a_drive_would_refuse_is_refused_and_the_failed_delivered(
+    wired, monkeypatch, binds, caplog, value, path
+) -> None:
+    _driver, wiring = _probe(value)
+    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+    caplog.set_level(logging.ERROR)
+    with pytest.raises(ToolResultEncodingError) as raised:
+        await giveup_delivery.deliver_park_giveup(wired.store, _request(), fingerprint=None)
+    assert (raised.value.tool_name, raised.value.json_path) == ("resume_tool", path)
+    assert any("iid-g" in r.getMessage() for r in caplog.records)
     (fire,) = _door_fires(tools)
     assert fire["status"] == PARK_COMPLETION_FAILED
     assert fire["result"] == ABANDONED
