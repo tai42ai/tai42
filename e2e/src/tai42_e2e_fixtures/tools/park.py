@@ -195,7 +195,7 @@ async def e2e_async_multipark_driver(
     park's ``interaction_id`` to its ``{super_step_id, slot, n, slow}`` on the probe channel
     so the consumer-agnostic continuation can recover its barrier slot from the interaction id
     alone. ``slow_slot`` marks one slot whose continuation sleeps ``slow_seconds`` before
-    applying, holding its due-record in flight past the reaper interval so a redelivery laps
+    applying, holding its due-record in flight past the redelivery delay so a redelivery laps
     the original fire — the concurrent-redelivery hazard the barrier's idempotent apply must
     absorb. Returns the parked ``interaction_id`` per slot and the STORED identity."""
     from collections.abc import Awaitable
@@ -270,7 +270,7 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any) -> di
         slot = route["slot"]
         n = route["n"]
         if route["slow"]:
-            # Hold this fire in flight past the reaper interval so a redelivery laps it,
+            # Hold this fire in flight past the redelivery delay so a redelivery laps it,
             # exercising a concurrent redelivery the barrier's idempotent apply must absorb.
             await asyncio.sleep(route["slow_seconds"])  # noqa: TID251 — the concurrency hazard under test
         resumed = resumed_with(ask_result)

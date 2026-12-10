@@ -44,7 +44,13 @@ def _advertised() -> mcp.types.Tool:
         name="listing",
         title="List Things",
         description="List the things the account can see.",
-        inputSchema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+        # Closed, so the fixture wrapper's ``(text: str)`` presents the same input.
+        inputSchema={
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+            "additionalProperties": False,
+        },
         annotations=_ANNOTATIONS,
         icons=_ICONS,
         execution=ToolExecution(taskSupport="required"),

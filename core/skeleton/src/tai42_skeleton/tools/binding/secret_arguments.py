@@ -19,17 +19,23 @@ list under one is left wholly wrapped, never descended. A schema oddity — an u
 ``$ref`` — is treated as permissive here and never raises; the tool's own validation is the loud
 step.
 
+A parameter the tool marks ``Annotated[T, SecretArgument]`` takes the wrapper itself and sends its
+revealed value only where it leaves the platform, so its key stays wrapped (:func:`secret_accepting_keys`).
+
 The schema walker (:func:`_candidates` and its child-schema helpers) is shared with the preset read
 views that mask secret-typed baked values.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from tai42_contract.secrets import SecretValue
+from tai42_kit.utils.data.secret_argument import accepts_secrets
+from tai42_kit.utils.lc import resolved_type_hints
 
 # The JSON-schema keywords that pin a concrete string-leaf type once unions and
 # ``$ref``\ s have been expanded. A leaf schema carrying any of them is validated by
@@ -40,7 +46,25 @@ from tai42_contract.secrets import SecretValue
 _LEAF_TYPE_KEYWORDS = frozenset({"type", "enum", "const"})
 
 
-def reveal_for_validation(values: dict[str, Any], parameters: Mapping[str, Any]) -> dict[str, Any]:
+def secret_accepting_keys(fn: Callable[..., Any], keys: Iterable[str]) -> frozenset[str]:
+    """The ``keys`` whose parameter of ``fn`` is marked ``Annotated[T, SecretArgument]``.
+
+    A key ``fn`` does not declare is one of its ``**extra`` keys, accepting when ``**extra`` is marked.
+    """
+    hints = resolved_type_hints(fn)
+    parameters = inspect.signature(fn).parameters
+    extra = next((p.name for p in parameters.values() if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+    accepting: set[str] = set()
+    for key in keys:
+        name = key if key in parameters and key != extra else extra
+        if name is not None and accepts_secrets(hints.get(name)):
+            accepting.add(key)
+    return frozenset(accepting)
+
+
+def reveal_for_validation(
+    values: dict[str, Any], parameters: Mapping[str, Any], *, accepting: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """Return ``values`` with every ``SecretValue`` under a TYPED string leaf revealed.
 
     ``parameters`` is the tool's input JSON schema. The walk pairs each argument
@@ -59,11 +83,17 @@ def reveal_for_validation(values: dict[str, Any], parameters: Mapping[str, Any])
     descended. A non-secret value passes through unchanged. An unresolvable or cyclic
     ``$ref`` is treated as permissive and never raises. The input is never mutated — a
     fresh structure is returned for every descended branch.
+
+    A top-level key the root does not declare takes the root's ``additionalProperties``
+    schema. A key in ``accepting`` names a parameter that takes the wrapper itself
+    (:func:`secret_accepting_keys`) and is left as given.
     """
-    properties = parameters.get("properties") if isinstance(parameters, Mapping) else None
-    if not isinstance(properties, Mapping):
-        properties = {}
-    return {key: _reveal_value(value, properties.get(key), parameters, frozenset()) for key, value in values.items()}
+    root = [parameters] if isinstance(parameters, Mapping) else []
+    revealed: dict[str, Any] = {}
+    for key, value in values.items():
+        schema = _child_object_schema(root, key)
+        revealed[key] = value if key in accepting else _reveal_value(value, schema, parameters, frozenset())
+    return revealed
 
 
 def _reveal_value(value: Any, schema: Any, root: Mapping[str, Any], seen: frozenset[str]) -> Any:
@@ -290,4 +320,4 @@ def _dedup(schemas: list[Any]) -> list[Any]:
     return unique
 
 
-__all__ = ["reveal_for_validation"]
+__all__ = ["reveal_for_validation", "secret_accepting_keys"]

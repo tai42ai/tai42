@@ -22,7 +22,7 @@ from tai42_contract.states.errors import StatesError
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, write_target_config
-from tai42_skeleton.tools.state_binding import is_binding_refusal
+from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)
 

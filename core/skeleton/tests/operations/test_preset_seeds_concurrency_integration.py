@@ -139,12 +139,12 @@ def race_gates(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RaceGates]:
             await released.wait()
         await real_delete_meta(self, tool_name)
 
-    def signalling_lock(namespace: int, name: str):
+    def signalling_lock(component: str, namespace: int, name: str):
         # The first applier is about to WAIT for the lock the second holds: releasing the
         # second here is what lets the serialized world make progress.
         if _is("applier-first"):
             released.set()
-        return real_lock(namespace, name)
+        return real_lock(component, namespace, name)
 
     monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", parking_delete_meta)
     monkeypatch.setattr(preset_ops, "advisory_name_lock", signalling_lock)

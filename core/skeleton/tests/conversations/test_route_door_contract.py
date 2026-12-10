@@ -279,7 +279,7 @@ def _wire_resumed_result(monkeypatch, result: object) -> None:
 
     A resume returns the run's own terminal value (a ``str``, or the structured data), NOT the
     ``StructuredFinal`` / ``MessageFinal`` event the start drive yields — so this exercises the
-    outcome mapping on the resume shape, the path that reaches ``_agent_result_outcome``.
+    outcome mapping on the resume shape, the path that reaches ``agent_terminal_outcome``.
     """
 
     async def _visit(**_kwargs):

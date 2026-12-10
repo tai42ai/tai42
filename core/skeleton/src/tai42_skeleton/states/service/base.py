@@ -62,6 +62,8 @@ class _StatesServiceBase:
     @staticmethod
     def _ensure_available() -> None: ...
 
+    def attachments_lock(self) -> AbstractAsyncContextManager[None]: ...
+
     def context(self) -> StateContext | None: ...
 
     def _complete_origin(self, origin: WriteOrigin) -> CompletedOrigin: ...
@@ -122,7 +124,12 @@ class _StatesServiceBase:
     ) -> None: ...
 
     async def _run_attach_validators(
-        self, state: str, template_doc: StateTemplateDocument, declarations: dict[str, Any], effective: dict[str, Any]
+        self,
+        state: str,
+        path: list[str],
+        template_doc: StateTemplateDocument,
+        declarations: dict[str, Any],
+        effective: dict[str, Any],
     ) -> None: ...
 
     async def _run_attach_reconcilers(

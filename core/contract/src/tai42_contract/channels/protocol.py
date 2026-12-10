@@ -151,7 +151,8 @@ class Channel(Protocol):
     of the question's thread, route or person, an expiry). The channel releases EVERYTHING it
     reserved or cached for ``withdrawal.interaction_id`` at delivery — the per-address pending
     correlation and any per-interaction sidecar — resolving the address from
-    ``withdrawal.recipient`` exactly as its ``deliver`` resolved ``delivery.recipient``. It
+    ``withdrawal.recipient`` and ``withdrawal.sender_identity`` exactly as its ``deliver``
+    resolved ``delivery.recipient`` and ``delivery.sender_identity``. It
     MUST compare the stored interaction id and never drop a hold another ask now has on the
     same address. It MUST be idempotent and a no-op when nothing is held (expired, already
     forwarded, never reserved — a link-answered format reserves nothing). It touches no
@@ -194,9 +195,11 @@ class Channel(Protocol):
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
         """Push ``delivery`` to the medium, or raise :class:`ChannelDeliveryError`.
 
-        Send the question to the resolved recipient — ``delivery.recipient``
-        when set (after checking it against the plugin's operator allowlist),
-        else the plugin's operator-configured default — and arrange for
+        Send the question to the address ``resolve_address(delivery.recipient,
+        delivery.sender_identity)`` names — the recipient checked against the
+        plugin's operator allowlist, or the plugin's operator-configured default
+        when unset; the identity from ``delivery.sender_identity`` when set, else
+        the plugin's own — and arrange for
         the reply to reach ``delivery.callback_url`` — either a tappable link
         carrying the URL, or an inbound-route correlation the plugin stores.
         Any delivery failure — an unreachable or rejecting medium, a recipient

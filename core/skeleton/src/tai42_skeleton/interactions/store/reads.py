@@ -241,7 +241,7 @@ class _StoreReads(_StoreKeys):
         self-contained so the kill's durable record, the nodes it fires and its terminal delivery
         survive the prune. ``continuation_tool`` is the state hash request's continuation tool or
         the continuation-due record's ``tool``. The state hash also yields the ask's delivery
-        ``channel`` and ``recipient`` off its stored request (a hash without one is a torn record
+        ``channel``, ``recipient`` and ``sender_identity`` off its stored request (a hash without one is a torn record
         and raises); the other two records hold no channel reservation and carry ``None``.
         """
         raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
@@ -259,6 +259,7 @@ class _StoreReads(_StoreKeys):
                 chain_keys=decode_chain_keys(fields),
                 channel=request.channel,
                 recipient=request.recipient,
+                sender_identity=request.sender_identity,
                 continuation_tool=request.continuation_tool,
             )
         raw_outcome = await cast(

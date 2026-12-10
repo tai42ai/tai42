@@ -37,6 +37,21 @@ def test_withdrawal_refuses_a_blank_recipient(blank: str):
         ChannelWithdrawal(interaction_id="int-1", recipient=blank)
 
 
+def test_withdrawal_sender_identity_defaults_to_none_and_carries_an_identity():
+    from tai42_contract.channels import ChannelWithdrawal
+
+    assert ChannelWithdrawal(interaction_id="int-1").sender_identity is None
+    assert ChannelWithdrawal(interaction_id="int-1", sender_identity="acme").sender_identity == "acme"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_withdrawal_refuses_a_blank_sender_identity(blank: str):
+    from tai42_contract.channels import ChannelWithdrawal
+
+    with pytest.raises(ValidationError, match="sender_identity"):
+        ChannelWithdrawal(interaction_id="int-1", sender_identity=blank)
+
+
 def test_withdrawal_is_frozen():
     from tai42_contract.channels import ChannelWithdrawal
 

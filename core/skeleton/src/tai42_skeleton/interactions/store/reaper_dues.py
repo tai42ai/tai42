@@ -197,6 +197,7 @@ class _StoreReaperDues(_StoreKeys):
             chain_keys=decode_chain_keys(fields),
             channel=fields.get("channel"),
             recipient=fields.get("recipient"),
+            sender_identity=fields.get("sender_identity"),
             continuation_tool=fields.get("continuation_tool"),
         )
 

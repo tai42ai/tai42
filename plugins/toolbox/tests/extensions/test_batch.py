@@ -3,10 +3,12 @@
 import asyncio
 import inspect
 import sys
+import typing
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.tools import UndeclaredPauseError
@@ -67,6 +69,33 @@ def test_composed_signature_is_concrete():
     # what the apply site's transformer enforcement requires.
     assert not all(p.kind in var_kinds for p in params)
     assert {p.name for p in params} == {"params", "execution_mode", "max_concurrent", "fail_fast"}
+
+
+def _open_tool(*, a: str, **extra: int) -> int:
+    return len(extra)
+
+
+def _item_model(branch: Any) -> Any:
+    (item,) = typing.get_args(inspect.signature(branch).parameters["params"].annotation)
+    return item
+
+
+def test_an_open_root_tools_items_keep_their_undeclared_keys():
+    item = _item_model(batch(_open_tool, "open_tool", "desc"))
+
+    assert item.model_validate({"a": "x", "k": 1}).model_dump() == {"a": "x", "k": 1}
+    assert item.model_json_schema()["additionalProperties"] == {"type": "integer"}
+    with pytest.raises(ValidationError):
+        item.model_validate({"a": "x", "k": "s"})
+
+
+def test_a_closed_tools_items_refuse_an_undeclared_key():
+    item = _item_model(batch(_tool, "tool", "desc"))
+
+    assert item.model_json_schema()["additionalProperties"] is False
+    with pytest.raises(ValidationError) as excinfo:
+        item.model_validate({"n": 1, "k": 1})
+    assert [(error["type"], error["loc"]) for error in excinfo.value.errors()] == [("extra_forbidden", ("k",))]
 
 
 def _bind_counting_app(bind_fake_app) -> None:

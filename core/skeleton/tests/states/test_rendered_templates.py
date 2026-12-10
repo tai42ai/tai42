@@ -138,6 +138,7 @@ def _expected_template(version: str) -> RenderedStateTemplate:
         parameters={"cap": StateTemplateParameter.model_validate({"schema": {"type": "integer"}, "default": 3})},
         schema={"type": "object", "properties": {"items": {"type": "array"}}},
         regimes=_PROBE_REGIMES,
+        reads="free",
         declarations=RenderedTemplateDeclarations(schema={"type": "object"}, check="true"),
         trace=StateTemplateTrace(),
         template_jq={

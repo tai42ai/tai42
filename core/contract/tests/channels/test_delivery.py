@@ -183,6 +183,23 @@ def test_delivery_recipient_rejects_empty_when_present(empty: str):
         ChannelDelivery(**_delivery_kwargs(recipient=empty))
 
 
+def test_delivery_sender_identity_defaults_to_none_and_accepts_an_identity():
+    from tai42_contract.channels import ChannelDelivery
+
+    assert ChannelDelivery(**_delivery_kwargs()).sender_identity is None
+    assert ChannelDelivery(**_delivery_kwargs(sender_identity="acme")).sender_identity == "acme"
+
+
+@pytest.mark.parametrize("empty", ["", "   ", "\t\n"])
+def test_delivery_sender_identity_rejects_empty_when_present(empty: str):
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import ChannelDelivery
+
+    with pytest.raises(ValidationError, match=r"non-empty address"):
+        ChannelDelivery(**_delivery_kwargs(sender_identity=empty))
+
+
 def test_delivery_timeout_must_be_tz_aware():
     from pydantic import ValidationError
 
@@ -202,6 +219,7 @@ def test_channel_delivery_shape():
     assert set(ChannelDelivery.model_fields) == {
         "interaction_id",
         "recipient",
+        "sender_identity",
         "question",
         "answer_format",
         "schema",

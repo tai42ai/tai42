@@ -25,6 +25,7 @@ from tai42_contract.agent.base import (
     AddressedMemory,
     Agent,
     AgentInterruptedError,
+    AgentTerminals,
     PresetSpec,
 )
 from tai42_contract.agent.events import (
@@ -324,6 +325,49 @@ def test_drain_suspended_returns_typed_sentinel_without_raising():
     assert result.expiry_at == datetime(2030, 1, 1, tzinfo=UTC)
     # It carries no resume owner: a caller may not adopt a park the run owns and resumes itself.
     assert result.resume_owner is None
+
+
+# -- AgentTerminals — the terminal rule over a whole stream -------------------
+
+
+def _terminals(events: Sequence[StreamEvent]) -> AgentTerminals:
+    terminals = AgentTerminals()
+    for event in events:
+        terminals.collect(event)
+    return terminals
+
+
+def test_terminals_collect_says_which_events_are_terminal():
+    terminals = AgentTerminals()
+    assert terminals.collect(ReasoningStep(text="thinking")) is False
+    assert terminals.collect(MessageFinal(text="done")) is True
+
+
+def test_terminals_answer_with_the_structured_final_a_message_final_precedes():
+    structured = StructuredFinal(data={"x": 1})
+    assert _terminals([MessageFinal(text="the text"), structured]).answer() is structured
+
+
+def test_terminals_answer_with_a_park_a_preamble_precedes():
+    park = SuspendedFinal(interaction_ids=["i1"], thread_id="t", expiry_at="2030-01-01T00:00:00+00:00")
+    assert _terminals([MessageFinal(text="one moment"), park]).answer() is park
+
+
+def test_terminals_answer_with_a_park_over_an_interrupt():
+    park = SuspendedFinal(interaction_ids=["i1"], thread_id="t", expiry_at="2030-01-01T00:00:00+00:00")
+    interrupt = InterruptFinal(interrupt_id="x", payload={"question": "q"})
+    assert _terminals([interrupt, park]).answer() is park
+
+
+def test_terminals_answer_with_a_typed_outcome_before_the_response_format_refusal():
+    outcome = RecursionLimitFinal(limit=5)
+    assert _terminals([MessageFinal(text="partial"), outcome]).answer(response_format=dict) is outcome
+
+
+def test_terminals_answer_none_for_a_run_with_no_terminal():
+    terminals = _terminals([ReasoningStep(text="thinking")])
+    assert terminals.answer() is None
+    assert terminals.value() == ""
 
 
 def test_suspended_final_converts_to_the_typed_sentinel():

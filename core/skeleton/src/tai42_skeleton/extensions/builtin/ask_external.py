@@ -78,17 +78,17 @@ def _check_wrapped_params(params: Mapping[str, inspect.Parameter]) -> None:
                 f"tool wrapped by ask_external must not define '{control}'; it collides with an injected control param"
             )
     # Every param is forwarded by keyword: the tool's own params ride the composed
-    # signature (re-presented keyword-only) into ``**tool_kwargs``, and
-    # ``callback_url`` is passed by name in ``build``. A positional-only param,
-    # ``*args``, or ``**kwargs`` cannot survive that round-trip and would crash at
-    # call time — including a positional-only ``callback_url`` — so reject them
+    # signature (re-presented keyword-only, an open root's ``**extra`` kept last) into
+    # ``**tool_kwargs``, and ``callback_url`` is passed by name in ``build``. A
+    # positional-only param or ``*args`` cannot survive that round-trip and would crash
+    # at call time — including a positional-only ``callback_url`` — so reject them
     # loudly at wrap time (checking ``callback_url`` too, not just the tool params).
-    unsupported = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+    unsupported = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.VAR_POSITIONAL)
     for p in params.values():
         if p.kind in unsupported:
             raise TaiValidationError(
                 f"tool wrapped by ask_external cannot use parameter '{p.name}' of kind {p.kind.description}; "
-                "its params must be positional-or-keyword or keyword-only"
+                "its params must be positional-or-keyword, keyword-only or a trailing **extra"
             )
 
 
@@ -101,7 +101,7 @@ def ask_external(
     ``func`` must accept a ``callback_url`` parameter and return the external URL
     the human visits (the helper enforces the http(s)-str check). The composed
     tool presents ``func``'s params minus ``callback_url``, plus ``question`` /
-    ``answer_schema`` / ``timeout``; calling it opens the external interaction and
+    ``answer_schema`` / ``timeout``, and ``func``'s ``**extra`` last; calling it opens the external interaction and
     blocks until the callback delivers the answer.
 
     ``config`` is the author-supplied extension config: its optional ``verifier``
@@ -124,6 +124,10 @@ def ask_external(
         timeout: float | None = None,
         **tool_kwargs,
     ):
+        # An open root admits any key, so a caller can name the URL this extension supplies.
+        if "callback_url" in tool_kwargs:
+            raise TaiValidationError("'callback_url' is supplied by ask_external; a caller cannot pass it")
+
         async def build(callback_url: str) -> str:
             # The wrapped tool may be sync or async; await only when it returns a
             # coroutine (mirroring the monitor extension).
@@ -150,10 +154,15 @@ def ask_external(
 
     # Composed signature: original params (minus callback_url) re-presented as
     # keyword-only so makefun forwards them by name into ``**tool_kwargs``, plus
-    # the three control params. ``verifier`` is NOT presented — it is author-bound
-    # via config and closed over above. A concrete presented signature satisfies
-    # the transformer schema rule.
-    composed = [p.replace(kind=inspect.Parameter.KEYWORD_ONLY) for p in params.values() if p.name != "callback_url"]
+    # the three control params, then the tool's ``**extra`` when its root is open.
+    # ``verifier`` is NOT presented — it is author-bound via config and closed over
+    # above. A concrete presented signature satisfies the transformer schema rule.
+    extra = [p for p in params.values() if p.kind is inspect.Parameter.VAR_KEYWORD]
+    composed = [
+        p.replace(kind=inspect.Parameter.KEYWORD_ONLY)
+        for p in params.values()
+        if p.name != "callback_url" and p.kind is not inspect.Parameter.VAR_KEYWORD
+    ]
     composed.extend(
         [
             inspect.Parameter("question", inspect.Parameter.KEYWORD_ONLY, annotation=str),
@@ -161,6 +170,7 @@ def ask_external(
                 "answer_schema", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=TemplatedText | dict | None
             ),
             inspect.Parameter("timeout", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=float | None),
+            *extra,
         ]
     )
     composed_sig = inspect.Signature(parameters=composed, return_annotation=Any)

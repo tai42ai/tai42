@@ -45,6 +45,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import require
 
 from tai42_skeleton.conversations import working_signal
+from tai42_skeleton.conversations.run_identity import conversation_sender_identity
 from tai42_skeleton.interactions.ask import delivery, park, persist, timing, validate, wait
 from tai42_skeleton.interactions.ask import payload as payload_shaping
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
@@ -432,6 +433,12 @@ async def ask(
             wording=wording,
         )
 
+    # An ask delivered into the conversation the run answers goes from that conversation's
+    # identity, as the conversation's reply does; any other delivery from the channel's default.
+    sender_identity = (
+        await conversation_sender_identity(channel, recipient) if channel is not None and not caller_addressed else None
+    )
+
     stored_media = await persist.persist_question(
         store,
         window,
@@ -448,6 +455,7 @@ async def ask(
         sensitive=sensitive,
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         audience=audience,
         media=media,
         mode=mode,
@@ -469,6 +477,7 @@ async def ask(
             delivery_frame = delivery.build_delivery_frame(
                 interaction_id=interaction_id,
                 recipient=recipient,
+                sender_identity=sender_identity,
                 question=question,
                 fmt=fmt,
                 options=options,

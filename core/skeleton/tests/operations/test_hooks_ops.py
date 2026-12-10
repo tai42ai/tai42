@@ -35,6 +35,9 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.tools.programs_attach_guard import hook_holder
+
+from .._fakes.binding_save_seam import patch_saved_binding
 
 
 @pytest.fixture(autouse=True)
@@ -216,19 +219,9 @@ async def test_register_rejects_a_topic_that_is_not_a_url_segment(manager: InMem
 _STATE_BINDING = StateBinding(states=[StateAttach(state="ghost", subject_expr=TemplatedText(content=".id"))])
 
 
-def _patch_binding_validation(monkeypatch: pytest.MonkeyPatch, error: Exception | None) -> list[StateBinding]:
-    """Patch the binding validate-and-attach seam: record each call, then raise ``error`` (or pass)."""
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list[StateBinding] = []
-
-    async def _validate_and_attach(app: object, binding: StateBinding) -> None:
-        calls.append(binding)
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    return calls
+def _patch_binding_validation(monkeypatch: pytest.MonkeyPatch, error: Exception | None) -> list:
+    """Patch the door save region: record each ``(binding, holder)``, then raise ``error`` (or pass)."""
+    return patch_saved_binding(monkeypatch, error)
 
 
 async def test_register_with_a_binding_naming_an_undeclared_state_is_not_found(
@@ -256,14 +249,14 @@ async def test_register_with_a_store_fault_during_the_binding_check_propagates(
     assert await manager.list_hooks() == {}
 
 
-async def test_register_validates_and_attaches_the_binding_before_storing(
+async def test_register_saves_the_binding_for_the_hook_before_storing(
     manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _patch_binding_validation(monkeypatch, None)
     await hooks_ops.register_hook(
         name="h1", topic="events", tool="forward", execution_key="k-fire", state_binding=_STATE_BINDING
     )
-    assert calls == [_STATE_BINDING]
+    assert calls == [(_STATE_BINDING, hook_holder("h1"))]
     assert set(await manager.list_hooks()) == {"h1"}
 
 

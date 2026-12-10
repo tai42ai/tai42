@@ -1,19 +1,22 @@
 """Adapt an MCP tool descriptor into a callable that dispatches through the connector-aware auth path."""
 
+import contextlib
+import functools
 import keyword
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from inspect import Parameter, Signature
-from typing import Any, cast
+from typing import Annotated, Any, NamedTuple, cast
 
 import mcp
 import pydantic_core
 from makefun import create_function
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from pydantic.fields import FieldInfo
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.manifest import TaiMCPConfig
-from tai42_contract.monitoring import MonitoringLevel
+from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
+from tai42_contract.secrets import SecretValue, contains_secrets
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model
 from tai42_kit.utils.data.mcp_output_util import (
@@ -21,6 +24,7 @@ from tai42_kit.utils.data.mcp_output_util import (
     extract_tool_output,
     tool_has_error,
 )
+from tai42_kit.utils.data.secret_argument import SecretArgument, validate_revealed
 from tai42_kit.utils.data.string_util import makefun_func_name
 
 from tai42_skeleton.connectors.runtime.resolver import (
@@ -36,10 +40,12 @@ from tai42_skeleton.connectors.token_injection import (
     mcp_dispatch_failed_result,
     upstream_mcp_unavailable_result,
 )
+from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest.transport import detect_transport
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.settings.mcp_settings import mcp_dispatch_settings
 from tai42_skeleton.tools import mcp_health
+from tai42_skeleton.tools.adapters.input_root import InputRoot, extra_parameter, input_root
 
 logger = logging.getLogger(__name__)
 
@@ -73,28 +79,35 @@ def _exposed_name(field_name: str, field: FieldInfo) -> str:
 
 
 def _build_signature(
-    input_model: type[BaseModel],
+    shape: InputRoot,
     output_schema: dict[str, Any],
     schema_max_depth: int,
 ) -> Signature:
+    """One keyword parameter per declared field and, for an open root, a trailing ``**extra``.
+
+    Every parameter takes a platform-marked secret value itself (:data:`SecretArgument`).
+    """
     return_annotation = json_schema_to_pydantic_model(output_schema, "OutputModel", max_depth=schema_max_depth)
 
     params = []
-    for name, field in input_model.model_fields.items():
+    for name, field in shape.fields.items():
         default = Parameter.empty if field.default is pydantic_core.PydanticUndefined else field.default
         params.append(
             Parameter(
                 name=_exposed_name(name, field),
                 kind=Parameter.KEYWORD_ONLY,
                 default=default,
-                annotation=field.annotation,
+                annotation=Annotated[field.annotation, SecretArgument],
             )
         )
+    if shape.is_open:
+        params.append(extra_parameter({p.name for p in params}, Annotated[shape.extra_type, SecretArgument]))
 
     return Signature(parameters=params, return_annotation=return_annotation)
 
 
-def _build_input_model(tool, schema_max_depth: int, model_name: str = "InputModel"):
+def _build_input_model(tool, schema_max_depth: int, model_name: str = "InputModel") -> Any:
+    """The kit's pydantic type for ``tool``'s input schema: a model, or ``dict[str, T]`` for a map root."""
     input_schema_dict = tool.inputSchema or {"type": "object", "properties": {}}
     return json_schema_to_pydantic_model(input_schema_dict, model_name, max_depth=schema_max_depth)
 
@@ -144,18 +157,60 @@ def _build_output_schema(tool):
     return output_schema_dict
 
 
-def _build_input_value(input_model: type[BaseModel], **kwargs):
-    data = {}
-    for field_name, field in input_model.model_fields.items():
-        # makefun binds kwargs by the EXPOSED signature name, so invert with the
-        # same mapping; validation still keys by alias.
-        exposed = _exposed_name(field_name, field)
-        if exposed in kwargs:
-            data[field.alias or field_name] = kwargs[exposed]
-    input_instance = input_model.model_validate(data)
+class _RootReader(NamedTuple):
+    """How an input root reads a call: its validator and each exposed parameter's wire key."""
+
+    adapter: TypeAdapter[Any]
+    wire_keys: dict[str, str]
+
+
+@functools.lru_cache(maxsize=1024)
+def _root_reader(root: Any) -> _RootReader:
+    fields = root.model_fields if isinstance(root, type) and issubclass(root, BaseModel) else {}
+    # makefun binds kwargs by the EXPOSED signature name; validation keys by alias.
+    return _RootReader(
+        TypeAdapter(root), {_exposed_name(name, field): field.alias or name for name, field in fields.items()}
+    )
+
+
+def _build_input_value(root: Any, arguments: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The arguments to send and the arguments to record: the caller's, validated against the input root.
+
+    A key the root does not declare is kept when the root is open and refused with a
+    ``ValidationError`` when it is closed; a refusal never shows a secret's value. Two keys that
+    name one argument (its Python name and its wire name) are refused. The sent
+    arguments carry every secret revealed; the recorded ones carry the same values with the
+    caller's secret marks in place.
+    """
+    adapter, wire_keys = _root_reader(root)
+    data: dict[str, Any] = {}
+    given_as: dict[str, str] = {}
+    for key, value in arguments.items():
+        wire_key = wire_keys.get(key, key)
+        if wire_key in given_as:
+            raise TaiValidationError(f"{given_as[wire_key]!r} and {key!r} both name the argument {wire_key!r}")
+        given_as[wire_key] = key
+        data[wire_key] = value
+    marked = contains_secrets(data)
+    validated = validate_revealed(adapter.validate_python, data) if marked else adapter.validate_python(data)
     # Only fields still at their default stay off the wire (the child fills them); an
     # explicitly-passed ``None`` that differs from the default is forwarded as ``null``.
-    return input_instance.model_dump(exclude_defaults=True, by_alias=True)
+    wire = adapter.dump_python(validated, exclude_defaults=True, by_alias=True)
+    return (wire, _remark(wire, data)) if marked else (wire, wire)
+
+
+def _remark(sent: Any, given: Any) -> Any:
+    """``sent`` with each value the caller gave as a secret mark put back as that mark.
+
+    Walks dict keys and list/tuple positions the way the marks are revealed.
+    """
+    if isinstance(given, SecretValue):
+        return given
+    if isinstance(sent, dict) and isinstance(given, dict):
+        return {key: _remark(value, given[key]) if key in given else value for key, value in sent.items()}
+    if isinstance(sent, list) and isinstance(given, list | tuple):
+        return [_remark(value, mark) for value, mark in zip(sent, given, strict=True)]
+    return sent
 
 
 # -- Call wrapper -------------------------------------------------------------
@@ -232,10 +287,14 @@ async def _dispatch_with_reconnect(
 async def mcp_tool_call_wrapper(
     config: TaiMCPConfig,
     tool_name: str,
-    tool_input_model: type[BaseModel],
+    tool_input_model: Any,
     tool_arguments: dict[str, Any],
 ):
-    """Pre-flight, dispatch, token-expired retry.
+    """Pre-flight, dispatch, token-expired retry, and the call's span holding the wire arguments.
+
+    ``tool_input_model`` is the kit's pydantic type for the tool's input schema
+    (:func:`_build_input_model`). The span records the arguments with the caller's secret
+    marks in place; the remote server receives them revealed.
 
     ``is_managed`` (immutable) gates every connector-wired branch.
 
@@ -246,10 +305,60 @@ async def mcp_tool_call_wrapper(
     connection — there is no single stable config to pin at this level.
     """
     mcp_client = FastMCPClient()
-    arguments = _build_input_value(tool_input_model, **tool_arguments)
+    arguments, recorded = _build_input_value(tool_input_model, tool_arguments)
     transport = detect_transport(config.config)
     check_managed_transport(config, transport)
 
+    with _remote_call_span(tool_name, recorded) as span:
+        response = await _dispatch_to_result(config, transport, tool_name, arguments, mcp_client)
+        # An error response carries no usable output and is handed back unchanged.
+        output = extract_tool_output(response)
+        error_text = extract_tool_error(response) if tool_has_error(response) else None
+        if span is not None:
+            if error_text is None:
+                span.update(output=output)
+            else:
+                span.update(level=MonitoringLevel.ERROR, status_message=error_text)
+
+    # The span enclosing this call is marked too (the extraction util is
+    # framework-agnostic and does not touch monitoring).
+    if error_text is not None:
+        get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=error_text)
+
+    return output
+
+
+@contextlib.contextmanager
+def _remote_call_span(tool_name: str, arguments: dict[str, Any]) -> Iterator[Span | None]:
+    """A TOOL span around one remote call, holding the arguments as sent on the wire, secrets marked.
+
+    Opened only under an ambient trace (a rootless span would attach to no run);
+    outside one it yields ``None``. A raised failure marks the span ERROR and
+    propagates unchanged.
+    """
+    writer = get_monitoring().writer
+    if writer.current_trace_id() is None:
+        yield None
+        return
+    with writer.start_span(name=f"mcp-call:{tool_name}", kind=SpanKind.TOOL, input_=arguments) as span:
+        try:
+            yield span
+        except Exception as exc:
+            span.update(level=MonitoringLevel.ERROR, status_message=str(exc))
+            raise
+
+
+async def _dispatch_to_result(
+    config: TaiMCPConfig,
+    transport: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    mcp_client: FastMCPClient,
+):
+    """Dispatch the call, typing every remote-call failure into a structured tool-error result.
+
+    A local misconfiguration or a programming error is re-raised.
+    """
     try:
         response = await _dispatch_with_reconnect(config, transport, tool_name, arguments, mcp_client)
     except (ConnectorConnectionError, ConnectorAuthExpiredError, ConnectorInsufficientScopeError) as exc:
@@ -258,7 +367,7 @@ async def mcp_tool_call_wrapper(
         # entry refused its credential, or the server's scope challenge —
         # is surfaced as a structured connector-error result, not a raw exception,
         # so a client can offer a reconnect instead of showing generic error text.
-        # It then flows through the same span-annotation + output path below as any
+        # It then flows through the caller's span-annotation + output path as any
         # tool error.
         response = managed_auth_error_result(exc)
     except McpDispatchError as exc:
@@ -268,7 +377,7 @@ async def mcp_tool_call_wrapper(
         # health failure against the ORIGINAL cause and surface the SAME structured tool-error
         # result the auth/unavailable paths produce, so no door sees a raw exception; the raw
         # text lands in this log line and the health store's last_error, both operator surfaces.
-        # It then flows through the span-annotation + output path below as any tool error.
+        # It then flows through the caller's span-annotation + output path as any tool error.
         cause = exc.__cause__ or exc
         logger.exception(
             "MCP dispatch failed — upstream error or invalid response (mcp='%s' tool='%s')",
@@ -285,15 +394,7 @@ async def mcp_tool_call_wrapper(
         # BaseException and is never caught here — it always propagates.
         mcp_health.record_failure(config.title, exc)
         raise
-
-    # An error response carries no usable output; annotate the active span here
-    # (the extraction util is framework-agnostic and does not touch monitoring)
-    # and hand back the response unchanged via extract_tool_output.
-    if tool_has_error(response):
-        error_text = extract_tool_error(response)
-        get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=error_text)
-
-    return extract_tool_output(response)
+    return response
 
 
 def mcp_tool_to_func(
@@ -301,8 +402,9 @@ def mcp_tool_to_func(
 ) -> Callable:
     """Build a callable wrapping ``tool`` that dispatches to the MCP server.
 
-    The callable's signature matches ``tool``'s input schema and its docstring is the tool's
-    description. The binding pass re-serves the server's ``title``, ``annotations`` and
+    The callable's signature matches ``tool``'s input schema, its root as open or closed as the
+    schema's, and its docstring is the tool's description. A parameter takes a platform-marked
+    secret value and sends its revealed value. The binding pass re-serves the server's ``title``, ``annotations`` and
     ``icons`` verbatim on the bound tool; the server's ``_meta`` and ``execution`` describe the
     server's own edge, never this one's, and are not re-served: a server key under this
     platform's ``_meta`` namespace would otherwise steer the platform's own tool facets, and this
@@ -316,7 +418,7 @@ def mcp_tool_to_func(
     tool_name = tool.name
     tool_input_model = _build_input_model(tool, depth)
     inner_output_schema = _build_output_schema(tool)
-    sig = _build_signature(tool_input_model, inner_output_schema, depth)
+    sig = _build_signature(input_root(tool_input_model, tool_name), inner_output_schema, depth)
     # The output schema forwarded above is unwrapped when the child auto-wrapped a
     # non-object return under ``result``; the runtime value must be unwrapped the
     # same way, so re-binding this tool onto THIS server's ``/mcp`` re-wraps it once

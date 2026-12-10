@@ -38,7 +38,7 @@ from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
-from tai42_skeleton.tools.state_binding import validate_and_attach_binding
+from tai42_skeleton.tools.binding_save import validate_binding
 
 from .conftest import FakeStatesPg
 
@@ -263,12 +263,13 @@ async def test_an_empty_batch_runs_no_statement(facet: StatesFacet, pg: FakeStat
     assert pg.executed == []
 
 
-async def test_the_door_save_resolves_an_attached_states_named_references_in_one_statement(
+async def test_the_binding_validation_resolves_an_attached_states_named_references_in_one_statement(
     facet: StatesFacet, pg: FakeStatesPg
 ) -> None:
     # Templates already attached, two named injections, a named update with an adapter, and a custom
-    # injection and update (compiled, no statement): the save reads each template's attachment and
-    # resolves the three named references with ONE version read.
+    # injection and update (compiled, no statement): the validation reads each template's attachment, reads
+    # the state's catalog version once to learn whether it holds a programs template (the custom slots
+    # ask), and resolves the three named references with ONE version read.
     binding = StateBinding(
         states=[
             StateAttach(
@@ -288,11 +289,12 @@ async def test_the_door_save_resolves_an_attached_states_named_references_in_one
         ]
     )
     app = SimpleNamespace(states=facet, storage=SimpleNamespace(resource_manager=_Manager(), provider=None))
-    await validate_and_attach_binding(app, binding)  # type: ignore[arg-type]  # warm the catalog snapshot
+    await validate_binding(app, binding, holder=None)  # type: ignore[arg-type]  # warm the catalog snapshot
     pg.executed.clear()
-    await validate_and_attach_binding(app, binding)  # type: ignore[arg-type]
+    await validate_binding(app, binding, holder=None)  # type: ignore[arg-type]
     assert [sql.split(" WHERE ")[0] for sql, _params in pg.executed] == [
         "SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments",
         "SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments",
+        "SELECT version FROM state_declarations",
         "SELECT name, version FROM state_declarations",
     ]

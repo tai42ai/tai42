@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from tai42_contract.states.errors import StatesNotConfiguredError
 
 from tai42_skeleton.states.service.attachments import _AttachmentMixin
+from tai42_skeleton.states.service.attachments_lock import _AttachmentsLockMixin
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.service.declarations import _DeclarationMixin
 from tai42_skeleton.states.service.pending_saves import _PendingSavesMixin
@@ -43,6 +44,7 @@ class StatesService(
     _DeclarationMixin,
     _RecordMixin,
     _AttachmentMixin,
+    _AttachmentsLockMixin,
     _RegistrationMixin,
     _ReconcileMixin,
     _UnitMixin,

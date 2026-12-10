@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from fastmcp.server.middleware import MiddlewareContext
     from fastmcp.tools import Tool
     from tai42_contract.states import StateBinding, StateSubject
+    from tai42_contract.tools import ResultCheck
 
     from tai42_skeleton.app.server import TaiMCP
 
@@ -212,9 +213,10 @@ async def dispatch_scope(
     Opens the :func:`tool_call_frame` for the dispatch (which owns the ambient call
     chain, extras, and — at an outermost run start — the run-delivery identity and
     address), deposits the ambient invoked-tool seam (CARRYING FORWARD any door binding a
-    prior deposit left on it, read-then-set), enters the run-attribution stamp and the
-    turn budget, and — when ``key`` is a REGISTERED preset with a retained active version —
-    layers the preset version stamp and, for the OUTERMOST such dispatch, the runs-index
+    prior deposit left on it, read-then-set, and — for the OUTERMOST dispatch only — the door's
+    result check, which the door run applies before its updates; a nested dispatch reads none), enters the
+    run-attribution stamp and the turn budget, and — when ``key`` is a REGISTERED preset with a
+    retained active version — layers the preset version stamp and, for the OUTERMOST such dispatch, the runs-index
     record (which opens the trace root). A nested sub-preset dispatch sees the armed guard
     and adds no second stamp or row; a non-preset/draft key (version ``None``) adds neither.
     Retry and bound-identity authorization live in the caller's dispatch, not here.
@@ -241,7 +243,10 @@ async def dispatch_scope(
     prior = current_tool_invocation()
     door_binding = prior.state_binding if prior is not None else None
     outermost = outermost_run()
-    invocation_token = set_current_tool_invocation(ToolInvocation(tool_name=key, state_binding=door_binding))
+    door_check = prior.result_check if prior is not None and outermost else None
+    invocation_token = set_current_tool_invocation(
+        ToolInvocation(tool_name=key, state_binding=door_binding, result_check=door_check)
+    )
     try:
         # The run entry waits for the outstanding pending saves of the door's subjects first,
         # outside the turn budget (the wait is an earlier save's, not this turn's work); a held
@@ -259,20 +264,28 @@ async def dispatch_scope(
                     manager = app.preset_manager
                     is_preset = manager.is_registered(key)
                     version = manager.active_version(key) if is_preset else None
-                    async with _outermost_door_run(app, key, arguments, door_binding, outermost) as door:
-                        scope._door = door
-                        if version is None:
+                    # The runs-index row encloses the door run, so the row records the run's
+                    # final terminal: a refusal of the door's result check, or a failed update,
+                    # is the row's failure as it is the door's.
+                    door_run_cm = _outermost_door_run(app, key, arguments, door_binding, door_check, outermost)
+                    if version is None:
+                        async with door_run_cm as door:
+                            scope._door = door
                             yield scope
-                            return
-                        # Read the outermost state BEFORE the stamp arms it: True here means an
-                        # ancestor preset dispatch already owns this run's row.
-                        outermost_preset = not preset_attribution_armed()
-                        with stamp_preset_attribution(key, version):
-                            if not outermost_preset:
+                        return
+                    # Read the outermost state BEFORE the stamp arms it: True here means an
+                    # ancestor preset dispatch already owns this run's row.
+                    outermost_preset = not preset_attribution_armed()
+                    with stamp_preset_attribution(key, version):
+                        if not outermost_preset:
+                            async with door_run_cm as door:
+                                scope._door = door
                                 yield scope
-                                return
-                            async with record_outermost_preset_run(key, version, arguments=arguments) as run:
-                                scope._run = run
+                            return
+                        async with record_outermost_preset_run(key, version, arguments=arguments) as run:
+                            scope._run = run
+                            async with door_run_cm as door:
+                                scope._door = door
                                 yield scope
     finally:
         reset_current_tool_invocation(invocation_token)
@@ -284,6 +297,7 @@ async def _outermost_door_run(
     key: str,
     arguments: dict[str, Any] | None,
     door_binding: StateBinding | None,
+    door_check: ResultCheck | None,
     outermost: bool,
 ) -> AsyncIterator[DoorRun | None]:
     """The door run of an OUTERMOST dispatch, over the door binding merged with the preset's own.
@@ -291,7 +305,8 @@ async def _outermost_door_run(
     The preset's own binding merges only when this dispatch is the door target and a registered
     preset. The run input is ``arguments`` itself (an empty dict kept by identity, so an in-place
     injection reaches the dispatch) or a fresh ``{}`` when the door carried none, so a dispatch
-    with no arguments never silently skips its injections. A NESTED dispatch opens none.
+    with no arguments never silently skips its injections. ``door_check`` is the door's declared
+    result check, applied by the door run before its updates. A NESTED dispatch opens none.
     """
     if not outermost:
         yield None
@@ -299,7 +314,7 @@ async def _outermost_door_run(
     manager = app.preset_manager
     preset_binding = manager.get_spec(key).state_binding if manager.is_registered(key) else None
     merged = merge_bindings(door_binding, preset_binding)
-    async with door_run(app, merged, arguments if arguments is not None else {}, key) as run:
+    async with door_run(app, merged, arguments if arguments is not None else {}, key, door_check) as run:
         yield run
 
 

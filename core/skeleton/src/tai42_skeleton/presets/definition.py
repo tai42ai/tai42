@@ -1,14 +1,18 @@
 """The preset document's save rules: the checks whose verdict depends on the preset body alone.
 
-Every preset write door and the versioned-document restore run :func:`check_preset_body`. It
-judges the document (its name, its schemas, its state binding) against the stores a restore
-fills before it (templates, states), never against the live process registries (tools, agents,
-extensions, the presets' per-base registries): those rules stay at the doors, and a restored
-preset whose base the live registry cannot bind is quarantined by the preset rehydrate.
+The preset validate door runs :func:`check_preset_body`, writing nothing; every preset write door
+holds :func:`preset_body_save` around its write; the versioned-document restore admits every
+document into one binding save region over the whole import. The rules judge the document (its
+name, its schemas, its state binding) against the stores a restore fills before it (templates,
+states), never against the live process registries (tools, agents, extensions, the presets'
+per-base registries): those rules stay at the doors, and a restored preset whose base the live
+registry cannot bind is quarantined by the preset rehydrate.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from tai42_contract.agent import PRESET_NAME_PATTERN
@@ -21,7 +25,7 @@ from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schem
 from tai42_skeleton.presets.manager import branch_input_schema_error, is_valid_preset_name
 from tai42_skeleton.presets.maps import PresetMapError, resolve_preset_maps
 from tai42_skeleton.presets.store import stored_preset_body
-from tai42_skeleton.versioning.restore_checks import register_restore_check
+from tai42_skeleton.versioning.restore_checks import RestoreChecker, register_restore_check
 
 # The versioned-document kind a preset is stored under.
 _PRESET_KIND = "preset"
@@ -75,15 +79,11 @@ async def preset_maps_body_error(
     return None
 
 
-async def check_preset_body(body: PresetBody, *, name: str, attach: bool) -> None:
-    """Run the preset document's save rules over ``body`` stored under ``name``.
+async def _check_document(body: PresetBody, *, name: str) -> None:
+    """Run the document rules over ``body`` stored under ``name``; a refusal raises :class:`PresetDefinitionError`.
 
-    In order: the name law, the output-schema body rules, the input-schema resolution, the map
-    rules, whether the extensions can present the input schema, then the state binding when the
-    body carries one — validated and its templates attached (``attach=True``), or validated only
-    (``attach=False``, the dry run). The document rules raise
-    :class:`PresetDefinitionError`; the binding's own errors propagate as the binding validation
-    raises them, for the caller to classify by type.
+    In order: the name law, the output-schema body rules, the input-schema resolution, the map rules, then
+    whether the extensions can present the input schema.
     """
     if not is_valid_preset_name(name):
         raise PresetDefinitionError(f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}")
@@ -102,22 +102,73 @@ async def check_preset_body(body: PresetBody, *, name: str, attach: bool) -> Non
     branch_error = await branch_input_schema_error(name, body.extensions, body.input_schema)
     if branch_error is not None:
         raise PresetDefinitionError(branch_error)
+
+
+async def check_preset_body(body: PresetBody, *, name: str) -> None:
+    """Run the preset document's save rules over ``body`` stored under ``name``, writing nothing.
+
+    The document rules (raising :class:`PresetDefinitionError`), then the state binding when the
+    body carries one, validated as its save would admit it; the binding's own errors propagate as
+    the binding validation raises them, for the caller to classify by type.
+    """
+    await _check_document(body, name=name)
     if isinstance(body.state_binding, StateBinding):
         from tai42_skeleton.app import instance
-        from tai42_skeleton.tools import state_binding
+        from tai42_skeleton.tools import binding_save
+        from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
-        if attach:
-            await state_binding.validate_and_attach_binding(instance.app, body.state_binding)
-        else:
-            await state_binding.validate_binding(instance.app, body.state_binding)
+        await binding_save.validate_binding(instance.app, body.state_binding, holder=preset_holder(name))
 
 
-async def _restore_check(name: str, body: dict[str, Any]) -> None:
-    """The preset kind's restore check: the document rules over the active body, attaching its binding."""
-    await check_preset_body(stored_preset_body(name, body), name=name, attach=True)
+@asynccontextmanager
+async def preset_body_save(body: PresetBody, *, name: str) -> AsyncIterator[None]:
+    """Run the document rules over ``body``, then hold its binding's save region for the door's write.
+
+    The region admits the binding — validated, its templates attached — and keeps the attachments
+    only if the body completes; a body with no binding opens no region. Errors raise as
+    :func:`check_preset_body` raises them.
+    """
+    await _check_document(body, name=name)
+    if not isinstance(body.state_binding, StateBinding):
+        yield
+        return
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.tools import binding_save
+    from tai42_skeleton.tools.programs_attach_guard import preset_holder
+
+    async with binding_save.saved_binding(instance.app, body.state_binding, holder=preset_holder(name)):
+        yield
 
 
-register_restore_check(_PRESET_KIND, _restore_check)
+@asynccontextmanager
+async def _open_restore_check() -> AsyncIterator[RestoreChecker]:
+    """The preset kind's restore checker: one binding save region over the whole import.
+
+    Each document's active body runs the document rules, and its binding is admitted into the
+    region, which keeps the attachments only if the import commits.
+    """
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.tools import binding_save
+    from tai42_skeleton.tools.programs_attach_guard import preset_holder
+
+    async with binding_save.binding_save(instance.app) as save:
+
+        async def check(name: str, body: dict[str, Any]) -> None:
+            preset = stored_preset_body(name, body)
+            await _check_document(preset, name=name)
+            if isinstance(preset.state_binding, StateBinding):
+                await save.admit(preset.state_binding, holder=preset_holder(name))
+
+        yield check
 
 
-__all__ = ["PresetDefinitionError", "check_preset_body", "output_schema_body_error", "preset_maps_body_error"]
+register_restore_check(_PRESET_KIND, _open_restore_check)
+
+
+__all__ = [
+    "PresetDefinitionError",
+    "check_preset_body",
+    "output_schema_body_error",
+    "preset_body_save",
+    "preset_maps_body_error",
+]

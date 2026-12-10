@@ -18,14 +18,12 @@ import hashlib
 import json
 from collections.abc import Iterable
 from functools import lru_cache
-from typing import Any, Final
-
-from pydantic import Field
-from pydantic_settings import SettingsConfigDict
+from typing import TYPE_CHECKING, Any, Final
 
 from tai42_kit.compute import compute_pool
-from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqNoOutputError
+from tai42_kit.utils.data.jq_settings import JqSettings, jq_settings
 from tai42_kit.utils.data.jq_worker import (
     JqSource,
     compile_and_evaluate_job,
@@ -33,6 +31,9 @@ from tai42_kit.utils.data.jq_worker import (
     envelope,
     evaluate_cached_job,
 )
+
+if TYPE_CHECKING:
+    from functools import _lru_cache_wrapper
 
 __all__ = ["JqSettings", "compile_check", "jq_settings", "run_jq_bounded", "run_jq_first"]
 
@@ -85,13 +86,10 @@ def _envelope_text(document: Any) -> str:
         raise
 
 
-@lru_cache(maxsize=512)
-def _program_key(expression: str, prelude: str, variables: tuple[str, ...]) -> str:
-    """The digest a worker caches the program built from these three under.
+def _digest(expression: str, prelude: str, variables: tuple[str, ...]) -> str:
+    """sha256 over each part's length and bytes, so no two sources share a digest by concatenation.
 
-    sha256 over each part's length and bytes, so no two sources share a digest by
-    concatenation. Memoized here so a warm caller re-hashes no program text. Any ``str``
-    hashes, a lone surrogate included: whether the text is valid is the compile's to say.
+    Any ``str`` hashes, a lone surrogate included: whether the text is valid is the compile's to say.
     """
     digest = hashlib.sha256()
     for part in (expression, prelude, *variables):
@@ -101,21 +99,27 @@ def _program_key(expression: str, prelude: str, variables: tuple[str, ...]) -> s
     return digest.hexdigest()
 
 
-class JqSettings(TaiBaseSettings):
-    """Process-wide jq settings, read from ``JQ_``-prefixed environment variables."""
-
-    model_config = SettingsConfigDict(env_prefix="JQ_")
-
-    # Budget in seconds for one jq job (a compile, an evaluation, or both) in its
-    # compute worker, counted from the moment a worker takes the job up; past it the worker
-    # is killed and the caller gets ``JqBudgetExceededError``. Must be positive.
-    timeout_seconds: float = Field(default=10, gt=0)
+# The memo of :func:`_digest`, holding as many digests as a worker holds compiled programs
+# (``JQ_COMPILED_CACHE_SIZE``); made on first use and dropped on a settings reset.
+_program_key_memo: "_lru_cache_wrapper[str] | None" = None
 
 
-@settings_cache
-def jq_settings() -> JqSettings:
-    """Return the process-wide :class:`JqSettings`, cached after first load."""
-    return JqSettings()
+@register_settings_reset
+def _drop_program_key_memo() -> None:
+    global _program_key_memo
+    _program_key_memo = None
+
+
+def _program_key(expression: str, prelude: str, variables: tuple[str, ...]) -> str:
+    """The digest a worker caches the program built from these three under.
+
+    Memoized so a warm caller re-hashes no program text.
+    """
+    global _program_key_memo
+    memo = _program_key_memo
+    if memo is None:
+        memo = _program_key_memo = lru_cache(maxsize=jq_settings().compiled_cache_size)(_digest)
+    return memo(expression, prelude, variables)
 
 
 def _budget_exceeded(stage: str, timeout: float, expression: str) -> JqBudgetExceededError:

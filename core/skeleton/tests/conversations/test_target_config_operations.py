@@ -12,7 +12,9 @@ from tai42_skeleton.conversations.managers.in_memory_conversations_manager impor
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.tools.programs_attach_guard import conversation_config_holder
 
+from .._fakes.binding_save_seam import patch_saved_binding
 from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
 
 
@@ -198,17 +200,7 @@ def _tool_binding():
 
 
 def _patch_binding_validation(monkeypatch, error: Exception | None) -> list:
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    return calls
+    return patch_saved_binding(monkeypatch, error)
 
 
 async def test_set_with_a_binding_naming_an_undeclared_state_is_not_found(wired, monkeypatch):
@@ -232,11 +224,11 @@ async def test_set_with_a_store_fault_during_the_binding_check_propagates(wired,
     assert caught.value is fault
 
 
-async def test_set_attaches_the_binding_before_storing(wired, monkeypatch):
+async def test_set_saves_the_binding_for_the_config_before_storing(wired, monkeypatch):
     calls = _patch_binding_validation(monkeypatch, None)
     result = await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     assert result["created"] is True
-    assert calls == [_tool_binding()]
+    assert calls == [(_tool_binding(), conversation_config_holder("tool", "lookup"))]
 
 
 async def test_set_on_a_target_that_does_not_exist_is_refused_before_the_binding(wired, monkeypatch):
@@ -256,6 +248,6 @@ async def test_set_accepts_a_state_binding_on_an_agent_target_and_reads_it_back(
     binding = StateBinding.model_validate({"states": [{"state": "status"}]})
     result = await ops.set_conversation_config("agent", "assistant", state_binding=binding)
     assert result["created"] is True
-    assert calls == [binding]
+    assert [saved for saved, _holder in calls] == [binding]
     read = await ops.get_conversation_config("agent", "assistant")
     assert read["state_binding"] == binding.model_dump(mode="json")

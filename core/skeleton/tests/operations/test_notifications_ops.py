@@ -200,7 +200,7 @@ async def test_notify_user_rejects_caller_sender_identity_as_400(monkeypatch: py
     helper = _RecordingHelper()
     monkeypatch.setattr(notifications_ops, "_notify_user", helper)
 
-    with pytest.raises(BadRequestError, match="sender_identity is set internally"):
+    with pytest.raises(BadRequestError, match="sender_identity is set by the platform"):
         await notifications_ops.notify_user("hi", channel="telegram", sender_identity="+15550001")
 
     assert helper.calls == []

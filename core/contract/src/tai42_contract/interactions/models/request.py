@@ -254,6 +254,12 @@ class InteractionRequest(BaseModel):
     # feed, a WHERE, never an authorization axis. None when no address was
     # passed; a set value is a non-blank string (the helper rejects blanks).
     recipient: str | None = None
+    # The identity the channel delivery went FROM: the sending identity of the conversation
+    # the question was asked in, set by the asking side when the ask's channel and recipient
+    # are that conversation's, never caller-supplied. A take-down resolves the channel's
+    # address from it and ``recipient`` exactly as the delivery did. None -> the channel's
+    # own default identity; a set value is a non-blank string.
+    sender_identity: str | None = None
     # The run/thread that raised this question — the background tool-run id
     # stamped when the question is asked inside a tool run, None outside one. It
     # attributes a pending question and lets programmatic answering bind it to

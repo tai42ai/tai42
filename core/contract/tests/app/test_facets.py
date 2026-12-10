@@ -30,7 +30,7 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 179 (sub-protocol, member) pairs over 175
+# The frozen facade surface: the 184 (sub-protocol, member) pairs over 180
 # distinct flat names. This is the
 # contract's own source of truth — no external lookup needed. Two leaf names
 # are shared: ``store`` (versioning + presets + tool_meta) and ``register``/``get``
@@ -203,7 +203,7 @@ EXPECTED_FACADE = {
     "used_by",
     # tool_meta (2) — `store` shared with versioning and presets above
     "patch",
-    # states (41)
+    # states (43)
     "list_declarations",
     "get_declaration",
     "put_declaration",
@@ -220,6 +220,7 @@ EXPECTED_FACADE = {
     "resolve_template_jq_batch",
     "resolve_subject",
     "list_attachments",
+    "check_attach",
     "attach",
     "update_attachment_declarations",
     "detach",
@@ -230,6 +231,7 @@ EXPECTED_FACADE = {
     "apply_batch",
     "open_unit",
     "eval_template_jq",
+    "eval_template_jq_batch",
     "apply_template_jq",
     "erase",
     "fold",
@@ -376,11 +378,11 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 182 (sub-protocol, member) pairs over 178 distinct names — ``store`` is exposed
+    # 184 (sub-protocol, member) pairs over 180 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), and
     # ``register``/``get`` by both AppWebhookVerifiers and AppChannels (one each).
-    assert len(union) == 178, f"union={len(union)}"
-    assert total == 182 == len(union) + 4, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 180, f"union={len(union)}"
+    assert total == 184 == len(union) + 4, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_six_namespaces():
@@ -1005,3 +1007,16 @@ def test_binding_template_refs_answers_nothing_for_inline_content():
         {"states": [{"state": "counter", "subject_expr": {"content": ".key"}, "updates": [{"jq": {"content": "[]"}}]}]}
     )
     assert binding_template_refs(binding) == []
+
+
+def test_app_states_eval_template_jq_batch_takes_calls_and_returns_results_in_order():
+    # A door that evaluates several input programs of one subject makes one call; eval_template_jq
+    # is the batch of one.
+    from tai42_contract.app import AppStates
+
+    sig = inspect.signature(AppStates.eval_template_jq_batch)
+    assert list(sig.parameters) == ["self", "state", "subject", "calls"]
+    assert sig.parameters["calls"].annotation == "Sequence[TemplateJqCall]"
+    assert sig.return_annotation == "list[TemplateJqResult]"
+    assert inspect.iscoroutinefunction(AppStates.eval_template_jq_batch)
+    assert "batch of one" in (AppStates.eval_template_jq.__doc__ or "")

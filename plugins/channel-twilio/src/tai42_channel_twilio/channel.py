@@ -257,7 +257,7 @@ class TwilioChannel:
         format before any reservation or send. The outcome carries the question's
         ``MessageSid``.
         """
-        pair = self.resolve_address(delivery.recipient, None)
+        pair = self.resolve_address(delivery.recipient, delivery.sender_identity)
         from_number, target = pair.our_identity, pair.address
 
         # Resolve MMS media up front so a data: image is refused before any reservation
@@ -297,7 +297,8 @@ class TwilioChannel:
 
         The pair's pending reservation is dropped only while it is still held for
         ``withdrawal.interaction_id`` (a newer ask's hold on the same pair stays). The pair is
-        resolved exactly as ``deliver`` resolved it — ``CHANNEL_TWILIO_FROM`` and the recipient, or
+        resolved exactly as ``deliver`` resolved it — the withdrawal's ``sender_identity``, or
+        ``CHANNEL_TWILIO_FROM`` when none was named, and the recipient, or
         ``CHANNEL_TWILIO_DEFAULT_RECIPIENT`` when none was named — without the allowlist fence,
         which guards a send: a withdrawal sends nothing, and an address removed from the allowlist
         after its delivery is still released. Idempotent, and a no-op when nothing is held (a
@@ -305,7 +306,11 @@ class TwilioChannel:
         fault raises a retryable :class:`ChannelDeliveryError`.
         """
         settings = twilio_settings()
-        from_number = require_delivery_setting(settings.from_number, "CHANNEL_TWILIO_FROM")
+        from_number = (
+            withdrawal.sender_identity
+            if withdrawal.sender_identity is not None
+            else require_delivery_setting(settings.from_number, "CHANNEL_TWILIO_FROM")
+        )
         target = _target_number(settings, withdrawal.recipient)
         try:
             released = await release_pending_for(from_number, target, withdrawal.interaction_id)

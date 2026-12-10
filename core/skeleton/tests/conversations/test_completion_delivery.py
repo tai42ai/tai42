@@ -207,7 +207,7 @@ async def test_completion_empty_result_delivers_error_reply(env, monkeypatch):
     record = await _store().get_record("cmpl-empty")
     assert record is not None
     assert record.answer_status == "error"
-    assert record.error == "the resumed run's answer was blank"
+    assert record.error == "agent produced an empty answer"
     assert record.answer == "Sorry, something went wrong handling your message. Please try again."
     assert channel.sends[0].message == "Sorry, something went wrong handling your message. Please try again."
 
@@ -231,16 +231,14 @@ async def test_completion_empty_result_uses_the_route_reply_texts_error_when_set
     assert channel.sends[0].message == spanish
 
 
-async def test_completion_success_with_no_result_delivers_the_notice_and_warns(env, monkeypatch, caplog):
-    # A success fire carrying NO result at all: serializing it renders the literal "null", which
-    # is not blank, so the blank->notice check below it would sail straight past and post the
-    # word "null" into the participant's thread. It takes the client-safe notice instead, and — being
-    # the same malformed-payload class the status guards catch — is announced.
+async def test_completion_success_with_no_result_is_the_empty_answer(env, monkeypatch):
+    # A success fire carrying NO result at all is the run's empty value, mapped as the live turn maps
+    # it: the empty-answer failure and the client-safe notice — never the serialized word "null".
     channel = FakeChannel()
     route = _channel_route()
     _wire(monkeypatch, FakeManager(route), channel)
 
-    with caplog.at_level(logging.WARNING, logger=_TURN_LOGGER), delivery_fire("cmpl-no-result"):
+    with delivery_fire("cmpl-no-result"):
         out = await deliver_agent_completion(
             thread_id="bridge:line:+15550002222",
             inbound_kind="message",
@@ -254,13 +252,9 @@ async def test_completion_success_with_no_result_delivers_the_notice_and_warns(e
     record = await _store().get_record("cmpl-no-result")
     assert record is not None
     assert record.answer_status == "error"
-    assert record.error == "the resumed run reported success with no result"
+    assert record.error == "agent produced an empty answer"
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
-    assert record.answer != "null"
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
-    warnings = _completion_warnings(caplog, "cmpl-no-result")
-    assert len(warnings) == 1
-    assert "no result" in warnings[0]
 
 
 async def test_completion_dedupes_on_repeated_completion_id(env, monkeypatch):

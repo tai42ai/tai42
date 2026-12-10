@@ -84,6 +84,22 @@ async def test_withdraw_frees_the_pair_so_a_second_form_is_accepted(
     assert [c["json"]["interactive"]["action"]["parameters"]["flow_token"] for c in sends] == ["int-A", "int-B"]
 
 
+async def test_withdraw_releases_the_hold_of_the_identity_the_ask_went_from(fake_redis: FakeRedis):
+    other_number_id = "PNID-OTHER"
+    delivery = make_delivery(interaction_id="int-A")
+    await reserve_pending(
+        other_number_id, ALLOWED_A, delivery.callback_url, delivery.timeout_at, interaction_id="int-A"
+    )
+    other_pair = f"channel:whatsapp:pending:{other_number_id}:{ALLOWED_A}"
+    assert other_pair in fake_redis.store
+
+    await WhatsAppChannel().withdraw(
+        ChannelWithdrawal(interaction_id="int-A", recipient=ALLOWED_A, sender_identity=other_number_id)
+    )
+
+    assert other_pair not in fake_redis.store
+
+
 async def test_withdraw_never_drops_another_asks_reservation(fake_redis: FakeRedis):
     await _reserve("int-A")
 

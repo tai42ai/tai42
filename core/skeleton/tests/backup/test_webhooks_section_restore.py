@@ -11,6 +11,7 @@ from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.hooks import trigger_links
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, create_trigger_link, resolve_trigger_token
 
+from .._fakes.binding_save_seam import patch_saved_binding
 from .conftest import _link_record, _wipe
 
 # -- envelope round-trip ------------------------------------------------------
@@ -615,18 +616,8 @@ def _doc(*hooks: dict) -> dict:
 
 
 def _patch_binding_validation(monkeypatch, error_for=None) -> list:
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        error = error_for(binding) if error_for is not None else None
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    return calls
+    """Patch the door save region: record each ``(binding, holder)``, raise ``error_for(binding)``."""
+    return patch_saved_binding(monkeypatch, error_for)
 
 
 async def test_a_refused_binding_is_a_per_hook_rejection_and_a_good_binding_attaches(store, monkeypatch) -> None:
@@ -642,7 +633,7 @@ async def test_a_refused_binding_is_a_per_hook_rejection_and_a_good_binding_atta
     assert report.errors == ["hook 'bad': state 'ghost' is not declared"]
     assert report.skipped == 1
     assert report.created == 1
-    assert [binding.states[0].state for binding in calls] == ["ghost", "status"]
+    assert [binding.states[0].state for binding, _holder in calls] == ["ghost", "status"]
     assert set(await store.manager.list_hooks()) == {"good"}
 
 

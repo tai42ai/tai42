@@ -68,7 +68,7 @@ def _bind(monkeypatch: pytest.MonkeyPatch, store: dict[str, _StatefulScheduledJo
     _patch_redis(monkeypatch, FakeSyncRedis(zsets={rq_settings().rq_scheduler_zset: zset}))
 
 
-_CLEAN = {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+_CLEAN = {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
 
 async def test_import_export_round_trip_interval(monkeypatch):
@@ -106,7 +106,7 @@ async def test_import_upsert_overwrites_existing(monkeypatch):
     result = await tools.backend_import_schedules(
         [_record("sched-1", cadence={"kind": "interval", "every": 300})], "overwrite"
     )
-    assert result == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert result == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
 
     # A single job remains, carrying the new interval.
     assert list(store.keys()) == ["sched-1"]
@@ -121,7 +121,7 @@ async def test_import_skip_leaves_existing_schedule(monkeypatch):
     await tools.backend_import_schedules([_record("sched-1")])
 
     result = await tools.backend_import_schedules([_record("sched-1", cadence={"kind": "interval", "every": 300})])
-    assert result == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": 1, "errors": []}
+    assert result == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": []}
 
     # The original schedule is untouched — the 300s re-import never applied.
     assert list(store.keys()) == ["sched-1"]

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.hooks import HookRegister
 from tai42_contract.presets.models import PresetBody, PresetSeed
-from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateUpdate
+from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateUpdate, binding_template_refs
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolInvocation
 
@@ -74,6 +74,37 @@ def test_injection_sets_exactly_one_source() -> None:
         StateInjection(template_jq="a", jq=TemplatedText(content="."), into="x")
     with pytest.raises(ValidationError, match="exactly one"):
         StateInjection(into="x")
+
+
+def test_injection_carries_a_params_program_beside_a_named_template_jq() -> None:
+    injection = StateInjection(
+        template_jq="alpha.rows", params=TemplatedText(content="{cursor: .cursor, count: .count}"), into="rows"
+    )
+    again = StateInjection.model_validate(injection.model_dump())
+    assert again == injection
+    assert again.params == TemplatedText(content="{cursor: .cursor, count: .count}")
+    assert StateInjection(template_jq="total", into="total").params is None
+
+
+def test_injection_refuses_params_beside_a_custom_jq() -> None:
+    with pytest.raises(ValidationError, match="'params' only with 'template_jq'"):
+        StateInjection(jq=TemplatedText(content="."), params=TemplatedText(content="{}"), into="x")
+
+
+def test_a_stored_params_program_is_a_template_reference() -> None:
+    binding = StateBinding(
+        states=[
+            StateAttach(
+                state="status",
+                input_injections=[
+                    StateInjection(template_jq="rows", params=TemplatedText(id="rows-params"), into="rows"),
+                    StateInjection(template_jq="total", params=TemplatedText(content="{}"), into="total"),
+                ],
+            )
+        ]
+    )
+    refs = binding_template_refs(binding)
+    assert [(ref.id, ref.site) for ref in refs] == [("rows-params", "states[0].input_injections[0].params")]
 
 
 def test_update_sets_exactly_one_source_and_custom_has_no_adapter() -> None:

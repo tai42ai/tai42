@@ -17,6 +17,7 @@ secrets included (``SettingsProfileBody.env``).
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import Any, Literal
 
@@ -27,8 +28,8 @@ from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connectio
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.tools.state_binding import is_binding_refusal
-from tai42_skeleton.versioning.restore_checks import restore_check
+from tai42_skeleton.tools.binding_save import is_binding_refusal
+from tai42_skeleton.versioning.restore_checks import RestoreChecker, restore_check_opener
 
 
 def _empty_report() -> BackupSectionReport:
@@ -79,15 +80,17 @@ async def export_versioned_documents() -> dict[str, Any]:
     return {"documents": documents, "versions": versions}
 
 
-async def _restore_check_refusal(document: dict[str, Any], bodies: dict[tuple[Any, Any], Any]) -> str | None:
-    """The refusal message of the document kind's restore check over its active body, or ``None`` if it passes.
+async def _restore_check_refusal(
+    document: dict[str, Any], bodies: dict[tuple[Any, Any], Any], checkers: dict[str, RestoreChecker]
+) -> str | None:
+    """The refusal message of the document kind's restore checker over its active body, or ``None`` if it passes.
 
-    A kind with no registered check, and a soft-deleted document (history, never live), pass
+    A kind with no registered checker, and a soft-deleted document (history, never live), pass
     unchecked. An active document whose active version row is absent from the backup cannot be
-    judged and is refused. A check's ``ValueError`` or states binding refusal is the document's
+    judged and is refused. A checker's ``ValueError`` or states binding refusal is the document's
     refusal; any other error propagates and fails the section.
     """
-    check = restore_check(document["kind"])
+    check = checkers.get(document["kind"])
     if check is None or not document["is_active"]:
         return None
     body = bodies.get((document["id"], document["active_version"]))
@@ -104,6 +107,16 @@ async def _restore_check_refusal(document: dict[str, Any], bodies: dict[tuple[An
     return None
 
 
+async def _open_checkers(stack: AsyncExitStack, documents: list[dict[str, Any]]) -> dict[str, RestoreChecker]:
+    """Open on ``stack`` the restore checker of every kind among ``documents`` that registers one."""
+    checkers: dict[str, RestoreChecker] = {}
+    for kind in sorted({document["kind"] for document in documents}):
+        opener = restore_check_opener(kind)
+        if opener is not None:
+            checkers[kind] = await stack.enter_async_context(opener())
+    return checkers
+
+
 async def import_versioned_documents(
     payload: dict[str, Any], mode: Literal["skip", "overwrite"] = "skip"
 ) -> BackupSectionReport:
@@ -113,10 +126,12 @@ async def import_versioned_documents(
     ``overwrite`` every row is an ``ON CONFLICT (id) DO UPDATE`` (idempotent); under
     ``skip`` an already-present id is left untouched (documents counted
     ``skipped_existing``) while new rows still restore. Before a document is written, its
-    kind's restore check (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its
+    kind's restore checker (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its
     active version body: a refused document and its version rows are skipped and reported
     as ``"<kind> <name>: <reason>"``, and a check's store or transport failure fails the
-    section. The check reads its stores on connections of its own while this import holds
+    section. The kind's checker is opened before the connection and closed after its commit,
+    so a check's side effects (a binding's attachments) outlive the import only if the import
+    committed. The check reads its stores on connections of its own while this import holds
     one, so a restore needs two connections of the database's pool at once. Documents are
     written before versions so the ``document_id`` foreign key is satisfied; afterward both
     ``BIGSERIAL`` sequences are advanced past the largest restored id so a later
@@ -126,6 +141,20 @@ async def import_versioned_documents(
     documents = payload.get("documents") or []
     versions = payload.get("versions") or []
 
+    async with AsyncExitStack() as stack:
+        checkers = await _open_checkers(stack, documents)
+        await _import_rows(report, documents, versions, mode, checkers)
+    return report
+
+
+async def _import_rows(
+    report: BackupSectionReport,
+    documents: list[dict[str, Any]],
+    versions: list[dict[str, Any]],
+    mode: Literal["skip", "overwrite"],
+    checkers: dict[str, RestoreChecker],
+) -> None:
+    """Write the document and version rows on one connection, committed when it closes."""
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
         pool.connection() as conn,
@@ -143,7 +172,7 @@ async def import_versioned_documents(
             if document["id"] in existing and mode == "skip":
                 report.details["skipped_existing"] += 1
                 continue
-            refusal = await _restore_check_refusal(document, bodies)
+            refusal = await _restore_check_refusal(document, bodies, checkers)
             if refusal is not None:
                 report.errors.append(f"{document['kind']} {document['name']!r}: {refusal}")
                 report.skipped += 1
@@ -210,5 +239,3 @@ async def import_versioned_documents(
                 "SELECT setval(pg_get_serial_sequence('versioned_document_versions', 'id'), "
                 "(SELECT MAX(id) FROM versioned_document_versions))"
             )
-
-    return report

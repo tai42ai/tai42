@@ -16,10 +16,13 @@ import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 
+from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup
 from tai42_skeleton.tools.binding import UnknownToolError
+
+from .._fakes.binding_save_seam import patch_binding_save
 
 # These tests call the route handlers below the HTTP edge a request runs under.
 pytestmark = pytest.mark.usefixtures("http_edge")
@@ -45,7 +48,8 @@ def _json(resp) -> dict:
 
 class _FakeTools:
     """A tool registry where ``registered`` names run and return their queued
-    result; any other name raises the binding's unknown-tool ``RuntimeError``."""
+    result (a callable is called with the arguments and returns it); any other
+    name raises the binding's unknown-tool ``RuntimeError``."""
 
     def __init__(self, registered: dict[str, object] | None = None) -> None:
         self._registered = registered or {}
@@ -55,7 +59,8 @@ class _FakeTools:
         if key not in self._registered:
             raise UnknownToolError(key)
         self.run_calls.append((key, arguments))
-        return self._registered[key]
+        result = self._registered[key]
+        return result(arguments) if callable(result) else result
 
 
 def _install(monkeypatch, tools: _FakeTools) -> None:
@@ -64,7 +69,16 @@ def _install(monkeypatch, tools: _FakeTools) -> None:
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(backup=registry, tools=tools))
 
 
-_EMPTY_REPORT = {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+_EMPTY_REPORT = {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
+
+
+def _per_row(reports: dict[str, dict]):
+    """The import tool's answer to a one-row call: the report ``reports`` maps the row's name to."""
+    return lambda arguments: reports[arguments["schedules"][0]["name"]]
+
+
+def _import_calls(tools: _FakeTools) -> list[tuple[str, dict]]:
+    return [call for call in tools.run_calls if call[0] == "backend_import_schedules"]
 
 
 def _record(name: str, tool: str, kwargs: dict) -> dict:
@@ -103,11 +117,11 @@ async def test_import_without_backend_reports_error_and_not_ok(monkeypatch):
 
 async def test_schedules_round_trip_through_bound_backend(monkeypatch):
     backend_doc = [_record("nightly", "cleanup", {"scope": "all"}), _record("hourly", "sync", {})]
-    import_report = {"created": 2, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+    created = {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
     tools = _FakeTools(
         {
             "backend_export_schedules": backend_doc,
-            "backend_import_schedules": import_report,
+            "backend_import_schedules": _per_row({"nightly": created, "hourly": created}),
         }
     )
     _install(monkeypatch, tools)
@@ -117,10 +131,10 @@ async def test_schedules_round_trip_through_bound_backend(monkeypatch):
     assert doc["sections"]["schedules"] == backend_doc
     assert doc["errors"] == {}
 
-    # Import hands the whole document back to the backend under ``schedules``, forwarding
-    # the per-record mode across the tool boundary (skip is the default). The backend's
-    # report maps into the typed section report: its counts fill the typed fields, and its
-    # ``skipped_existing`` tally rides ``details``.
+    # Import hands the document back to the backend one row per call under ``schedules``,
+    # forwarding the per-record mode across the tool boundary (skip is the default). The
+    # backend's reports sum into the typed section report: their counts fill the typed
+    # fields, and their ``skipped_existing`` tally rides ``details``.
     data = _json(await import_backup(_post_req({"document": doc, "sections": ["schedules"]})))["data"]
     assert data["ok"] is True
     assert data["sections"]["schedules"] == {
@@ -136,7 +150,9 @@ async def test_schedules_round_trip_through_bound_backend(monkeypatch):
         "roll_deferred_to": None,
         "span_release_error": None,
     }
-    assert ("backend_import_schedules", {"schedules": backend_doc, "mode": "skip"}) in tools.run_calls
+    assert _import_calls(tools) == [
+        ("backend_import_schedules", {"schedules": [row], "mode": "skip"}) for row in backend_doc
+    ]
 
 
 async def test_schedules_backend_structured_errors_render_as_strings(monkeypatch):
@@ -148,7 +164,7 @@ async def test_schedules_backend_structured_errors_render_as_strings(monkeypatch
         "created": 0,
         "updated": 0,
         "skipped": 1,
-        "skipped_existing": 0,
+        "skipped_existing": [],
         "errors": [{"index": 0, "name": "nightly", "error": "unsupported schedule"}],
     }
     tools = _FakeTools({"backend_import_schedules": import_report})
@@ -163,8 +179,8 @@ async def test_schedules_backend_structured_errors_render_as_strings(monkeypatch
 
 
 async def test_schedules_import_forwards_overwrite_mode(monkeypatch):
-    backend_doc = [_record("nightly", "cleanup", {})]
-    import_report = {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": []}
+    backend_doc = [_record("nightly", "cleanup", {}), _record("hourly", "sync", {})]
+    import_report = {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
     tools = _FakeTools({"backend_import_schedules": import_report})
     _install(monkeypatch, tools)
 
@@ -173,7 +189,9 @@ async def test_schedules_import_forwards_overwrite_mode(monkeypatch):
         await import_backup(_post_req({"document": document, "sections": ["schedules"], "mode": "overwrite"}))
     )["data"]
     assert data["ok"] is True
-    assert ("backend_import_schedules", {"schedules": backend_doc, "mode": "overwrite"}) in tools.run_calls
+    assert tools.run_calls == [
+        ("backend_import_schedules", {"schedules": [row], "mode": "overwrite"}) for row in backend_doc
+    ]
 
 
 # -- the schedule definition check on restore -----------------------------------------------------
@@ -187,18 +205,8 @@ def _bound_row(name: str, state: str) -> dict:
 
 
 def _patch_binding_validation(monkeypatch, error_for=None) -> list:
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        error = error_for(binding) if error_for is not None else None
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    return calls
+    """Patch the restore's save region: record each admitted ``(binding, holder)``, raise ``error_for(binding)``."""
+    return patch_binding_save(monkeypatch, sections, error_for).calls
 
 
 async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_reported(monkeypatch):
@@ -209,21 +217,27 @@ async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_repo
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
     bad, good, plain = _bound_row("bad", "ghost"), _bound_row("good", "status"), {"name": "plain", "kwargs": {}}
-    import_report = {
-        "created": 1,
-        "updated": 0,
-        "skipped": 1,
-        "skipped_existing": 0,
-        # The backend saw [good, plain]: its row 1 is the payload's row 2.
-        "errors": [{"index": 1, "name": "plain", "error": "unsupported schedule"}],
+    reports = {
+        "good": {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []},
+        # The backend saw [plain] alone: its row 0 is the payload's row 2.
+        "plain": {
+            "created": 0,
+            "updated": 0,
+            "skipped": 1,
+            "skipped_existing": [],
+            "errors": [{"index": 0, "name": "plain", "error": "unsupported schedule"}],
+        },
     }
-    tools = _FakeTools({"backend_import_schedules": import_report})
+    tools = _FakeTools({"backend_import_schedules": _per_row(reports)})
     _install(monkeypatch, tools)
 
     document = {"version": 1, "sections": {"schedules": [bad, good, plain]}}
     data = _json(await import_backup(_post_req({"document": document, "sections": ["schedules"]})))["data"]
 
-    assert tools.run_calls == [("backend_import_schedules", {"schedules": [good, plain], "mode": "skip"})]
+    assert tools.run_calls == [
+        ("backend_import_schedules", {"schedules": [good], "mode": "skip"}),
+        ("backend_import_schedules", {"schedules": [plain], "mode": "skip"}),
+    ]
     section = data["sections"]["schedules"]
     assert section["errors"] == [
         "schedule 'bad' (row 0): state 'ghost' is not declared",
@@ -231,7 +245,38 @@ async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_repo
     ]
     assert section["skipped"] == 2
     assert section["created"] == 1
-    assert [binding.states[0].state for binding in calls] == ["ghost", "status"]
+    assert [binding.states[0].state for binding, _holder in calls] == ["ghost", "status"]
+
+
+async def test_a_restored_binding_row_names_its_schedule_as_the_binding_holder(monkeypatch):
+    from tai42_skeleton.tools.programs_attach_guard import schedule_holder
+
+    calls = _patch_binding_validation(monkeypatch)
+    _install(monkeypatch, _FakeTools({"backend_import_schedules": _EMPTY_REPORT}))
+
+    document = {"version": 1, "sections": {"schedules": [_bound_row("nightly", "status")]}}
+    await import_backup(_post_req({"document": document, "sections": ["schedules"]}))
+
+    assert [holder for _binding, holder in calls] == [schedule_holder("nightly")]
+
+
+async def test_a_row_the_backend_reports_unwritten_has_its_region_undone(monkeypatch):
+    from tai42_skeleton.tools.programs_attach_guard import schedule_holder
+
+    save = patch_binding_save(monkeypatch, sections)
+    reports = {
+        "kept": {"created": 0, "updated": 0, "skipped": 1, "skipped_existing": [0], "errors": []},
+        "fresh": {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []},
+    }
+    _install(monkeypatch, _FakeTools({"backend_import_schedules": _per_row(reports)}))
+
+    document = {"version": 1, "sections": {"schedules": [_bound_row("kept", "status"), _bound_row("fresh", "status")]}}
+    data = _json(await import_backup(_post_req({"document": document, "sections": ["schedules"]})))["data"]
+
+    assert save.undone == 1
+    assert [holder for _binding, holder in save.calls] == [schedule_holder("kept"), schedule_holder("fresh")]
+    assert data["sections"]["schedules"]["created"] == 1
+    assert data["sections"]["schedules"]["details"] == {"skipped_existing": 1}
 
 
 async def test_a_malformed_binding_row_is_refused_per_row(monkeypatch):
@@ -248,7 +293,7 @@ async def test_a_malformed_binding_row_is_refused_per_row(monkeypatch):
     section = data["sections"]["schedules"]
     assert section["skipped"] == 1
     assert section["errors"][0].startswith("schedule 'bad' (row 0): ")
-    assert tools.run_calls == [("backend_import_schedules", {"schedules": [], "mode": "skip"})]
+    assert tools.run_calls == []
 
 
 async def test_a_contract_row_naming_an_id_the_store_lacks_is_kept_from_the_backend(monkeypatch):

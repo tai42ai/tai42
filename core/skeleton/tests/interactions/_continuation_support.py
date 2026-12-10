@@ -65,6 +65,7 @@ def make_captured(monkeypatch) -> list[dict]:
         reply_to_medium_message_id,
         params,
         mark_detached=True,
+        result_check=None,
     ):
         calls.append(
             {

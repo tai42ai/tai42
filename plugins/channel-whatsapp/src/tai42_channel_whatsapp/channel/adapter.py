@@ -147,7 +147,7 @@ class WhatsAppChannel:
         message sent, the media first.
         """
         settings = whatsapp_settings()
-        address = self.resolve_address(delivery.recipient, None)
+        address = self.resolve_address(delivery.recipient, delivery.sender_identity)
         phone_number_id, target = address.our_identity, address.address
 
         # Display media rides ahead of the question — sent before any reservation, so
@@ -200,7 +200,7 @@ class WhatsAppChannel:
         The pair's pending reservation is dropped only while it is still held for
         ``withdrawal.interaction_id`` (a newer ask's hold on the same pair stays), and an
         endpoint-driven form's data-endpoint sidecar is deleted. The pair is resolved exactly as ``deliver``
-        resolved it: the configured default ``phone_number_id`` and the recipient ``wa_id``; a
+        resolved it, by ``resolve_address`` over the withdrawal's recipient and sender identity; a
         withdrawal with no recipient holds nothing, since ``deliver`` refuses a missing recipient
         before any reservation. Idempotent, and a no-op when nothing is held (a link-answered
         format never reserved). The question already in the chat is left as it is. A store fault
@@ -208,11 +208,9 @@ class WhatsAppChannel:
         """
         if withdrawal.recipient is None:
             return
-        phone_number_id = require_delivery_setting(
-            whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
-        )
+        address = self.resolve_address(withdrawal.recipient, withdrawal.sender_identity)
         try:
-            released = await release_pending_for(phone_number_id, withdrawal.recipient, withdrawal.interaction_id)
+            released = await release_pending_for(address.our_identity, address.address, withdrawal.interaction_id)
             await drop_endpoint_form(withdrawal.interaction_id)
         except RedisError as exc:
             raise ChannelDeliveryError(

@@ -261,7 +261,7 @@ async def redeliver_due_continuations_once() -> int:
     redelivered = 0
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         now = datetime.now(UTC)
-        backoff_base_ms = int(interactions_settings().expiry_reaper_interval_seconds * 1000)
+        backoff_base_ms = int(interactions_settings().redelivery_delay_seconds * 1000)
         # Cap the backoff at the record's own TTL — retrying past its lifetime is
         # pointless (the record would have TTL-expired and been reconciled off).
         backoff_cap_ms = interactions_settings().idle_ttl_seconds * 1000
@@ -348,7 +348,7 @@ async def redeliver_due_kills_once() -> int:
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         now = datetime.now(UTC)
         now_ms = int(now.timestamp() * 1000)
-        backoff_base_ms = int(interactions_settings().expiry_reaper_interval_seconds * 1000)
+        backoff_base_ms = int(interactions_settings().redelivery_delay_seconds * 1000)
         backoff_cap_ms = interactions_settings().idle_ttl_seconds * 1000
         for interaction_id in await store.due_kills(r, now):
             # Guard each member: one poison kill must not abort the whole pass. Log loudly, continue.

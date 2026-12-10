@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_kit.utils.data.jq_errors import JqCompileError, JqEvaluationError
+from tai42_kit.utils.data.jq_settings import jq_settings
 
 # Two builtins the binding cannot observe, implemented in the generated line: libjq records
 # ``halt`` and ``halt_error`` as a halted state and ends the stream with no value and no
@@ -95,10 +96,6 @@ _VARIABLE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # the whole line, so a location-shaped string in the author's text, which jq quotes only on the
 # indented snippet line below the header, is never matched; the greedy head takes the last location.
 _ERROR_HEADER_RE = re.compile(r"^(jq: error: .*) at <top-level>, line (\d+), column (\d+):$", re.MULTILINE)
-
-
-# How many compiled programs one worker keeps; the least recently used is dropped first.
-COMPILED_CACHE_SIZE = 512
 
 
 def envelope(payload: Any, variables: dict[str, Any] | None, count: int) -> dict[str, Any]:
@@ -231,7 +228,8 @@ def compile_jq(source: JqSource):
         raise RuntimeError(f"jq: the bounded form of a program that compiles bare does not compile: {exc}") from exc
 
 
-# This worker's compiled programs, keyed by the caller's digest of their source, oldest first.
+# This worker's compiled programs, keyed by the caller's digest of their source, least recently
+# used first; it holds at most ``JQ_COMPILED_CACHE_SIZE`` of them.
 _compiled: OrderedDict[str, Any] = OrderedDict()
 
 
@@ -243,9 +241,10 @@ def _cached(key: str) -> Any | None:
 
 
 def _compile_into_cache(key: str, source: JqSource) -> Any:
+    size = jq_settings().compiled_cache_size
     program = compile_jq(source)
     _compiled[key] = program
-    if len(_compiled) > COMPILED_CACHE_SIZE:
+    if len(_compiled) > size:
         _compiled.popitem(last=False)
     return program
 

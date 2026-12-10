@@ -121,17 +121,113 @@ def test_additional_properties_false_forbids_extra_keys():
         model.model_validate({"a": "x", "b": 1})
 
 
-def test_additional_properties_absent_ignores_extra_keys():
-    model = build(
-        {"type": "object", "properties": {"a": {"type": "string"}}},
-        "Loose",
-    )
-    # additionalProperties absent keeps the pragmatic 'ignore' default, so
-    # unknown keys are dropped rather than retained or rejected.
-    assert model.model_config.get("extra") == "ignore"
+def test_additional_properties_absent_keeps_extra_keys():
+    # JSON Schema: an absent additionalProperties allows any undeclared key.
+    model = build({"type": "object", "properties": {"a": {"type": "string"}}}, "Open")
     inst = model.model_validate({"a": "x", "b": 1})
-    assert inst.__pydantic_extra__ is None
-    assert inst.model_dump() == {"a": "x"}
+    assert inst.model_dump() == {"a": "x", "b": 1}
+
+
+@pytest.mark.parametrize(
+    "object_schema",
+    [{"type": "object"}, {"type": "object", "properties": {}}],
+    ids=["bare-object", "empty-properties"],
+)
+def test_object_without_declared_properties_keeps_every_key(object_schema):
+    model = build(object_schema, "Bag")
+    assert model.model_validate({"k": 1, "n": {"m": [1]}}).model_dump() == {"k": 1, "n": {"m": [1]}}
+
+
+@pytest.mark.parametrize(
+    "object_schema",
+    [{"type": "object"}, {"type": "object", "properties": {}}, {"type": "object", "properties": {"a": {}}}],
+    ids=["bare-object", "empty-properties", "declared-property"],
+)
+def test_nested_object_without_additional_properties_keeps_extra_keys(object_schema):
+    model = build(
+        {
+            "type": "object",
+            "properties": {
+                "inner": object_schema,
+                "items": {"type": "array", "items": object_schema},
+            },
+        },
+        "Outer",
+    )
+    value = {"inner": {"a": 1, "k": "v"}, "items": [{"a": 2, "k": "w"}]}
+    assert model.model_validate(value).model_dump(exclude_defaults=True) == value
+
+
+def test_nested_additional_properties_false_refuses_an_undeclared_key():
+    model = build(
+        {
+            "type": "object",
+            "properties": {
+                "inner": {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False}
+            },
+        },
+        "OuterStrict",
+    )
+    assert model.model_validate({"inner": {"a": "x"}}).model_dump() == {"inner": {"a": "x"}}
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate({"inner": {"a": "x", "k": 1}})
+    assert excinfo.value.errors()[0]["type"] == "extra_forbidden"
+    assert excinfo.value.errors()[0]["loc"] == ("inner", "k")
+
+
+@pytest.mark.parametrize(
+    "object_schema",
+    [
+        {"type": "object", "additionalProperties": {}},
+        {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": {}},
+    ],
+    ids=["no-properties", "with-properties"],
+)
+def test_additional_properties_empty_schema_allows_any_extra_key(object_schema):
+    # ``{}`` is the schema every value satisfies, so it allows every undeclared key.
+    model = build({"type": "object", "properties": {"inner": object_schema}}, "OpenValues")
+    value = {"inner": {"a": "x", "k": [1, "two"]}}
+    assert model.model_validate(value).model_dump(exclude_defaults=True) == value
+
+
+def test_additional_properties_schema_validates_extras_alongside_properties():
+    model = build(
+        {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": {"type": "integer"}},
+        "TypedExtras",
+    )
+    assert model.model_validate({"a": "x", "k": 3}).model_dump() == {"a": "x", "k": 3}
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate({"a": "x", "k": "not-a-number"})
+    assert excinfo.value.errors()[0]["loc"] == ("k",)
+    assert model.model_json_schema()["additionalProperties"] == {"type": "integer"}
+
+
+def test_allof_keeps_extra_keys_when_no_branch_forbids_them():
+    model = build(
+        {
+            "allOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}},
+                {"type": "object", "properties": {"b": {"type": "integer"}}},
+            ]
+        },
+        "MergedOpen",
+    )
+    assert model.model_validate({"a": "x", "b": 1, "k": True}).model_dump() == {"a": "x", "b": 1, "k": True}
+
+
+def test_allof_refuses_an_undeclared_key_when_a_branch_forbids_them():
+    model = build(
+        {
+            "allOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": False},
+                {"type": "object", "properties": {"b": {"type": "integer"}}},
+            ]
+        },
+        "MergedStrict",
+    )
+    assert model.model_validate({"a": "x", "b": 1}).model_dump() == {"a": "x", "b": 1}
+    with pytest.raises(ValidationError):
+        model.model_validate({"a": "x", "b": 1, "k": True})
 
 
 def test_enum_and_const_become_literals():

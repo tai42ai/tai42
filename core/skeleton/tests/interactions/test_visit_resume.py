@@ -171,6 +171,19 @@ async def test_inline_resume_returns_final(store, fake_redis):
     assert not await _due_present(store, fake_redis, "i1")  # due record cleared after a live-receiver terminal
 
 
+async def test_inline_resume_returns_a_null_final_as_a_result(store, fake_redis):
+    # A null run value is the run's result, never the out-of-band "none".
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    async with _app():
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"kind": "null"})], start=None, extras={}
+        )
+    assert outcome.action == "resumed"
+    assert outcome.kind == "result"
+    assert outcome.result is None
+    assert not await _due_present(store, fake_redis, "i1")
+
+
 async def test_a_caller_resume_hands_the_continuation_no_quote_and_no_params(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     async with _app():

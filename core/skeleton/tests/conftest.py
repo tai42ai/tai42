@@ -75,6 +75,7 @@ import tai42_skeleton.states.db as states_db
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control.request_scopes import reset_request_is_admin, set_request_is_admin
+from tai42_skeleton.app import instance as app_instance
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
 from tai42_skeleton.app.writer_exit import WriterExitScope
@@ -314,6 +315,19 @@ def _deployment_env_of_its_own() -> Iterator[None]:
     capture_deployment_env()
     yield
     reset_deployment_env()
+
+
+@pytest.fixture(autouse=True)
+def _process_app_resolved_through_build_app() -> Iterator[None]:
+    """Leave ``instance.app`` resolving through ``build_app`` after each test.
+
+    ``instance.app`` is computed by the module's ``__getattr__``. ``monkeypatch.setattr(instance,
+    "app", ...)`` reads the old value through it, which builds the process app, and its undo stores
+    that app as a plain module attribute; every later ``instance.app`` would then return it and
+    bypass a ``build_app`` a test patches.
+    """
+    yield
+    app_instance.__dict__.pop("app", None)
 
 
 @pytest.fixture(autouse=True)

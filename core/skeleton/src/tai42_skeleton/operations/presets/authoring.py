@@ -6,7 +6,8 @@ A bad edit is a loud 400 that never persists a version that cannot bind.
 from __future__ import annotations
 
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -24,11 +25,12 @@ from tai42_skeleton.presets.definition import (
     PresetDefinitionError,
     check_preset_body,
     output_schema_body_error,
+    preset_body_save,
     preset_maps_body_error,
 )
 from tai42_skeleton.presets.manager import branch_input_schema_error, output_schema_extension_clash
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
-from tai42_skeleton.tools.state_binding import is_binding_refusal
+from tai42_skeleton.tools.binding_save import is_binding_refusal
 from tai42_skeleton.tools.template_slots import tool_input_annotations
 
 # This submodule's own package generation, captured at import time (a reload builds a
@@ -239,19 +241,23 @@ async def _write_validator_error(body: PresetBody) -> str | None:
     return None
 
 
-async def _check_body_at_door(body: PresetBody, *, name: str) -> None:
-    """Run the preset document's save rules at a write door, attaching a carried binding's templates.
+@asynccontextmanager
+async def _body_save_at_door(body: PresetBody, *, name: str) -> AsyncIterator[None]:
+    """Open the preset document's save region at a write door, around the write that activates the body.
 
-    The shared seam create, save-version and rollback all call at the write that activates the
-    body, so their handling never drifts. A document rule's refusal is a 400 with its own text; a
-    refused binding is a 4xx prefixed ``invalid state_binding:``; any other failure (an unbound or
-    failing states store) is not a client error and propagates.
+    The shared seam create, save-version and rollback all enter, so their handling never drifts.
+    A document rule's refusal is a 400 with its own text; a refused binding is a 4xx prefixed
+    ``invalid state_binding:``; any other admission failure (an unbound or failing states store)
+    is not a client error and propagates. A write failure inside the region detaches what the
+    region attached and propagates untouched by the door's mapping.
     """
-    with definition_door("state_binding"):
-        try:
-            await check_preset_body(body, name=name, attach=True)
-        except PresetDefinitionError as exc:
-            raise BadRequestError(str(exc)) from exc
+    async with AsyncExitStack() as stack:
+        with definition_door("state_binding"):
+            try:
+                await stack.enter_async_context(preset_body_save(body, name=name))
+            except PresetDefinitionError as exc:
+                raise BadRequestError(str(exc)) from exc
+        yield
 
 
 async def _dry_run_body_error(body: PresetBody, *, name: str) -> str | None:
@@ -262,7 +268,7 @@ async def _dry_run_body_error(body: PresetBody, *, name: str) -> str | None:
     or failing states store) is not a verdict on the draft and propagates.
     """
     try:
-        await check_preset_body(body, name=name, attach=False)
+        await check_preset_body(body, name=name)
     except PresetDefinitionError as exc:
         return str(exc)
     except ValueError as exc:

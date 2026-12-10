@@ -104,13 +104,19 @@ class InteractionsSettings(TaiBaseSettings):
     # an outer ``asyncio.wait_for`` (budget/keepalive + grace). Must be positive.
     blocking_grace_seconds: float = Field(default=5, gt=0)
 
-    # Interval (seconds) between async-park expiry reaper passes: the healthy cadence
-    # of the loop that resolves a parked question once its ``expiry_at`` passes (an
-    # async ask has no blocking waiter). A park stays resolvable for
+    # Interval (seconds) between expiry reaper passes, so how late past its
+    # ``expiry_at`` an async park (which has no blocking waiter) may be resolved. Each
+    # pass also picks up the due redeliveries and kills. A park stays resolvable for
     # ``idle_ttl_seconds`` past its deadline; a lapse beyond that is surfaced once
     # (an error log and ``interactions_ask_expiry_abandoned``), never resolved.
     # Must be positive.
     expiry_reaper_interval_seconds: float = Field(default=30, gt=0)
+
+    # Wait (seconds) before the reaper redrives work that may still be running: the
+    # first redelivery of a due continuation, the first retry of a kill, and the base
+    # of the backoff between later attempts of both. A resume or kill still running
+    # within this wait is not driven a second time. Must be positive.
+    redelivery_delay_seconds: float = Field(default=30, gt=0)
 
     # Deadline (seconds) for a mid-form reaction handler. A reacting form runs the
     # asker's ``reaction_tool`` while the form is open; this bounds that one handler

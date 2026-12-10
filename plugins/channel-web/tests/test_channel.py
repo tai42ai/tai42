@@ -64,6 +64,16 @@ async def test_deliver_reserves_record_and_appends_question(fake_redis: FakeRedi
     assert payload["question"] == "Deploy to prod?"
 
 
+async def test_deliver_from_a_conversations_identity_reaches_its_bare_visitor(fake_redis: FakeRedis):
+    outcome = await WebChannel().deliver(make_delivery(recipient=VISITOR_ID, sender_identity=IDENTITY))
+
+    record = json.loads(fake_redis.store[_QUESTION_KEY])
+    assert (record["identity"], record["address"]) == (IDENTITY, VISITOR_ID)
+    payload = _only_entry(fake_redis)
+    assert payload["interaction_id"] == "int-1"
+    assert (outcome.our_identity, outcome.address) == (IDENTITY, VISITOR_ID)
+
+
 async def test_deliver_reserves_before_appending(fake_redis: FakeRedis):
     await WebChannel().deliver(make_delivery())
     kinds = [name for name, _ in fake_redis.events]
@@ -503,8 +513,8 @@ async def test_notify_appends_out_message_and_returns_id(fake_redis: FakeRedis):
 
 
 async def test_notify_without_sender_identity_splits_composite_recipient(fake_redis: FakeRedis):
-    # The ``notify_user`` door sets no sender_identity, so the identity rides in the
-    # recipient — the entry must still land on the same transcript.
+    # A send outside any conversation carries no sender_identity, so the identity rides in
+    # the recipient — the entry must still land on the same transcript.
     outcome = await WebChannel().notify(
         make_notification(sender_identity=None, recipient=f"{IDENTITY}:{VISITOR_ID}", message="No bridge.")
     )

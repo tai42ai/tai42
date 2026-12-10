@@ -97,6 +97,7 @@ def build_delivery_frame(
     *,
     interaction_id: str,
     recipient: str | None,
+    sender_identity: str | None = None,
     question: str,
     fmt: AnswerFormat,
     options: list[str] | None,
@@ -109,16 +110,18 @@ def build_delivery_frame(
 ) -> ChannelDelivery:
     """Build the frozen ``ChannelDelivery`` frame reused across delivery attempts.
 
-    Carries the question + format + suggested options, a form's normalized schema/prefill/pages, the
-    display media (absolute served refs), the per-send ``wording`` catalogue, the digression policy,
-    the callback URL, the stored deadline and whether the answer is ``sensitive`` (its body not to be
-    persisted).
+    Carries the recipient and the sending identity (the conversation's, when the ask is delivered
+    into the conversation the run answers), the question + format + suggested options, a form's
+    normalized schema/prefill/pages, the display media (absolute served refs), the per-send
+    ``wording`` catalogue, the digression policy, the callback URL, the stored deadline and whether
+    the answer is ``sensitive`` (its body not to be persisted).
     """
     payload = format_payload or {}
     is_form = fmt is AnswerFormat.FORM
     return ChannelDelivery(
         interaction_id=interaction_id,
         recipient=recipient,
+        sender_identity=sender_identity,
         question=question,
         answer_format=fmt.value,
         options=options,
@@ -205,14 +208,15 @@ async def deliver_with_retry(
     written before the first attempt and ended once, by the attempt that succeeded or by the
     attempt history (see :func:`~tai42_skeleton.conversations.sends.recorded_send`); an ask
     outside any conversation goes out unrecorded. The pre-send address is the channel's
-    ``resolve_address``; a target it refuses is a terminal failure before any attempt.
+    ``resolve_address`` over the frame's recipient and sending identity, the pair its ``deliver``
+    resolves; a target it refuses is a terminal failure before any attempt.
 
     The retry policy is read from the interactions settings at each decision, never kept across
     an await.
     """
     loop = asyncio.get_running_loop()
     try:
-        address = channel_obj.resolve_address(recipient, None)
+        address = channel_obj.resolve_address(delivery_frame.recipient, delivery_frame.sender_identity)
     except Exception as exc:
         # The target is refused before anything is sent: the question is abandoned like any
         # terminal delivery failure.

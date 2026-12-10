@@ -8,6 +8,7 @@ without a live Postgres.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 from contextlib import asynccontextmanager
@@ -52,6 +53,10 @@ class FakeStatesStore:
         self.op_ledger_stale = 0
         self.prune_ops_days: int | None = None
         self.locked: list[list[str]] = []
+        # The attachments lock is a real mutex, as the advisory lock is: a second acquire waits.
+        # ``events`` records its holds and the attachment writes in the order they happen.
+        self._attachments_mutex = asyncio.Lock()
+        self.events: list[tuple[str, ...]] = []
         # ``state_catalog_versions``: every catalog row write takes the next value, so a version
         # never repeats for a name. A row a test stores directly carries no version and reads as 1,
         # below every value this hands out.
@@ -231,8 +236,18 @@ class FakeStatesStore:
     async def list_all_attachments(self):
         return copy.deepcopy(list(self.attachments.values()))
 
+    @asynccontextmanager
+    async def attachments_lock(self):
+        async with self._attachments_mutex:
+            self.events.append(("enter",))
+            try:
+                yield
+            finally:
+                self.events.append(("exit",))
+
     async def upsert_attachment(self, state, template, path, parameters, declarations, *, effective_schema, conn=None):
         self.upsert_attach_calls += 1
+        self.events.append(("attach", state, template))
         self.attachments[(state, template)] = {
             "state": state,
             "template": template,
@@ -258,6 +273,7 @@ class FakeStatesStore:
         return True
 
     async def delete_attachment(self, state, template, *, effective_schema):
+        self.events.append(("detach", state, template))
         self.attachments.pop((state, template), None)
         self.declarations[state]["effective_schema"] = effective_schema
         self._bump(state)

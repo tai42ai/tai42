@@ -62,7 +62,9 @@ def _handle_allof_schema(
     if not base_models:
         return Any
 
-    config = ConfigDict(from_attributes=True, protected_namespaces=())
+    # A branch that refuses undeclared keys refuses them for the merged object too.
+    forbids = any(m.model_config.get("extra") == "forbid" for m in base_models)
+    config = ConfigDict(from_attributes=True, extra="forbid" if forbids else "allow", protected_namespaces=())
     model = create_model(
         schema.get("title") or model_name,
         __base__=tuple(base_models),
@@ -152,23 +154,25 @@ def _sanitize_field_name(prop_name: str) -> str:
     return sanitized_name
 
 
-def _object_extra_policy(additional_props: Any, has_additional: bool) -> Literal["allow", "forbid", "ignore"]:
+def _object_extra_policy(schema: dict[str, Any]) -> Literal["allow", "forbid"]:
     """The pydantic ``extra`` policy an object schema's ``additionalProperties`` implies.
 
-    'extra' must be passed into create_model: pydantic v2 builds the field
-    collection at class-creation time and never re-reads model_config, so a
-    post-hoc model_config['extra'] = 'allow' is silently ignored.
-      additionalProperties truthy   -> 'allow'  (retain extra keys)
-      additionalProperties == false -> 'forbid' (reject extra keys)
-      additionalProperties absent    -> 'ignore' (pydantic default). Deliberate
-        deviation from strict JSON-Schema (absent == allow): for tool-arg
-        coercion, dropping unknown keys is the pragmatic safe default.
+    ``false`` refuses an undeclared key; anything else keeps it, an absent keyword
+    included (JSON Schema's default). Passed into ``create_model``: pydantic reads
+    ``extra`` only at class creation.
     """
-    if additional_props:
-        return "allow"
-    if has_additional:
-        return "forbid"
-    return "ignore"
+    return "forbid" if schema.get("additionalProperties") is False else "allow"
+
+
+def _extra_value_type(
+    additional_props: Any, model_name: str, parent_models: dict[str, type], max_depth: int, depth: int
+) -> Any:
+    """The type an undeclared key's value must have: ``additionalProperties`` when it is a schema, else ``Any``."""
+    if not isinstance(additional_props, dict):
+        return Any
+    return json_schema_to_pydantic_model(
+        additional_props, f"{model_name}_Value", parent_models=parent_models, max_depth=max_depth, _depth=depth + 1
+    )
 
 
 def _build_property_field(
@@ -229,27 +233,21 @@ def _handle_object_schema(
     max_depth: int,
     _depth: int,
 ) -> Any:
-    additional_props = schema.get("additionalProperties", False)
+    additional_props = schema.get("additionalProperties")
     has_additional = "additionalProperties" in schema
     properties = schema.get("properties", {})
+    extra_policy = _object_extra_policy(schema)
 
-    if additional_props and not properties:
-        value_type = (
-            Any
-            if additional_props is True
-            else json_schema_to_pydantic_model(
-                additional_props,
-                f"{model_name}_Value",
-                parent_models=parent_models,
-                max_depth=max_depth,
-                _depth=_depth + 1,
-            )
-            if isinstance(additional_props, dict)
-            else Any
+    if has_additional and extra_policy == "allow" and not properties:
+        return dict[str, _extra_value_type(additional_props, model_name, parent_models, max_depth, _depth)]
+
+    fields: dict[str, Any] = {}
+    if isinstance(additional_props, dict):
+        # A typed ``__pydantic_extra__`` validates every undeclared key's value by the schema.
+        fields["__pydantic_extra__"] = (
+            dict[str, _extra_value_type(additional_props, model_name, parent_models, max_depth, _depth)],
+            None,
         )
-        return dict[str, value_type]
-
-    fields = {}
     sanitized_origins: dict[str, str] = {}
     required = set(schema.get("required", []))
     for prop_name, prop_schema in properties.items():
@@ -274,7 +272,7 @@ def _handle_object_schema(
     # (e.g. ``model_dump`` -> ``model_dump_``) builds without a spurious namespace warning.
     config = ConfigDict(
         from_attributes=True,
-        extra=_object_extra_policy(additional_props, has_additional),
+        extra=extra_policy,
         protected_namespaces=(),
     )
     model = create_model(

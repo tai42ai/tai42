@@ -152,7 +152,7 @@ async def test_attach_validator_runs_before_write(svc: StatesService) -> None:
     await svc.put_template(template_doc, replace=False)
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
 
-    async def refusing(state, doc, declarations, effective) -> None:
+    async def refusing(state, path, doc, declarations, effective) -> None:
         raise TemplateValidationError("consumer says no")
 
     svc.register_attach_validator(refusing)
@@ -162,6 +162,37 @@ async def test_attach_validator_runs_before_write(svc: StatesService) -> None:
     # the validator ran BEFORE the write — no attach row was stored
     assert store.upsert_attach_calls == before
     assert ("alerts", "tpl") not in store.attachments
+
+
+async def test_each_attach_validator_door_passes_the_attachments_own_path(svc: StatesService) -> None:
+    # An attach passes the path it places the template at; a declarations rewrite passes the
+    # stored attachment's path; a replace passes each live attachment's own path.
+    other = _STATE.model_copy(update={"name": "beacons"})
+    await svc.put_declaration(_STATE)
+    await svc.put_declaration(other)
+    template_doc = StateTemplateDocument.model_validate(
+        {
+            "kind": "state-template",
+            "name": "tpl",
+            "schema": {"type": "object", "properties": {"y": {"type": "integer"}}},
+        }
+    )
+    await svc.put_template(template_doc, replace=False)
+    seen: list[tuple[str, list[str]]] = []
+
+    async def recording(state, path, doc, declarations, effective) -> None:
+        seen.append((state, path))
+
+    svc.register_attach_validator(recording)
+    await svc.attach("alerts", "tpl", AttachBody(path=["sub"]))
+    await svc.attach("beacons", "tpl", AttachBody(path=["deep", "box"]))
+    assert seen == [("alerts", ["sub"]), ("beacons", ["deep", "box"])]
+    seen.clear()
+    await svc.update_attachment_declarations("beacons", "tpl", {})
+    assert seen == [("beacons", ["deep", "box"])]
+    seen.clear()
+    await svc.put_template(template_doc, replace=True)
+    assert sorted(seen) == [("alerts", ["sub"]), ("beacons", ["deep", "box"])]
 
 
 async def test_attach_and_detach_recompose_effective(svc: StatesService) -> None:

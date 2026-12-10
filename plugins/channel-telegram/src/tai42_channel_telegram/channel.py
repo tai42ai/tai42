@@ -290,7 +290,7 @@ class TelegramChannel:
         question), addressed to the numeric chat Telegram resolved the send to.
         """
         token = _require_delivery_secret(telegram_settings().bot_token, "CHANNEL_TELEGRAM_BOT_TOKEN")
-        address = self.resolve_address(delivery.recipient, None)
+        address = self.resolve_address(delivery.recipient, delivery.sender_identity)
         target = address.address
 
         # Refuse an unrenderable media item BEFORE any send so a multi-part delivery

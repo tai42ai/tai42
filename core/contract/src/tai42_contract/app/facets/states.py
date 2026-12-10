@@ -19,6 +19,7 @@ from tai42_contract.states.models import (
     StateSubject,
     StateTemplateDocument,
     TemplateJqApplyResult,
+    TemplateJqCall,
     TemplateJqResult,
     WriteOrigin,
     WritesPage,
@@ -215,6 +216,14 @@ class AppStates(Protocol):
         """
         ...
 
+    async def check_attach(self, state: str, template: str, body: AttachBody) -> None:
+        """Admit the attach ``attach`` would perform, without writing.
+
+        The same path, conflict, value, schema and attach-validator refusals, raised the same way;
+        nothing when it would succeed.
+        """
+        ...
+
     async def update_attachment_declarations(
         self, state: str, template: str, declarations: dict[str, Any], *, options: dict[str, Any] | None = None
     ) -> list[HeldPendingSave]:
@@ -275,13 +284,28 @@ class AppStates(Protocol):
     ) -> TemplateJqResult:
         """Evaluate an ``input``-purpose ``template_jq`` program ``name`` for ``subject`` and return its value.
 
-        The program's jq runs over the subject's record, ``params`` supplying
-        its declared parameters. ``name`` resolves across the state's attached templates
-        (unqualified → the declaring template; ``<attachment>.<name>`` → that attachment's
-        template). An unknown name is a :class:`~tai42_contract.states.StateNotFoundError`; an
-        ambiguous unqualified name, an ``update``-purpose name, an undeclared param or an
-        evaluation failure is a :class:`~tai42_contract.states.ValueValidationError`. A read;
-        no write is recorded.
+        The batch of one: :meth:`eval_template_jq_batch` with the single call ``(name, params)``,
+        under the same rules and refusals.
+        """
+        ...
+
+    async def eval_template_jq_batch(
+        self, state: str, subject: StateSubject, calls: Sequence[TemplateJqCall]
+    ) -> list[TemplateJqResult]:
+        """Evaluate every ``input``-purpose ``template_jq`` call in ``calls`` for ``subject``, results in call order.
+
+        One admission of ``subject`` on ``state``; one resolution of every call's ``name`` on one
+        version snapshot of the state's attachments (unqualified → the declaring template;
+        ``<template>.<name>`` → that template); one read of the subject's record — every program
+        runs over that one read, each over its own attachment's subtree with its own ``args`` as
+        the single ``$params`` object (every declared key present, a value may be null). An
+        unknown name is a :class:`~tai42_contract.states.StateNotFoundError` naming the state and
+        the program; an ambiguous unqualified name or an ``update``-purpose name is a
+        :class:`~tai42_contract.states.ValueValidationError` naming the state and the program; a
+        missing or undeclared ``args`` key, or an evaluation failure, is a
+        :class:`~tai42_contract.states.ValueValidationError` naming the program, its template and
+        the reason. A refused call refuses the whole batch. Empty ``calls`` returns ``[]``. A
+        read; no write is recorded.
         """
         ...
 
@@ -451,10 +475,11 @@ class AppStates(Protocol):
         """Register a data-dependent attach validator.
 
         A plugin calls this through the ``tai42_app`` handle when its module loads. The
-        validator receives the state name, the template document, an attachment's declaration
-        values, and the state's effective schema, and RAISES to refuse; it runs before every ``attach``,
-        ``update_attachment_declarations`` and ``put_template(replace=True)`` write, so a
-        consumer's checks fire at the platform's declarations doors, the States page
+        validator receives the state name, the attachment's path, the template document, the
+        attachment's declaration values, and the state's effective schema, and RAISES to refuse;
+        it runs before every ``attach``, ``update_attachment_declarations`` and
+        ``put_template(replace=True)`` write (a replace once per live attachment, at its own
+        path), so a consumer's checks fire at the platform's declarations doors, the States page
         included.
         """
         ...

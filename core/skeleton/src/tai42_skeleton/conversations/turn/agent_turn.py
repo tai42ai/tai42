@@ -6,15 +6,8 @@ import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
-from tai42_contract.agent.events import (
-    InterruptFinal,
-    MessageFinal,
-    RecursionLimitFinal,
-    StructuredFinal,
-    StructuredOutputUnresolvedFinal,
-    SuspendedFinal,
-    final_event_for_value,
-)
+from tai42_contract.agent import AgentTerminals
+from tai42_contract.agent.events import SuspendedFinal
 from tai42_contract.channels import ReplyWindow
 from tai42_contract.conversations import ConversationRoute, Person
 from tai42_contract.interactions import (
@@ -35,24 +28,22 @@ from tai42_skeleton.agent.thread_reservation import run_kwargs_from_tool_input
 from tai42_skeleton.authz.execution import authorize_execution_agent_run, bind_execution_identity
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_route
 from tai42_skeleton.conversations.turn import accessors
+from tai42_skeleton.conversations.turn.agent_reply import NO_TERMINAL_VALUE, agent_run_value, agent_terminal_outcome
 from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
 from tai42_skeleton.conversations.turn.dispatch import _VisitActs
 from tai42_skeleton.conversations.turn.outcome import (
-    _ResolvedOutcome,
-    _serialize_structured,
     _SilentOutcome,
     _terminal_failure,
-    _text_part,
     _tool_error,
     _ToolOutcome,
+    outcome_check,
 )
-from tai42_skeleton.conversations.turn.tool_turn import _reply_parts, _tool_payload, _tool_reply
+from tai42_skeleton.conversations.turn.tool_turn import _tool_payload, mapped_reply
 from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.interactions.visit import visit
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.door_run import door_run
-from tai42_skeleton.tools.run_value import serialize_tool_result
 from tai42_skeleton.tools.turn_budget import drive_live_caller_astream, live_caller_turn
 
 if TYPE_CHECKING:
@@ -103,28 +94,6 @@ def _agent_run_kwargs(agent: Agent, run_input: dict[str, Any]) -> dict[str, Any]
         raise AgentStartError(str(exc)) from exc
 
 
-def _binding_output(terminal: Any) -> Any:
-    """The drive's terminal as the value a run of the agent's tool returns on every other door.
-
-    A door binding's updates evaluate over it, so an update's ``.`` is the same whichever door ran
-    the agent — live here, or deferred to a parked run's terminal, which run_tool reduced: the
-    run's value (a message final → its text; a structured final → its data; a typed non-fatal
-    outcome as it is; no terminal → ``""``) goes through the same tool-result reduction
-    :func:`serialize_tool_result`. A park passes through (not a success, so no update applies).
-    """
-    if isinstance(terminal, MessageFinal):
-        value: Any = terminal.text
-    elif isinstance(terminal, StructuredFinal):
-        value = terminal.data
-    elif isinstance(terminal, StructuredOutputUnresolvedFinal | RecursionLimitFinal):
-        value = terminal
-    elif terminal is None:
-        value = ""
-    else:
-        return terminal
-    return serialize_tool_result(value)
-
-
 def _has_pending_caller_ask(parked: list[dict[str, Any]]) -> bool:
     """Whether a caller ask is still ``asking`` (or its resume still ``running``) on the run's subject.
 
@@ -135,81 +104,33 @@ def _has_pending_caller_ask(parked: list[dict[str, Any]]) -> bool:
 
 
 async def _drive_agent_terminal(agent: Agent, run_kwargs: dict[str, Any]) -> Any:
-    """Drive the agent run to its terminal and return the value ``visit`` normalises.
+    """Drive the agent run to the end of its stream and return its answer as the value ``visit`` normalises.
 
-    A park (:class:`SuspendedFinal`) → a :class:`SuspendedInteraction`; a finish
-    (:class:`StructuredFinal` / :class:`MessageFinal`) → the final event itself (``visit`` classifies
-    it a ``result``). An :class:`InterruptFinal` is not answerable by a background turn, so it is
-    raised. Routed through the shared live-caller seam so the turn is budgeted and its trace
-    attributed.
+    The stream's terminal events are read by the contract's terminal rule
+    (:class:`~tai42_contract.agent.AgentTerminals`), the rule the agent's own ``run`` drains by, so
+    the turn answers with what every other door of the agent answers with: a park → a
+    :class:`SuspendedInteraction`; an answer → its terminal event (``visit`` classifies it a
+    ``result``); no terminal → :data:`NO_TERMINAL_VALUE`. An interrupt raises
+    :class:`~tai42_contract.agent.AgentInterruptedError` — a background turn cannot answer it.
+    Routed through the shared live-caller seam so the turn is budgeted and its trace attributed.
     """
+    terminals = AgentTerminals()
     async with drive_live_caller_astream(agent.astream(**run_kwargs)) as events:
         async for event in events:
-            if isinstance(event, SuspendedFinal):
-                return event.to_suspended_interaction()
-            if isinstance(event, InterruptFinal):
-                raise RuntimeError(f"agent raised an interrupt ({event.interrupt_id}) a background turn cannot answer")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-            if isinstance(
-                event, StructuredFinal | MessageFinal | StructuredOutputUnresolvedFinal | RecursionLimitFinal
-            ):
-                return event
-    return None
-
-
-def _final_event(result: Any) -> StructuredFinal | MessageFinal:
-    """A finished agent run's terminal as a final event, whichever path produced it.
-
-    The start drive yields the final event itself; a resume returns the run's plain terminal value,
-    which the platform's value rule maps to the SAME final event (a ``str`` → a message final, any
-    other value → a structured final). A typed non-fatal outcome (structured-output re-prompt cap
-    reached, or the recursion limit hit) — arriving as the event from the start drive or as the same
-    model from a resumed ``run`` — surfaces as a :class:`StructuredFinal` carrying the outcome's own
-    fields as data, so ``reply_expr`` can branch on the typed outcome rather than a generic failure.
-    Both paths reach :func:`_agent_result_outcome` as one shape.
-    """
-    if isinstance(result, StructuredOutputUnresolvedFinal | RecursionLimitFinal):
-        return StructuredFinal(data=result.model_dump(mode="json"))
-    if isinstance(result, StructuredFinal | MessageFinal):
-        return result
-    return final_event_for_value(result)
-
-
-async def _agent_result_outcome(
-    route: ConversationRoute,
-    final: StructuredFinal | MessageFinal,
-    *,
-    turn: dict[str, object],
-    parked: list[dict[str, Any]],
-) -> _ToolOutcome:
-    """Map a finished agent run's terminal to an outcome.
-
-    With no ``reply_expr`` the structured final is serialized to one string (a message final passes
-    its text); an empty answer is the SAME client-safe error the fresh-turn path gives. With a
-    ``reply_expr`` set the structured data (a message final's text) is the ``.`` mapped through it,
-    skipping the string serialization, and a null/blank reply is a designed silent outcome.
-    """
-    structured = final.data if isinstance(final, StructuredFinal) else final.text
-    if route.reply_expr is None:
-        text = _serialize_structured(structured) if isinstance(final, StructuredFinal) else final.text
-        if not text.strip():
-            return _tool_error("agent produced an empty answer")
-        return _ResolvedOutcome(parts=[_text_part(text)])
-    reply = await _tool_reply(route, structured, turn=turn, asks=[], parked=parked)
-    parts = _reply_parts(reply)
-    if parts is None:
-        return _SilentOutcome()
-    return _ResolvedOutcome(parts=parts)
+            terminals.collect(event)
+    answer = terminals.answer(response_format=run_kwargs.get("response_format"))
+    if answer is None:
+        return NO_TERMINAL_VALUE
+    if isinstance(answer, SuspendedFinal):
+        return answer.to_suspended_interaction()
+    return answer
 
 
 async def _agent_asks_outcome(
     route: ConversationRoute, asks: list[dict[str, Any]], *, turn: dict[str, object], parked: list[dict[str, Any]]
 ) -> _ToolOutcome:
     """Map a run that asked its caller through ``reply_expr`` (``.`` null, ``$asks`` the entries), or silent."""
-    reply = await _tool_reply(route, None, turn=turn, asks=asks, parked=parked)
-    parts = _reply_parts(reply)
-    if parts is None:
-        return _SilentOutcome()
-    return _ResolvedOutcome(parts=parts)
+    return await mapped_reply(route, None, turn=turn, asks=asks, parked=parked)
 
 
 async def _agent_outcome_of_visit(
@@ -217,19 +138,18 @@ async def _agent_outcome_of_visit(
 ) -> _ToolOutcome:
     """Map an agent run's :class:`VisitOutcome` to the turn's outcome.
 
-    ``result`` → the finished run mapped through ``reply_expr`` (or serialized); ``asks`` → the caller
-    asks mapped through ``reply_expr`` or silent; ``parked`` (a user ask) → silent, its answer
-    delivered out of band; ``none`` (the drive ended with no terminal event, a malformed empty run) →
-    the SAME client-safe error the fresh-turn path gives for an empty answer, never a silent drop.
+    ``result`` → the finished run's value mapped by :func:`agent_terminal_outcome`; ``none`` (the
+    drive ended with no terminal event) → the same mapping over :data:`NO_TERMINAL_VALUE`; ``asks`` → the
+    caller asks mapped through ``reply_expr`` or silent; ``parked`` (a user ask) → silent, its
+    answer delivered out of band. A mapping fault is the turn's error outcome, never a raise.
     """
-    if outcome.kind == "result":
-        return await _agent_result_outcome(route, _final_event(outcome.result), turn=turn, parked=parked)
     if outcome.kind == "asks":
         asks = parked_entries_for_jq(outcome.asks)
         return await _agent_asks_outcome(route, asks, turn=turn, parked=parked)
     if outcome.kind == "parked":
         return _SilentOutcome()
-    return _tool_error("agent produced an empty answer")
+    value = outcome.result if outcome.kind == "result" else NO_TERMINAL_VALUE
+    return await agent_terminal_outcome(route, value, turn=turn, parked=parked)
 
 
 async def _run_agent_turn(
@@ -298,6 +218,10 @@ async def _run_agent_turn(
         unseen=unseen,
     )
     parked = parked_entries_for_jq(await list_parked())
+    turn = cast("dict[str, object]", payload["turn"])
+    # The route's check of the run's value: it refuses what the turn would fail on, before the door
+    # binding's updates (live start, live resume) or deferred updates (detached resume) apply.
+    result_check = outcome_check(partial(agent_terminal_outcome, route, turn=turn, parked=parked))
     try:
         contract = await evaluate_door_contract(route, payload, parked)
     except Exception as exc:
@@ -338,10 +262,10 @@ async def _run_agent_turn(
         # ambient frame; the visit-validated ``extras`` argument is unused here. The door run applies
         # the route's state binding around the drive, under the turn's budget: its injections write
         # the run input before it maps to the agent's kwargs, and its updates apply over the run's
-        # value after a clean terminal.
+        # value after a clean terminal the route's check accepted.
         async with (
             live_caller_turn(),
-            door_run(accessors._app(), state_binding, start_input, route.target_name) as run,
+            door_run(accessors._app(), state_binding, start_input, route.target_name, result_check) as run,
         ):
             run_kwargs = _agent_run_kwargs(agent, start_input)
             # FAIL FAST where the run's tool set is EXACT: the per-call set the input carries, else
@@ -351,7 +275,7 @@ async def _run_agent_turn(
             if binds_caller_ask(run_kwargs.get("tool_names", agent.tool_names)) and not landing.can_land:
                 raise RunTerminalFailed(caller_ask_no_landing_outcome(landing.label))
             terminal = await _drive_agent_terminal(agent, {**run_kwargs, "thread_id": thread_id})
-            run.observe(_binding_output(terminal))
+            run.observe(agent_run_value(terminal))
             return terminal
 
     try:
@@ -389,6 +313,7 @@ async def _run_agent_turn(
                             extras=contract.extras,
                             receives_outcome=True,
                             on_act=acts.notice,
+                            result_check=result_check,
                         )
                 finally:
                     reset_park_completion(completion_token)
@@ -411,7 +336,4 @@ async def _run_agent_turn(
         # A failed turn becomes a logged error OUTCOME, not a swallowed error.
         logger.exception("conversations: turn for route %r failed", route.route_name, exc_info=exc)
         return _tool_error(f"turn error: {exc}"), acts.action
-    resolved = await _agent_outcome_of_visit(
-        route, outcome, turn=cast("dict[str, object]", payload["turn"]), parked=parked
-    )
-    return resolved, acts.action
+    return await _agent_outcome_of_visit(route, outcome, turn=turn, parked=parked), acts.action

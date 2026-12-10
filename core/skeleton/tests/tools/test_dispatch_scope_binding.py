@@ -64,7 +64,7 @@ class _FakeStates:
         monkeypatch.setattr(facet, "context", self.context)
         monkeypatch.setattr(facet, "resolve_subject", self.resolve_subject)
         monkeypatch.setattr(facet, "read", self.read)
-        monkeypatch.setattr(facet, "eval_template_jq", self.eval_template_jq)
+        monkeypatch.setattr(facet, "eval_template_jq_batch", self.eval_template_jq_batch)
         monkeypatch.setattr(facet, "apply_template_jq", self.apply_template_jq)
         monkeypatch.setattr(facet, "apply", self.apply)
         monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
@@ -79,9 +79,9 @@ class _FakeStates:
     async def read(self, state, subject):
         return StateRecord(state=state, subject=subject, data=self._record, seq=1.0, canonical_subject=subject)
 
-    async def eval_template_jq(self, state, subject, name, params) -> TemplateJqResult:
-        self.evals.append(name)
-        return TemplateJqResult(name=name, value={"from": name})
+    async def eval_template_jq_batch(self, state, subject, calls) -> list[TemplateJqResult]:
+        self.evals.extend(call.name for call in calls)
+        return [TemplateJqResult(name=call.name, value={"from": call.name}) for call in calls]
 
     async def apply_template_jq(self, state, subject, name, input_, *, op_id, origin) -> TemplateJqApplyResult:
         self.applies.append((name, input_))

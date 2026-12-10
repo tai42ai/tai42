@@ -29,7 +29,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
     DoorFlipRefusedError,
 )
 from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, write_route
-from tai42_skeleton.tools.state_binding import is_binding_refusal
+from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)
 

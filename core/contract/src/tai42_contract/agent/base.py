@@ -65,40 +65,80 @@ class AgentInterruptedError(Exception):
         super().__init__(f"agent run interrupted (pending: {ids or 'unknown'})")
 
 
-def _resolve_drain_terminal(
-    *,
-    suspended: SuspendedFinal | None,
-    interrupts: list[InterruptFinal],
-    outcome: StructuredOutputUnresolvedFinal | RecursionLimitFinal | None,
-    structured: StructuredFinal | None,
-    message: MessageFinal | None,
-    response_format: Any,
-) -> Any:
-    """The terminal rule of a drained event stream — the final value from the collected terminals.
+#: A terminal event that can be a run's answer under the terminal rule (:class:`AgentTerminals`).
+AnswerEvent = SuspendedFinal | StructuredOutputUnresolvedFinal | RecursionLimitFinal | StructuredFinal | MessageFinal
 
-    A park wins first — returned as a :class:`~tai42_contract.interactions.SuspendedInteraction`
-    typed value (a clean, non-error outcome; a RETURN is a success or a still-parked typed value,
-    never a failure) — then an interrupt raises, then a typed non-fatal ``outcome``
-    (structured-output re-prompt cap reached, or the recursion limit hit) is returned as itself — it
-    is the run's answer, so it precedes the requested-but-absent ``response_format`` raise. Else the
-    requested-but-absent ``response_format`` raises, else the last structured/message payload, else
-    ``""`` for an empty run. Never returns a partial.
+
+class AgentTerminals:
+    """The terminal events of one agent run's event stream, and the terminal rule that picks its answer.
+
+    Every consumer that drives an agent's ``astream`` and needs the run's answer collects the stream's
+    events here and asks :meth:`answer` (:meth:`Agent._drain`, and any door that drives the stream
+    itself), so the run's answer is the same whichever way the run was driven. A stream may emit
+    several terminal events (text before a structured result, a preamble before a park); the rule
+    reads them all, never the first.
+
+    The rule: a park wins first — a clean, non-error outcome — then an interrupt raises
+    :class:`AgentInterruptedError`, then a typed non-fatal outcome (structured-output re-prompt cap
+    reached, or the recursion limit hit) is the answer as itself — it precedes the
+    requested-but-absent ``response_format`` raise. Else a requested-but-absent ``response_format``
+    raises, else the last structured final, else the last message final, else no answer (an empty run).
     """
-    if suspended is not None:
-        return suspended.to_suspended_interaction()
-    if interrupts:
-        raise AgentInterruptedError(interrupts)
-    if outcome is not None:
-        return outcome
-    if response_format is not None:
-        if structured is None:
+
+    def __init__(self) -> None:
+        """Start with no terminal event collected."""
+        self._suspended: SuspendedFinal | None = None
+        self._interrupts: list[InterruptFinal] = []
+        self._outcome: StructuredOutputUnresolvedFinal | RecursionLimitFinal | None = None
+        self._structured: StructuredFinal | None = None
+        self._message: MessageFinal | None = None
+
+    def collect(self, event: StreamEvent) -> bool:
+        """Keep ``event`` when it is a terminal event; ``True`` when it was one."""
+        if isinstance(event, SuspendedFinal):
+            self._suspended = event
+        elif isinstance(event, InterruptFinal):
+            self._interrupts.append(event)
+        elif isinstance(event, StructuredOutputUnresolvedFinal | RecursionLimitFinal):
+            self._outcome = event
+        elif isinstance(event, StructuredFinal):
+            self._structured = event
+        elif isinstance(event, MessageFinal):
+            self._message = event
+        else:
+            return False
+        return True
+
+    def answer(self, *, response_format: Any = None) -> AnswerEvent | None:
+        """The terminal event the rule picks as the run's answer, or ``None`` for a run with no terminal."""
+        if self._suspended is not None:
+            return self._suspended
+        if self._interrupts:
+            raise AgentInterruptedError(self._interrupts)
+        if self._outcome is not None:
+            return self._outcome
+        if response_format is not None and self._structured is None:
             raise RuntimeError("agent run requested a response_format but produced no structured output")
-        return structured.data
-    if structured is not None:
-        return structured.data
-    if message is not None:
-        return message.text
-    return ""
+        if self._structured is not None:
+            return self._structured
+        return self._message
+
+    def value(self, *, response_format: Any = None) -> Any:
+        """The run's answer as the value ``run`` returns.
+
+        A park → a :class:`~tai42_contract.interactions.SuspendedInteraction`; a typed outcome as
+        itself; a structured final → its data; a message final → its text; no terminal → ``""``.
+        """
+        event = self.answer(response_format=response_format)
+        if event is None:
+            return ""
+        if isinstance(event, SuspendedFinal):
+            return event.to_suspended_interaction()
+        if isinstance(event, StructuredFinal):
+            return event.data
+        if isinstance(event, MessageFinal):
+            return event.text
+        return event
 
 
 class PresetSpec(BaseModel):
@@ -270,50 +310,15 @@ class Agent(ABC):
         raise NotImplementedError
 
     async def _drain(self, agen: AsyncIterator[StreamEvent], *, response_format: Any = None) -> Any:
-        """Consume a whole event stream and return the final value (the terminal rule).
+        """Consume a whole event stream and return the run's answer by the terminal rule (:class:`AgentTerminals`).
 
-        Streaming agents' ``run`` uses this over their own ``astream``.
-
-        Semantics:
-
-        * A :class:`SuspendedFinal` seen → return a
-          :class:`~tai42_contract.interactions.SuspendedInteraction` typed value (the run
-          parked on an async ask and resumes out of band; it did NOT fail, so this never
-          raises). A park takes precedence over an interrupt — the two never coexist in one
-          pause, but the park-before-raise order keeps a park a clean, non-error outcome.
-        * Any :class:`InterruptFinal` seen → raise :class:`AgentInterruptedError`
-          (a non-streaming caller cannot answer an interrupt).
-        * A :class:`StructuredOutputUnresolvedFinal` or :class:`RecursionLimitFinal`
-          seen → return that typed, non-fatal outcome as itself (the run's answer);
-          it precedes the requested-but-absent ``response_format`` raise.
-        * ``response_format`` requested but no :class:`StructuredFinal` produced
-          → raise (fail loud; never silently fall back to message text).
-        * Else return the last terminal's payload — ``StructuredFinal.data`` if
-          any, else the last ``MessageFinal.text``.
-        * No terminal at all → return ``""`` (an empty run). Never return a
-          partial.
+        Streaming agents' ``run`` uses this over their own ``astream``. A park returns a
+        :class:`~tai42_contract.interactions.SuspendedInteraction` (the run parked and resumes out of
+        band; it did NOT fail); an interrupt raises :class:`AgentInterruptedError` (a non-streaming
+        caller cannot answer one); a requested-but-absent ``response_format`` raises; an empty run
+        returns ``""``. Never returns a partial.
         """
-        interrupts: list[InterruptFinal] = []
-        suspended: SuspendedFinal | None = None
-        outcome: StructuredOutputUnresolvedFinal | RecursionLimitFinal | None = None
-        structured: StructuredFinal | None = None
-        message: MessageFinal | None = None
+        terminals = AgentTerminals()
         async for event in agen:
-            if isinstance(event, SuspendedFinal):
-                suspended = event
-            elif isinstance(event, InterruptFinal):
-                interrupts.append(event)
-            elif isinstance(event, StructuredOutputUnresolvedFinal | RecursionLimitFinal):
-                outcome = event
-            elif isinstance(event, StructuredFinal):
-                structured = event
-            elif isinstance(event, MessageFinal):
-                message = event
-        return _resolve_drain_terminal(
-            suspended=suspended,
-            interrupts=interrupts,
-            outcome=outcome,
-            structured=structured,
-            message=message,
-            response_format=response_format,
-        )
+            terminals.collect(event)
+        return terminals.value(response_format=response_format)

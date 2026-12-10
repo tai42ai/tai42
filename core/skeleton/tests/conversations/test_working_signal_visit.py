@@ -109,6 +109,7 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
             True,
             {"q1": "a", "q2": "b"},
             None,
+            None,
         )
     finally:
         reset_park_completion(token)

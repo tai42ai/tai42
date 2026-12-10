@@ -426,8 +426,8 @@ class _CleanupFailingAgent(_FakeAgent):
 
 
 async def test_run_closes_the_agent_stream_inside_the_request(one_agent):
-    # The drive stops reading at the terminal event; the agent stream is closed right there, so
-    # its cleanup runs inside the request and a cleanup failure is the stream's terminal error frame.
+    # The drive reads the stream to its end and closes it inside the request, so its cleanup
+    # runs there and a cleanup failure is the stream's terminal error frame.
     agent = _CleanupFailingAgent([MessageFinal(text="done")])
     one_agent(agent)
     resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
@@ -761,6 +761,24 @@ async def test_run_finish_emits_the_final_frame_result(one_agent):
     frames = _data_frames(await _collect(resp))
     assert [f["type"] for f in frames] == ["structured_final", "stream.end"]
     assert StructuredFinal.model_validate(frames[0]).data == {"answer": 7}
+
+
+async def test_run_finish_emits_the_structured_final_a_message_final_precedes(one_agent):
+    # The run's answer follows the terminal rule: a structured final wins over the message final before it.
+    one_agent(_FakeAgent([MessageFinal(text="the text"), StructuredFinal(data={"answer": 7})]))
+    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
+    frames = _data_frames(await _collect(resp))
+    assert [f["type"] for f in frames] == ["structured_final", "stream.end"]
+    assert StructuredFinal.model_validate(frames[0]).data == {"answer": 7}
+
+
+async def test_run_park_after_a_preamble_emits_the_suspended_frame(one_agent, monkeypatch):
+    # A park wins over the message final before it.
+    monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
+    one_agent(_FakeAgent([MessageFinal(text="one moment"), SuspendedFinal(interaction_ids=["i1"], thread_id="t1")]))
+    resp = await router.run_agent(_make_run_request("faker", b'{"prompt":"hi"}'))
+    frames = _data_frames(await _collect(resp))
+    assert [f["type"] for f in frames] == ["suspended_final", "stream.end"]
 
 
 async def test_run_reprompt_cap_outcome_emits_a_terminal_event_not_stream_error(one_agent):

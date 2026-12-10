@@ -11,6 +11,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.conversations.target_config_backup import export_target_configs, import_target_configs
 
+from .._fakes.binding_save_seam import patch_saved_binding
 from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
 
 
@@ -133,19 +134,8 @@ def _row(name: str, state: str = "status") -> dict:
 
 
 def _patch_binding_validation(monkeypatch, error_for=None) -> list:
-    """Patch the validate-and-attach seam: record each binding, raise ``error_for(binding)`` when it returns one."""
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    calls: list = []
-
-    async def _validate_and_attach(app, binding) -> None:
-        calls.append(binding)
-        error = error_for(binding) if error_for is not None else None
-        if error is not None:
-            raise error
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _validate_and_attach)
-    return calls
+    """Patch the door save region: record each binding, raise ``error_for(binding)`` when it returns one."""
+    return patch_saved_binding(monkeypatch, error_for)
 
 
 async def test_a_bad_binding_is_a_per_row_refusal_and_a_good_one_attaches(store, monkeypatch):
@@ -190,7 +180,7 @@ async def test_a_preset_target_config_restores_before_its_preset_exists(store, m
     assert report.created == 1
     assert report.errors == []
     assert len(calls) == 1
-    assert calls[0].states[0].templates == ["t1"]
+    assert calls[0][0].states[0].templates == ["t1"]
     assert await store.get("tool", "probe-preset") is not None
 
 

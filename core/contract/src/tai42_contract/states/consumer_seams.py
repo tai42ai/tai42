@@ -21,12 +21,14 @@ from tai42_contract.states.models import (
     WriteOrigin,
 )
 
-#: A data-dependent attach validator a consumer registers on the states facet: given the
-#: state name, the template document, the attachment's declaration VALUES, and the state's
-#: effective schema, it RAISES loudly (a ``TemplateValidationError`` naming the offending item)
-#: to refuse the door — consulted before every attach / declarations write and every template
-#: replace, once per live attachment. A pass returns ``None``.
-AttachValidator = Callable[[str, "StateTemplateDocument", dict[str, Any], dict[str, Any]], Awaitable[None]]
+#: A data-dependent attach validator a consumer registers on the states facet. Its arguments, in
+#: order: the state name, the attachment's path (the list of object keys below the state's root
+#: where the template sits, as the attachment stores it; ``[]`` is the root), the template
+#: document, the attachment's declaration VALUES, and the state's effective schema. It RAISES
+#: loudly (a ``TemplateValidationError`` naming the offending item) to refuse the door —
+#: consulted before every attach / declarations write and every template replace, once per live
+#: attachment at that attachment's own path. A pass returns ``None``.
+AttachValidator = Callable[[str, list[str], "StateTemplateDocument", dict[str, Any], dict[str, Any]], Awaitable[None]]
 
 
 @runtime_checkable

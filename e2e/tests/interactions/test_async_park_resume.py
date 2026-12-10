@@ -87,14 +87,16 @@ async def _multipark_completion(stack: TaiStack, super_step_id: str) -> dict | N
     return json.loads(records[0])
 
 
-@pytest.mark.needs("setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1")
+@pytest.mark.needs(
+    "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1", "setting:INTERACTIONS_REDELIVERY_DELAY_SECONDS=1"
+)
 async def test_async_multipark_super_step_resolves_once(async_park_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     # The barrier here is a PROBE STAND-IN for the consumer role; the engine's real
     # super-step barrier is a separate component. This asserts the park/resume seam, not it.
     # Three concurrent async parks minted in ONE super-step (one driver call), resolved in
     # scrambled order across real workers: slot 2 answered on B, slot 1 answered on A, slot 0
-    # left to B's expiry reaper. Slot 1's continuation is held in flight past the 1s reaper
-    # interval so a redelivery LAPS the original fire — a concurrent redelivery during a live
+    # left to B's expiry reaper. Slot 1's continuation is held in flight past the 1s redelivery
+    # delay so a redelivery LAPS the original fire — a concurrent redelivery during a live
     # drive. The barrier's idempotent apply (HSETNX) + single mint guard must yield EXACTLY
     # one completion carrying all three results, each slot applied once, every fire rebound to
     # the stored park identity.

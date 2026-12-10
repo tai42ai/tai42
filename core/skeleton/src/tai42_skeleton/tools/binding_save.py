@@ -1,0 +1,370 @@
+"""A door binding is saved as a region.
+
+The binding is validated without writing (the same validation the dry run performs), its absent
+declared templates are attached under its holder's scope, the door writes its definition, and the
+attachments are kept only if the write completes — otherwise the region detaches what it attached
+and re-raises. One fleet-wide lock serializes regions, so the stored bindings a save is judged
+against cannot change between its admission and its write.
+
+A region spans one commit of its writer: every binding admitted into it is judged as if every other
+one will be stored, so a writer that commits per definition opens a region per definition, and a
+writer that commits a whole import at once opens one region for the import.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Final
+
+from tai42_contract.states import (
+    AttachBody,
+    ResolvedTemplateJq,
+    StateAttach,
+    StateBinding,
+    TemplateJqReference,
+    binding_template_refs,
+)
+from tai42_contract.states.errors import (
+    AttachConflictError,
+    InvalidPathError,
+    RegimeViolationError,
+    SchemaValidationError,
+    StateNotFoundError,
+    StatesError,
+    SubjectRefusedError,
+    TemplateValidationError,
+    ValueValidationError,
+)
+from tai42_kit.utils.data.jq_util import compile_check
+
+from tai42_skeleton.template.references import assert_templates_stored
+from tai42_skeleton.tools.programs_attach_guard import (
+    BindingHolder,
+    custom_slots,
+    programs_custom_slot_refusal,
+    region_bindings_scope,
+    saving_holder_scope,
+)
+from tai42_skeleton.tools.state_binding import render_slot
+
+if TYPE_CHECKING:
+    from tai42_skeleton.app.server import TaiMCP
+
+
+# The store errors that refuse a binding's own content. Matched by exact type: a subclass or any other
+# StatesError (a store fault, an unbound store, an undo that failed) is not a refusal and propagates.
+BINDING_REFUSALS: Final[frozenset[type[StatesError]]] = frozenset(
+    {
+        SubjectRefusedError,
+        SchemaValidationError,
+        InvalidPathError,
+        ValueValidationError,
+        RegimeViolationError,
+        TemplateValidationError,
+        StateNotFoundError,
+        AttachConflictError,
+    }
+)
+
+
+# One named ``template_jq`` reference's answer from the batch resolver: its resolution or its refusal.
+type _Resolution = ResolvedTemplateJq | StateNotFoundError | ValueValidationError
+
+
+def is_binding_refusal(exc: BaseException) -> bool:
+    """Whether ``exc`` refuses the binding's content (exact type), as opposed to a store or transport failure."""
+    return type(exc) in BINDING_REFUSALS
+
+
+class BindingSaveUndoError(StatesError):
+    """A binding save did not complete and detaching what it attached failed: attachments were left behind."""
+
+
+class BindingSave:
+    """The open save region: admits bindings; keeps their attachments on a normal exit, detaches them when undone."""
+
+    def __init__(self, app: TaiMCP, pending: list[tuple[BindingHolder, StateBinding]]) -> None:
+        """Open over ``app``'s states, recording each admitted holder's binding into the guard's ``pending``."""
+        self._app = app
+        self._pending = pending
+        self._live: list[tuple[BindingHolder | None, str, str]] = []
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        """Whether the region is closed: undone, or kept by its exit. A closed region admits nothing."""
+        return self._closed
+
+    async def admit(self, binding: StateBinding, *, holder: BindingHolder | None) -> None:
+        """Validate ``binding`` without writing, then attach its absent declared templates under ``holder``'s scope.
+
+        A refusal or an attach failure detaches what this admission attached and propagates. An
+        admitted binding is judged by every later admission and attach in the region as if stored,
+        so a region spans exactly what its writer commits together. ``holder`` is ``None`` for a
+        binding no stored holder carries (a run-once fire).
+        """
+        if self._closed:
+            raise RuntimeError("the binding save region is closed")
+        attached: list[tuple[str, str]] = []
+        with saving_holder_scope(holder):
+            await validate_binding(self._app, binding, holder=holder)
+            try:
+                for attach in binding.states:
+                    for template in attach.templates:
+                        if await self._app.states.list_attachments(attach.state, template=template):
+                            continue
+                        await self._app.states.attach(attach.state, template, AttachBody(path=[template]))
+                        attached.append((attach.state, template))
+            except BaseException as exc:
+                await self._detach([(holder, state, template) for state, template in attached], cause=exc)
+                raise
+        self._live.extend((holder, state, template) for state, template in attached)
+        if holder is not None:
+            self._pending.append((holder, binding))
+
+    async def undo(self, *, cause: BaseException | None = None) -> None:
+        """Detach every attachment the region attached (reverse order) and close the region.
+
+        The body calls it when its writer reports the definition was not written (a row the writer
+        skipped or refused); the region's exit calls it on an exception. A detach that fails raises
+        :class:`BindingSaveUndoError` (from ``cause`` when given) once the others ran.
+        """
+        if self._closed:
+            raise RuntimeError("the binding save region is closed")
+        self._closed = True
+        await self._detach(self._live, cause=cause)
+
+    def _close(self) -> None:
+        """Close a region its exit keeps, so a reference that outlives the region admits nothing."""
+        self._closed = True
+
+    async def _detach(
+        self, attached: Sequence[tuple[BindingHolder | None, str, str]], *, cause: BaseException | None
+    ) -> None:
+        """Detach ``attached`` (holder, state, template) in reverse order; a failure raises once every detach ran."""
+        failures: list[tuple[BindingHolder | None, str, str, Exception]] = []
+        for holder, state, template in reversed(attached):
+            try:
+                await self._app.states.detach(state, template)
+            except Exception as exc:
+                failures.append((holder, state, template, exc))
+        if not failures:
+            return
+        left = ", ".join(
+            f"template {template!r} on state {state!r} attached for "
+            f"{holder.label() if holder is not None else 'a binding no holder stores'} ({exc})"
+            for holder, state, template, exc in failures
+        )
+        raise BindingSaveUndoError(
+            f"the binding save did not complete and its attachments could not all be detached: {left}"
+        ) from (cause if cause is not None else failures[0][3])
+
+
+@asynccontextmanager
+async def binding_save(app: TaiMCP) -> AsyncIterator[BindingSave]:
+    """Open a binding save region over ``app``'s states store.
+
+    The region holds the fleet-wide attachments lock — the lock every attach, attachment
+    declarations rewrite and template replace holds — so no other save, attach or replace
+    interleaves with it. The lock is taken once per task: an attach inside the region re-enters
+    it, and two regions must not nest across tasks, as the same key taken from a second session
+    blocks forever. A save started while another region holds the lock (a restore's import
+    included) waits, bounded by the states database DSN's ``statement_timeout``, and then fails
+    loudly (an ``OperationalError``, a server error, never a binding refusal).
+
+    On a normal exit a region not undone keeps every admission's attachments; on an exception, or
+    when its body undid it, it detaches them all. The compensation reaches the attachment rows only:
+    what a plugin's attach reconciler wrote on the first attach is not reversed by the detach.
+    """
+    async with app.states.attachments_lock():
+        with region_bindings_scope() as pending:
+            save = BindingSave(app, pending)
+            try:
+                yield save
+            except BaseException as exc:
+                if not save.closed:
+                    await save.undo(cause=exc)
+                raise
+            if not save.closed:
+                save._close()
+
+
+@asynccontextmanager
+async def saved_binding(app: TaiMCP, binding: StateBinding, *, holder: BindingHolder | None) -> AsyncIterator[None]:
+    """A region that admits ``binding`` for ``holder``; the door writes its definition in the body."""
+    async with binding_save(app) as save:
+        await save.admit(binding, holder=holder)
+        yield
+
+
+async def validate_binding(app: TaiMCP, binding: StateBinding, *, holder: BindingHolder | None) -> None:
+    """The one validation of a door binding, run by the dry run and by the save's admission.
+
+    Shape, state, each absent declared template admitted through the attach validators as
+    ``attach`` would (under ``holder``'s save scope), named references over the state's
+    attachments union the declared templates, rendered and compiled slots, the programs rule.
+    Writes nothing. Every stored id a slot names is checked first, before any admission or render.
+    """
+    await assert_templates_stored(app.storage.provider, binding_template_refs(binding), ValueValidationError)
+    with saving_holder_scope(holder):
+        for attach in binding.states:
+            await _check_templates(app, attach)
+            if attach.subject_expr is not None:
+                await compile_check(
+                    await render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr)
+                )
+            if attach.scope_expr is not None:
+                await compile_check(await render_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr))
+            await _refuse_custom_slots_on_programs_state(app, attach)
+            resolutions = await _resolve_named_references(app, attach)
+            await _validate_injections(app, attach, resolutions)
+            await _validate_updates(app, attach, resolutions)
+
+
+async def _check_templates(app: TaiMCP, attach: StateAttach) -> None:
+    """Admit each declared template of ``attach`` not yet attached, at its own path ``[<template>]``.
+
+    Attach-on-use is idempotent: a template already attached on the state is left as it is.
+    """
+    for template in attach.templates:
+        if await app.states.list_attachments(attach.state, template=template):
+            continue
+        await app.states.check_attach(attach.state, template, AttachBody(path=[template]))
+
+
+async def _resolve_named_references(app: TaiMCP, attach: StateAttach) -> Iterator[_Resolution]:
+    """Resolve every named ``template_jq`` of ``attach`` in ONE batch call, in slot order (injections, then updates).
+
+    Each reference carries its purpose (``"input"`` for an injection, ``"update"`` for an update) and
+    the attach's templates as ``declared``. The answer is one item per reference in the same order —
+    its resolution or its refusal — consumed by :func:`_next_resolution` as each slot is validated.
+    An attach with no named reference makes no call.
+    """
+    refs = [
+        TemplateJqReference(state=attach.state, name=injection.template_jq, purpose="input", declared=attach.templates)
+        for injection in attach.input_injections
+        if injection.template_jq is not None
+    ] + [
+        TemplateJqReference(state=attach.state, name=update.template_jq, purpose="update", declared=attach.templates)
+        for update in attach.updates
+        if update.template_jq is not None
+    ]
+    results: Sequence[_Resolution] = await app.states.resolve_template_jq_batch(refs) if refs else []
+    return iter(results)
+
+
+def _next_resolution(resolutions: Iterator[_Resolution]) -> ResolvedTemplateJq:
+    """The next named slot's resolution, raising its refusal at that slot so the save refuses in slot order."""
+    result = next(resolutions)
+    if isinstance(result, ResolvedTemplateJq):
+        return result
+    raise result
+
+
+async def _programs_templates(app: TaiMCP, attach: StateAttach) -> list[str]:
+    """The templates ``attach.state`` holds once ``attach`` is saved whose read regime is ``programs``.
+
+    The state's attachments, in attachment order, then each declared template not yet attached, as
+    its stored rendering.
+    """
+    attached = await app.states.rendered_attachments(attach.state)
+    names = [a.template.name for a in attached if a.template.reads == "programs"]
+    held = {a.template.name for a in attached}
+    for template in attach.templates:
+        if template in held:
+            continue
+        rendered = await app.states.get_rendered_template(template)
+        if rendered is not None and rendered.reads == "programs":
+            names.append(template)
+    return names
+
+
+async def _refuse_custom_slots_on_programs_state(app: TaiMCP, attach: StateAttach) -> None:
+    """Refuse a custom injection or update jq on a state holding a ``programs`` template.
+
+    Such a state's record is read and changed only through its templates' own programs. An
+    attach with no custom slot makes no read.
+    """
+    slots = custom_slots(attach)
+    if not slots:
+        return
+    programs = await _programs_templates(app, attach)
+    if not programs:
+        return
+    raise ValueValidationError(programs_custom_slot_refusal("state binding", slots[0], attach.state, programs))
+
+
+async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
+    """Compile each injection's custom jq, or take each named ``template_jq``'s ``"input"`` resolution.
+
+    A named injection carries a ``params`` jq exactly when its program declares params; that jq
+    compiles with no variables of its own, as it runs over the run input.
+    """
+    for injection in attach.input_injections:
+        if injection.jq is not None:
+            await compile_check(
+                await render_slot(app, f"injection jq for state {attach.state!r}", injection.jq),
+                variables=["input"],
+            )
+            continue
+        if injection.template_jq is None:
+            raise AssertionError
+        program = _next_resolution(resolutions)
+        if injection.params is None:
+            if program.params:
+                raise ValueValidationError(
+                    f"state binding injection {injection.template_jq!r} on state {attach.state!r} declares params "
+                    f"{program.params} but the binding carries no params jq to fill them"
+                )
+            continue
+        if not program.params:
+            raise ValueValidationError(
+                f"state binding injection {injection.template_jq!r} on state {attach.state!r} declares no params "
+                "but the binding carries a params jq"
+            )
+        await compile_check(
+            await render_slot(
+                app, f"injection params for {injection.template_jq!r} on state {attach.state!r}", injection.params
+            )
+        )
+
+
+async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
+    """Compile op_id/custom-jq, take each named update's resolution, and enforce the adapter-params rule."""
+    for update in attach.updates:
+        if update.op_id is not None:
+            await compile_check(
+                await render_slot(app, f"op_id expression for state {attach.state!r}", update.op_id),
+                variables=["input"],
+            )
+        if update.jq is not None:
+            await compile_check(
+                await render_slot(app, f"update jq for state {attach.state!r}", update.jq),
+                variables=["input", "record"],
+            )
+        else:
+            if update.template_jq is None:
+                raise AssertionError
+            program = _next_resolution(resolutions)
+            if update.adapter is not None:
+                await compile_check(
+                    await render_slot(app, f"update adapter for state {attach.state!r}", update.adapter),
+                    variables=["input"],
+                )
+            elif program.params:
+                raise ValueValidationError(
+                    f"state binding update {update.template_jq!r} on state {attach.state!r} declares params "
+                    f"{program.params} but the binding carries no adapter to fill its input"
+                )
+
+
+__all__ = [
+    "BINDING_REFUSALS",
+    "BindingSave",
+    "BindingSaveUndoError",
+    "binding_save",
+    "is_binding_refusal",
+    "saved_binding",
+    "validate_binding",
+]

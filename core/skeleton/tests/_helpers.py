@@ -77,7 +77,7 @@ class AddressingChannel:
         )
 
     def outcome(self, send: ChannelNotification | ChannelDelivery, message_ids: list[str]) -> SendOutcome:
-        address = self.resolve_address(send.recipient, getattr(send, "sender_identity", None))
+        address = self.resolve_address(send.recipient, send.sender_identity)
         return SendOutcome(our_identity=address.our_identity, address=address.address, message_ids=message_ids)
 
 

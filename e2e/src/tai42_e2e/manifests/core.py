@@ -276,8 +276,10 @@ def build_async_park_stack(res: StackResources, variants: Variants) -> StackConf
     env = _base_env(res, variants)
     # An async ask park has no blocking waiter, so its continuation only fires when
     # the expiry reaper trips; pin the reaper cadence low so the expiry leg resumes in
-    # seconds rather than on the 30s default.
+    # seconds rather than on the 30s default. The redelivery delay is pinned low too, so a
+    # redelivery laps a continuation held in flight within a test.
     env["INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS"] = "1"
+    env["INTERACTIONS_REDELIVERY_DELAY_SECONDS"] = "1"
     return StackConfig(
         name="async-park",
         topology=Topology.REPLICAS,
@@ -296,10 +298,10 @@ def build_caller_stack(res: StackResources, variants: Variants) -> StackConfig:
     tool-runs subject door (a detached run parks under a named subject), the hooks and
     schedules doors, and the interactions router, so a caller ask parked by one door is
     resumable, killable, and takeable by a later run — or another door — on the same
-    subject. The expiry reaper is pinned to 1s so a kill-on-expiry or a redelivery leg
-    resolves in seconds rather than on the 30s default. ``run_backend=False`` keeps the
-    module honestly ``backendless``. Auth off, so the caller-ask drivers bind their own
-    synthetic execution identity."""
+    subject. The expiry reaper interval and the redelivery delay are pinned to 1s so a
+    kill-on-expiry or a redelivery leg resolves in seconds rather than on the 30s defaults.
+    ``run_backend=False`` keeps the module honestly ``backendless``. Auth off, so the
+    caller-ask drivers bind their own synthetic execution identity."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -315,6 +317,7 @@ def build_caller_stack(res: StackResources, variants: Variants) -> StackConfig:
     env = _base_env(res, variants)
     env["TAI_PUBLIC_BASE_URL"] = PUBLIC_BASE_URL
     env["INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS"] = "1"
+    env["INTERACTIONS_REDELIVERY_DELAY_SECONDS"] = "1"
     return StackConfig(
         name="caller",
         topology=Topology.REPLICAS,

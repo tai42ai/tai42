@@ -11,6 +11,7 @@ from pydantic import WithJsonSchema
 from tai42_kit.utils.lc import resolved_type_hints
 from tai42_kit.utils.unset import UNSET
 
+from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.tools.binding.errors import SchemaSignatureError
 
 _VAR_PARAM_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
@@ -108,6 +109,26 @@ def _drop_empty_required(schema: dict[str, Any]) -> None:
         del schema["required"]
 
 
+def _parse_tool_function(func: Callable[..., Any]) -> ParsedFunction:
+    """FastMCP's parse of ``func`` as a tool, with the root as open as the function's.
+
+    A trailing ``**extra: T`` presents an object root that takes every undeclared key as a
+    ``T``. ``*args`` has no name a JSON object could carry, so a function taking it is
+    refused loudly.
+    """
+    _refuse_var_positional(func)
+    return ParsedFunction.from_function(func, validate=False)
+
+
+def _refuse_var_positional(func: Callable[..., Any]) -> None:
+    for param in inspect.signature(func).parameters.values():
+        if param.kind is inspect.Parameter.VAR_POSITIONAL:
+            raise TaiValidationError(
+                f"tool function {getattr(func, '__name__', func)!r} takes *{param.name}; "
+                "a tool takes named arguments only, so *args is not supported"
+            )
+
+
 def _derive_output_schema(func: Callable[..., Any]) -> dict[str, Any] | None:
     """The tool OUTPUT schema FastMCP would derive from ``func``'s return type.
 
@@ -115,15 +136,8 @@ def _derive_output_schema(func: Callable[..., Any]) -> dict[str, Any] | None:
     ``{... "x-fastmcp-wrap-result": true}`` object schema. Derived from the FUNCTION (not a
     registered ``Tool``) because branch tools are bound BEFORE the base, so the base is not
     yet a registered tool at propagation time.
-
-    A body presenting a bare ``**kwargs`` (e.g. a synthesized agent run tool,
-    whose typed contract lives on its explicit ``parameters`` rather than its
-    signature) has no schema FastMCP can parse from the function, so there is no
-    output schema to derive or propagate — return ``None``.
     """
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in inspect.signature(func).parameters.values()):
-        return None
-    return ParsedFunction.from_function(func).output_schema
+    return _parse_tool_function(func).output_schema
 
 
 def _declares_own_output_schema(func: Callable[..., Any]) -> bool:

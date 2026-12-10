@@ -214,7 +214,8 @@ class KillTarget:
     tool the park's continuation resumes through (the state hash's request, or the
     continuation-due record's ``tool``), copied onto the kill-due record so the kill knows which
     driver must own the park — ``None`` for an outcome or a park with no continuation.
-    ``channel`` and ``recipient`` are the ask's delivery channel and address, read off the state
+    ``channel``, ``recipient`` and ``sender_identity`` are the ask's delivery channel, address and
+    sending identity, read off the state
     hash's request so the kill withdraws that channel delivery — ``None`` when the ask surfaced
     in the inbox only, or when the surviving record is not the state hash (neither a waiting
     outcome nor a bare continuation-due record can hold a channel reservation).
@@ -229,6 +230,7 @@ class KillTarget:
     channel: str | None = None
     recipient: str | None = None
     continuation_tool: str | None = None
+    sender_identity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -242,7 +244,8 @@ class KillDue:
     redelivery), the ``chain_keys`` the killed interaction is nested under (each fired as a node
     of the kill), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
-    ask's delivery ``channel`` and ``recipient`` (so a redelivery withdraws the same delivery),
+    ask's delivery ``channel``, ``recipient`` and ``sender_identity`` (so a redelivery withdraws the
+    same delivery),
     and the hard ``deadline_ms`` past which the reaper gives the kill up. It carries no
     consumer-specific data.
     """
@@ -259,6 +262,7 @@ class KillDue:
     channel: str | None = None
     recipient: str | None = None
     continuation_tool: str | None = None
+    sender_identity: str | None = None
 
 
 def _kill_due_mapping(
@@ -272,6 +276,7 @@ def _kill_due_mapping(
     terminal: str = PARK_COMPLETION_FAILED,
     channel: str | None = None,
     recipient: str | None = None,
+    sender_identity: str | None = None,
     continuation_tool: str | None = None,
 ) -> dict[str, str]:
     """The kill-due record fields.
@@ -280,7 +285,7 @@ def _kill_due_mapping(
     count, the hard ``deadline_ms`` (created + retention horizon) past which the reaper gives the
     kill up, and — when the killed run carried them — the run's ``delivery`` address (JSON), its
     ``run_delivery_id``, its subject descriptor (JSON), the ``chain_keys`` the interaction is
-    nested under (JSON), the ask's delivery ``channel`` and ``recipient`` and its
+    nested under (JSON), the ask's delivery ``channel``, ``recipient`` and ``sender_identity`` and its
     ``continuation_tool``, so a detached redelivery fires the same nodes, withdraws the same
     channel delivery and delivers the same terminal without re-reading a state hash the kill
     already pruned. Written into the kill's teardown MULTI, so the outbox enqueue commits
@@ -299,6 +304,8 @@ def _kill_due_mapping(
         mapping["channel"] = channel
     if recipient is not None:
         mapping["recipient"] = recipient
+    if sender_identity is not None:
+        mapping["sender_identity"] = sender_identity
     if continuation_tool is not None:
         mapping["continuation_tool"] = continuation_tool
     return mapping

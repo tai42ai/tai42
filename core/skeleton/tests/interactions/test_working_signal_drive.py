@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import (
+    NO_RUN_RESULT,
     DeliveryAddress,
     InteractionResponse,
     ResumeBuffered,
@@ -225,7 +226,7 @@ async def test_a_receiverless_drive_holds_the_signal_over_the_drive_and_the_deli
     monkeypatch.setattr(continuation_module, "_run_continuation", _continuation(signal, {"ok": True}))
     monkeypatch.setattr(continuation_module, "_deliver_receiverless_outcome", _ladder(signal))
 
-    assert await _drive(wired) is None
+    assert await _drive(wired) is NO_RUN_RESULT
 
     run_id = run_completion_id(RUN_DELIVERY)
     assert signal.events == [

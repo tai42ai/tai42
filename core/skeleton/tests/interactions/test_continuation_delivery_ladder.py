@@ -20,6 +20,7 @@ import pytest
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
+    NO_RUN_RESULT,
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
@@ -695,7 +696,7 @@ async def test_a_receiver_less_drive_of_a_taken_down_run_delivers_nothing_at_inf
 
     assert (
         await _drive(wired, tool="resume_tool", interaction_id="iid-x", delivery=address, run_delivery_id="rd-x")
-        is None
+        is NO_RUN_RESULT
     )
 
     assert not any(c["key"] == "deliver_tool" for c in tools.calls)

@@ -182,14 +182,18 @@ class ScheduleImportError(BaseModel):
 
 
 class ScheduleImportReport(BaseModel):
-    """What a schedule import did: counts per outcome and the refused rows."""
+    """What a schedule import did: counts per outcome, the rows left as stored, and the refused rows.
+
+    ``skipped_existing`` holds the ``index`` (in the rows the backend was handed) of each row whose
+    name was already stored and was left untouched; a row neither in it nor in ``errors`` was written.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     created: int
     updated: int
     skipped: int
-    skipped_existing: int
+    skipped_existing: list[int]
     errors: list[ScheduleImportError]
 
 
