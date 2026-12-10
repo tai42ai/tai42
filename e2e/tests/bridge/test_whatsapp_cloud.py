@@ -2780,11 +2780,11 @@ def _withdraw_schema(uniq: Callable[[str], str]) -> dict:
     return {"type": "object", "properties": {uniq("note").replace("-", "_"): {"type": "string"}}}
 
 
-def _pending_holder(bridge: BridgeHarness, wa_id: str) -> str | None:
+def _pending_holder(bridge: BridgeHarness, wa_id: str, phone_number_id: str = BRIDGE_WHATSAPP_PHONE_ID) -> str | None:
     """The interaction id the whatsapp plugin's pending reservation for the pair names, or None."""
     client = redis_lib.Redis.from_url(bridge.stack.resources.redis_url, decode_responses=True)
     try:
-        raw = client.get(f"channel:whatsapp:pending:{BRIDGE_WHATSAPP_PHONE_ID}:{wa_id}")
+        raw = client.get(f"channel:whatsapp:pending:{phone_number_id}:{wa_id}")
     finally:
         client.close()
     return None if raw is None else json.loads(str(raw))["interaction_id"]
@@ -2869,10 +2869,11 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
 async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    # A tool route whose target parks a FORM ask to the person who wrote; the form goes out from
-    # the deployment's sending number and holds that pair. The route answers on its own number, so
-    # the person's next message reaches it as a turn: its ``cancel_expr`` closes the open form and
-    # its ``start_expr`` sends the next one to the same person.
+    # A tool route whose target parks a FORM ask to the person who wrote; an ask into the
+    # conversation goes out from the route's own number and holds that pair. The ask's ``bridge``
+    # mismatch policy hands the person's next free-text message to the route as a turn instead of
+    # re-asking the form: its ``cancel_expr`` closes the open form and its ``start_expr`` sends the
+    # next one to the same person.
     schema = _withdraw_schema(uniq)
     wa_id = _fresh_wa_id()
     route_identity = _fresh_phone_id()
@@ -2881,7 +2882,7 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     start = (
         '{marker: .message, channel: "whatsapp", recipient: .sender, answer_format: "form", '
-        f"schema: {json.dumps(schema)}}}"
+        f'on_mismatch: "bridge", schema: {json.dumps(schema)}}}'
     )
     await bridge.create_tool_channel_route(
         route_name=route_name,
@@ -2905,7 +2906,9 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     parked_a = await wait_probe_record(bridge, f"tool_target_park:{first}", deadline=20.0)
     interaction_a = parked_a[0]["interaction_id"]
     send_a = await wait_whatsapp_send(bridge.fake_whatsapp, first)
+    assert send_a["phone_number_id"] == route_identity
     assert send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_a
+    assert _pending_holder(bridge, wa_id, route_identity) == interaction_a
 
     # Turn 2: the person writes again instead of submitting. The route closes form A and starts form B.
     second = uniq("wd-route-b")
@@ -2914,9 +2917,10 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     interaction_b = parked_b[0]["interaction_id"]
     send_b = await wait_whatsapp_send(bridge.fake_whatsapp, second, deadline=20.0)
     assert send_b["to"] == wa_id
+    assert send_b["phone_number_id"] == route_identity
     assert send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_b
     # Form A's reservation is gone; the pair now holds form B.
-    assert _pending_holder(bridge, wa_id) == interaction_b
+    assert _pending_holder(bridge, wa_id, route_identity) == interaction_b
     # Nothing was said to the person about the closed form: the closing kill ran before form B
     # started, so a notice record would already stand in the thread, and none is ever sent.
     (thread,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]

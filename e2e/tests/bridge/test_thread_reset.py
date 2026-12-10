@@ -97,14 +97,22 @@ async def _wait_one_subject(api: ApiClient, state: str) -> dict[str, Any]:
     return subjects[0]["subject"]
 
 
-async def _wait_thread_listed(api: ApiClient, route_name: str, thread_id: str) -> None:
-    """Wait until the conversation thread is recorded and listed under its route."""
+async def _wait_thread_drained(api: ApiClient, route_name: str, thread_id: str) -> None:
+    """Wait until the thread is listed under its route with its turn settled ``silent``.
+
+    The state write lands mid-turn, and a reset refuses a thread whose turn is still in flight,
+    so the reset waits for the turn's record to leave ``accepted`` for its terminal: the route
+    maps no reply (``reply_expr`` null), so that terminal is ``silent``.
+    """
 
     async def probe() -> bool | None:
         listing = await api.get(f"/api/conversations/{route_name}/threads")
-        return True if thread_id in [item["thread_id"] for item in listing["items"]] else None
+        rows = [item for item in listing["items"] if item["thread_id"] == thread_id]
+        return True if rows and rows[0]["last_delivery_status"] == "silent" else None
 
-    await wait_for_async(probe, deadline=30.0, message=f"thread {thread_id!r} was never listed on route {route_name!r}")
+    await wait_for_async(
+        probe, deadline=30.0, message=f"thread {thread_id!r} on route {route_name!r} never settled its turn silent"
+    )
 
 
 def _record_path(state: str, subject: dict[str, Any]) -> str:
@@ -162,11 +170,12 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
     assert subject["target_name"] == preset
     thread_id = subject["key"]
 
-    # (present) the record reads back the written value, and the conversation thread is listed.
+    # (present) the record reads back the written value, and the conversation thread is listed
+    # with its turn drained.
     record = await api.get(_record_path(state, subject))
     assert record is not None, "the thread-subject state record was never written"
     assert record["data"]["last"] == marker
-    await _wait_thread_listed(api, route_name, thread_id)
+    await _wait_thread_drained(api, route_name, thread_id)
     assert (await api.get(_transcript_path(route_name, thread_id)))["total"] >= 1
 
     # Reset the thread: the shipped delete door forgets it AND erases its declared-state record,
