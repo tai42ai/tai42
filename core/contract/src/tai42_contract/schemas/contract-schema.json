@@ -2905,7 +2905,7 @@
     "MEDIA_ROUTE_PREFIX": "/api/interactions/media/",
     "PERSON_KIND": "person"
   },
-  "contract_version": "33.0.1",
+  "contract_version": "34.0.0",
   "documents": {
     "AccessPolicy": {
       "description": "Schema for data stored at 'ac:policy:{user_id}'. Represents WHAT the user can do (permissions & logic).",
