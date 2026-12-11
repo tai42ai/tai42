@@ -29,17 +29,32 @@ class InteractionsRedisSettings(RedisConnectionSettings):
     model_config = SettingsConfigDict(env_prefix="INTERACTIONS_")
     env_prefix_owned: ClassVar[bool] = True
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the interactions store; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set "
+            "interactions are switched off."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the interactions Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when unset."
+        ),
+    )
 
-    # A black-holed Redis fails the interactions op loudly within 5s instead of
-    # hanging the request/loop task: the connect phase and each command read are
-    # both bounded. The two legitimately-blocking commands (BLPOP, keepalive
-    # XREAD) open their connection with ``socket_timeout`` stripped and take an
-    # explicit outer bound instead (see ``blocking_grace_seconds``). Must be
-    # positive.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = Field(default=5, gt=0)
+    # The two blocking commands (BLPOP, keepalive XREAD) open their connection without
+    # ``socket_timeout`` and take an outer bound instead (``blocking_grace_seconds``).
+    socket_connect_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds a connect to the interactions Redis may take before the operation fails.",
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds one interactions Redis command may wait for its reply before the operation fails.",
+    )
 
 
 class InteractionsSettings(TaiBaseSettings):
@@ -48,96 +63,120 @@ class InteractionsSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="INTERACTIONS_")
     env_prefix_owned: ClassVar[bool] = True
 
-    # Infra: the redis connection is composed from the kit (a field, not a base),
-    # so the feature config declares no connection fields of its own.
     redis: InteractionsRedisSettings = Field(default_factory=InteractionsRedisSettings)
 
-    # Namespace prefix for every interactions key.
-    key_prefix: str = "interactions:"
+    key_prefix: str = Field(
+        default="interactions:", description="Prefix of every Redis key the interactions store writes."
+    )
 
-    # Default wait budget for a blocked ask before it raises (1h); a caller
-    # may override per call. Must be positive.
-    answer_timeout_seconds: int = Field(default=3600, gt=0)
+    answer_timeout_seconds: int = Field(
+        default=3600,
+        gt=0,
+        description="Seconds a question waits for its answer before it fails, unless the call sets its own wait.",
+    )
 
-    # Idle TTL on a group's stream + state + index entry, refreshed on each new
-    # question; a group with no open questions expires after this (24h). It is also
-    # the retention horizon: an async park's keys live this long past its deadline,
-    # and every durable record of the reaper keeps the same horizon. Must be
-    # positive — a non-positive TTL would delete keys on write.
-    idle_ttl_seconds: int = Field(default=86400, gt=0)
+    # A non-positive TTL would delete keys on write.
+    idle_ttl_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description=(
+            "Seconds a group of questions with nothing open is kept before it expires, refreshed by each new "
+            "question; also how long a parked question stays resolvable past its deadline."
+        ),
+    )
 
-    # Hard cap (bytes) on any request body the interactions doors read into
-    # memory — the callback doors (body + query string) and the /answer door.
-    # Oversized -> 413, loudly — never truncated. Must be positive.
-    callback_max_body_bytes: int = Field(default=65536, gt=0)
+    callback_max_body_bytes: int = Field(
+        default=65536,
+        gt=0,
+        description=(
+            "Largest request body, in bytes, the answer and callback endpoints read; a larger one is refused with 413."
+        ),
+    )
 
-    # Open-questions guard: refuse new ask calls once this many questions are
-    # open platform-wide (the atomic reserve-and-check in ``reserve_open_slot``).
-    # A finite ceiling by default so pending human questions cannot grow without
-    # bound; well above any realistic live count. Set ``None`` for unlimited; a set
-    # value must be positive.
-    max_concurrent: int | None = Field(default=1000, gt=0)
+    max_concurrent: int | None = Field(
+        default=1000,
+        gt=0,
+        description="Most questions to people open at once across the platform; a new one past it is refused.",
+    )
 
-    # Open-callers guard: the independent ceiling on ``to="caller"`` asks and the
-    # waiting outcomes they leave behind, held in the ``open:caller`` index (distinct
-    # from ``max_concurrent``, which bounds ``to="user"`` asks). A caller ask at the
-    # cap is refused loudly, exactly as a user ask is at ``max_concurrent``; a finished
-    # run's waiting outcome is counted here but NEVER refused, so a result is never
-    # lost. Sized well above any realistic live caller-park count. Set ``None`` for
-    # unlimited; a set value must be positive.
-    max_concurrent_caller: int | None = Field(default=10000, gt=0)
+    max_concurrent_caller: int | None = Field(
+        default=10000,
+        gt=0,
+        description=(
+            "Most questions back to the calling program open at once, finished runs' waiting results included; "
+            "a new question past it is refused, a waiting result never is."
+        ),
+    )
 
-    # Total channel-delivery attempts per ask, retries included: a transiently
-    # failing send (a medium 5xx, a rate limit, a transport fault) is attempted
-    # up to this many times in total, all inside the ask's own timeout budget.
-    # 1 = one attempt, no retry. Must be at least 1.
-    delivery_max_attempts: int = Field(default=3, ge=1)
+    delivery_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "Attempts in total to deliver one question to its channel, retries included, all within the "
+            "question's own timeout; 1 makes a single attempt."
+        ),
+    )
 
-    # Base of the exponential backoff between delivery attempts: attempt n waits
-    # ``base * 2**(n-1)`` seconds, or the medium's own longer ``retry_after``.
-    # Must be positive.
-    delivery_retry_backoff_seconds: float = Field(default=1.0, gt=0)
+    delivery_retry_backoff_seconds: float = Field(
+        default=1.0,
+        gt=0,
+        description=(
+            "Base wait in seconds between delivery attempts, doubled after each one, or the channel's own "
+            "longer retry-after."
+        ),
+    )
 
-    # Grace past a legitimately-blocking command's own server-side block window
-    # after which its connection is presumed stalled: the BLPOP reply wait and the
-    # keepalive XREAD tail run with no socket read timeout, so this bounds them via
-    # an outer ``asyncio.wait_for`` (budget/keepalive + grace). Must be positive.
-    blocking_grace_seconds: float = Field(default=5, gt=0)
+    blocking_grace_seconds: float = Field(
+        default=5,
+        gt=0,
+        description=(
+            "Seconds past a blocking Redis read's own wait window after which its connection is treated as "
+            "stalled and the read fails."
+        ),
+    )
 
-    # Interval (seconds) between expiry reaper passes, so how late past its
-    # ``expiry_at`` an async park (which has no blocking waiter) may be resolved. Each
-    # pass also picks up the due redeliveries and kills. A park stays resolvable for
-    # ``idle_ttl_seconds`` past its deadline; a lapse beyond that is surfaced once
-    # (an error log and ``interactions_ask_expiry_abandoned``), never resolved.
-    # Must be positive.
-    expiry_reaper_interval_seconds: float = Field(default=30, gt=0)
+    expiry_reaper_interval_seconds: float = Field(
+        default=30,
+        gt=0,
+        description=(
+            "Seconds between passes that expire overdue parked questions and redeliver due work, so how late "
+            "past its deadline a parked question may be resolved."
+        ),
+    )
 
-    # Wait (seconds) before the reaper redrives work that may still be running: the
-    # first redelivery of a due continuation, the first retry of a kill, and the base
-    # of the backoff between later attempts of both. A resume or kill still running
-    # within this wait is not driven a second time. Must be positive.
-    redelivery_delay_seconds: float = Field(default=30, gt=0)
+    redelivery_delay_seconds: float = Field(
+        default=30,
+        gt=0,
+        description=(
+            "Seconds before work that may still be running (a due resume, a cancel) is driven again, and the "
+            "base of the backoff between later attempts."
+        ),
+    )
 
-    # Deadline (seconds) for a mid-form reaction handler. A reacting form runs the
-    # asker's ``reaction_tool`` while the form is open; this bounds that one handler
-    # call at the single reaction chokepoint. A handler that exceeds it surfaces
-    # LOUDLY as a reaction failure (the person sees the vendor's error, the server
-    # logs it) — never a stale or silently dropped update. Must be positive.
-    reaction_deadline_seconds: float = Field(default=10, gt=0)
+    reaction_deadline_seconds: float = Field(
+        default=10,
+        gt=0,
+        description=(
+            "Seconds one live reaction of an open form (its reaction tool call) may take; past it the reaction "
+            "fails and the person sees the error."
+        ),
+    )
 
-    # The plain-text body the public callback page answers for every GET that will
-    # not serve a page (an unknown, expired or pruned ticket, a verifier-only
-    # question, the store switched off): ONE constant per deployment, so the answer
-    # never tells those states apart. Set it in the end user's language. Must not
-    # be blank.
-    callback_gone_text: str = "Not Found"
+    callback_gone_text: str = Field(
+        default="Not Found",
+        description=(
+            "Plain-text body the public answer page shows for every link it will not serve (unknown, expired, "
+            "switched off), in the end user's language; must not be blank."
+        ),
+    )
 
-    # The plain-text body of the 500 the public callback page answers when a stored
-    # record cannot be drawn (a form schema outside the subset, or a record that
-    # fails its model): the record's own words cannot be trusted there, so the
-    # words are the deployment's. Set it in the end user's language. Must not be
-    # blank.
-    callback_fault_text: str = "Internal Server Error"
+    callback_fault_text: str = Field(
+        default="Internal Server Error",
+        description=(
+            "Plain-text body the public answer page shows when a stored question cannot be drawn, in the end "
+            "user's language; must not be blank."
+        ),
+    )
 
     @field_validator("callback_gone_text", "callback_fault_text")
     @classmethod

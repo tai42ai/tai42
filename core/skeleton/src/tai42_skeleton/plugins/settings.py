@@ -10,7 +10,7 @@ field, so the two static-dir concepts stay separate.
 import re
 from typing import ClassVar
 
-from pydantic import ValidationInfo, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import HostedUiPaths
 from tai42_kit.settings import TaiBaseSettings, settings_cache
@@ -19,13 +19,13 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 class PluginsSettings(TaiBaseSettings):
     """Settings for the Studio-plugin SPA host — where the built Studio app dist lives."""
 
-    # Absolute (or CWD-relative) path to the built Studio SPA dist directory —
-    # the ``index.html``, the hashed asset bundles, the stable ``vendor/`` ESM
-    # assets, and the static OAuth pages. Unset (None) means this deployment does
-    # not host the Studio UI: the SPA catch-all route is always registered (this
-    # setting is reload-mutable, so registration cannot depend on it) and answers
-    # every request with 404 while the path is unset.
-    studio_dist_path: str | None = None
+    studio_dist_path: str | None = Field(
+        default=None,
+        description=(
+            "Path of the built Studio web app directory this deployment serves; unset serves no Studio, and its pages "
+            "answer 404."
+        ),
+    )
 
 
 @settings_cache
@@ -61,11 +61,25 @@ class HostedUiSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="HOSTED_UI_")
     env_prefix_owned: ClassVar[bool] = True
 
-    login_path: str = "/login"
-    claim_fragment_key: str = "claim"
-    invite_query_key: str = "invite"
-    oauth_callback_path: str = "/oauth-bridge.html"
-    connectors_path: str = "/connectors"
+    login_path: str = Field(
+        default="/login", description="Path of the hosted UI's login page; claim links point at it."
+    )
+    claim_fragment_key: str = Field(
+        default="claim", description="URL fragment key a claim link carries its token under, after the login path."
+    )
+    invite_query_key: str = Field(
+        default="invite", description="Query parameter an invite link carries its token under."
+    )
+    oauth_callback_path: str = Field(
+        default="/oauth-bridge.html",
+        description=(
+            "Path of the hosted UI page OAuth providers redirect back to; changing it needs every hand-registered "
+            "OAuth app to allow the new address."
+        ),
+    )
+    connectors_path: str = Field(
+        default="/connectors", description="Path of the hosted UI's connectors page, where a Connect flow lands."
+    )
 
     @field_validator("login_path", "oauth_callback_path", "connectors_path")
     @classmethod

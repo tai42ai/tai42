@@ -97,21 +97,29 @@ class ConnectorCryptoSecrets(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CONNECTORS_")
 
-    # Base64 32-byte key for AES-GCM token-blob encryption. KeyMaterial keeps it
-    # out of repr/logs/tracebacks and excludes it from every settings profile — a
-    # profile carrying it is refused, naming the rotation path. The require_*
-    # accessors validate + reveal it only when the engine actually encrypts/signs.
-    kek: KeyMaterial | None = None
+    kek: KeyMaterial | None = Field(
+        default=None,
+        description=(
+            "Base64-encoded 32-byte key that encrypts stored connector tokens; required before any token is stored. "
+            "Never part of a settings profile."
+        ),
+    )
 
-    # Comma-separated base64 32-byte previous KEKs, retained ONLY so decrypt can open
-    # blobs still encrypted under a superseded key while a KEK rotation converges. Key
-    # material (see ``kek``): masked and profile-excluded. Emptied once the re-encrypt
-    # sweep has rewritten every blob under the current key and the old key is retired.
-    kek_previous: KeyMaterial | None = None
+    kek_previous: KeyMaterial | None = Field(
+        default=None,
+        description=(
+            "Comma-separated base64 32-byte keys that tokens may still be encrypted under while a key rotation "
+            "completes, used only to decrypt; empty when no rotation is under way."
+        ),
+    )
 
-    # Base64 key (>=32 bytes) signing the OAuth ``state`` param. Key material,
-    # excluded from profiles (see ``kek``).
-    state_hmac_key: KeyMaterial | None = None
+    state_hmac_key: KeyMaterial | None = Field(
+        default=None,
+        description=(
+            "Base64-encoded key of at least 32 bytes that signs the OAuth state parameter; required before a Connect "
+            "flow starts. Never part of a settings profile."
+        ),
+    )
 
     # NB: base64/length validation is deferred to require_*_bytes (below), NOT a
     # pydantic field/model validator. A validator failure captures the raw key as
@@ -169,37 +177,42 @@ class ConnectorEngineConfig(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CONNECTORS_")
 
-    # Record lifetime. Used by the redis-pg store as both the redis cache TTL
-    # and the postgres dead-session bound. It is a CAP, reset on every
-    # successful use/refresh — effectively an inactivity window.
-    # A bare integer env value is seconds (15552000 -> 180d); ISO-8601
-    # duration strings also parse.
-    max_session_ttl: timedelta = timedelta(days=180)
+    max_session_ttl: timedelta = Field(
+        default=timedelta(days=180),
+        description=(
+            "How long a connector session lives without being used or refreshed, in seconds or as an ISO-8601 "
+            "duration; each use restarts it."
+        ),
+    )
 
-    # Comma-separated origins (scheme://host[:port]) allowed as OAuth redirect
-    # origins. Empty rejects every Connect flow — no implicit fallback.
-    redirect_uri_allowlist: str = ""
+    redirect_uri_allowlist: str = Field(
+        default="",
+        description=(
+            "Comma-separated origins (scheme://host[:port]) allowed as OAuth redirect origins; empty refuses every "
+            "Connect flow."
+        ),
+    )
 
-    # Optional central OAuth-bridge origin (scheme://host[:port]). When set, the
-    # provider redirect URI points at this shared bridge instead of the request
-    # origin; the bridge bounces the code back to the originating deployment using
-    # the origin signed into the OAuth ``state``. The bridge origin must ALSO
-    # appear in ``redirect_uri_allowlist`` or every Connect flow fails closed at
-    # ``validate_redirect_uri``. Unset = the provider redirects to this deployment
-    # directly (the single-deployment default).
-    oauth_bridge_url: str | None = None
+    oauth_bridge_url: str | None = Field(
+        default=None,
+        description=(
+            "Origin (scheme://host[:port]) of a shared OAuth bridge the provider redirects to, which sends the code "
+            "back to this deployment; it must also be in the redirect allowlist. Empty redirects straight to this "
+            "deployment."
+        ),
+    )
 
-    # The name an authorization server shows on its consent screen for this
-    # platform: sent in a dynamic client registration and in the client-identity
-    # document.
-    client_name: str = "Tai"
+    client_name: str = Field(
+        default="Tai", description="Name an authorization server shows on its consent screen for this platform."
+    )
 
-    # Whether the platform offers its client-identity document
-    # (``/oauth/client-metadata.json`` on each allow-listed ``https`` origin other
-    # than the bridge's) to authorization servers that support it. Turn it off on a
-    # deployment those servers cannot reach: the engine then registers a client
-    # dynamically, or an administrator sets client credentials.
-    client_id_document: bool = True
+    client_id_document: bool = Field(
+        default=True,
+        description=(
+            "Whether this platform offers its client-identity document to authorization servers that support it; turn "
+            "off when those servers cannot reach the deployment."
+        ),
+    )
 
     @field_validator("max_session_ttl", mode="before")
     @classmethod
@@ -244,15 +257,33 @@ class ConnectorStoreRedisSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="CONNECTOR_STORE_")
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
-    decode_responses: bool = False
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the connector token cache, locks and Connect sign-in state; unset falls back to "
+            "TAI_DEFAULT_REDIS_URL. Connect needs one of them; without Redis, token reads fall back to Postgres and "
+            "the locks and refresh cooldown are skipped, each with a warning."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the connector Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when unset."
+        ),
+    )
+    decode_responses: bool = Field(
+        default=False,
+        description="Whether connector Redis replies are decoded to text; tokens are raw bytes, so keep it false.",
+    )
 
-    # A black-holed Redis fails the token-store op loudly within 5s instead of
-    # hanging the request/loop task: the connect phase and each command read are
-    # both bounded. Must be positive.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = Field(default=5, gt=0)
+    socket_connect_timeout: float | None = Field(
+        default=5, gt=0, description="Seconds a connect to the connector Redis may take before the operation fails."
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds one connector Redis command may wait for its reply before the operation fails.",
+    )
 
 
 class ConnectorStoreSettings(TaiBaseSettings):
@@ -268,8 +299,7 @@ class ConnectorStoreSettings(TaiBaseSettings):
     # not a base), so the store config declares no connection fields of its own.
     redis: ConnectorStoreRedisSettings = Field(default_factory=ConnectorStoreRedisSettings)
 
-    # Namespace prefix for every connector key (record cache + lock).
-    key_prefix: str = "connectors:"
+    key_prefix: str = Field(default="connectors:", description="Prefix of every Redis key the connector store writes.")
 
 
 @settings_cache
@@ -295,11 +325,20 @@ class ConnectorAdapterSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CONNECTORS_")
 
-    #: JSON-RPC ``_meta`` key the adapter writes the per-call access token into.
-    meta_token_key: str = "tai_hub.access_token"  # noqa: S105 constant identifier, not a secret value
-    #: Prefix the connector servers stamp on ``ToolError`` strings to carry a
-    #: structured payload; the adapter strips it before JSON-decoding.
-    error_prefix: str = "tai-hub-err:"
+    meta_token_key: str = Field(
+        default="tai_hub.access_token",
+        description=(
+            "JSON-RPC _meta key that carries the access token to a connector-launched MCP server; the server must read "
+            "the same key."
+        ),
+    )
+    error_prefix: str = Field(
+        default="tai-hub-err:",
+        description=(
+            "Prefix a connector-launched MCP server puts on a structured tool error; the server must use the same "
+            "prefix."
+        ),
+    )
 
 
 @settings_cache

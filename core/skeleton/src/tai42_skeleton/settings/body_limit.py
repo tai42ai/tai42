@@ -16,9 +16,11 @@ class BodyLimitSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_BODY_LIMIT_")
 
-    # Cap (actual bytes, never client Content-Length) on any request body.
-    # Oversized -> 413, loudly - never truncated. Must be positive.
-    max_body_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    max_body_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        gt=0,
+        description="Largest request body in bytes the server accepts; a larger one is refused with 413.",
+    )
 
 
 @settings_cache

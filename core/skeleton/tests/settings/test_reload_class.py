@@ -60,8 +60,6 @@ def test_class_level_default_stays_hot() -> None:
     ("cls_name", "field_name", "expected"),
     [
         ("CoreSettings", "backend", "recycle"),
-        ("CoreSettings", "template", "recycle"),
-        ("CoreSettings", "sandbox", "recycle"),
         # All four sandbox security-as-config knobs are recycle-class (never hot): the
         # policy is bound to the kit ONCE at provider registration, so a hot change would
         # leave the kit enforcing the boot snapshot while the identity door reports the new

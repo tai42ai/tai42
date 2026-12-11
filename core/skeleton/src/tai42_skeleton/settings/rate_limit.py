@@ -74,14 +74,31 @@ class RateLimitRedisSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_RATE_LIMIT_")
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the rate-limit counter; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set rate "
+            "limiting is off."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the rate-limit counter Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when "
+            "unset."
+        ),
+    )
 
-    # A black-holed Redis fails the rate-limit counter op loudly within 5s instead
-    # of hanging the request: the connect phase and each command read are both
-    # bounded. Must be positive.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = Field(default=5, gt=0)
+    socket_connect_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds a connect to the rate-limit counter Redis may take before the operation fails.",
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds one rate-limit counter Redis command may wait for its reply before the operation fails.",
+    )
 
 
 class RateLimitSettings(TaiBaseSettings):
@@ -93,24 +110,43 @@ class RateLimitSettings(TaiBaseSettings):
     # so this config declares no connection fields of its own.
     redis: RateLimitRedisSettings = Field(default_factory=RateLimitRedisSettings)
 
-    # Namespace prefix for every rate-limit counter key.
-    key_prefix: str = "ratelimit:"
+    key_prefix: str = Field(default="ratelimit:", description="Prefix of every Redis key the rate limiter writes.")
 
     # The budget every derived door family starts from — the flood backstop a public
     # door gets with no configuration at all. Deliberately wide: it must not throttle
     # a legitimate browser fan-out (one page load is the shell plus every asset) or a
     # busy vendor webhook, and a family that needs a tighter ceiling declares it on its
     # routes (or an operator sets it in ``families``). Must be positive.
-    default_enabled: bool = True
-    default_limit: int = Field(default=600, gt=0)
-    default_burst: int = Field(default=120, gt=0)
+    default_enabled: bool = Field(
+        default=True,
+        description="Whether public routes are rate limited when neither their route nor an override says otherwise.",
+    )
+    default_limit: int = Field(
+        default=600,
+        gt=0,
+        description=(
+            "Requests per minute one client may make to a public route family, unless its route or an override sets "
+            "another limit."
+        ),
+    )
+    default_burst: int = Field(
+        default=120,
+        gt=0,
+        description=(
+            "Requests per 10 seconds one client may make to a public route family, unless its route or an override "
+            "sets another burst."
+        ),
+    )
 
-    # Per-family overrides, keyed by the family name the middleware derives from the
-    # door's path. Set from env as JSON
-    # (``TAI_RATE_LIMIT_FAMILIES='{"trigger": {"limit": 10}}'``) or per field
-    # (``TAI_RATE_LIMIT_FAMILIES__TRIGGER__LIMIT=10``). An entry for a family no route
-    # declares is inert — it can never open a door, only tune one.
-    families: dict[str, FamilyOverride] = Field(default_factory=dict)
+    families: dict[str, FamilyOverride] = Field(
+        default_factory=dict,
+        description=(
+            'Per route family overrides as JSON, for example {"trigger": {"limit": 10}}, or one field at a time as '
+            "TAI_RATE_LIMIT_FAMILIES__TRIGGER__LIMIT=10; an unset field keeps the family's budget. A family is "
+            "the leading fixed segments (up to two) of a route's path after /api, joined by an underscore, such as "
+            "channels_web."
+        ),
+    )
 
     @field_validator("families")
     @classmethod

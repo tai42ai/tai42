@@ -41,11 +41,13 @@ def merge_secret_marks(stored: str | None, added: Iterable[str]) -> str:
 class EnvSecretMarksSettings(TaiBaseSettings):
     """The operator's marks for which env keys to treat as secret."""
 
-    # Names of env keys the operator marked secret. ``NoDecode`` disables
-    # pydantic-settings' JSON decode for this complex field so the raw
-    # comma-separated env string reaches the ``mode="before"`` validator, which
-    # splits it into a list.
-    secret_keys: Annotated[list[str], NoDecode] = Field(default_factory=list, validation_alias=SECRET_MARKS_ENV_VAR)
+    # ``NoDecode`` disables pydantic-settings' JSON decode for this complex field so the raw
+    # comma-separated env string reaches the ``mode="before"`` validator, which splits it.
+    secret_keys: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        validation_alias=SECRET_MARKS_ENV_VAR,
+        description="Comma-separated names of environment variables to treat as secret, so their values are masked.",
+    )
 
     @field_validator("secret_keys", mode="before")
     @classmethod

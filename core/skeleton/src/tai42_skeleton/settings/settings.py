@@ -30,15 +30,16 @@ class CoreSettings(TaiBaseSettings):
         ),
         json_schema_extra={"reload": "excluded"},
     )
-    # Backend/template selection binds pooled resources built at boot; a change
+    # The backend selection binds pooled resources built at boot; a change
     # converges through a process recycle, not an in-process flip.
-    backend: str | None = Field(default=None, json_schema_extra={"reload": "recycle"})
-    template: str | None = Field(default=None, json_schema_extra={"reload": "recycle"})
-    # The scalar sandbox-provider slot loads via the manifest ``sandbox_module``
-    # exactly as the backend does; this env selects nothing on its own and only
-    # names the slot in the ``require_sandbox`` unavailable message. Binds pooled
-    # runtime built at boot, so a change converges through a process recycle.
-    sandbox: str | None = Field(default=None, json_schema_extra={"reload": "recycle"})
+    backend: str | None = Field(
+        default=None,
+        json_schema_extra={"reload": "recycle"},
+        description=(
+            "Name of the execution backend, shown in the error when none is configured; the manifest's backend_module "
+            "selects the backend itself."
+        ),
+    )
     # Security-as-config: the four PLATFORM-owned sandbox policy knobs the skeleton
     # resolves into one ``SandboxPolicy`` and binds to the kit session-create
     # chokepoint at provider registration. ALL FOUR are recycle-class: the policy is
@@ -51,20 +52,38 @@ class CoreSettings(TaiBaseSettings):
     # to apply (off by default); ``sandbox_durable`` gates whether a persistent
     # session is permitted at all.
     sandbox_egress: Literal["none", "internal", "egress"] = Field(
-        default="egress", json_schema_extra={"reload": "recycle"}
+        default="egress",
+        json_schema_extra={"reload": "recycle"},
+        description=(
+            "Most network access a sandbox session may have: none, internal (private network only) or egress "
+            "(outbound internet)."
+        ),
     )
-    sandbox_isolation: SandboxIsolation = Field(default="container", json_schema_extra={"reload": "recycle"})
-    sandbox_scrub_transcript: bool = Field(default=False, json_schema_extra={"reload": "recycle"})
-    sandbox_durable: bool = Field(default=True, json_schema_extra={"reload": "recycle"})
-    # The start budget of an MCP server viability check (connect + list_tools): the
-    # seconds a server start may take before it is torn down, on every door — boot,
-    # reload, the re-probe task, the reload doors and the connector liveness probe.
-    # A start that exceeds it is torn down instead of blocking the whole server.
-    # Boot, a reload, the re-probe task and the reload doors then record the server
-    # unavailable, a start they stopped waiting for through the ``starting`` record
-    # that waits on it; the connector liveness probe reads the server not live and
-    # logs the start's late outcome.
-    mcp_probe_timeout: float = 15.0
+    sandbox_isolation: SandboxIsolation = Field(
+        default="container",
+        json_schema_extra={"reload": "recycle"},
+        description="Least isolation a sandbox session must have: none (runs on the host), container or vm.",
+    )
+    sandbox_scrub_transcript: bool = Field(
+        default=False,
+        json_schema_extra={"reload": "recycle"},
+        description=(
+            "Whether sandbox transcripts are scrubbed of sensitive values before they are kept; applied by the "
+            "component that records them."
+        ),
+    )
+    sandbox_durable: bool = Field(
+        default=True,
+        json_schema_extra={"reload": "recycle"},
+        description="Whether a sandbox session may keep a persistent workspace that outlives it.",
+    )
+    mcp_probe_timeout: float = Field(
+        default=15.0,
+        description=(
+            "Seconds an MCP server start (connect and list its tools) may take before it is stopped and the server is "
+            "marked unavailable."
+        ),
+    )
     # How long a RELOAD (an epoch rebuild) WAITS for a server start, kept SHORT and
     # separate from the start budget: a reload runs while the fleet is live and holds
     # the reload gate, so waiting the whole start budget for a slow or unreachable
@@ -74,13 +93,25 @@ class CoreSettings(TaiBaseSettings):
     # binds once its start lists its tools — degraded-but-live, never a stalled
     # fleet. With no serving loop running to apply a late outcome on, the whole
     # start budget is waited instead.
-    mcp_reload_probe_timeout: float = Field(default=3.0, gt=0)
-    # The failed-MCP re-probe backoff bounds. The lifespan-owned re-probe task
-    # sleeps ``initial`` seconds between passes, doubling up to ``max`` after a
-    # pass where every probed server stayed down, and resetting to ``initial``
-    # whenever a server recovers or a new one fails.
-    mcp_reprobe_initial_seconds: float = Field(default=30.0, gt=0)
-    mcp_reprobe_max_seconds: float = Field(default=600.0, gt=0)
+    mcp_reload_probe_timeout: float = Field(
+        default=3.0,
+        gt=0,
+        description=(
+            "Seconds a settings reload waits for an MCP server to start; a start still running then carries on in the "
+            "background and the server joins once it is up."
+        ),
+    )
+    mcp_reprobe_initial_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description=(
+            "Seconds between retries of MCP servers that failed to start; the wait doubles while they stay down and "
+            "resets when one recovers."
+        ),
+    )
+    mcp_reprobe_max_seconds: float = Field(
+        default=600.0, gt=0, description="Longest wait in seconds between retries of MCP servers that failed to start."
+    )
 
 
 class AppArgsSettings(TaiBaseSettings):
@@ -90,15 +121,29 @@ class AppArgsSettings(TaiBaseSettings):
         env_prefix="APP_ARGS_",
     )
 
-    # Serve bind is deployment-spec identity: the launcher owns it and a
-    # profile never carries it, so each bind field is excluded from the reload
-    # boundary. The metrics exporter and the serve socket are pinned the same way.
-    transport: str = Field(default="http", json_schema_extra={"reload": "excluded"})
-    host: str = Field(default="127.0.0.1", json_schema_extra={"reload": "excluded"})
+    transport: str = Field(
+        default="http",
+        json_schema_extra={"reload": "excluded"},
+        description=(
+            "MCP transport the server speaks: http or streamable-http (the same transport), sse, or stdio; "
+            "tai serve --transport overrides it."
+        ),
+    )
+    host: str = Field(
+        default="127.0.0.1", json_schema_extra={"reload": "excluded"}, description="Address the server listens on."
+    )
     # The CLI's default ``--server`` URL binds the same constant, so a default
     # ``tai serve`` and the default remote target cannot drift.
-    port: int = Field(default=DEFAULT_LOCAL_PORT, json_schema_extra={"reload": "excluded"})
-    uds: str | None = Field(default=None, json_schema_extra={"reload": "excluded"})
+    port: int = Field(
+        default=DEFAULT_LOCAL_PORT, json_schema_extra={"reload": "excluded"}, description="Port the server listens on."
+    )
+    uds: str | None = Field(
+        default=None,
+        json_schema_extra={"reload": "excluded"},
+        description=(
+            "Path of a Unix socket the server listens on instead of a host and port; unset uses the host and port."
+        ),
+    )
 
     # uvicorn's graceful-shutdown budget (seconds): on SIGTERM uvicorn force-
     # completes in-flight requests within this window instead of waiting
@@ -113,4 +158,12 @@ class AppArgsSettings(TaiBaseSettings):
     # default. Must be positive. The ``tai serve`` launcher reads it once to build the uvicorn
     # config it hands to every worker it spawns or respawns, so only a launcher
     # restart changes it — excluded, like the bind fields.
-    timeout_graceful_shutdown: int = Field(default=10, gt=0, json_schema_extra={"reload": "excluded"})
+    timeout_graceful_shutdown: int = Field(
+        default=10,
+        gt=0,
+        json_schema_extra={"reload": "excluded"},
+        description=(
+            "Seconds the server lets requests in flight finish on shutdown before it cancels them; a "
+            "--timeout-graceful-shutdown argument to tai serve overrides it."
+        ),
+    )

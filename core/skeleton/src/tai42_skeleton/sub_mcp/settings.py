@@ -53,7 +53,9 @@ class SubMcpSettings(TaiBaseSettings):
     # so the feature config declares no connection fields of its own.
     redis: SubMcpRedisSettings = Field(default_factory=SubMcpRedisSettings)
 
-    prefix: str = "sub_mcp"
+    prefix: str = Field(
+        default="sub_mcp", description="Prefix of every Redis key the sub-MCP registration store writes."
+    )
 
     @property
     def in_memory(self) -> bool:
