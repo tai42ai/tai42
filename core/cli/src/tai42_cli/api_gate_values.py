@@ -117,14 +117,17 @@ def _schema_extra_delta_is_doc_only(old_value: ast.expr | None, new_value: ast.e
     return True
 
 
-def _is_literal_to_doc_field(old_node: ast.expr, new_node: ast.Call) -> bool:
-    """True when a plain-literal default was merely wrapped into a known callee's ``default=``.
+def _is_wrapped_in_doc_field(old_node: ast.expr | None, new_node: ast.Call) -> bool:
+    """True when an old value was merely wrapped into a known callee's ``default=``.
 
-    The wrapping call's ONLY non-documentation content must be a ``default=`` equal to that
-    same literal — e.g. ``None`` -> ``Field(default=None, json_schema_extra={...})``. The
-    default must be passed by keyword and be structurally identical to the old literal; any
-    positional argument, any missing/differing default, or any non-doc keyword
-    (``alias``/``ge``/…) makes it real surface and returns ``False``. A wrapped
+    ``old_node`` is the old bound expression — a literal or any call, e.g. ``None`` ->
+    ``Field(default=None, json_schema_extra={...})`` or ``timedelta(days=1)`` ->
+    ``Field(default=timedelta(days=1), description=...)`` — or ``None`` when the attribute
+    was only annotated (a required field), in which case the wrap must carry no default at
+    all. The wrapping call's ONLY non-documentation content is that keyword ``default=``,
+    structurally identical to the old expression; any positional argument, a missing,
+    differing or added default, or any non-doc keyword (``alias``/``ge``/
+    ``default_factory``/…) makes it real surface and returns ``False``. A wrapped
     ``json_schema_extra`` payload is allowed only when its delta versus the empty mapping is
     documentation-only (see :func:`_schema_extra_delta_is_doc_only`).
     """
@@ -132,10 +135,10 @@ def _is_literal_to_doc_field(old_node: ast.expr, new_node: ast.Call) -> bool:
     if callee not in _SCHEMA_EXTRA_CALLEES or new_node.args:
         return False
     allowed_doc = _DOC_KEYWORDS[callee]
-    default_matches = False
+    default_matches = old_node is None
     for kw in new_node.keywords:
         if kw.arg == "default":
-            if ast.dump(kw.value) != ast.dump(old_node):
+            if old_node is None or ast.dump(kw.value) != ast.dump(old_node):
                 return False
             default_matches = True
         elif kw.arg == _SCHEMA_EXTRA_KEYWORD:
@@ -146,7 +149,7 @@ def _is_literal_to_doc_field(old_node: ast.expr, new_node: ast.Call) -> bool:
     return default_matches
 
 
-def _is_doc_only_call_change(old_expr: str, new_expr: str) -> bool:
+def _is_doc_only_call_change(old_expr: str | None, new_expr: str | None) -> bool:
     """True only when a value change is confined to a known decorator/constructor callee's documentation metadata.
 
     Two shapes qualify:
@@ -157,27 +160,29 @@ def _is_doc_only_call_change(old_expr: str, new_expr: str) -> bool:
       key: the change is forgiven only when its delta touches documentation keys
       alone (see :func:`_schema_extra_delta_is_doc_only`), so flipping a behavioural
       key — and any change that also touches a non-doc keyword — stays breaking.
-    * literal -> call that merely wraps the old literal as ``default=`` on a known
-      callee with only documentation keywords besides it (see
-      :func:`_is_literal_to_doc_field`).
+    * any other old value -> a ``Field`` call that merely wraps it as ``default=`` with
+      only documentation keywords besides it; an old attribute that was only annotated
+      (``old_expr`` ``None``, a required field) -> a ``Field`` call with no default and
+      only documentation keywords (see :func:`_is_wrapped_in_doc_field`).
 
-    A parse failure, a non-call new expression, an unknown callee or a callee
-    mismatch returns ``False`` — the classification stays breaking — and any other
-    surprise propagates to the caller as a loud crash.
+    ``None`` stands for an attribute with no bound value. A parse failure, a non-call
+    new expression, an unknown callee or a callee mismatch returns ``False`` — the
+    classification stays breaking — and any other surprise propagates to the caller as
+    a loud crash.
     """
+    if new_expr is None:
+        return False
     try:
-        old_node = ast.parse(old_expr, mode="eval").body
+        old_node = None if old_expr is None else ast.parse(old_expr, mode="eval").body
         new_node = ast.parse(new_expr, mode="eval").body
     except (SyntaxError, ValueError):
         return False
-    if isinstance(new_node, ast.Call) and not isinstance(old_node, ast.Call):
-        return _is_literal_to_doc_field(old_node, new_node)
-    if not (isinstance(old_node, ast.Call) and isinstance(new_node, ast.Call)):
+    if not isinstance(new_node, ast.Call):
         return False
-    callee = _call_callee_name(old_node.func)
-    if callee is None or callee != _call_callee_name(new_node.func):
-        return False
-    doc_keywords = _DOC_KEYWORDS.get(callee)
+    callee = _call_callee_name(new_node.func)
+    if not isinstance(old_node, ast.Call) or callee != _call_callee_name(old_node.func):
+        return _is_wrapped_in_doc_field(old_node, new_node)
+    doc_keywords = None if callee is None else _DOC_KEYWORDS.get(callee)
     if doc_keywords is None:
         return False
     if callee in _SCHEMA_EXTRA_CALLEES:
@@ -472,7 +477,9 @@ def value_change_findings(old: griffe.Object | griffe.Alias, new: griffe.Object 
             is_logger_binding(new_text)
             or _is_additive_collection_growth(old_text, new_text)
             or _is_additive_literal_growth(old_text, new_text)
-            or _is_doc_only_call_change(old_text, new_text)
+            or _is_doc_only_call_change(
+                None if old_value is None else old_text, None if new_value is None else new_text
+            )
         ):
             continue
         findings.append(_explain_value_change(attribute, old_value, new_value))

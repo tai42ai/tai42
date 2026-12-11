@@ -25,8 +25,13 @@ except ImportError as exc:
 class PrometheusSettings(TaiBaseSettings):
     """Namespace and runtime label applied to the emitted metrics."""
 
-    prometheus_metrics_namespace: str = Field(default="tai")
-    prometheus_runtime: str = Field(default="main")
+    prometheus_metrics_namespace: str = Field(
+        default="tai", description="Prefix of the tool metric names, as in <namespace>_tool_call_count."
+    )
+    prometheus_runtime: str = Field(
+        default="main",
+        description="Value of the runtime label on every tool metric, telling apart the processes that report.",
+    )
 
 
 @settings_cache

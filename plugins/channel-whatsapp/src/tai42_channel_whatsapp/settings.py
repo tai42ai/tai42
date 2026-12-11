@@ -25,44 +25,67 @@ class WhatsAppSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WHATSAPP_")
 
-    # Graph API bearer token (Basic bearer for the send; one token serves many numbers).
-    access_token: SecretStr | None = None
-    # App secret keying the X-Hub-Signature-256 HMAC over inbound webhook bodies.
-    app_secret: SecretStr | None = None
-    # Shared secret echoed during Meta's GET webhook verification handshake.
-    verify_token: SecretStr | None = None
-    # Graph API origin with a pinned version; overridable so a stub can stand in (e2e).
-    api_base_url: str = "https://graph.facebook.com/v23.0"
-    # phone_number_id used as the sender when no sender_identity is routed (ask).
-    default_phone_number_id: str | None = None
-    # WhatsApp Business Account id that owns Flows; required only on the form-delivery
-    # path (a form ask is rendered as a WhatsApp Flow created under this WABA).
-    waba_id: str | None = None
-    # The business RSA-2048 PRIVATE key (PEM), held as a secret: the data endpoint decrypts
-    # each endpoint-driven form request's AES key with it. Required only to publish/serve an
-    # ENDPOINT-DRIVEN form (one that reacts, carries a shape the Flow's controls cannot check, or
-    # draws a field per case); a static form never touches it. The matching PUBLIC key must be
-    # registered for the sending number (operator step: the admin-only `/flow-encryption` route; see the README).
-    flow_private_key: SecretStr | None = None
-    # Optional passphrase protecting `flow_private_key` (PEM encrypted with a passphrase).
-    flow_private_key_passphrase: SecretStr | None = None
-    # The PUBLIC HTTPS URL of this plugin's flow data endpoint
-    # (`{public base}/api/channels/whatsapp/flow-data`), configured on an endpoint-driven Flow at
-    # create time so Meta routes its data-exchange requests back here. Required only to publish
-    # an endpoint-driven form.
-    flow_endpoint_uri: str | None = None
-    # Whitelist of wa_ids a caller-requested recipient must be on (ask only).
-    # NoDecode hands the raw env string to the validator (comma-separated or JSON).
-    allowed_recipients: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # Timeout for both the outbound Graph send and the loopback answer forward.
-    http_timeout_seconds: float = Field(default=30.0, gt=0)
-    # How long a handled wamid stays remembered (replay guard; 48h default).
-    dedupe_ttl: int = Field(default=172_800, gt=0)
-    # Rolling "seen within N days" window for template-send recipient policy: a
-    # (phone_number_id, wa_id) pair the inbound webhook saw within this many days
-    # is a KNOWN CONTACT a template may reach without being on the allowlist. 0
-    # disables known-contact tracking entirely (allowlist-only template sends).
-    template_contact_window_days: int = Field(default=30, ge=0)
+    access_token: SecretStr | None = Field(
+        default=None, description="Meta Graph API access token used to send messages; one token can serve many numbers."
+    )
+    app_secret: SecretStr | None = Field(
+        default=None, description="Meta app secret that verifies the signature of incoming webhook requests."
+    )
+    verify_token: SecretStr | None = Field(
+        default=None, description="Token Meta echoes back when it verifies the webhook URL."
+    )
+    api_base_url: str = Field(
+        default="https://graph.facebook.com/v23.0",
+        description="Origin of the Meta Graph API, with its version; change it only to point at a test stand-in.",
+    )
+    default_phone_number_id: str | None = Field(
+        default=None, description="Phone number id messages are sent from when the route names no sender."
+    )
+    waba_id: str | None = Field(
+        default=None,
+        description="WhatsApp Business Account id that owns the forms (WhatsApp Flows); needed only to send forms.",
+    )
+    flow_private_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "RSA-2048 private key (PEM) that decrypts the requests of forms that call back to this server. Needed only "
+            "for such forms; register its public key for the sending number through the admin /flow-encryption route."
+        ),
+    )
+    flow_private_key_passphrase: SecretStr | None = Field(
+        default=None, description="Passphrase of flow_private_key, when the key is encrypted."
+    )
+    flow_endpoint_uri: str | None = Field(
+        default=None,
+        description=(
+            "Public HTTPS URL of this server's form data endpoint ({public base}/api/channels/whatsapp/flow-data), "
+            "given to Meta for forms that call back. Needed only for such forms."
+        ),
+    )
+    allowed_recipients: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description=(
+            "WhatsApp ids a caller may ask to send a question to; any other is refused. Comma-separated or a JSON list."
+        ),
+    )
+    http_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description="Longest one call to the Graph API, or one forward of an answer, may take, in seconds.",
+    )
+    dedupe_ttl: int = Field(
+        default=172_800,
+        gt=0,
+        description="Seconds a handled incoming message id is remembered so a repeated delivery of it is ignored.",
+    )
+    template_contact_window_days: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "Days after a contact last wrote in during which a template message may reach them without being on the "
+            "allowed list; 0 allows template messages only to the allowed list."
+        ),
+    )
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod

@@ -104,11 +104,27 @@ class StripeSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="STRIPE_")
 
-    secret_key: SecretStr | None = None
-    api_base: str = "https://api.stripe.com"
-    request_timeout_seconds: float = 20
-    reconcile_answer_interval_seconds: float = Field(default=1.2, ge=0)
-    bridge_callback_secret: SecretStr | None = Field(default=None, validation_alias="TAI_BRIDGE_CALLBACK_SECRET")
+    secret_key: SecretStr | None = Field(
+        default=None, description="Stripe secret API key the Stripe tools call the API with."
+    )
+    api_base: str = Field(
+        default="https://api.stripe.com",
+        description="Origin of the Stripe API; change it only to point at a test stand-in.",
+    )
+    request_timeout_seconds: float = Field(default=20, description="Longest one call to Stripe may take, in seconds.")
+    reconcile_answer_interval_seconds: float = Field(
+        default=1.2,
+        ge=0,
+        description="Seconds the reconcile tool waits between the answers it posts; 0 posts them without waiting.",
+    )
+    bridge_callback_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias="TAI_BRIDGE_CALLBACK_SECRET",
+        description=(
+            "Shared secret the Stripe tools send in the X-TAI-Bridge-Secret header when they post an answer to the "
+            "platform's callback endpoint. Required to post answers."
+        ),
+    )
 
 
 @settings_cache

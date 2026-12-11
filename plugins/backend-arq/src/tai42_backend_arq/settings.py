@@ -135,9 +135,18 @@ class ArqRedisSettings(RedisConnectionSettingsBase):
 
     model_config = SettingsConfigDict(env_prefix="ARQ_")
 
-    redis_url: str | None = "redis://localhost:6379/0"
-    # arq's own connect timeout (seconds), kept as this backend's default.
-    socket_connect_timeout: float | None = Field(default=1, gt=0)
+    redis_url: str | None = Field(
+        default="redis://localhost:6379/0",
+        description=(
+            "Redis URL of the arq task queue; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the "
+            "default applies."
+        ),
+    )
+    socket_connect_timeout: float | None = Field(
+        default=1,
+        gt=0,
+        description="Seconds a connect to the arq task queue Redis may take before the operation fails.",
+    )
 
 
 class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
@@ -149,22 +158,25 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
 
     # The Redis connection both sides use, composed from the kit (a field, not a base).
     redis: ArqRedisSettings = Field(default_factory=ArqRedisSettings)
-    # The arq queue key both sides bind: the enqueue pool's default target and the
-    # consume target of a worker started without a label; a labelled queue is
-    # ``<queue_name>.<label>``. It is a full Redis key (arq's own default is the
-    # literal ``arq:queue``), so co-tenant deployments on one logical DB set
-    # distinct values, none another's value followed by ``.<label>``, to keep
-    # each worker consuming only its own jobs.
-    queue_name: str = default_queue_name
-    # How long a callback job waits for its predecessor to complete.
-    callback_timeout: int = 5
+    queue_name: str = Field(
+        default=default_queue_name,
+        description=(
+            "Redis key of the arq queue the host sends tasks to and a worker started without a label consumes; a "
+            "labelled queue is <queue_name>.<label>. Deployments sharing one Redis database set distinct values, none "
+            "another's value followed by .<label>."
+        ),
+    )
+    callback_timeout: int = Field(
+        default=5, description="Seconds a callback task waits for the task before it to complete."
+    )
 
-    # Seconds a graceful SIGTERM lets in-flight jobs finish before the worker
-    # exits (arq's warm drain). arq CANCELS running jobs on signal unless this is
-    # non-zero, so it is what gives arq the warm-drain behavior celery/rq have by
-    # default. Must cover the longest job, and the deployment's termination grace
-    # period must be >= this, or a drain still severs running work.
-    job_completion_wait: int = 300
+    job_completion_wait: int = Field(
+        default=300,
+        description=(
+            "Seconds a worker told to stop lets running tasks finish before it exits; 0 cancels them at once. Cover "
+            "the longest task, and keep the deployment's termination grace period at least this long."
+        ),
+    )
 
     @property
     def arq_prefix(self) -> str:

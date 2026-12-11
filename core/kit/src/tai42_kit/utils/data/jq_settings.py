@@ -13,10 +13,14 @@ class JqSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="JQ_")
 
-    # Budget in seconds for one jq job (a compile, an evaluation, or both) in its
-    # compute worker, counted from the moment a worker takes the job up; past it the worker
-    # is killed and the caller gets ``JqBudgetExceededError``. Must be positive.
-    timeout_seconds: float = Field(default=10, gt=0)
+    timeout_seconds: float = Field(
+        default=10,
+        gt=0,
+        description=(
+            "Time budget in seconds for one jq job (a compile, an evaluation, or both), counted from the moment "
+            "a compute worker takes it up; past it the worker is killed and the call fails."
+        ),
+    )
     compiled_cache_size: int = Field(
         default=512,
         ge=1,

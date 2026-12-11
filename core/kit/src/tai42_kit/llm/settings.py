@@ -39,12 +39,34 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TRIMMING_MIDDLEWARE_")
 
-    strategy: Literal["first", "last"] = "last"
-    max_tokens: int = 5000
-    include_system: bool = True
-    allow_partial: bool = False
-    end_on: str | Sequence[str] | None = None
-    start_on: str | Sequence[str] | None = None
+    strategy: Literal["first", "last"] = Field(
+        default="last",
+        description="Which messages trimming keeps: the most recent (last) or the earliest (first).",
+    )
+    max_tokens: int = Field(
+        default=5000,
+        description="Token budget of the history sent to the model; older messages beyond it are dropped.",
+    )
+    include_system: bool = Field(
+        default=True,
+        description="Whether the system prompt counts against the token budget; false budgets the history alone.",
+    )
+    allow_partial: bool = Field(
+        default=False,
+        description="Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages.",
+    )
+    end_on: str | Sequence[str] | None = Field(
+        default=None,
+        description=(
+            'Message type or types the kept history must end on, for example "human"; empty sets no constraint.'
+        ),
+    )
+    start_on: str | Sequence[str] | None = Field(
+        default=None,
+        description=(
+            'Message type or types the kept history must start on, for example "human"; empty sets no constraint.'
+        ),
+    )
 
 
 class ContextOverflowSettings(TaiBaseSettings):
@@ -60,7 +82,13 @@ class ContextOverflowSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CONTEXT_OVERFLOW_")
 
-    methods: list[ContextOverflowMethod] = ["trimming"]  # noqa: RUF012
+    methods: list[ContextOverflowMethod] = Field(
+        default=["trimming"],
+        description=(
+            "How a conversation past its limit is reduced, as a JSON list of trimming, summarization and "
+            "context_editing; trimming cannot be combined with the others. An empty list turns it off."
+        ),
+    )
 
     @field_validator("methods")
     @classmethod
@@ -86,12 +114,22 @@ class SummarizationMiddlewareSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="SUMMARIZATION_MIDDLEWARE_")
 
-    trigger_tokens: int = 5000  # summarize once history crosses this many tokens
-    keep_messages: int = 20  # most recent messages kept verbatim
-    trim_tokens_to_summarize: int = 4000  # cap on what is fed into the summary call
-    # None -> built-in default prompt. A set value is a templated text (inline content or a
-    # stored id, plus render kwargs), rendered where the middleware is built.
-    summary_prompt: TemplatedText | None = None
+    trigger_tokens: int = Field(
+        default=5000,
+        description="History size, in tokens, at which older messages are summarized.",
+    )
+    keep_messages: int = Field(default=20, description="Most recent messages kept word for word, never summarized.")
+    trim_tokens_to_summarize: int = Field(
+        default=4000,
+        description="Most tokens of history fed into one summary call.",
+    )
+    summary_prompt: TemplatedText | None = Field(
+        default=None,
+        description=(
+            "Prompt used to write the summary, as a templated text (inline content or a stored template id, "
+            "plus render values); empty uses the built-in prompt."
+        ),
+    )
 
 
 class ContextEditingSettings(TaiBaseSettings):
@@ -105,11 +143,17 @@ class ContextEditingSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CONTEXT_EDITING_")
 
-    trigger_tokens: int = 100_000  # token count that triggers clearing
-    keep_tool_results: int = 3  # most recent tool results preserved
-    clear_at_least: int = 0  # minimum tokens to reclaim per run
-    clear_tool_inputs: bool = False  # also clear the originating tool-call args
-    exclude_tools: Sequence[str] = ()  # tool names never cleared
+    trigger_tokens: int = Field(
+        default=100_000,
+        description="History size, in tokens, at which the oldest tool results are replaced with a placeholder.",
+    )
+    keep_tool_results: int = Field(default=3, description="Most recent tool results never cleared.")
+    clear_at_least: int = Field(default=0, description="Fewest tokens one clearing pass reclaims; 0 sets no minimum.")
+    clear_tool_inputs: bool = Field(
+        default=False,
+        description="Whether the arguments of a cleared tool call are cleared too.",
+    )
+    exclude_tools: Sequence[str] = Field(default=(), description="Names of tools whose results are never cleared.")
 
 
 class EmbeddingSettings(TaiBaseSettings):
@@ -117,16 +161,47 @@ class EmbeddingSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="EMBEDDING_")
 
-    # What each provider's embedding builder (``llm/embedding.py``) does with a setting; one it cannot
-    # carry is refused at build, naming it.
-    model: str = "text-embedding-3-small"  # Required by all providers
-    base_url: str | None = None  # OpenAI, Mistral (its endpoint), Google, Ollama; refused by HuggingFace
-    api_key: SecretStr | None = None  # OpenAI, Mistral, Google, Ollama (bearer header), HuggingFace (hub token)
-    api_version: str | None = None  # Google (API version path segment); refused by the others
-    timeout: int | None = None  # OpenAI, Mistral, Ollama; refused by Google and HuggingFace
-    user_agent: str | None = None  # OpenAI, Google (request header); refused by the others
-    task: str | None = None  # No embedding builder carries it; refused by every provider
-    model_kwargs: dict[str, Any] | None = None  # OpenAI (call parameters), HuggingFace (loader parameters)
+    # A setting the selected provider's embedding builder cannot carry is refused at build, naming it.
+    model: str = Field(default="text-embedding-3-small", description="Name of the embedding model.")
+    base_url: str | None = Field(
+        default=None,
+        description=(
+            "API base URL of the embedding provider; empty uses the provider's own. "
+            "Used by OpenAI, Mistral, Google and Ollama; refused by HuggingFace."
+        ),
+    )
+    api_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "API key of the embedding provider (a bearer header for Ollama, a hub token for HuggingFace); "
+            "empty leaves it to the provider's own credential lookup."
+        ),
+    )
+    api_version: str | None = Field(
+        default=None,
+        description="API version of the embedding provider; used by Google only, refused by the others.",
+    )
+    timeout: int | None = Field(
+        default=None,
+        description=(
+            "Seconds one embedding request may take; empty uses the provider's default. "
+            "Used by OpenAI, Mistral and Ollama; refused by Google and HuggingFace."
+        ),
+    )
+    user_agent: str | None = Field(
+        default=None,
+        description="User-Agent header sent with embedding requests; used by OpenAI and Google, refused by the others.",
+    )
+    task: str | None = Field(
+        default=None,
+        description="Embedding task type; no current provider accepts it, so any value is refused.",
+    )
+    model_kwargs: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Extra model parameters as a JSON object: call parameters for OpenAI, loader parameters for HuggingFace."
+        ),
+    )
 
 
 class ClassifierSettings(TaiBaseSettings):
@@ -141,33 +216,81 @@ class ClassifierSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CLASSIFIER_")
 
-    model: str = "jev-latest"
-    base_url: str | None = None
-    api_key: SecretStr | None = None
-    timeout: int | None = None
+    model: str = Field(default="jev-latest", description="Name of the classifier model.")
+    base_url: str | None = Field(
+        default=None,
+        description="API base URL of the classifier provider; empty uses the provider's own.",
+    )
+    api_key: SecretStr | None = Field(
+        default=None,
+        description="API key of the classifier provider; empty leaves it to the provider's own credential lookup.",
+    )
+    timeout: int | None = Field(
+        default=None,
+        description="Seconds one classifier request may take; empty uses the provider's default.",
+    )
 
 
 class LLMSettings(TaiBaseSettings):
     """Provider-agnostic chat-model configuration read from the ``LLM_`` env namespace."""
 
     model_config = SettingsConfigDict(env_prefix="LLM_")
-    # What each provider's chat builder (``llm/models.py``) does with a setting; one it cannot carry is
-    # refused at build, naming it.
-    model: str = "gpt-4o"  # Common to all
-    temperature: float | None = None  # Sent to the provider only when configured
-    max_tokens: int | None = None  # Sent by every provider (Ollama as num_predict)
-    timeout: int | None = None  # Applied by every provider's HTTP client
-    base_url: str | None = None  # The provider's API base URL (HuggingFace: a served endpoint)
-    api_key: SecretStr | None = None  # Every hosted provider; Ollama as a bearer header
-    api_version: str | None = None  # Google (API version path segment), Mistral (request body); refused by the others
-    top_p: float | None = None  # Sent by every provider
-    top_k: int | None = None  # Anthropic, Mistral, Google, Ollama; refused by OpenAI, xAI, HuggingFace
-    n: int | None = None  # OpenAI, xAI, Mistral, Google, HuggingFace; refused by Anthropic, Ollama
-    # The LangChain cross-provider reasoning-effort field (ChatAnthropic, ChatOpenAI,
-    # ChatXAI, ChatGoogleGenerativeAI all declare it). Dumped into the constructor
-    # kwargs like max_tokens/temperature; per-node llm_kwargs still override. A level
-    # the model does not declare is refused loudly at get_llm against its profile.
-    reasoning_effort: str | None = None
+    # A setting the selected provider's chat builder cannot carry is refused at build, naming it.
+    model: str = Field(default="gpt-4o", description="Name of the chat model.")
+    temperature: float | None = Field(
+        default=None,
+        description="Sampling temperature sent to the model; empty uses the provider's default.",
+    )
+    max_tokens: int | None = Field(
+        default=None,
+        description="Most tokens the model may generate in one answer; empty uses the provider's default.",
+    )
+    timeout: int | None = Field(
+        default=None,
+        description="Seconds one model request may take; empty uses the provider's default.",
+    )
+    base_url: str | None = Field(
+        default=None,
+        description=(
+            "API base URL of the chat provider (for HuggingFace, a served endpoint); empty uses the provider's own."
+        ),
+    )
+    api_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "API key of the chat provider (a bearer header for Ollama); "
+            "empty leaves it to the provider's own credential lookup."
+        ),
+    )
+    api_version: str | None = Field(
+        default=None,
+        description="API version of the chat provider; used by Google and Mistral, refused by the others.",
+    )
+    top_p: float | None = Field(
+        default=None,
+        description="Nucleus-sampling probability mass sent to the model; empty uses the provider's default.",
+    )
+    top_k: int | None = Field(
+        default=None,
+        description=(
+            "Number of top tokens sampled from; empty uses the provider's default. "
+            "Used by Anthropic, Mistral, Google and Ollama; refused by OpenAI, xAI and HuggingFace."
+        ),
+    )
+    n: int | None = Field(
+        default=None,
+        description=(
+            "Number of answers generated per request; empty uses the provider's default. "
+            "Refused by Anthropic and Ollama."
+        ),
+    )
+    reasoning_effort: str | None = Field(
+        default=None,
+        description=(
+            "Reasoning effort level sent to the model, for example low, medium or high; a level the model does "
+            "not support is refused. Empty uses the model's default."
+        ),
+    )
 
 
 class LLMProviderSettings(TaiBaseSettings):
@@ -178,41 +301,63 @@ class LLMProviderSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="LLM_PROVIDER_", env_parse_none_str="null")
     env_prefix_owned: ClassVar[bool] = True
 
-    llm: str = "openai"
-    embedding: str = "openai"
-    classifier: str = "typesafe"
-    checkpoint: str = "redis"
-    # None: no explicit conn string. The checkpoint store's registration falls back to
-    # its default connection (a shared connection namespace) or raises naming the setting.
-    checkpoint_conn_string: str | None = None
-    # Retention of a checkpoint thread, in minutes. "Waiting": a thread its owner may still continue
-    # (a parked run, an open conversation, any thread not marked finished); it is kept this long after
-    # its last write. "Finished": a thread its owner marked finished; the checkpoint sweep deletes it
-    # this long after the mark.
-    checkpoint_retention_waiting_minutes: int = Field(default=10080, gt=0)
-    checkpoint_retention_finished_minutes: int = Field(default=1440, gt=0)
-    # A checkpoint value whose encoding exceeds this many bytes is stored compressed; ``None``
-    # (``LLM_PROVIDER_CHECKPOINT_INLINE_COMPRESS_BYTES=null``) turns the compression off.
-    checkpoint_inline_compress_bytes: int | None = Field(default=65536, gt=0)
-    # Whether a checkpoint sub-value above checkpoint_shared_value_bytes is stored once per thread and
-    # referenced. Unset (or null): on for a store that copies channel values into every checkpoint, off
-    # for one that stores a channel once per version. true / false: the deployment's choice for every
-    # store it opens.
+    llm: str = Field(
+        default="openai",
+        description="Chat model provider: openai, anthropic, google, mistral, xai, ollama or huggingface.",
+    )
+    embedding: str = Field(
+        default="openai",
+        description="Embedding model provider: openai, google, mistral, ollama or huggingface.",
+    )
+    classifier: str = Field(default="typesafe", description="Classifier model provider.")
+    checkpoint: str = Field(
+        default="redis",
+        description="Store that keeps agent checkpoints (conversation state): redis, postgres, sqlite or memory.",
+    )
+    checkpoint_conn_string: str | None = Field(
+        default=None,
+        description=("Connection string of the checkpoint store; empty uses the store's default connection settings."),
+    )
+    checkpoint_retention_waiting_minutes: int = Field(
+        default=10080,
+        gt=0,
+        description=(
+            "Minutes a checkpoint thread that may still continue (a parked run, an open conversation) is kept "
+            "after its last write."
+        ),
+    )
+    checkpoint_retention_finished_minutes: int = Field(
+        default=1440,
+        gt=0,
+        description=(
+            "Minutes a checkpoint thread marked finished is kept before it is deleted; "
+            "must not exceed the waiting retention."
+        ),
+    )
+    checkpoint_inline_compress_bytes: int | None = Field(
+        default=65536,
+        gt=0,
+        description="Checkpoint values larger than this many bytes are stored compressed; null turns compression off.",
+    )
     checkpoint_shared_values: bool | None = Field(
         default=None,
         description="Store large checkpoint sub-values once per thread: unset, on for a store that copies "
         "channel values into every checkpoint and off for one that stores a channel once per version; "
         "`true`/`false` set it for every store this deployment opens.",
     )
-    # Where sharing is on, a sub-value whose encoding exceeds this many bytes is the unit stored once.
     checkpoint_shared_value_bytes: int = Field(
         default=65536,
         gt=0,
         description="Where large values are stored once, a sub-value whose encoding is larger than this many "
         "bytes is stored once per thread and referenced.",
     )
-    store: str = "redis"
-    store_conn_string: str | None = None
+    store: str = Field(
+        default="redis", description="Store that keeps agent long-term memory: memory, sqlite, postgres or redis."
+    )
+    store_conn_string: str | None = Field(
+        default=None,
+        description="Connection string of the memory store; empty uses the store's default connection settings.",
+    )
 
     @model_validator(mode="after")
     def _finished_within_waiting(self) -> Self:

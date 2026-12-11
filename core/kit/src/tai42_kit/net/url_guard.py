@@ -41,12 +41,27 @@ class UrlGuardSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_URL_GUARD_")
 
-    enabled: bool = True
-    # CIDR ranges an operator opts back in (e.g. ``["10.0.0.0/8"]``) despite being
-    # otherwise-blocked private/internal space.
-    allow_cidrs: list[str] = Field(default_factory=list)
-    max_response_bytes: int = 100 * 1024 * 1024
-    max_redirects: int = 20
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Whether server-side fetches of caller-supplied URLs refuse private, loopback, link-local and other "
+            "non-public addresses; false turns the guard off entirely."
+        ),
+    )
+    allow_cidrs: list[str] = Field(
+        default_factory=list,
+        description=(
+            'CIDR ranges allowed back in despite being non-public, for example ["10.0.0.0/8"]; empty allows none.'
+        ),
+    )
+    max_response_bytes: int = Field(
+        default=100 * 1024 * 1024,
+        description="Largest response body, in bytes, a guarded fetch accepts; a larger one is refused.",
+    )
+    max_redirects: int = Field(
+        default=20,
+        description="Most redirect hops a guarded fetch follows, each hop checked again; one more is refused.",
+    )
 
 
 @settings_cache

@@ -303,16 +303,21 @@ class ClientTrustSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_RATE_LIMIT_")
 
-    # Reverse proxies whose X-Forwarded-For may be trusted for the client-address
-    # resolution — single addresses, CIDR blocks, or both. Empty (default) = trust no
-    # proxy: the direct peer is the client and the header is never read.
-    trusted_proxies: list[str] = Field(default_factory=list)
-
-    # The number of proxies known to sit in front of this deployment. Set it when the
-    # proxy's own address moves (a managed load balancer renumbers): the resolver then
-    # skips exactly this many right-most hops instead of matching addresses. A
-    # positive value WINS over ``trusted_proxies``, which is then not consulted.
-    trusted_hops: int = Field(default=0, ge=0)
+    trusted_proxies: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Reverse proxies whose X-Forwarded-For header is trusted to name the client: single addresses, "
+            "CIDR blocks, or both. Empty trusts no proxy: the direct peer is the client and the header is never read."
+        ),
+    )
+    trusted_hops: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Number of proxies in front of this deployment, for a proxy whose address moves; the client is the "
+            "entry left of that many right-most hops. A positive value wins over the trusted proxies list; 0 is off."
+        ),
+    )
 
     @field_validator("trusted_proxies")
     @classmethod

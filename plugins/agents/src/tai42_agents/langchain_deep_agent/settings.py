@@ -52,36 +52,61 @@ class LangchainDeepAgentSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_AGENTS_LANGCHAIN_DEEP_")
 
-    # REQUIRED, digest-pinned. Points at the lean python3 + coreutils exec session image
-    # — NOT a coding-agent image; the deep agent's scratch backend needs only
-    # python3/coreutils for BaseSandbox's shell-derived file ops and its built-in shell. The
-    # empty default is not a usable value: the digest validator below rejects it LOUDLY at run
-    # start, so an unconfigured deployment fails rather than silently running an unpinned image.
-    session_image: str = ""
+    session_image: str = Field(
+        default="",
+        description=(
+            "Container image the deep agent's scratch sessions run, pinned by digest (image@sha256:...); needs only "
+            "python3 and coreutils. Required: empty or a bare tag is refused when a run starts."
+        ),
+    )
 
-    # The operator's session-cred list. Each entry resolves per-caller; the deep
-    # agent's sandbox shell gets ONLY these service creds (never a model credential).
-    creds: list[SessionCredSpec] = Field(default_factory=list)
+    creds: list[SessionCredSpec] = Field(
+        default_factory=list,
+        description=(
+            "Credentials put into each session as environment variables or bearer files: fixed values, or a caller's "
+            "connection resolved per run. Never a model credential. JSON list."
+        ),
+    )
 
-    # The workspace/session idle-reap horizon; also feeds the workspace retention horizon that
-    # bounds a park (retention = min(checkpoint, workspace)). Must be positive.
-    session_ttl_seconds: int = Field(default=86400, gt=0)
+    session_ttl_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description=(
+            "Seconds an idle session and its workspace are kept before they are removed; also bounds how long a run "
+            "may stay parked."
+        ),
+    )
 
-    # NARROWS the platform egress posture (default OPEN). ``None`` inherits the platform
-    # posture; a set value must be at or tighter than it, enforced at the kit create
-    # chokepoint (a looser value is a loud error there, never a silent widen).
-    network: SandboxNetwork | None = None
+    network: SandboxNetwork | None = Field(
+        default=None,
+        description=(
+            "Network access of the sessions: none, internal or egress. Unset uses the platform setting; a value may "
+            "only be stricter than it."
+        ),
+    )
 
-    # The spec resource caps, provider-enforced or rejected. ``None`` leaves them unset.
-    cpu: float | None = Field(default=None, gt=0)
-    memory_mb: int | None = Field(default=None, gt=0)
+    cpu: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "CPU limit of each session, in cores; unset sets none. A sandbox that cannot enforce it refuses the "
+            "session."
+        ),
+    )
+    memory_mb: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Memory limit of each session, in megabytes; unset sets none. A sandbox that cannot enforce it refuses the "
+            "session."
+        ),
+    )
 
-    # PARITY with the coding agent: the per-agent re-dispatch declaration, DECLARED
-    # to the skeleton at registration as ``meta={TOOL_META_CRASH_RESUME: <setting>}``. RECYCLE-class
-    # so a hot change re-registers and re-declares the meta (it is captured once at registration,
-    # so a hot change would otherwise leave the registered meta stale — the same staleness argument
-    # as the sandbox knobs).
-    crash_resume: bool = Field(default=False, json_schema_extra={"reload": "recycle"})
+    crash_resume: bool = Field(
+        default=False,
+        json_schema_extra={"reload": "recycle"},
+        description="Whether a run cut off by a worker restart is started again from the beginning.",
+    )
 
     @model_validator(mode="after")
     def _check_digest_reference(self) -> LangchainDeepAgentSettings:

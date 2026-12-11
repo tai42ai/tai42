@@ -40,7 +40,13 @@ class CeleryRedbeatRedisSettings(RedisConnectionSettingsBase):
 
     model_config = SettingsConfigDict(env_prefix="CELERY_REDBEAT_")
 
-    redis_url: str | None = "redis://localhost:6379/0"
+    redis_url: str | None = Field(
+        default="redis://localhost:6379/0",
+        description=(
+            "Redis URL of the Celery schedule store (RedBeat); unset falls back to TAI_DEFAULT_REDIS_URL, and with "
+            "neither set the default applies."
+        ),
+    )
 
 
 class CeleryResultBackendRedisOptions(RedisConnectionOptions):
@@ -82,28 +88,47 @@ class CelerySettings(BackendDispatchSettings, DefaultNamespaceMixin, TaiBaseSett
         "result_backend": "redis_url",
     }
 
-    broker_url: str = "amqp://localhost:5672//"
-    result_backend: str = "redis://localhost:6379/0"
+    broker_url: str = Field(
+        default="amqp://localhost:5672//",
+        description=(
+            "URL of the Celery broker. Unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the AMQP "
+            "default applies."
+        ),
+    )
+    result_backend: str = Field(
+        default="redis://localhost:6379/0",
+        description=(
+            "URL of the Celery result backend. Unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the "
+            "default applies."
+        ),
+    )
     # The connection behaviour of a Redis broker / result backend URL.
     broker_redis: CeleryBrokerRedisOptions = Field(default_factory=CeleryBrokerRedisOptions)
     result_backend_redis: CeleryResultBackendRedisOptions = Field(default_factory=CeleryResultBackendRedisOptions)
     # The RedBeat store's Redis connection (a field, not a base).
     redbeat: CeleryRedbeatRedisSettings = Field(default_factory=CeleryRedbeatRedisSettings)
-    redbeat_key_prefix: str = "redbeat:"
-    beat_max_loop_interval: int = 60
-    # The Celery queue the host sends to, beat schedules fire on, and a worker
-    # started without a label consumes; a labelled queue is ``<queue_name>.<label>``.
-    # Celery's own default is ``celery``; co-tenant deployments on one broker set
-    # distinct values, none another's value followed by ``.<label>``, so each
-    # worker consumes only its own tasks.
-    queue_name: str = "celery"
+    redbeat_key_prefix: str = Field(
+        default="redbeat:", description="Prefix of every Redis key the Celery schedule store (RedBeat) writes."
+    )
+    beat_max_loop_interval: int = Field(
+        default=60, description="Longest the Celery beat scheduler sleeps between checks for due schedules, in seconds."
+    )
+    queue_name: str = Field(
+        default="celery",
+        description=(
+            "Celery queue the host sends tasks to, schedules fire on and a worker started without a label consumes; a "
+            "labelled queue is <queue_name>.<label>. Deployments sharing one broker set distinct values, none "
+            "another's value followed by .<label>."
+        ),
+    )
 
-    # Prefork pool size, capped at ONE child so a bus op can re-fork the WHOLE
-    # pool within the turnover's confirmation budget: Celery's ``pool_restart`` is
-    # soft (a busy child cannot recycle until its task completes), so a larger
-    # pool under load can leave children un-recycled. Live-reloading a larger pool
-    # would need a non-forking pool or a full worker respawn on reload.
-    worker_concurrency: int = 1
+    worker_concurrency: int = Field(
+        default=1,
+        description=(
+            "Worker processes in each Celery worker's pool. Keep it at 1: a live settings change restarts the whole "
+            "pool, and a busy process in a larger pool may not restart in time."
+        ),
+    )
 
     @property
     def redbeat_schedule_key(self) -> str:

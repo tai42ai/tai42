@@ -92,7 +92,7 @@ class AppSandboxes(Protocol):
     def require_sandbox(self) -> Sandbox:
         """Return the registered provider from the ONE raising acquisition chokepoint.
 
-        Raise :class:`~tai42_contract.sandbox.SandboxUnavailableError` (naming ``TAI_MCP_SANDBOX`` and
+        Raise :class:`~tai42_contract.sandbox.SandboxUnavailableError` (naming the manifest's
         ``sandbox_module``) when none is registered. EVERY consumer acquires through here.
         """
         ...

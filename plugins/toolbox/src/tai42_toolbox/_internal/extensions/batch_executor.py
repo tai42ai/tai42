@@ -48,10 +48,12 @@ class BatchSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="BATCH_")
 
-    # Concurrency for a parallel call with no max_concurrent, floored to input size.
-    default_max_concurrent: int = Field(default=5, gt=0)
-    # Hard ceiling on len(params) per call; an over-limit call raises loudly.
-    max_batch_size: int = Field(default=100, gt=0)
+    default_max_concurrent: int = Field(
+        default=5, gt=0, description="Calls a parallel batch runs at once when the call sets no max_concurrent."
+    )
+    max_batch_size: int = Field(
+        default=100, gt=0, description="Most calls one batch may contain; a larger batch is refused."
+    )
 
 
 @settings_cache

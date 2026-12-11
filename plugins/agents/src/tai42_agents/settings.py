@@ -27,8 +27,20 @@ class AgentsParkRedisSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_AGENTS_")
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the agents park index; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set "
+            "parked agent runs cannot be indexed, so a run that would park is refused."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the agents park index Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when "
+            "unset."
+        ),
+    )
 
 
 @settings_cache
@@ -42,55 +54,64 @@ class AgentsLimitsSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_AGENTS_")
 
-    # Hard ceiling on the voters list a single voting call may fan out to; an
-    # over-limit call raises loudly before any voter LLM runs. Must be positive.
-    max_voters: int = Field(default=16, gt=0)
+    max_voters: int = Field(
+        default=16,
+        gt=0,
+        description="Most voters one voting call may ask; a call with more is refused before any voter runs.",
+    )
 
-    # How many voters run concurrently within one voting call; the rest queue
-    # behind a semaphore. Bounds the parallel LLM cost of one call. Must be
-    # positive.
-    voter_concurrency: int = Field(default=8, gt=0)
+    voter_concurrency: int = Field(
+        default=8, gt=0, description="Most voters of one voting call that run at once; the rest wait their turn."
+    )
 
-    # Bound on the retrieval agent's embedding-dims probe cache (an LRU); the
-    # oldest entry is evicted past this. Must be positive.
-    embedding_dims_cache_size: int = Field(default=64, gt=0)
+    embedding_dims_cache_size: int = Field(
+        default=64,
+        gt=0,
+        description=(
+            "Most embedding models whose vector size the retrieval agent remembers; the oldest is forgotten past it."
+        ),
+    )
 
-    # Default ON: the tools-agent chokepoint and every own-graph face whose stack
-    # keeps only the newest cache breakpoint mark their per-run system prompt with
-    # the provider's system-prompt cache breakpoint (sourced from the kit provider
-    # capability), so a marking provider caches the stable system prefix across
-    # turns and a non-marking provider is left unmarked. A per-node explicit
-    # ``system_content_kwargs`` (a mark, or ``{}`` for no mark) overrides this
-    # default at the tools-agent door.
-    system_prompt_cache_default: bool = Field(default=True)
+    system_prompt_cache_default: bool = Field(
+        default=True,
+        description=(
+            "Whether an agent's system prompt is marked for the model provider's prompt cache, so a provider that "
+            "supports it caches it across turns. A run's own system_content_kwargs overrides it."
+        ),
+    )
 
-    # Ceiling on how far ahead a CHAINED park's inherited horizon may reach. A chained park
-    # waits on a nested CALL, so it has no ask of its own and nothing expires it: its deadline
-    # is inherited from the ask the nested run is parked on, and this caps that inheritance so
-    # a run that asks for an unreasonably distant answer cannot pin a suspended agent open
-    # indefinitely. The effective horizon is the nearest of the inherited deadline, this cap,
-    # and the run's own retention bound. Must be positive.
-    chained_park_horizon_cap_hours: int = Field(default=24 * 7, gt=0)
+    chained_park_horizon_cap_hours: int = Field(
+        default=24 * 7,
+        gt=0,
+        description=(
+            "Longest an agent run waiting on a nested run's answer stays parked, in hours; the nearer of this, the "
+            "nested ask's deadline and the run's retention applies."
+        ),
+    )
 
-    # Default LangGraph ``recursion_limit`` applied when a run pins none. Caps the
-    # super-steps one turn's top-level graph may take (a tools-agent cycle is 2
-    # super-steps), bounding paid model calls on a runaway loop. A caller-supplied
-    # limit wins. Bounds the top-level graph only. Must be positive.
-    default_recursion_limit: int = Field(default=50, gt=0)
+    default_recursion_limit: int = Field(
+        default=50,
+        gt=0,
+        description=(
+            "Most graph steps one agent turn may take when the run sets no recursion_limit; a tool-calling cycle is "
+            "two steps. Bounds paid model calls in a runaway loop."
+        ),
+    )
 
-    # How many times the structured-output rail may re-prompt a model whose final
-    # answer fails to parse or validate against the requested ``response_format``, or
-    # carries no structured answer, before the run gives up. Counted PER RUN at the
-    # strategy every face builds. On the next non-conforming response past this many
-    # re-prompts the run ends with a typed, non-fatal outcome naming the schema and the
-    # last error instead of looping until the recursion limit. Must be positive.
-    structured_output_reprompt_cap: int = Field(default=3, gt=0)
+    structured_output_reprompt_cap: int = Field(
+        default=3,
+        gt=0,
+        description=(
+            "Times per run an agent asks the model again when its final answer does not match the requested "
+            "response_format; past it the run ends with an error naming the schema."
+        ),
+    )
 
-    # How many compiled tools-agent graphs each event loop keeps for reuse (an LRU, the
-    # oldest evicted past this). A run whose inputs match a kept graph reuses it; a tool
-    # registration change, a serving-epoch change or a settings reload makes the next run
-    # compile afresh. Must be positive.
-    graph_cache_size: int = Field(default=64, gt=0)
+    graph_cache_size: int = Field(
+        default=64,
+        gt=0,
+        description="Most compiled agent graphs each event loop keeps for reuse; the oldest is dropped past it.",
+    )
 
 
 @settings_cache

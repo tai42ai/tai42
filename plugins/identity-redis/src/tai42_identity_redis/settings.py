@@ -26,14 +26,34 @@ class RedisIdentityConnectionSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_IDENTITY_")
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
-    # Bound the connect phase too, so a black-holed Redis fails the auth path fast
-    # instead of hanging on connect (``socket_timeout`` already bounds each read).
-    # Must be positive.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = 5
-    retry_on_timeout: bool = True
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the identity store; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set no "
+            "identity store is configured."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the identity store Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when unset."
+        ),
+    )
+    socket_connect_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds a connect to the identity store Redis may take before the operation fails.",
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        description="Seconds one identity store Redis command may wait for its reply before the operation fails.",
+    )
+    retry_on_timeout: bool = Field(
+        default=True,
+        description=(
+            "Whether an identity store Redis command that times out is retried; with no retry attempts set, once."
+        ),
+    )
 
 
 class RedisIdentitySettings(TaiBaseSettings):
@@ -41,10 +61,7 @@ class RedisIdentitySettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_IDENTITY_")
 
-    # The namespace every stored identity record key carries
-    # (``{key_prefix}{sha256(raw)}``); the validation read and the enumeration scan both
-    # build on it, so it is a settings field, never a literal.
-    key_prefix: str = "ac:key:"
+    key_prefix: str = Field(default="ac:key:", description="Prefix of every Redis key holding an identity record.")
 
     # Infra: the Redis connection is composed from the kit (a field, not a base), so this
     # config declares no connection fields of its own.

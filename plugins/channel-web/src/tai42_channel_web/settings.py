@@ -22,79 +22,110 @@ class WebSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WEB_")
 
-    # Timeout for the loopback answer forward to the interactions callback door.
-    http_timeout_seconds: float = Field(default=30.0, gt=0)
-    # XADD ``MAXLEN`` cap on the browser-replay transcript stream, trimmed EXACTLY
-    # (never the ``~`` approximation): the newest entries are kept, older ones
-    # trimmed — the durable record of a turn lives in the conversation bridge, not
-    # here.
-    transcript_max_entries: int = Field(default=1000, gt=0)
-    # Transcript entries read per XRANGE page when an SSE stream replays a backlog.
-    # Peak memory for a replay is one page, not the whole transcript.
-    backlog_batch_entries: int = Field(default=200, gt=0)
-    # Seconds; EXPIRE refreshed on every append so an idle transcript ages out
-    # rather than living forever (30 days).
-    transcript_ttl_seconds: int = Field(default=30 * 86400, gt=0)
-    # Seconds; grace ADDED to the keepalive block window for the outer
-    # ``asyncio.wait_for`` that bounds a black-holed Redis XREAD — a stalled tail
-    # raises loudly rather than hanging the SSE generator forever.
-    blocking_grace_seconds: float = Field(default=5.0, gt=0)
-    # Seconds between SSE keepalive comment frames; also the maximum a live-tail
-    # XREAD blocks per iteration (the block window is the time to the next
-    # keepalive deadline).
-    keepalive_seconds: int = Field(default=15, ge=1)
-    # ``Secure`` on the visitor session cookie, and with it the cookie's NAME and
-    # ``Path``: Secure mints ``__Host-tai_web_session`` at ``/`` (the prefix a browser
-    # honors only on a Secure, path-root, domain-less cookie), plain http the bare
-    # ``tai_web_session`` under this plugin's own prefix — see ``session.py``. False
-    # ONLY where the page is served over plain http (dev / e2e): a Secure cookie is
-    # never stored there, and the visitor would get a fresh session on every request.
-    session_cookie_secure: bool = True
-    # Seconds; the lifetime of BOTH the session cookie's ``Max-Age`` and the
-    # server-side registration behind it, refreshed together on every door that
-    # resolves the cookie. An idle visitor's session therefore outlives their
-    # transcript, whose own TTL is refreshed only on append: a resolving cookie
-    # promises a conversation address, never that it still has a backlog.
-    session_ttl_seconds: int = Field(default=30 * 86400, gt=0)
-    # Seconds; the lifetime a JUST-MINTED registration gets, before its cookie has
-    # ever come back. Promoted to ``session_ttl_seconds`` the first time a door
-    # resolves it, so a cookie-less GET loop leaves short-lived keys behind instead
-    # of one full-TTL registration per request.
-    session_pending_ttl_seconds: int = Field(default=600, gt=0)
-    # How often ONE question's record may be put back after a refused or failed
-    # forward before it is left dropped. Each restore buys another forward, so an
-    # uncapped one is an unauthenticated loop over the interactions callback door's
-    # own rate limit, which is keyed on this server's egress IP and shared with every
-    # other channel's answer forwards.
-    max_answer_restores: int = Field(default=5, gt=0)
-    # Bytes; the bounded read cap on the POST doors that take a visitor body.
-    # Counted as ACTUAL bytes read, never a declared ``Content-Length``; over-cap is
-    # a loud 413, never a truncated body.
-    max_body_bytes: int = Field(default=65536, gt=0)
-    # Concurrent SSE streams admitted for ONE visitor and across this whole process.
-    # Each stream pins a dedicated non-pooled Redis connection for its whole life, so
-    # both ceilings bound one real resource; over either is a loud 503. Counted per
-    # process — a multi-worker deployment admits the total once per worker.
-    max_streams_per_visitor: int = Field(default=4, gt=0)
-    max_streams_total: int = Field(default=500, gt=0)
-    # The chat page's ``<title>`` — the visitor-facing name of the conversation.
-    page_title: str = "Chat"
-    # The heading and sentence of the page the chat door answers when no store is
-    # configured. With no store there are no per-route words to read, so this one
-    # page's words are the deployment's.
-    store_off_title: str = "Chat is unavailable"
-    store_off_text: str = "This chat is not switched on. Please contact the site owner."
-    # Entry-code guesses one client bucket may make against a gated route per window,
-    # and the window's length. A gate refuses uniformly (no oracle), so throttling the
-    # guess rate is what bounds a brute force over the code space.
-    entry_attempts_per_window: int = Field(default=10, gt=0)
-    entry_throttle_window_seconds: int = Field(default=300, gt=0)
-    # The most served-media ids one message may reference in ``attachment_ids``, enforced
-    # in the messages door before any bind (the pure dtos wire layer bounds only each id's
-    # shape, not the count — it cannot import a setting). The per-kind byte caps and the
-    # pending-upload TTL are the ingestion seam's ``MEDIA_INGEST_*`` settings, not this
-    # channel's.
-    max_attachments_per_message: int = Field(default=10, gt=0)
+    http_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description="Longest one forward of a visitor's answer to the platform may take, in seconds.",
+    )
+    transcript_max_entries: int = Field(
+        default=1000,
+        gt=0,
+        description=(
+            "Most entries a conversation's replay transcript keeps; older entries are dropped. The full record of a "
+            "conversation is kept elsewhere."
+        ),
+    )
+    backlog_batch_entries: int = Field(
+        default=200, gt=0, description="Transcript entries read at a time when a reconnecting page replays the backlog."
+    )
+    transcript_ttl_seconds: int = Field(
+        default=30 * 86400,
+        gt=0,
+        description="Seconds a transcript lives after its last new entry before it is deleted.",
+    )
+    blocking_grace_seconds: float = Field(
+        default=5.0,
+        gt=0,
+        description=(
+            "Extra seconds, beyond the keepalive window, a live stream waits on Redis before it fails as stalled."
+        ),
+    )
+    keepalive_seconds: int = Field(
+        default=15,
+        ge=1,
+        description="Seconds between keepalive frames on a live stream; also the longest one wait for new entries.",
+    )
+    session_cookie_secure: bool = Field(
+        default=True,
+        description=(
+            "Whether the visitor session cookie is marked Secure (named __Host-tai_web_session at /). Set false only "
+            "where the page is served over plain http; there a Secure cookie is never stored and each request starts a "
+            "new session."
+        ),
+    )
+    session_ttl_seconds: int = Field(
+        default=30 * 86400,
+        gt=0,
+        description=(
+            "Seconds a visitor session lives; renewed each time the visitor comes back. A session may outlive its "
+            "transcript."
+        ),
+    )
+    session_pending_ttl_seconds: int = Field(
+        default=600,
+        gt=0,
+        description=(
+            "Seconds a new visitor session lives until its cookie first comes back; then it gets the full session "
+            "lifetime."
+        ),
+    )
+    max_answer_restores: int = Field(
+        default=5,
+        gt=0,
+        description=(
+            "Times one question may be put back for another try after forwarding its answer was refused or failed; "
+            "then it is dropped."
+        ),
+    )
+    max_body_bytes: int = Field(
+        default=65536,
+        gt=0,
+        description=(
+            "Largest request body in bytes the visitor message and answer endpoints accept; a larger one is refused "
+            "with 413."
+        ),
+    )
+    max_streams_per_visitor: int = Field(
+        default=4,
+        gt=0,
+        description="Most live streams one visitor may hold open in each worker process; over it is refused with 503.",
+    )
+    max_streams_total: int = Field(
+        default=500,
+        gt=0,
+        description="Most live streams each worker process holds open in total; over it is refused with 503.",
+    )
+    page_title: str = Field(default="Chat", description="Title of the chat page, shown to visitors.")
+    store_off_title: str = Field(
+        default="Chat is unavailable", description="Heading of the page shown when the chat has no store configured."
+    )
+    store_off_text: str = Field(
+        default="This chat is not switched on. Please contact the site owner.",
+        description="Text of the page shown when the chat has no store configured.",
+    )
+    entry_attempts_per_window: int = Field(
+        default=10,
+        gt=0,
+        description="Entry-code tries one client may make on a gated chat per window; more are refused.",
+    )
+    entry_throttle_window_seconds: int = Field(
+        default=300, gt=0, description="Length in seconds of the window entry-code tries are counted in."
+    )
+    max_attachments_per_message: int = Field(
+        default=10,
+        gt=0,
+        description="Most attachments one visitor message may carry. The size limits are the MEDIA_INGEST_* settings.",
+    )
 
     @field_validator("store_off_title", "store_off_text")
     @classmethod

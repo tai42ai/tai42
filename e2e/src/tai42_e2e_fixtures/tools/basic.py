@@ -12,6 +12,7 @@ import os
 import socket
 from typing import Any
 
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import SecretValue
@@ -39,7 +40,13 @@ class E2eProbeSecretSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="E2E_PROBE_SECRET_")
 
-    key_material: KeyMaterial | None = None
+    key_material: KeyMaterial | None = Field(
+        default=None,
+        description=(
+            "Test-only key material the settings-profile tests use to check that key material is refused in a profile. "
+            "Left unset."
+        ),
+    )
 
 
 @tai42_app.tools.tool(tags={"e2e"}, title=E2E_ECHO_TITLE, annotations=E2E_ECHO_ANNOTATIONS)
