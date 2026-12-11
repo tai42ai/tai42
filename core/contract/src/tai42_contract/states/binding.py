@@ -36,8 +36,9 @@ class StateInjection(BaseModel):
     text rendering to a custom program over the record (its ``.``) with the run input bound as
     ``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq
     over the run input (its ``.``) that produces the named program's ``$params`` object; the
-    variables in scope are those the binding's runtime binds for its slots. Absent, the program
-    takes ``{}``. ``into`` IS the adapter for an
+    variables in scope are those the binding's runtime binds for its slots. It is present exactly
+    when the named program declares params; a program that declares none takes ``{}``. ``into`` IS
+    the adapter for an
     injection — the run-input field the value lands under. Frozen.
     """
 

@@ -2314,7 +2314,7 @@
     },
     "StateInjection": {
       "additionalProperties": false,
-      "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. Absent, the program\ntakes ``{}``. ``into`` IS the adapter for an\ninjection — the run-input field the value lands under. Frozen.",
+      "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. It is present exactly\nwhen the named program declares params; a program that declares none takes ``{}``. ``into`` IS\nthe adapter for an\ninjection — the run-input field the value lands under. Frozen.",
       "properties": {
         "into": {
           "minLength": 1,
@@ -4616,7 +4616,7 @@
     },
     "StateInjection": {
       "additionalProperties": false,
-      "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. Absent, the program\ntakes ``{}``. ``into`` IS the adapter for an\ninjection — the run-input field the value lands under. Frozen.",
+      "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. It is present exactly\nwhen the named program declares params; a program that declares none takes ``{}``. ``into`` IS\nthe adapter for an\ninjection — the run-input field the value lands under. Frozen.",
       "properties": {
         "into": {
           "minLength": 1,
