@@ -20,10 +20,16 @@ class ConversationsRedisSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="CONVERSATIONS_")
 
-    # Seconds; bound connect and each command read so a black-holed Redis fails loudly
-    # instead of pinning the request/loop task.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = Field(default=5, gt=0)
+    socket_connect_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds a connect to the conversations Redis may take before the operation fails.",
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds one conversations Redis command may wait for its reply before the operation fails.",
+    )
 
 
 class ConversationsSettings(TaiBaseSettings):
@@ -42,128 +48,235 @@ class ConversationsSettings(TaiBaseSettings):
 
     redis: ConversationsRedisSettings = Field(default_factory=ConversationsRedisSettings)
 
-    prefix: str = "conversations"
+    prefix: str = Field(
+        default="conversations", description="Prefix of every Redis key the conversation bridge writes."
+    )
 
     # -- Turn-engine bounds --------------------------------------------------
 
-    # ONE semaphore of this size bounds TOTAL in-flight turns on the worker.
-    max_concurrent_turns: int = Field(default=10, gt=0)
+    max_concurrent_turns: int = Field(
+        default=10,
+        gt=0,
+        description="Most conversation turns one worker runs at once, across all threads.",
+    )
 
-    # Per-thread FIFO depth; the message that would exceed it is refused loudly.
-    thread_queue_depth: int = Field(default=20, gt=0)
+    thread_queue_depth: int = Field(
+        default=20,
+        gt=0,
+        description="Most messages waiting in one thread's queue; a message past it is refused.",
+    )
 
-    # Per-``client_address`` token-bucket rate (turns per rolling hour).
-    per_address_turns_per_hour: int = Field(default=20, gt=0)
+    per_address_turns_per_hour: int = Field(
+        default=20,
+        gt=0,
+        description="Turns one client address may start per rolling hour.",
+    )
 
-    # Max per-address token buckets one worker holds; a flood of new addresses evicts
-    # rather than growing the map without limit.
-    address_bucket_max_entries: int = Field(default=50_000, gt=0)
+    address_bucket_max_entries: int = Field(
+        default=50_000,
+        gt=0,
+        description=(
+            "Most client addresses one worker tracks for the hourly turn limit; past it the oldest are dropped."
+        ),
+    )
 
-    # Seconds; upper clamp on the API door's optional sync wait before it falls back to
-    # the 202 + callback path.
-    sync_wait_max_seconds: int = Field(default=120, gt=0)
+    sync_wait_max_seconds: int = Field(
+        default=120,
+        gt=0,
+        description=(
+            "Longest wait in seconds the API may hold a request for its answer before it replies 202 and answers by "
+            "callback."
+        ),
+    )
 
-    # Seconds a running turn's intake lease stays live. The turn refreshes it as it runs;
-    # only a lapsed lease may be adopted and failed by the intake re-drive.
-    intake_claim_lease_seconds: int = Field(default=120, gt=0)
+    intake_claim_lease_seconds: int = Field(
+        default=120,
+        gt=0,
+        description=(
+            "Seconds a running turn's claim on its incoming message stays valid without a refresh; a lapsed claim is "
+            "taken over and failed."
+        ),
+    )
 
-    # Seconds between intake-lease refreshes; must stay under the lease.
-    intake_claim_refresh_seconds: int = Field(default=30, gt=0)
+    intake_claim_refresh_seconds: int = Field(
+        default=30,
+        gt=0,
+        description=(
+            "Seconds between refreshes of a running turn's claim on its incoming message; must be below the claim "
+            "lease."
+        ),
+    )
 
-    # Seconds a running turn's cross-worker thread lease stays live. The turn refreshes it as
-    # it runs; only on expiry (a crashed holder) may another worker take the thread.
-    thread_lease_seconds: int = Field(default=120, gt=0)
+    thread_lease_seconds: int = Field(
+        default=120,
+        gt=0,
+        description=(
+            "Seconds a worker's hold on a thread stays valid without a refresh; only after it lapses may another "
+            "worker take the thread."
+        ),
+    )
 
-    # Seconds between thread-lease refreshes; must stay under the lease.
-    thread_lease_refresh_seconds: int = Field(default=30, gt=0)
+    thread_lease_refresh_seconds: int = Field(
+        default=30,
+        gt=0,
+        description="Seconds between refreshes of a worker's hold on a thread; must be below the thread lease.",
+    )
 
-    # Seconds the overlap-cancel watcher sleeps between reads of a thread's cancel marker while a
-    # ``running="cancel"`` turn runs. Must stay under the thread lease, or the marker naming a newer
-    # message could expire before the watcher next reads it and the running turn is never cancelled.
-    overlap_cancel_poll_seconds: float = Field(default=0.5, gt=0)
+    overlap_cancel_poll_seconds: float = Field(
+        default=0.5,
+        gt=0,
+        description=(
+            "Seconds between checks, while a turn runs, for a newer message that cancels it; must be below the thread "
+            "lease."
+        ),
+    )
 
-    # Seconds a LIVE-CALLER sync door (operator send, thread/person delete) waits to acquire a
-    # thread's turn slot before refusing with a loud 503; a background turn stays unbounded.
-    sync_door_wait_seconds: float = Field(default=30, gt=0)
+    sync_door_wait_seconds: float = Field(
+        default=30,
+        gt=0,
+        description=(
+            "Seconds an operator action on a thread (a send, a delete) waits for the thread to be free before it is "
+            "refused with 503."
+        ),
+    )
 
-    # Seconds; the hard ceiling on one stretch of the working-on-it (typing) indicator: from a
-    # turn's start, or from the close of the last question the run sent still standing (whoever it
-    # went to), until the reply.
-    # At the ceiling the indicator is cleared until the next stretch, so a run that never replies
-    # never refreshes it unbounded. 0 disables the indicator entirely (the kill switch).
-    working_signal_max_seconds: float = Field(default=180.0, ge=0)
+    working_signal_max_seconds: float = Field(
+        default=180.0,
+        ge=0,
+        description=(
+            "Longest stretch in seconds the typing indicator is shown while waiting for a reply; 0 turns the indicator "
+            "off."
+        ),
+    )
 
-    # Seconds subtracted from a channel's vendor-indicator lifetime to pick the refresh interval,
-    # so each refresh lands before the indicator lapses. Clamped to half the lifetime when the
-    # margin would meet or exceed it, keeping the interval positive for a short-lived indicator.
-    working_signal_refresh_margin_seconds: float = Field(default=5.0, gt=0)
+    working_signal_refresh_margin_seconds: float = Field(
+        default=5.0,
+        gt=0,
+        description=(
+            "Seconds before a channel's typing indicator lapses that it is refreshed; capped at half the indicator's "
+            "lifetime."
+        ),
+    )
 
     # -- Delivery bounds -----------------------------------------------------
 
-    # Delivery attempts before an undelivered answer is marked ``failed`` (loud, retained).
-    delivery_max_attempts: int = Field(default=8, gt=0)
+    delivery_max_attempts: int = Field(
+        default=8,
+        gt=0,
+        description="Attempts to deliver an answer before it is marked failed.",
+    )
 
-    # Seconds; the first retry waits ``base`` and each later one doubles, capped at ``max``.
-    delivery_backoff_base_seconds: float = Field(default=60, gt=0)
-    delivery_backoff_max_seconds: float = Field(default=900, gt=0)
+    delivery_backoff_base_seconds: float = Field(
+        default=60,
+        gt=0,
+        description=(
+            "Seconds before the first delivery retry; each later retry waits twice as long, up to the backoff maximum."
+        ),
+    )
+    delivery_backoff_max_seconds: float = Field(
+        default=900,
+        gt=0,
+        description="Longest wait in seconds between two delivery retries.",
+    )
 
-    # Seconds a delivery worker's exactly-once claim on a record stays live. The holder
-    # refreshes it as it progresses; only on expiry may the sweep reclaim the record.
-    delivery_claim_lease_seconds: int = Field(default=120, gt=0)
+    delivery_claim_lease_seconds: int = Field(
+        default=120,
+        gt=0,
+        description=(
+            "Seconds a delivery worker's claim on an answer stays valid without a refresh; after it lapses the answer "
+            "may be taken over."
+        ),
+    )
 
-    # Seconds of the MEDIUM'S time bounding one outbound channel send. A hold the platform makes
-    # inside the send (the receipt wait between the messages of one notification) stops this clock
-    # and refreshes the claim or record covering the send. With the receipt wait it must stay under
-    # the lease: between two refreshes of that cover at most one hold and this bound can elapse.
-    delivery_send_timeout_seconds: float = Field(default=60, gt=0)
+    delivery_send_timeout_seconds: float = Field(
+        default=60,
+        gt=0,
+        description=(
+            "Seconds one send to a channel may take; together with the receipt wait it must be below the delivery "
+            "claim lease."
+        ),
+    )
 
-    # Seconds the next send to a participant waits for the previous outbound's delivery receipt on a
-    # channel that confirms delivery by receipt. Elapsed: the send goes out and a WARNING names the receipt.
-    delivery_receipt_wait_seconds: float = Field(default=3, gt=0)
+    delivery_receipt_wait_seconds: float = Field(
+        default=3,
+        gt=0,
+        description=(
+            "Seconds a send waits for the previous message's delivery receipt on a channel that reports receipts; then "
+            "it sends anyway with a warning."
+        ),
+    )
 
-    # Seconds between two reads of the receipt flags while a send waits.
-    delivery_receipt_poll_seconds: float = Field(default=0.1, gt=0)
+    delivery_receipt_poll_seconds: float = Field(
+        default=0.1,
+        gt=0,
+        description="Seconds between checks for a delivery receipt while a send waits; must be below the receipt wait.",
+    )
 
-    # Seconds bounding ONE api-door callback POST. Must stay under the lease, or a POST can
-    # outlive the claim covering it and a second worker re-POSTs the same signed callback.
-    delivery_callback_timeout_seconds: float = Field(default=15, gt=0)
+    delivery_callback_timeout_seconds: float = Field(
+        default=15,
+        gt=0,
+        description=(
+            "Seconds one answer callback POST to an API caller may take; must be below the delivery claim lease."
+        ),
+    )
 
-    # Seconds between stalled-delivery sweep passes.
-    delivery_sweep_interval_seconds: int = Field(default=60, gt=0)
+    delivery_sweep_interval_seconds: int = Field(
+        default=60,
+        gt=0,
+        description="Seconds between passes that pick up stalled deliveries.",
+    )
 
-    # Seconds a ``provisional`` record waits for an out-of-band receipt before it is
-    # confirmed ``delivered`` on expiry.
-    delivery_grace_seconds: int = Field(default=3600, gt=0)
+    delivery_grace_seconds: int = Field(
+        default=3600,
+        gt=0,
+        description=(
+            "Seconds an answer sent without confirmation waits for a delivery receipt before it is counted delivered."
+        ),
+    )
 
-    # OPERATOR OVERRIDE of the per-channel split cap, keyed by channel name. Empty by default:
-    # each channel declares its OWN medium cap through the ``max_message_chars`` seam (read off the
-    # channel at send). An entry here wins over the channel's declared cap for that channel; a
-    # routed channel with neither an override here nor a declared cap is a loud config error at
-    # send, never a silent unbounded or truncated send.
-    max_message_chars: dict[str, int] = Field(default_factory=dict)
+    max_message_chars: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            'Longest message, in characters, per channel name as a JSON object, for example {"slack": 3000}; '
+            "an answer is split to fit. An entry overrides the channel's own limit; empty uses each channel's."
+        ),
+    )
 
-    # Max provider messages ONE inbound answer may fan out to. An answer that splits past
-    # this is refused with a client-safe error reply, never silently fanned out or truncated.
-    max_outbound_chunks: int = Field(default=10, gt=0)
+    max_outbound_chunks: int = Field(
+        default=10,
+        gt=0,
+        description=(
+            "Most channel messages one answer may be split into; a longer answer is refused with an error reply."
+        ),
+    )
 
     # -- Retention / idempotency TTLs ----------------------------------------
 
-    # Seconds a seen ``(channel, provider_message_id)`` stays deduped.
-    inbound_dedupe_ttl_seconds: int = Field(default=48 * 3600, gt=0)
+    inbound_dedupe_ttl_seconds: int = Field(
+        default=48 * 3600,
+        gt=0,
+        description="Seconds an incoming channel message id is remembered so a redelivered copy is ignored.",
+    )
 
-    # Seconds; applied to a record and its reverse index ONLY on the terminal transition —
-    # an intake/pending/provisional record carries no expiry until then.
-    answer_retention_ttl_seconds: int = Field(default=30 * 86400, gt=0)
+    answer_retention_ttl_seconds: int = Field(
+        default=30 * 86400,
+        gt=0,
+        description="Seconds a finished answer record is kept.",
+    )
 
-    # Seconds a minted pair code (and its open-pointer) stays live before it expires
-    # unredeemed. The raw code exists only in flight; only its sha256 is ever stored.
-    pair_code_ttl_seconds: int = Field(default=900, gt=0)
+    pair_code_ttl_seconds: int = Field(
+        default=900,
+        gt=0,
+        description="Seconds a pairing code stays valid before it expires unused.",
+    )
 
-    # Seconds an owed first-contact greeting that carries NO pairing code stays parked for its
-    # thread's first delivering message turn to consume. A greeting WITH a code is bounded by the
-    # pair-code lifetime instead (a dead code must never be presented); a code-less greeting has
-    # nothing that expires, so it takes this (longer) horizon rather than the pair-code window.
-    owed_greeting_ttl_seconds: int = Field(default=86400, gt=0)
+    owed_greeting_ttl_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description=(
+            "Seconds a first-contact greeting without a pairing code waits for the thread's first reply to carry it."
+        ),
+    )
 
     # -- Redeem brute-force backoff ------------------------------------------
     #
@@ -174,12 +287,22 @@ class ConversationsSettings(TaiBaseSettings):
     # reply (no oracle). The defaults allow a few honest fat-finger retries before the
     # backoff begins and cap the lock at the pair-code TTL; both are deployment-tunable.
 
-    # Consecutive INVALID redeems from one (target, source) before the backoff engages.
-    redeem_backoff_threshold: int = Field(default=5, gt=0)
+    redeem_backoff_threshold: int = Field(
+        default=5,
+        gt=0,
+        description=(
+            "Invalid pairing-code attempts in a row from one source before it is slowed down with growing waits."
+        ),
+    )
 
-    # Seconds; the exponential per-source redeem lock is capped here, and the failure
-    # counter decays after this long of inactivity so a source is never escalated forever.
-    redeem_backoff_cap_seconds: int = Field(default=900, gt=0)
+    redeem_backoff_cap_seconds: int = Field(
+        default=900,
+        gt=0,
+        description=(
+            "Longest lockout in seconds after invalid pairing-code attempts; the failure count resets after this long "
+            "without one."
+        ),
+    )
 
     @field_validator("max_message_chars")
     @classmethod

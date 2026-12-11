@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import ClassVar
 
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import ReloadClass, TaiBaseSettings, settings_cache
 
@@ -33,9 +34,13 @@ class PluginsDirSettings(TaiBaseSettings):
     # effect only on a fresh interpreter, so the group is excluded from the reload boundary.
     reload_class: ClassVar[ReloadClass] = "excluded"
 
-    # Absolute path to the persistent plugins directory. Unset (None), the default: only
-    # descriptor plugins install.
-    dir: str | None = None
+    dir: str | None = Field(
+        default=None,
+        description=(
+            "Absolute path of the persistent directory where installed plugins' environments are built; unset allows "
+            "only descriptor plugins to be installed."
+        ),
+    )
 
 
 @settings_cache

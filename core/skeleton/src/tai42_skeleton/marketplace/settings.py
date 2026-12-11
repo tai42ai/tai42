@@ -27,21 +27,25 @@ class MarketplaceSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="MARKETPLACE_")
 
-    # Base URL of the marketplace registry's public API.
-    url: str = "https://marketplace.mgmt.tai42.ai"
+    url: str = Field(
+        default="https://marketplace.mgmt.tai42.ai", description="Base URL of the marketplace registry's public API."
+    )
 
-    # Periodically re-fetch advisories for the installed plugins. A background
-    # outbound call, so it is explicit and documented: default on, loud startup
-    # log naming the URL, one env var to disable. Install-time advisory checks
-    # are separate and unconditional.
-    advisories_poll: bool = True
+    advisories_poll: bool = Field(
+        default=True,
+        description=(
+            "Whether security advisories for the installed plugins are fetched from the marketplace in the background; "
+            "install-time advisory checks always run."
+        ),
+    )
 
-    # Seconds between advisory polls (and the freshness bound the advisories
-    # route serves within). Must be positive.
-    advisories_interval_s: int = Field(default=3600, gt=0)
+    advisories_interval_s: int = Field(
+        default=3600,
+        gt=0,
+        description="Seconds between advisory fetches, and the most stale the served advisories may be.",
+    )
 
-    # Per-request timeout (seconds) for registry calls. Must be positive.
-    request_timeout_s: float = Field(default=15, gt=0)
+    request_timeout_s: float = Field(default=15, gt=0, description="Seconds one marketplace registry request may take.")
 
 
 @settings_cache

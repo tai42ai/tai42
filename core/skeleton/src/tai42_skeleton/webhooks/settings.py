@@ -14,11 +14,13 @@ class WebhookIngressSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="WEBHOOK_INGRESS_", frozen=True)
 
-    # Hard cap (bytes) on the request body AND the raw query string the public
-    # ``universal_webhook`` door reads into memory. Payload can ride either, so
-    # both obey this cap. Oversized -> 413, loudly — never truncated. Must be
-    # positive.
-    max_body_bytes: int = Field(default=65536, gt=0)
+    max_body_bytes: int = Field(
+        default=65536,
+        gt=0,
+        description=(
+            "Largest body or query string in bytes the webhook endpoint accepts; a larger one is refused with 413."
+        ),
+    )
 
 
 @settings_cache
