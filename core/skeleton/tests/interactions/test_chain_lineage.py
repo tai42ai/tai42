@@ -412,8 +412,8 @@ async def test_the_lineage_rides_the_due_record_the_kill_target_and_the_kill_due
     assert from_due is not None
     assert from_due.chain_keys == [OUTER, INNER]
 
-    async def _not_ready(node: str, reason: str) -> bool:
-        raise ParkKillNotReadyError(node, "teardown not ready")
+    async def _not_ready(key: str, reason: str) -> bool:
+        raise ParkKillNotReadyError(key, "teardown not ready")
 
     register_park_kill_handler(_not_ready, continuation_tool=RESUME)
     await kill_park(wired.fake, wired.store, iid, None, reason="cancelled")

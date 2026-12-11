@@ -52,7 +52,7 @@ def suspended_interaction_marker(
 
     ``interaction_ids`` are every ask this park represents and ``caller_interaction_ids`` the
     subset addressed to the caller (``to="caller"``); both ride the wire so a driver reading
-    the marker off a serialized tool result can MERGE them when it surfaces a whole super-step
+    the marker off a serialized tool result can MERGE them when it surfaces a whole step
     at one tool face.
 
     Disclosure: the ``resume_owner`` field rides the MCP wire wherever a park sentinel is
@@ -115,7 +115,7 @@ def read_suspended_interaction_marker(content: Any) -> dict[str, Any] | None:
 def resume_buffered_marker(remaining_ids: list[str]) -> dict[str, Any]:
     """Build the reserved marker dict a ``ResumeBuffered`` travels as on a serialized wire.
 
-    ``remaining_ids`` are the still-unanswered asks of the resumed super-step.
+    ``remaining_ids`` are the still-unanswered asks of the resumed step.
     """
     return {RESUME_BUFFERED_MARKER_KEY: {"remaining_ids": list(remaining_ids)}}
 

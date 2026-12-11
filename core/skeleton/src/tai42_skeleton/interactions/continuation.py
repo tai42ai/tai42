@@ -85,7 +85,7 @@ def _is_nonterminal(result: Any) -> bool:
     """Whether a resume's return is a STILL-PARKED step, not a terminal to deliver.
 
     A ``SuspendedInteraction`` (the run re-parked on a new ask) and a ``ResumeBuffered`` (sibling
-    asks of the same super-step are still open) are both non-terminal: nothing is delivered and the
+    asks of the same step are still open) are both non-terminal: nothing is delivered and the
     new interaction carries the run's delivery forward.
     """
     return isinstance(result, (SuspendedInteraction, ResumeBuffered))
@@ -121,22 +121,17 @@ async def _state_resumed(
     interaction_id: str,
     run_delivery_id: str | None,
     receives_outcome: bool,
-    medium_message_id: str | None,
 ) -> None:
     """Tell the run's working signal that ``interaction_id`` was answered and which of its questions still stand.
 
     Reads the run's open questions only when a signal runs for the run in this process. A
-    receiver-less drive's run is keyed by its completion id and lends the answering message's
-    ``medium_message_id``; a drive with a live receiver states it for the receiver's run, lending
-    none. A failed read is logged and the signal is left as it is: the run is unaffected.
+    receiver-less drive's run is keyed by its completion id; a drive with a live receiver states it
+    for the receiver's run. A failed read is logged and the signal is left as it is: the run is
+    unaffected.
     """
     if run_delivery_id is None:
         return
-    if receives_outcome:
-        run_id = working_signal.current_run_id()
-        medium_message_id = None
-    else:
-        run_id = run_completion_id(run_delivery_id)
+    run_id = working_signal.current_run_id() if receives_outcome else run_completion_id(run_delivery_id)
     if run_id is None or not working_signal.has_loop(run_id):
         return
     try:
@@ -149,7 +144,7 @@ async def _state_resumed(
             exc_info=True,
         )
         return
-    working_signal.resumed(run_id, interaction_id, medium_message_id=medium_message_id, pending=pending)
+    working_signal.resumed(run_id, interaction_id, pending=pending)
 
 
 @asynccontextmanager
@@ -484,7 +479,6 @@ async def drive_and_deliver(
     interaction_id: str,
     answer: Any,
     reply_to_medium_message_id: str | None,
-    medium_message_id: str | None,
     params: dict[str, str] | None,
     park_context: StateContext | None,
     park_asked_by: Sequence[str],
@@ -555,8 +549,7 @@ async def drive_and_deliver(
     a refusal of either.
 
     A receiver-less drive of a run addressed to a thread holds the run's working signal for its
-    whole body, and every drive first tells the signal the answer landed (``_state_resumed``), with
-    ``medium_message_id`` the answering message's own medium id.
+    whole body, and every drive first tells the signal the answer landed (``_state_resumed``).
 
     The due record is cleared only AFTER a terminal is delivered, so a transient delivery failure
     leaves it for the reaper. Returns the inline receiver's outcome (or the non-terminal value); a
@@ -595,7 +588,6 @@ async def drive_and_deliver(
             interaction_id=interaction_id,
             run_delivery_id=run_delivery_id,
             receives_outcome=receives_outcome,
-            medium_message_id=medium_message_id,
         )
         park_failed: RunTerminalFailed | None = None
         try:

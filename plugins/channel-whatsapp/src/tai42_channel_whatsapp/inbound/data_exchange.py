@@ -55,6 +55,7 @@ from tai42_channel_whatsapp.flows import FORM_ENTRY_SCREEN, SUCCESS_SCREEN, page
 from tai42_channel_whatsapp.flows_components import component_names, payload_labels
 from tai42_channel_whatsapp.flows_data_budget import require_screen_data_fits
 from tai42_channel_whatsapp.flows_dates import (
+    floor_carriers,
     forwarded_bound_carriers,
     schema_with_sent_date_bounds,
 )
@@ -67,6 +68,7 @@ from tai42_channel_whatsapp.flows_endpoint import (
     error_carriers,
     error_fields,
     form_line_carrier,
+    same_screen_floor_starts,
 )
 from tai42_channel_whatsapp.flows_resolve import (
     form_drawing_order,
@@ -153,14 +155,17 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
         FormReactions.model_validate(form.reactions) if askless_sidecar is None and form.reactions else FormReactions()
     )
 
-    event = _build_event(data)
-    if event is None:
-        logger.error("whatsapp flow request for %s carried no recognised event marker", flow_token)
-        return _error_response(form, screen, data, "")
     partial = partial_values(data, properties)
+    # The person's values each failure answer floors from, once the form's date bounds are read.
+    shown: dict[str, Any] | None = None
     try:
         if askless_sidecar is not None:
             form = _with_sent_date_bounds(form, askless_sidecar.date_bounds, data)
+        shown = filled_values(partial)
+        event = _build_event(data)
+        if event is None:
+            logger.error("whatsapp flow request for %s carried no recognised event marker", flow_token)
+            return _error_response(form, screen, data, "", answer=shown)
         if isinstance(event, FieldChangedEvent):
             return await _answer_field_change(event, reactions, screen, flow_token, form, partial, data)
         refusal = _shape_refusal(form, screen, event, partial, data)
@@ -178,7 +183,7 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     except FormReactionError as exc:
         # The reaction door refused or failed; its reason fills the caller's ``update_failed``.
         logger.exception("whatsapp flow request for %s: the reaction failed; surfacing the vendor error", flow_token)
-        return _error_response(form, screen, data, exc.reason)
+        return _error_response(form, screen, data, exc.reason, answer=shown)
     except ChannelInputError:
         # A date bound carrier the request lacks or echoes in a shape the send never gave it, or a reaction
         # result this channel cannot render (e.g. an option second line past Meta's cap), is the same
@@ -188,10 +193,10 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
             "whatsapp flow request for %s carried a malformed date bound or an update WhatsApp cannot render",
             flow_token,
         )
-        return _error_response(form, screen, data, "")
+        return _error_response(form, screen, data, "", answer=shown)
     except Exception:
         logger.exception("whatsapp flow request for %s failed; surfacing the vendor error", flow_token)
-        return _error_response(form, screen, data, "")
+        return _error_response(form, screen, data, "", answer=shown)
 
 
 async def _answer_field_change(
@@ -205,17 +210,43 @@ async def _answer_field_change(
 ) -> dict[str, Any]:
     """The same-screen answer to a ``field_changed`` request: the reaction's update applied to ``screen``.
 
-    A field the form declares no ``field_changed`` reaction for is logged and answered with the
-    vendor error.
+    The START of a date-range END drawn on the same screen
+    (:func:`~tai42_channel_whatsapp.flows_endpoint.same_screen_floor_starts`) fires the request with
+    or without a declared reaction; without one, no reaction runs and the answer refreshes the
+    END's floor (:func:`_screen_answer`). Any other field the form declares no ``field_changed``
+    reaction for is logged and answered with the vendor error.
     """
-    if event.field not in reactions.field_changed:
+    if event.field in reactions.field_changed:
+        update = await _react(flow_token, event, partial, form, data)
+    elif event.field in _floor_starts(form, screen):
+        update = {}
+    else:
         logger.error("whatsapp flow request for %s names undeclared field trigger %r", flow_token, event.field)
-        return _error_response(form, screen, data, "")
-    update = await _react(flow_token, event, partial, form, data)
+        return _error_response(form, screen, data, "", answer=filled_values(partial))
+    answer = answer_with_update(partial, update)
     return _fitting(
         form,
-        {"screen": screen, "data": _screen_answer(form, screen, data, await _update_data(update, form, data))},
+        {
+            "screen": screen,
+            "data": _screen_answer(form, screen, data, await _update_data(update, form, data), answer=answer),
+        },
     )
+
+
+def _floor_starts(form: EndpointForm, screen: str) -> set[str]:
+    # The fields of ``screen`` whose pick refreshes a same-screen date-range END's floor.
+    properties, _, _, range_merges = form_geometry(form)
+    fields_by_screen, current = screen_fields(form, screen)
+    this_fields = fields_by_screen[current] if current is not None else []
+    return same_screen_floor_starts(this_fields, properties, set(form.option_fields), range_merges)
+
+
+def _floors(form: EndpointForm, fields: list[str], answer: dict[str, Any]) -> dict[str, str]:
+    # The floor carrier of each date-range END among ``fields`` whose picker draws its START's
+    # floor, for the values ``answer`` holds.
+    properties, _, _, range_merges = form_geometry(form)
+    names = component_names(properties)
+    return floor_carriers(properties, names, set(form.option_fields), range_merges, fields, answer)
 
 
 def _with_sent_date_bounds(form: EndpointForm, declared: dict[str, list[str]], data: dict[str, Any]) -> EndpointForm:
@@ -298,16 +329,20 @@ def _build_event(data: dict[str, Any]) -> FormReactionEvent | None:
     return None
 
 
-def _error_response(form: EndpointForm, screen: str, data: dict[str, Any], reason: str) -> dict[str, Any]:
+def _error_response(
+    form: EndpointForm, screen: str, data: dict[str, Any], reason: str, *, answer: dict[str, Any] | None
+) -> dict[str, Any]:
     """Keep the form on its current screen, as the person left it, and show the could-not-update notice.
 
     The notice is the caller's ``update_failed`` line with each ``{reason}`` replaced by ``reason``
     (the reaction door's own sentence, or empty when the failure carries none a person may read),
-    else the generic :data:`_REACTION_FAILURE_NOTICE`.
+    else the generic :data:`_REACTION_FAILURE_NOTICE`. ``answer`` is the person's values the
+    screen's END pickers floor from (:func:`_screen_answer`), ``None`` when the form's date bounds
+    could not be read.
     """
     template = _form_line(form, data, "update_failed")
     notice = template.replace("{reason}", reason) if template is not None else _REACTION_FAILURE_NOTICE
-    return {"screen": screen, "data": _screen_answer(form, screen, data, {"error_message": notice})}
+    return {"screen": screen, "data": _screen_answer(form, screen, data, {"error_message": notice}, answer=answer)}
 
 
 def _form_line(form: EndpointForm, data: dict[str, Any], member: str) -> str | None:
@@ -336,6 +371,7 @@ def _screen_answer(
     data: dict[str, Any],
     overrides: dict[str, Any],
     *,
+    answer: dict[str, Any] | None,
     clear_errors: bool = False,
 ) -> dict[str, Any]:
     """The ``data`` of an answer that keeps the person on ``screen``: the screen's whole data.
@@ -346,7 +382,10 @@ def _screen_answer(
     END has none — its START's value is the pair's object), so the answer never puts back a value
     they changed. With ``clear_errors`` (the screen's values passed the shape check) each of its
     ``error-message`` bindings is cleared (a merged range's to the object of two empty strings).
-    ``overrides`` apply last.
+    Each of the screen's date-range END pickers drawing its START's floor gets the floor ``answer``
+    gives (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`, the values the shape check
+    reads); ``answer`` is ``None`` when the form's date bounds could not be read, which keeps the
+    floor the request echoed. ``overrides`` apply last.
     """
     properties = form.schema.get("properties")
     properties = properties if isinstance(properties, dict) else {}
@@ -361,6 +400,8 @@ def _screen_answer(
         bound, range_merges = _error_bindings(form, properties, names)
         cleared = error_carriers(this_fields, names, bound, range_merges, {})
         out.update({key: value for key, value in cleared.items() if key in out})
+    if answer is not None:
+        out.update(_floors(form, this_fields, answer))
     out.update(overrides)
     return out
 
@@ -390,8 +431,9 @@ def _shape_refusal(
     form: EndpointForm, screen: str, event: FormReactionEvent, partial: dict[str, Any], data: dict[str, Any]
 ) -> dict[str, Any] | None:
     """The same-screen refusal for a step or submit whose filled values break a declared shape, else ``None``."""
-    errors = _shape_errors(form, screen, event, filled_values(partial), folded=False)
-    return _refusal(form, screen, data, errors, {}) if errors else None
+    answer = filled_values(partial)
+    errors = _shape_errors(form, screen, event, answer, folded=False)
+    return _refusal(form, screen, data, errors, {}, answer) if errors else None
 
 
 def _shape_errors(
@@ -425,6 +467,7 @@ def _refusal(
     data: dict[str, Any],
     errors: list[FormShapeError],
     update_data: dict[str, Any],
+    answer: dict[str, Any],
 ) -> dict[str, Any]:
     """Keep the form on ``screen`` with each of ``errors`` shown, over the screen data ``update_data`` sets.
 
@@ -433,8 +476,8 @@ def _refusal(
     ``error-message`` (a merged range end's on its own end of the pair's one error object); every
     other field's is cleared; the snackbar is the caller's ``error_line``, else each failing field's
     label and sentence (:func:`_error_line`). The answer carries the screen's whole data
-    (:func:`_screen_answer`) with ``update_data`` (a reaction's update, :func:`_update_data`) laid on
-    before the sentences.
+    (:func:`_screen_answer`, its floors from the checked ``answer``) with ``update_data`` (a
+    reaction's update, :func:`_update_data`) laid on before the sentences.
     """
     properties = form.schema.get("properties")
     properties = properties if isinstance(properties, dict) else {}
@@ -453,7 +496,7 @@ def _refusal(
         items.append((labels.get(error.field, error.field), sentence or error.message))
     out: dict[str, Any] = {**update_data, **error_carriers(this_fields, names, bound, range_merges, shown)}
     out["error_message"] = _error_line(form, data, items)
-    return {"screen": screen, "data": _screen_answer(form, screen, data, out)}
+    return {"screen": screen, "data": _screen_answer(form, screen, data, out, answer=answer)}
 
 
 async def _translate_update(
@@ -485,19 +528,22 @@ async def _translate_update(
     if update.get("values") and not errors:
         refused = _shape_errors(form, screen, event, answer, folded=True)
         if refused:
-            return _fitting(form, _refusal(form, screen, data, refused, await _update_data(update, form, data)))
+            refusal = _refusal(form, screen, data, refused, await _update_data(update, form, data), answer)
+            return _fitting(form, refusal)
     if isinstance(event, SubmittedEvent) and not errors:
         properties, _, _, merges = form_geometry(form)
         return _completion(flow_token, properties, payload_labels(properties), merges, answer)
     if isinstance(event, PageAdvancedEvent) and not errors:
-        advanced = await _advance_screen(screen, form, data, update, every_screen)
+        advanced = await _advance_screen(screen, form, data, update, answer, every_screen)
         if advanced is not None:
             return _fitting(form, advanced)
     return _fitting(
         form,
         {
             "screen": screen,
-            "data": _screen_answer(form, screen, data, await _update_data(update, form, data), clear_errors=True),
+            "data": _screen_answer(
+                form, screen, data, await _update_data(update, form, data), answer=answer, clear_errors=True
+            ),
         },
     )
 
@@ -596,7 +642,12 @@ def _forwarded_carriers(
 
 
 async def _advance_screen(
-    screen: str, form: EndpointForm, data: dict[str, Any], update: dict[str, Any], every_screen: bool
+    screen: str,
+    form: EndpointForm,
+    data: dict[str, Any],
+    update: dict[str, Any],
+    answer: dict[str, Any],
+    every_screen: bool,
 ) -> dict[str, Any] | None:
     """The next-screen response for a clean page advance, or ``None`` when there is no next screen.
 
@@ -607,7 +658,9 @@ async def _advance_screen(
     started it or a reaction since set it), a ``__val`` carrier for each field collected so far —
     the control-shaped value the request carried (a merged range START its pair's object), or the
     reaction's value shaped for the control (a merged pair the reaction touched re-shaped over the
-    pair the request carried) — with the update applied on top.
+    pair the request carried) — with the update applied on top. Each later date-range END picker
+    drawing its START's floor gets the floor the collected ``answer`` gives
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`).
     """
     properties, resolved, _, range_merges = form_geometry(form)
     names = component_names(properties)
@@ -648,5 +701,6 @@ async def _advance_screen(
             data_out[f"{cname}__val"] = field_init_value(name, prop, update_values)
         else:
             data_out[f"{cname}__val"] = data[name]
+    data_out.update(_floors(form, later, answer))
     data_out.update(await _update_data(update, form, data))
     return {"screen": next_screen, "data": data_out}

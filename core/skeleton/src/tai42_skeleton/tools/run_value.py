@@ -230,7 +230,7 @@ def serialize_tool_result(result: Any) -> Any:
     """
     if isinstance(result, (SuspendedInteraction, ResumeBuffered)):
         # An async ask parks the caller and returns a ``SuspendedInteraction`` sentinel; a resume
-        # that leaves sibling asks of the same super-step still open returns a ``ResumeBuffered``.
+        # that leaves sibling asks of the same step still open returns a ``ResumeBuffered``.
         # Both are non-terminal park signals: keep the object through the direct-run seam (never
         # flattened to a plain dict) so the delivery chokepoint and the turn engine recognize the
         # still-parked run by TYPE rather than mistaking it for a terminal result. Each edge door

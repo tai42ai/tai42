@@ -675,6 +675,7 @@ def _channel_route(
     route_name: str = "line",
     our_identity: str = "+15550001111",
     *,
+    channel: str = "twilio",
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
@@ -684,7 +685,7 @@ def _channel_route(
         target_kind="agent",
         target_name="echo",
         execution_key="svc",
-        channel="twilio",
+        channel=channel,
         our_identity=our_identity,
         execution_key_fingerprint="fp-1",
         turns_per_hour_override=turns_per_hour_override,

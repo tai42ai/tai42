@@ -23,7 +23,7 @@ from .conftest import FakeStatesPg
 
 _ORIGIN = CompletedOrigin(
     consumer="state_apply",
-    meta={"node": "n1"},
+    meta={"source": "s1"},
     run_id="r1",
     door="conversation",
     actor="alice",
@@ -214,7 +214,7 @@ async def test_apply_ops_stamps_trace_under_traced_attach(
     assert data is not None
     trace = data["a"]["items"][0]["_trace"]
     assert set(trace) == {"meta", "run", "turn", "inbound", "at"}
-    assert trace["meta"] == {"node": "n1"}
+    assert trace["meta"] == {"source": "s1"}
     assert trace["run"] == "r1"
     assert isinstance(trace["at"], str)
 

@@ -206,7 +206,7 @@ def test_a_rollback_to_a_version_whose_schema_id_is_gone_is_refused(pg, store) -
 # -- a base tool's declared template extractor ---------------------------------------------
 
 
-_EXTRACTED_MISS = "stored id 'jq/missing' at node 'fetch' expr is not a stored template"
+_EXTRACTED_MISS = "stored id 'jq/missing' at item 'fetch' expr is not a stored template"
 _COMPOSED = {"plan": {"steps": [{"id": "a", "tool": "jq_refs_tool", "tool_kwargs": {}}]}}
 
 
@@ -215,7 +215,7 @@ def test_a_declared_extractor_names_its_ids_at_its_sites(pg, store) -> None:
         assert await _refused(_create("p", base_tool="jq_refs_tool")) == _EXTRACTED_MISS
         message = await _refused(_create("q", base_tool="plan_tool", fixed_kwargs=_COMPOSED))
         assert (
-            message == "stored id 'jq/missing' at step 'a' > tool_kwargs > node 'fetch' expr is not a stored template"
+            message == "stored id 'jq/missing' at step 'a' > tool_kwargs > item 'fetch' expr is not a stored template"
         )
         assert not await _stored("p")
         assert not await _stored("q")
@@ -230,11 +230,11 @@ def test_the_hook_and_schedule_doors_read_a_declared_extractor(pg, store, hooks,
         hook = hooks_ops.register_hook(
             name="h", topic="events", tool="plan_tool", execution_key="k", tool_kwargs=_COMPOSED
         )
-        site = "tool_kwargs > step 'a' > tool_kwargs > node 'fetch' expr"
+        site = "tool_kwargs > step 'a' > tool_kwargs > item 'fetch' expr"
         chained = f"stored id 'jq/missing' at {site} is not a stored template"
         assert await _refused(hook) == chained
         assert await _refused(schedules_ops.create_schedule("jq_refs_tool", {})) == (
-            "stored id 'jq/missing' at tool_kwargs > node 'fetch' expr is not a stored template"
+            "stored id 'jq/missing' at tool_kwargs > item 'fetch' expr is not a stored template"
         )
         assert await hooks.list_hooks() == {}
         assert scheduled == []
@@ -410,7 +410,7 @@ def test_the_reader_reads_a_branch_and_a_declared_extractor(pg, store) -> None:
             TemplateRef(id="jq/x", site="jq_expression")
         ]
         assert await tools.kwargs_template_refs("jq_refs_tool", {"prompt": {"id": "t/one"}}) == [
-            TemplateRef(id="jq/missing", site="node 'fetch' expr")
+            TemplateRef(id="jq/missing", site="item 'fetch' expr")
         ]
 
     _within_app(body)
@@ -420,7 +420,7 @@ def test_the_reader_chains_an_inline_presets_site_as_the_walk_does(pg, store, mo
     async def body() -> None:
         inline = {"presets": [{"name": "fetcher", "description": "d", "base_tool": "jq_refs_tool"}]}
         refs = await instance.app.tools.kwargs_template_refs("tools_agent", inline)
-        assert refs == [TemplateRef(id="jq/missing", site="kwargs.presets[0].fixed_kwargs > node 'fetch' expr")]
+        assert refs == [TemplateRef(id="jq/missing", site="kwargs.presets[0].fixed_kwargs > item 'fetch' expr")]
         walked = await kwargs_references("tools_agent", inline, "kwargs", body_root=True)
         assert [(ref.name, ref.site) for ref in walked if ref.registry == "template"] == [
             (ref.id, ref.site) for ref in refs

@@ -46,7 +46,7 @@ async def test_the_composite_recipient_names_the_same_pair(fake_redis: FakeRedis
 
 async def test_a_frame_never_enters_the_transcript(fake_redis: FakeRedis):
     await WebChannel().signal_working(
-        recipient=VISITOR_ID, sender_identity=IDENTITY, provider_message_id="msg-1", active=True
+        recipient=VISITOR_ID, sender_identity=IDENTITY, medium_message_id="msg-1", active=True
     )
 
     assert _TRANSCRIPT_KEY not in fake_redis.streams

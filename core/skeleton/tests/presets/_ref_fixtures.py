@@ -5,7 +5,7 @@ string; ``keyerror_refs_tool`` raises ``KeyError``; ``shape_refs_tool`` refuses 
 a ``ValueError``; ``strict_refs_tool`` raises ``TypeError`` on a blob whose ``plan`` is not an
 object, the body its write validator refuses.
 
-``jq_refs_tool`` declares a ``template_refs`` extractor naming ``jq/missing`` at ``node 'fetch'
+``jq_refs_tool`` declares a ``template_refs`` extractor naming ``jq/missing`` at ``item 'fetch'
 expr`` beside a ``TemplatedText`` parameter its extractor answers for; ``jq_shape_tool``'s
 extractor refuses its blob with a ``ValueError``, ``jq_keyerror_tool``'s raises ``KeyError`` and
 ``jq_str_tool``'s answers a bare string.
@@ -78,12 +78,12 @@ def strict_refs_tool(text: str = "", plan: Any = None) -> str:
 
 
 def _jq_refs(kwargs: dict[str, Any]) -> list[TemplateRef]:
-    return [TemplateRef(id="jq/missing", site="node 'fetch' expr")]
+    return [TemplateRef(id="jq/missing", site="item 'fetch' expr")]
 
 
 @tai42_app.tools.tool(template_refs=_jq_refs)
 def jq_refs_tool(text: str = "", prompt: TemplatedText | None = None) -> str:
-    """Its config names ``jq/missing`` at node ``fetch``."""
+    """Its config names ``jq/missing`` at item ``fetch``."""
     return text
 
 
@@ -98,7 +98,7 @@ def jq_shape_tool(text: str = "") -> str:
 
 
 def _jq_keyerror(kwargs: dict[str, Any]) -> list[TemplateRef]:
-    raise KeyError("nodes")
+    raise KeyError("items")
 
 
 @tai42_app.tools.tool(template_refs=_jq_keyerror)

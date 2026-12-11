@@ -5,8 +5,8 @@ allowBuilds:
   esbuild: true
 
 minimumReleaseAgeExclude:
-  - '@tai42/api-client@39.0.1'
-  - '@tai42/studio-sdk@39.0.1'
+  - '@tai42/api-client@40.1.0'
+  - '@tai42/studio-sdk@40.1.0'
 
 onlyBuiltDependencies:
   - esbuild

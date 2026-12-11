@@ -30,6 +30,7 @@ from tai42_skeleton.conversations.record_send_scripts import (
     _COMPLETE_SEND_LUA,
     _END_SEND_LUA,
 )
+from tai42_skeleton.conversations.record_store_base import decode_landing
 from tai42_skeleton.conversations.record_write import RecordWriteMixin
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
@@ -86,11 +87,6 @@ def send_placement_warning(record: ConversationRecord, placement: SendPlacement)
             "longer exists; the record is forgotten"
         )
     return f"{who} is gone; nothing was written"
-
-
-def _placement(reply: list) -> SendPlacement:
-    detail = reply[1]
-    return SendPlacement(code=int(reply[0]), detail=detail.decode() if isinstance(detail, bytes) else str(detail))
 
 
 def _check_route(record: ConversationRecord, route: ConversationRoute) -> None:
@@ -191,30 +187,33 @@ class RecordSendMixin(RecordWriteMixin):
             for pid in ids
         )
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            reply = await eval_script(
-                r,
-                _COMPLETE_SEND_LUA,
-                len(keys),
-                *keys,
-                self._content_blob(record),
-                json.dumps([sent.model_dump(mode="json") for sent in record.sends]),
-                record.attempts,
-                now,
-                record.message_id,
-                self._index_score(DeliveryStatus.PROVISIONAL, now),
-                self._index_score(DeliveryStatus.DELIVERED, now),
-                now + self.settings.delivery_grace_seconds,
-                self.settings.answer_retention_ttl_seconds * 1000,
-                record.thread_id,
-                record.created_at,
-                record.route_name,
-                "1" if person else "",
-                len(ids),
-                thread_door(route, record.thread_id) or "",
-                self.settings.keyspace.writer_prefixes(),
-                self.settings.keyspace.receipt_flag_prefixes(),
+            landing = decode_landing(
+                await eval_script(
+                    r,
+                    _COMPLETE_SEND_LUA,
+                    len(keys),
+                    *keys,
+                    self._content_blob(record),
+                    json.dumps([sent.model_dump(mode="json") for sent in record.sends]),
+                    record.attempts,
+                    now,
+                    record.message_id,
+                    self._index_score(DeliveryStatus.PROVISIONAL, now),
+                    self._index_score(DeliveryStatus.DELIVERED, now),
+                    now + self.settings.delivery_grace_seconds,
+                    self.settings.answer_retention_ttl_seconds * 1000,
+                    record.thread_id,
+                    record.created_at,
+                    record.route_name,
+                    "1" if person else "",
+                    len(ids),
+                    thread_door(route, record.thread_id) or "",
+                    self.settings.keyspace.writer_prefixes(),
+                    self.settings.keyspace.receipt_flag_prefixes(),
+                )
             )
-        return _placement(reply)
+        await self._announce_landed(record.message_id, landing)
+        return SendPlacement(code=landing.code, detail=landing.detail)
 
     async def end_send_record(self, record: ConversationRecord, *, status: SendEndStatus, error: str) -> SendPlacement:
         """End a ``sending`` record that gave no outcome as ``status`` with ``error``, in its begin thread.
@@ -230,26 +229,29 @@ class RecordSendMixin(RecordWriteMixin):
         answered = record.model_copy(update={"delivery_status": DeliveryStatus.DELIVERED, "updated_at": now})
         keys, person = self._send_keys(record, status, sending_route=record.route_name)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            reply = await eval_script(
-                r,
-                _END_SEND_LUA,
-                len(keys),
-                *keys,
-                self._content_blob(ended),
-                self._content_blob(answered),
-                status.value,
-                now,
-                record.message_id,
-                self._index_score(status, now),
-                self.settings.answer_retention_ttl_seconds * 1000,
-                record.thread_id,
-                record.created_at,
-                record.route_name,
-                "1" if person else "",
-                self.settings.keyspace.writer_prefixes(),
-                self.settings.keyspace.receipt_flag_prefixes(),
+            landing = decode_landing(
+                await eval_script(
+                    r,
+                    _END_SEND_LUA,
+                    len(keys),
+                    *keys,
+                    self._content_blob(ended),
+                    self._content_blob(answered),
+                    status.value,
+                    now,
+                    record.message_id,
+                    self._index_score(status, now),
+                    self.settings.answer_retention_ttl_seconds * 1000,
+                    record.thread_id,
+                    record.created_at,
+                    record.route_name,
+                    "1" if person else "",
+                    self.settings.keyspace.writer_prefixes(),
+                    self.settings.keyspace.receipt_flag_prefixes(),
+                )
             )
-        return _placement(reply)
+        await self._announce_landed(record.message_id, landing)
+        return SendPlacement(code=landing.code, detail=landing.detail)
 
     async def settle_due_sends(self) -> list[SettledSend]:
         """End every ``sending`` row past its settle deadline as ``outcome_unknown``, in its begin thread.
@@ -298,6 +300,18 @@ class RecordSendMixin(RecordWriteMixin):
             raw = await awaited(r.get(self.settings.keyspace.ask_send_key(interaction_id)))
         return None if raw is None else _member(raw)
 
+    async def ask_send_record(self, interaction_id: str) -> tuple[str | None, ConversationRecord | None]:
+        """The send record that carried the ask, with its id.
+
+        ``(None, None)`` when no send record names the ask (it was sent outside any conversation, or
+        its key expired); ``(message_id, None)`` when the row the key names is gone (its thread was
+        forgotten).
+        """
+        message_id = await self.ask_send_message_id(interaction_id)
+        if message_id is None:
+            return None, None
+        return message_id, await self.get_record(message_id)
+
     async def record_ask_reply(self, interaction_id: str, reply: AskReply) -> tuple[AskReplyOutcome, str | None]:
         """Record the participant's channel reply on the ask's send record.
 
@@ -307,11 +321,10 @@ class RecordSendMixin(RecordWriteMixin):
         ``provisional``, ``failed`` or ``outcome_unknown`` record to ``delivered`` (it proves the
         question arrived), clearing a failed end's error.
         """
-        message_id = await self.ask_send_message_id(interaction_id)
+        message_id, record = await self.ask_send_record(interaction_id)
         if message_id is None:
             return "unknown", None
         for _attempt in range(_ASK_REPLY_ATTEMPTS):
-            record = await self.get_record(message_id)
             if record is None:
                 return "gone", message_id
             outcome = await self._write_ask_reply(record, reply)
@@ -319,6 +332,7 @@ class RecordSendMixin(RecordWriteMixin):
                 return "recorded", message_id
             if outcome == -1:
                 return "gone", message_id
+            record = await self.get_record(message_id)
         raise RuntimeError(
             f"ask reply for interaction {interaction_id}: send record {message_id} kept changing state; "
             f"nothing recorded after {_ASK_REPLY_ATTEMPTS} reads"
@@ -345,14 +359,15 @@ class RecordSendMixin(RecordWriteMixin):
         if reply.medium_message_id is not None:
             if record.channel is None or record.our_identity is None:
                 raise ValueError(f"send record {record.message_id} carries no channel and our_identity")
+            keyspace = self.settings.keyspace
             keys.append(
-                self.settings.keyspace.message_ref_key(
+                keyspace.message_ref_key(
                     record.channel, record.our_identity, record.client_address, reply.medium_message_id
                 )
             )
             ref = "1"
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     _ASK_REPLY_LUA,
@@ -368,3 +383,5 @@ class RecordSendMixin(RecordWriteMixin):
                     ref,
                 )
             )
+        await self._announce_landed(record.message_id, landing)
+        return landing.code

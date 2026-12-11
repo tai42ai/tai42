@@ -1,7 +1,7 @@
 """A neutral consumer of the park index: a test-only driver that parks, resumes, re-parks, is killed and replays.
 
 The driver below is neither of the platform's real drivers: it keeps its own entry payload
-(``{"step": <label>}``) under its own namespace, and drives its super-steps with nothing but the
+(``{"step": <label>}``) under its own namespace, and drives its steps with nothing but the
 library's public API — proof that any driver resuming through the platform's continuation seam can
 use the index as it is.
 """
@@ -19,7 +19,7 @@ from tai42_kit.interactions.park_index import (
     ParkIndex,
     ResolutionRecord,
     entry_ttl_seconds,
-    superstep_id,
+    step_id,
 )
 
 RUN = "probe-run-1"
@@ -35,10 +35,10 @@ class _ProbeDriver:
         self.known: dict[str, list[str]] = {}
 
     async def park(self, asks: Sequence[str], label: str) -> str:
-        step = superstep_id(asks)
+        step = step_id(asks)
         await self.index.persist(
             thread_id=RUN,
-            superstep=step,
+            step=step,
             entries={ask: {"step": label} for ask in asks},
             expected=dict.fromkeys(asks, label),
             entry_ttl={ask: entry_ttl_seconds(None) for ask in asks},
@@ -53,7 +53,7 @@ class _ProbeDriver:
         if self.index.tombstone_kind(entry) != "live":
             record = await self.index.read_tombstone_resolution(entry)
             return None if record is None else record.value
-        step = superstep_id(self._members(entry))
+        step = step_id(self._members(entry))
         progress = await self.index.buffer(RUN, step, ask, value)
         if progress.remaining:
             return {"waiting_on": progress.remaining}
@@ -69,7 +69,7 @@ class _ProbeDriver:
         """The driver's kill: claim, drop every other resolved step, finalize aborted."""
         entry = await self.index.read_entry(ask)
         assert entry is not None
-        step = superstep_id(self._members(entry))
+        step = step_id(self._members(entry))
         async with self.index.claim(RUN, step) as lease:
             barrier = await self.index.read_barrier(RUN, step)
             assert barrier is not None

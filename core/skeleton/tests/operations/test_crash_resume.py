@@ -97,7 +97,7 @@ async def test_create_run_omits_state_context_when_the_fire_had_no_subject(wired
 
 
 async def test_crash_resume_re_drive_passes_the_recorded_extras(wired, monkeypatch) -> None:
-    # A warm-started run re-driven WITHOUT its extras would run the nodes its author filled; the
+    # A warm-started run re-driven WITHOUT its extras would re-run the work its author pre-filled; the
     # re-drive replays the stored (arguments, extras) pair through ``run_recorded``.
     from tai42_skeleton.operations.tool_runs import reconcile, supervisor
 

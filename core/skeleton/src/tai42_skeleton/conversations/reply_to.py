@@ -151,8 +151,7 @@ async def resolve_ask_reply_to(interaction_id: str, medium_message_id: str) -> R
         logger.debug("ask %s: no conversations store holds the message its answer quotes", interaction_id)
         return _not_found(medium_message_id)
     store = get_conversations_manager().records
-    send_id = await store.ask_send_message_id(interaction_id)
-    record = None if send_id is None else await store.get_record(send_id)
+    _, record = await store.ask_send_record(interaction_id)
     if record is None:
         logger.debug("ask %s: no send record holds the thread its answer quotes from", interaction_id)
         return _not_found(medium_message_id)

@@ -49,7 +49,7 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 _WABA_ID = "WABA-100"
 _FORM_SCHEMA = {
     "type": "object",
-    "properties": {"note": {"type": "string"}, "qty": {"type": "integer"}},
+    "properties": {"note": {"type": "string"}, "level": {"type": "integer"}},
     "required": ["note"],
 }
 
@@ -211,7 +211,7 @@ def _slot_start_pages():
     return [
         FormPage(
             title="Form",
-            elements=[block, FieldElement(kind="field", name="note"), FieldElement(kind="field", name="qty")],
+            elements=[block, FieldElement(kind="field", name="note"), FieldElement(kind="field", name="level")],
         )
     ]
 
@@ -945,7 +945,7 @@ async def test_notify_form_send_starts_a_slot_as_its_blocks_own_text(
         [
             {
                 "title": "Form",
-                "elements": [block, {"kind": "field", "name": "note"}, {"kind": "field", "name": "qty"}],
+                "elements": [block, {"kind": "field", "name": "note"}, {"kind": "field", "name": "level"}],
                 "kind": "input",
             }
         ],
@@ -974,7 +974,7 @@ async def test_notify_forms_differing_only_in_a_slots_start_text_share_one_flow_
                 elements=[
                     DisplayBlock(kind="body", slot="total", text=text),
                     FieldElement(kind="field", name="note"),
-                    FieldElement(kind="field", name="qty"),
+                    FieldElement(kind="field", name="level"),
                 ],
             )
         ]
@@ -987,7 +987,7 @@ async def test_notify_forms_differing_only_in_a_slots_start_text_share_one_flow_
                 "elements": [
                     {"kind": "body", "slot": "total"},
                     {"kind": "field", "name": "note"},
-                    {"kind": "field", "name": "qty"},
+                    {"kind": "field", "name": "level"},
                 ],
                 "kind": "input",
             }
@@ -1582,7 +1582,11 @@ async def test_a_native_shapes_only_ask_stays_static_without_key_material(
 ):
     import json
 
-    schema = {"type": "object", "properties": {"code": {"type": "string", "pattern": "^[0-9]{4}$"}}}
+    schema = {
+        "type": "object",
+        "properties": {"code": {"type": "string", "pattern": "^[0-9]{4}$"}},
+        "required": ["code"],
+    }
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-static"))
     fake_httpx.responses.append(_published())
@@ -2125,7 +2129,7 @@ async def test_a_notify_form_with_a_picture_link_writes_one_sidecar_without_pict
             elements=[
                 DisplayBlock(kind="image", src=_PICTURE_LINK),
                 FieldElement(kind="field", name="note"),
-                FieldElement(kind="field", name="qty"),
+                FieldElement(kind="field", name="level"),
             ],
         )
     ]
@@ -2135,7 +2139,7 @@ async def test_a_notify_form_with_a_picture_link_writes_one_sidecar_without_pict
             "elements": [
                 {"kind": "image", "src": base64.b64encode(PICTURE_JPEG).decode()},
                 {"kind": "field", "name": "note"},
-                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "level"},
             ],
             "kind": "input",
         }
@@ -2166,7 +2170,7 @@ async def test_a_notify_form_with_a_dead_picture_link_sends_nothing_not_even_its
             elements=[
                 DisplayBlock(kind="image", src=_PICTURE_LINK),
                 FieldElement(kind="field", name="note"),
-                FieldElement(kind="field", name="qty"),
+                FieldElement(kind="field", name="level"),
             ],
         )
     ]
@@ -2255,7 +2259,7 @@ async def test_a_notify_form_with_an_unknown_stored_picture_sends_nothing_not_ev
             elements=[
                 DisplayBlock(kind="image", src=_STORED_PICTURE),
                 FieldElement(kind="field", name="note"),
-                FieldElement(kind="field", name="qty"),
+                FieldElement(kind="field", name="level"),
             ],
         )
     ]
@@ -2306,7 +2310,7 @@ async def test_a_notify_form_with_a_picture_link_that_cannot_be_parsed_sends_not
             elements=[
                 DisplayBlock(kind="image", src=_UNPARSABLE_PICTURE_LINK),
                 FieldElement(kind="field", name="note"),
-                FieldElement(kind="field", name="qty"),
+                FieldElement(kind="field", name="level"),
             ],
         )
     ]
@@ -2352,7 +2356,7 @@ async def test_a_notify_form_whose_picture_misses_the_time_limit_sends_nothing(
             elements=[
                 DisplayBlock(kind="image", src=_PICTURE_LINK),
                 FieldElement(kind="field", name="note"),
-                FieldElement(kind="field", name="qty"),
+                FieldElement(kind="field", name="level"),
             ],
         )
     ]
@@ -2399,7 +2403,7 @@ async def test_a_notify_form_the_channel_cannot_render_is_refused_before_its_pic
             elements=[
                 DisplayBlock(kind="image", src=_PICTURE_LINK),
                 FieldElement(kind="field", name="note"),
-                FieldElement(kind="field", name="qty"),
+                FieldElement(kind="field", name="level"),
             ],
         )
     ]

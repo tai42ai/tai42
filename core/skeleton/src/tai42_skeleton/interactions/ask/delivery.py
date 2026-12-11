@@ -25,7 +25,7 @@ from tai42_contract.interactions import (
 from tai42_skeleton.channels.send_span import send_span
 from tai42_skeleton.conversations.models import AskSend
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult
@@ -81,16 +81,11 @@ async def emit_delivery_failed(*, channel: str, interaction_id: str, recipient: 
         "recipient": recipient,
         "error": error,
     }
-    try:
-        await hooks_cache.get_hooks_manager().on_event(topic=helper.DELIVERY_FAILED_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "ask: failed to emit %r for the abandoned delivery on channel %r interaction %s",
-            helper.DELIVERY_FAILED_EVENT_TOPIC,
-            channel,
-            interaction_id,
-            exc_info=True,
-        )
+    await emit_platform_event(
+        helper.DELIVERY_FAILED_EVENT_TOPIC,
+        payload,
+        failure_desc=f"for the abandoned delivery on channel {channel!r} interaction {interaction_id}",
+    )
 
 
 def build_delivery_frame(

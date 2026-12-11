@@ -90,14 +90,16 @@ async def test_bridged_form_renders_readable_fields(handler, channels, fake_redi
     await _seed_pending_form()
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "ship it", "qty": "7"})))
+    result = await handler(
+        signed_request(form_reply_payload({"flow_token": "int-1", "note": "looks good", "level": "7"}))
+    )
 
     assert result.status_code == 200
     assert not await _pending_intact(fake_redis)  # released by the ladder (mirrored)
-    assert channels.inbound_calls[0].answer == {"note": "ship it", "qty": 7}  # coerced dict forwarded
+    assert channels.inbound_calls[0].answer == {"note": "looks good", "level": 7}  # coerced dict forwarded
     bridged = channels.inbound_calls[0].bridge.bridge_text
-    assert "note: ship it" in bridged
-    assert "qty: 7" in bridged  # coerced to int, rendered as a labelled field line
+    assert "note: looks good" in bridged
+    assert "level: 7" in bridged  # coerced to int, rendered as a labelled field line
     assert "{" not in bridged  # not a raw JSON dump
     assert channels.inbound_calls[0].bridge.provider_message_id == _WAMID
 
@@ -120,10 +122,10 @@ def test_render_form_answer_with_a_nested_value_uses_json_not_repr():
         timeout_at=datetime.now(UTC),
         schema={"properties": {"tags": {"title": "Tags"}, "note": {"title": "Note"}}},
     )
-    rendered = _render_answer_for_bridge({"tags": ["a", "b"], "note": "ship it"}, pending)
+    rendered = _render_answer_for_bridge({"tags": ["a", "b"], "note": "looks good"}, pending)
     assert 'Tags: ["a", "b"]' in rendered
     assert "['a', 'b']" not in rendered  # never a Python repr
-    assert "Note: ship it" in rendered  # scalar rendering unchanged
+    assert "Note: looks good" in rendered  # scalar rendering unchanged
 
 
 def test_render_form_answer_with_a_boolean_renders_json_not_python_repr():

@@ -245,13 +245,13 @@ def test_template_document_rejects_a_bad_name(name: str):
 # Origins, context, and the read/apply/audit shapes
 # --------------------------------------------------------------------------- #
 def test_write_origin_carries_only_consumer_facts():
-    origin = WriteOrigin(consumer="planner", meta={"node": "n1"}, run_id="r1", op_id="e:planner:k")
+    origin = WriteOrigin(consumer="planner", meta={"source": "s1"}, run_id="r1", op_id="e:planner:k")
     # A consumer cannot supply door/actor/turn_id — they are absent from its model.
     with pytest.raises(ValidationError):
         WriteOrigin.model_validate({"consumer": "planner", "door": "hook"})
     assert origin.consumer == "planner"
     # ``meta`` is an opaque bag stored and echoed verbatim — the platform reads no key from it.
-    assert origin.meta == {"node": "n1"}
+    assert origin.meta == {"source": "s1"}
 
 
 def test_write_origin_meta_is_bounded_and_must_be_a_json_object():

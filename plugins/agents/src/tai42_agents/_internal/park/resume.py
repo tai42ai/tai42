@@ -344,7 +344,7 @@ async def _fire_failed_terminal(
     """
     index = agents_park_index()
     if not await lease.holds():
-        raise LeaseLostError(lease.thread_id, lease.superstep)
+        raise LeaseLostError(lease.thread_id, lease.step)
     if routing is not None:
         outcome = await fire_terminal_chain(routing, failed)
         await index.finalize(lease, member_ids=member_ids, resolution="terminal", value=outcome)

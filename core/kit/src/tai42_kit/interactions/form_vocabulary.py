@@ -10,7 +10,9 @@ the rest of the vocabulary.
 
 from __future__ import annotations
 
+import datetime
 import math
+import re
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final
@@ -34,6 +36,7 @@ __all__ = [
     "evaluate_visible_when",
     "field_names_of",
     "hidden_fields",
+    "range_end_floors",
 ]
 
 #: The ``kind`` of a page element that is an input field; every other kind is a display block.
@@ -109,6 +112,44 @@ def drawn_number_bounds(prop: Mapping[str, Any]) -> tuple[int | float | None, in
         low = math.ceil(low) if low is not None else None
         high = math.floor(high) if high is not None else None
     return low, high
+
+
+def _written_date(value: Any) -> str | None:
+    # A ``format: date`` value that names a real calendar day, else None.
+    if not isinstance(value, str) or re.fullmatch(FORMAT_PATTERNS["date"], value) is None:
+        return None
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def range_end_floors(properties: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, str]:
+    """The lower bound each date-range END draws from its START's current value, by END name.
+
+    An END (a ``format: date`` property whose ``rangeStart`` names a declared ``format: date``
+    property) gets an entry while its START is shown for ``values`` and holds a real calendar date,
+    and its own ``minDate`` is absent or earlier than that date: the entry is the START's date, so
+    the END's date control draws no day before the START. The bound shapes only what a surface
+    draws; the answer's check keeps reading the declared schema and judges the order itself.
+    """
+    hidden = hidden_fields(properties, values)
+    floors: dict[str, str] = {}
+    for name, end in properties.items():
+        if not isinstance(end, Mapping) or end.get("format") != "date":
+            continue
+        start_name = end.get("rangeStart")
+        if not isinstance(start_name, str) or start_name in hidden:
+            continue
+        start = properties.get(start_name)
+        if not isinstance(start, Mapping) or start.get("format") != "date":
+            continue
+        date = _written_date(values.get(start_name))
+        own_min = end.get("minDate")
+        if date is not None and not (isinstance(own_min, str) and own_min >= date):
+            floors[str(name)] = date
+    return floors
 
 
 def evaluate_visible_when(predicate: Mapping[str, Any], values: Mapping[str, Any]) -> bool:

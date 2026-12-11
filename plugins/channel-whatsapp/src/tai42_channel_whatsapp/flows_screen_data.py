@@ -40,6 +40,8 @@ class RenderSpec:
     every screen declares their carriers (:func:`_every_screen_decls`).
     ``boolean_words`` maps a boolean field to the
     ``(true, false)`` words its review readback draws, for the fields whose caller set at least one.
+    ``floor_ends`` are the date-range ENDs whose picker draws the floor their START gives
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_ends`).
     """
 
     properties: dict[str, Any]
@@ -59,6 +61,7 @@ class RenderSpec:
     err_fields: frozenset[str]
     askless_endpoint: bool
     boolean_words: dict[str, tuple[str, str]]
+    floor_ends: frozenset[str]
 
 
 def _error_decl() -> dict[str, Any]:
@@ -102,7 +105,14 @@ def screen_data_model(
     for name in rendered:
         if name not in merged_ends:
             data_model.update(
-                field_data_decls(name, spec.properties[name], spec.option_fields, spec.names, _range_end(name, spec))
+                field_data_decls(
+                    name,
+                    spec.properties[name],
+                    spec.option_fields,
+                    spec.names,
+                    _range_end(name, spec),
+                    floored=name in spec.floor_ends,
+                )
             )
         if name in spec.err_fields and name not in merged_ends:
             data_model[f"{spec.names[name]}__err"] = _range_error_decl() if name in merged_starts else _error_decl()
@@ -143,7 +153,9 @@ def _every_screen_decls(spec: RenderSpec) -> dict[str, Any]:
         decls[form_line_carrier(member)] = _error_decl()
     for name, end in date_field_ends(list(spec.properties), spec.properties, spec.range_merges):
         end_prop = spec.properties[end] if end is not None else None
-        decls.update(date_bound_decls(spec.names[name], spec.properties[name], end_prop))
+        decls.update(
+            date_bound_decls(spec.names[name], spec.properties[name], end_prop, floored=name in spec.floor_ends)
+        )
     return decls
 
 
@@ -158,7 +170,14 @@ def later_carriers(later_fields: list[str], later_pages: list[dict[str, Any]], s
     for name in later_fields:
         if name not in merged_ends:
             forward.update(
-                forward_field_data(name, spec.properties[name], spec.option_fields, spec.names, _range_end(name, spec))
+                forward_field_data(
+                    name,
+                    spec.properties[name],
+                    spec.option_fields,
+                    spec.names,
+                    _range_end(name, spec),
+                    floored=name in spec.floor_ends,
+                )
             )
         if name in spec.err_fields and name not in merged_ends:
             forward[f"{spec.names[name]}__err"] = f"${{data.{spec.names[name]}__err}}"

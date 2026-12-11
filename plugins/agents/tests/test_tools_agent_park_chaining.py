@@ -37,7 +37,7 @@ from tai42_kit.interactions.park_index import (
     DriveInProgressError,
     ResolutionRecord,
     entry_ttl_seconds,
-    superstep_id,
+    step_id,
 )
 from tai42_kit.settings import reset_all_settings
 
@@ -710,7 +710,7 @@ async def _park_under_caller(
         reset_chained_resume(token)
     assert isinstance(receipt, SuspendedInteraction)
     assert receipt.interaction_ids == ["i-own"]
-    return ask, superstep_id(["i-own"])
+    return ask, step_id(["i-own"])
 
 
 @pytest.mark.parametrize("reply_failed", [False, True])

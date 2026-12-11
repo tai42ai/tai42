@@ -17,7 +17,7 @@ from tai42_skeleton.tools.template_refs import TemplateRefsRegistry
 
 
 def _extractor(kwargs: dict[str, Any]) -> list[TemplateRef]:
-    return [TemplateRef(id="t/one", site="node 'a' expr")]
+    return [TemplateRef(id="t/one", site="item 'a' expr")]
 
 
 def test_the_registry_answers_the_extractor_per_tool_name_and_resets() -> None:

@@ -21,6 +21,7 @@ from typing import Any
 
 from tai42_contract.conversations import Person, TargetConversationConfig
 
+from tai42_skeleton.conversations.delivery_events import ANNOUNCED_STATUSES
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.persons import _address_key_of
 from tai42_skeleton.conversations.record_scripts import _INDEXED_STATUSES
@@ -119,6 +120,10 @@ class _Writers:
                 if row is not None and row.get("writer") == door:
                     row["writer"] = person_id
         self._fake._drop(held)
+
+
+#: The stored statuses a landing script answers with its row.
+_ANNOUNCED = frozenset(status.value for status in ANNOUNCED_STATUSES)
 
 
 class FakeRecordRedis:
@@ -483,10 +488,23 @@ class FakeRecordRedis:
             self._zsets.get(index_key, {}).pop(member, None)
         self._zsets.setdefault(index_keys[-1], {})[member] = float(score)
 
+    @staticmethod
+    def _answer(code: int, detail: str = "") -> list:
+        """A landing script's answer that carries no row, as ``record_scripts._LANDING_LIB``'s ``answer``."""
+        return [code, detail, []]
+
+    def _landed(self, record_key: str, code: int, detail: str = "") -> list:
+        """A landing script's answer, with the row as stored when it stands in an announced status."""
+        row = self._hashes.get(record_key, {})
+        if row.get("delivery_status") in _ANNOUNCED:
+            return [code, detail, [item for field in row.items() for item in field]]
+        return self._answer(code, detail)
+
     # -- the record and person scripts that stamp and read a route-keyed thread's writers -----
     def _create_script(self, keys: list[str], argv: list[str]) -> list:
         # The shared layout with the routing row, then the optional dedupe key, mode key, person
-        # group and inbound ref key, each announced by its ARGV flag.
+        # group and inbound ref key with its conversation's newest-inbound key, each announced by
+        # its ARGV flag.
         record_key, message_id, thread_id = keys[0], argv[7], argv[9]
         thread_key, route_threads_key, route_row_key = keys[_N + 2], keys[_N + 3], keys[_N + 4]
         slot = _N + 5
@@ -498,13 +516,14 @@ class FakeRecordRedis:
         if argv[13] != "":
             person_row, person_mark, person_routes = keys[slot : slot + 3]
             slot += 3
+        newest_key = None
         if argv[15] != "":
-            ref_key = keys[slot]
+            ref_key, newest_key = keys[slot], keys[slot + 1]
         claimed = self._strings.get(claim_key) if claim_key is not None else None
         if claimed is not None and claimed != message_id:
-            return [-1, claimed]
+            return self._answer(-1, claimed)
         if person_row is not None and (not self._exists(person_row) or self._exists(person_mark or "")):
-            return [-2, ""]
+            return self._answer(-2)
         self._hashes.setdefault(record_key, {}).update(
             data=argv[0],
             delivery_status=argv[1],
@@ -532,6 +551,9 @@ class FakeRecordRedis:
                 self._sadd(person_routes, argv[14])
         if ref_key is not None:
             self._own_ref(record_key, ref_key, message_id, argv[15])
+        if newest_key is not None:
+            self._strings[newest_key] = argv[18]
+            self.ttl_ms[newest_key] = int(argv[15])
         if claim_key is not None and claimed is None:
             self._strings[claim_key] = message_id
         # As the script's EXPIRE: lands only on a live key, never recreates a missing one.
@@ -539,7 +561,7 @@ class FakeRecordRedis:
             self.ttl_ms[mode_key] = int(argv[12]) * 1000
         if argv[16] != "":
             _Writers(self, argv[17]).stamp(thread_id, argv[16], record_key)
-        return [indexed, message_id]
+        return self._landed(record_key, indexed, message_id)
 
     def _memory_appended_script(self, keys: list[str], argv: list[str]) -> int:
         if "data" not in self._hashes.get(keys[0], {}):
@@ -599,18 +621,18 @@ class FakeRecordRedis:
             person_row, person_mark, person_routes = keys[after : after + 3]
             after += 3
         if not self._exists(record_key):
-            return [-1, "gone"]
+            return self._answer(-1, "gone")
         row = self._hashes.get(record_key, {})
         status = row.get("delivery_status")
         if status != DeliveryStatus.SENDING.value:
-            return [-2, status or ""]
+            return self._answer(-2, status or "")
         forgotten = row.get("forgotten_threads")
         if forgotten and place_thread in json.loads(forgotten):
             self._delete_row(keys, record_key, message_id)
-            return [-1, "forgotten"]
+            return self._answer(-1, "forgotten")
         if person_row is not None and (not self._exists(person_row) or self._exists(person_mark or "")):
             self._delete_row(keys, record_key, message_id)
-            return [-1, "person_closed"]
+            return self._answer(-1, "person_closed")
         final = write(after)
         self._srem(keys[_N + 5], message_id)
         if landing_door != "":
@@ -624,7 +646,7 @@ class FakeRecordRedis:
             self._zsets.setdefault(keys[_N + 3], {})[place_thread] = float(created)
             if person_routes is not None:
                 self._sadd(person_routes, route_name)
-        return [placed, final]
+        return self._landed(record_key, placed, final)
 
     def _complete_send_script(self, keys: list[str], argv: list[str]) -> list:
         record_key, message_id = keys[0], argv[4]
@@ -694,14 +716,14 @@ class FakeRecordRedis:
             write=write,
         )
 
-    def _ask_reply_script(self, keys: list[str], argv: list[str]) -> int:
+    def _ask_reply_script(self, keys: list[str], argv: list[str]) -> list:
         record_key, message_id = keys[0], argv[1]
         if not self._exists(record_key):
-            return -1
+            return self._answer(-1)
         row = self._hashes.get(record_key, {})
         status = row.get("delivery_status")
         if status != argv[5]:
-            return -3
+            return self._answer(-3)
         row.update(ask_reply=argv[0], updated_at=argv[2])
         settles = status in ("provisional", "failed", "outcome_unknown")
         if settles:
@@ -714,7 +736,8 @@ class FakeRecordRedis:
             self._own_ref(record_key, keys[_N + 2], message_id, argv[3])
         if settles:
             self._refresh_refs(record_key, argv[3])
-        return 1
+            return self._landed(record_key, 1)
+        return self._answer(1)
 
     def _forget_sending_script(self, keys: list[str], argv: list[str]) -> int:
         inflight, record_key = keys[0], keys[1]
@@ -1097,9 +1120,9 @@ class FakeRecordRedis:
             return 1
         if "conversations:record:complete_silent" in script:
             if status is None:
-                return -1
+                return self._answer(-1)
             if status != "accepted":
-                return 0
+                return self._answer(0)
             h.update(  # type: ignore[union-attr]
                 data=argv[0], delivery_status="silent", updated_at=argv[1], intake_claim="", claim=""
             )
@@ -1108,16 +1131,16 @@ class FakeRecordRedis:
             self._reindex(threaded, argv[3], argv[4])
             if self._zsets.get(thread_keys[0]):
                 self._zsets.setdefault(thread_keys[1], {})[argv[5]] = float(argv[1])
-            return 1
+            return self._landed(key, 1)
         if "conversations:record:merge" in script or "conversations:record:supersede" in script:
             # The channel-door overlap terminals share the ``complete_silent`` shape, differing
             # only in the status literal they stamp; both apply the retention TTL and re-stamp a
             # live thread. The record's content (ARGV[1]) already carries the successor_id.
             terminal = "merged" if "conversations:record:merge" in script else "superseded"
             if status is None:
-                return -1
+                return self._answer(-1)
             if status != "accepted":
-                return 0
+                return self._answer(0)
             h.update(  # type: ignore[union-attr]
                 data=argv[0], delivery_status=terminal, updated_at=argv[1], intake_claim="", claim=""
             )
@@ -1126,7 +1149,7 @@ class FakeRecordRedis:
             self._reindex(threaded, argv[3], argv[4])
             if self._zsets.get(thread_keys[0]):
                 self._zsets.setdefault(thread_keys[1], {})[argv[5]] = float(argv[1])
-            return 1
+            return self._landed(key, 1)
         if "conversations:record:intake_claim" in script:
             now, lease, token = float(argv[0]), float(argv[1]), argv[2]
             if status is None:
@@ -1157,11 +1180,11 @@ class FakeRecordRedis:
             return 1
         if "conversations:record:provisional" in script:
             if status is None:
-                return -1
+                return self._answer(-1)
             if status in ("delivered", "failed", "shed"):
-                return 0
+                return self._answer(0)
             if self._foreign_lease(h, now=argv[3], token=argv[4]):
-                return -3
+                return self._answer(-3)
             parked = h.get("pending_receipt", "") if h else ""
             if parked:
                 # A receipt staged during the send terminalises the record in this same step,
@@ -1182,7 +1205,7 @@ class FakeRecordRedis:
                     self._zsets.get(index_key, {}).pop(member, None)
                 terminal_index = indexes[3] if parked == "delivered" else indexes[4]
                 self._zsets.setdefault(terminal_index, {})[member] = float(argv[8])
-                return 2 if parked == "delivered" else 3
+                return self._landed(key, 2 if parked == "delivered" else 3)
             h.update(  # type: ignore[union-attr]
                 delivery_status="provisional",
                 sends=argv[0],
@@ -1192,16 +1215,16 @@ class FakeRecordRedis:
                 claim="",
             )
             self._reindex(indexes, argv[5], argv[6])
-            return 1
+            return self._landed(key, 1)
         if "conversations:record:delivered" in script:
             if status is None:
-                return -1
+                return self._answer(-1)
             if status in ("failed", "shed"):
-                return -2
+                return self._answer(-2)
             if status == "delivered":
-                return 0
+                return self._answer(0)
             if self._foreign_lease(h, now=argv[2], token=argv[4]):
-                return -3
+                return self._answer(-3)
             h.update(  # type: ignore[union-attr]
                 delivery_status="delivered",
                 sends=argv[0],
@@ -1213,16 +1236,16 @@ class FakeRecordRedis:
             self.ttl_ms[key] = int(argv[3])
             self._refresh_refs(key, argv[3])
             self._reindex(indexes, argv[5], argv[6])
-            return 1
+            return self._landed(key, 1)
         if "conversations:record:failed" in script:
             if status is None:
-                return -1
+                return self._answer(-1)
             if status in ("delivered", "shed", "provisional"):
-                return -2
+                return self._answer(-2)
             if status == "failed":
-                return 0
+                return self._answer(0)
             if self._foreign_lease(h, now=argv[1], token=argv[3]):
-                return -3
+                return self._answer(-3)
             parked = h.get("pending_receipt", "") if h else ""
             h.update(  # type: ignore[union-attr]
                 delivery_status="failed",
@@ -1236,49 +1259,49 @@ class FakeRecordRedis:
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])
             self._reindex(indexes, argv[4], argv[5])
-            return 2 if parked else 1
+            return self._landed(key, 2 if parked else 1)
         if "conversations:record:unreadable" in script:
             # The sweep-owned terminal write: no lease token is threaded, a corrupt row's status
             # is read opaquely, and a provisional row (which the failed script refuses) is owned.
             if h is None:
-                return -1
+                return self._answer(-1)
             if status == "failed":
-                return 0
+                return self._answer(0)
             if status in ("delivered", "shed"):
-                return -2
+                return self._answer(-2)
             if self._foreign_lease(h, now=argv[0], token=""):
-                return -3
+                return self._answer(-3)
             parked = h.get("pending_receipt", "") if h else ""
             h.update(delivery_status="failed", claim="", grace_deadline="", updated_at=argv[0], pending_receipt="")
             self.ttl_ms[key] = int(argv[1])
             self._refresh_refs(key, argv[1])
             self._reindex(indexes, argv[2], argv[3])
-            return 2 if parked else 1
+            return self._landed(key, 2 if parked else 1)
         if "conversations:record:receipt" in script:
             target = argv[0]
             if status is None:
-                return -1
+                return self._answer(-1)
             if status == target:
-                return 0
+                return self._answer(0)
             if status in ("delivered", "failed", "shed"):
-                return -2
+                return self._answer(-2)
             if status == "pending_delivery":
                 # The send is still in flight: stage the receipt on the record for the completing
                 # provisional write to apply; first parked wins.
                 parked = h.get("pending_receipt", "") if h else ""
                 if parked == target:
-                    return 0
+                    return self._answer(0)
                 if parked:
-                    return -2
+                    return self._answer(-2)
                 h["pending_receipt"] = target  # type: ignore[index]
-                return 2
+                return self._answer(2)
             if status != "provisional":
-                return -3
+                return self._answer(-3)
             h.update(delivery_status=target, updated_at=argv[1], claim="", grace_deadline="")  # type: ignore[union-attr]
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])
             self._reindex(indexes, argv[3], argv[4])
-            return 1
+            return self._landed(key, 1)
         if "conversations:record:unindex" in script:
             return sum(1 for index_key in indexes if self._zsets.get(index_key, {}).pop(argv[0], None) is not None)
         if "conversations:thread:prune" in script:

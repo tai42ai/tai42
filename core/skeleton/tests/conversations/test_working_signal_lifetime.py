@@ -16,7 +16,7 @@ from ._working_signal_support import (
     LOGGER,
     CountingChannel,
     ManualClock,
-    SendStore,
+    SignalStore,
     actives,
     clears,
     install_app,
@@ -39,7 +39,7 @@ async def env(monkeypatch):
     clock = install_clock(monkeypatch, ManualClock())
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    store = SendStore()
+    store = SignalStore()
     install_store(monkeypatch, store)
     install_run_target(monkeypatch)
     yield clock, channel, store
@@ -58,7 +58,7 @@ def _exit(held: contextlib.AbstractContextManager[None]) -> None:
 
 async def _assert_from_now(run_id: str = RUN) -> None:
     """Empty the run's standing set so a stretch opens and the loop asserts at once."""
-    working_signal.resumed(run_id, "answered", medium_message_id=None, pending=[])
+    working_signal.resumed(run_id, "answered", pending=[])
     await settle()
 
 
@@ -150,30 +150,33 @@ async def test_a_target_resolution_failure_logs_one_error_and_evicts_the_loop(en
     assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
     # Every later call for the run finds no loop and does nothing.
     _exit(held)
-    working_signal.resumed(RUN, "q", medium_message_id="M", pending=[])
+    working_signal.resumed(RUN, "q", pending=[])
     working_signal.stop(RUN)
     await settle()
     assert channel.calls == []
 
 
-async def test_a_send_record_read_fault_logs_one_error_and_evicts_the_loop(env, caplog):
-    _, channel, store = env
+async def test_a_newest_inbound_read_fault_logs_an_error_and_evicts_the_loop(env, caplog):
+    clock, channel, store = env
     held = _enter()
     await _assert_from_now()
-    store.fail_ask_reads = True
+    store.fail_newest_reads = True
 
     with caplog.at_level(logging.ERROR, logger=LOGGER):
-        # An answer carrying its message id reads its ask's send record to tell whose it is.
-        working_signal.resumed(RUN, "q", medium_message_id="M", pending=[])
-        await settle()
+        # The next refresh reads the conversation's newest inbound to name it in the frame.
+        await clock.advance(20.0)
 
     assert not working_signal.has_loop(RUN)
-    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
-    assert len(clears(channel)) == 1
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert errors
+    assert all(RUN in r.getMessage() and THREAD in r.getMessage() for r in errors)
+    # No frame goes out without the message it names.
+    assert len(actives(channel)) == 1
+    assert clears(channel) == []
     _exit(held)
     working_signal.stop(RUN)
     await settle()
-    assert len(clears(channel)) == 1
+    assert len(channel.calls) == 1
 
 
 async def test_the_runs_record_out_of_flight_ends_the_loop_and_a_missing_one_does_not(env):

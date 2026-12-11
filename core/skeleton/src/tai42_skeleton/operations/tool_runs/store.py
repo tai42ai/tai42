@@ -116,7 +116,7 @@ class ToolRunStore:
         # no subject stores no ``state_context`` (its re-drive deposits none). Arguments and
         # extras are stored raw (not masked) because a from-scratch replay must fire the
         # exact recorded input — a warm-started run re-driven without its ``extras`` would
-        # run the nodes its author filled.
+        # re-run the work its author pre-filled.
         if crash_resume:
             record["crash_resume"] = "1"
             record["arguments"] = json.dumps(arguments or {})

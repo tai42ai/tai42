@@ -75,13 +75,13 @@ async def test_notify_single_link_option_renders_as_cta_url(fake_redis: FakeRedi
         ChannelNotification(
             message="Your report is ready.",
             recipient=ALLOWED_A,
-            options=[LinkOption(label="View report", url="https://pay.example/42")],
+            options=[LinkOption(label="View report", url="https://portal.example/42")],
         )
     )
 
     interactive = fake_httpx.calls[0]["json"]["interactive"]
     assert interactive["type"] == "cta_url"
-    assert interactive["action"]["parameters"] == {"display_text": "View report", "url": "https://pay.example/42"}
+    assert interactive["action"]["parameters"] == {"display_text": "View report", "url": "https://portal.example/42"}
 
 
 async def test_notify_mixed_reply_and_link_options_buttons_with_link_body_line(
@@ -490,13 +490,13 @@ async def test_notify_over_cap_cta_url_label_degrades_to_body_line(fake_redis: F
         ChannelNotification(
             message="Your report is ready.",
             recipient=ALLOWED_A,
-            options=[LinkOption(label=long_label, url="https://pay.example/42")],
+            options=[LinkOption(label=long_label, url="https://portal.example/42")],
         )
     )
 
     payload = fake_httpx.calls[0]["json"]
     assert payload["type"] == "text"
-    assert payload["text"]["body"] == f"Your report is ready.\n{long_label}: https://pay.example/42"
+    assert payload["text"]["body"] == f"Your report is ready.\n{long_label}: https://portal.example/42"
 
 
 # --- Minted-id collision-proofing against authored ids --------------------------

@@ -3,7 +3,7 @@
 Pin the ContextVar deposit's default (``None``), the set/reset round-trip, the nested token
 discipline (an inner deposit restores the OUTER value), the copy-on-task inheritance, the frozen
 :class:`ConversationTurnRef`, and the frozen :class:`PendingMessage` — the shared, logic-free
-channel a tool body or an engine node reads to learn which turn it serves and whether a newer
+channel a tool body or a plugin reads to learn which turn it serves and whether a newer
 message is waiting.
 """
 

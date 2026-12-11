@@ -276,16 +276,18 @@ class WhatsAppChannel:
         *,
         recipient: str,
         sender_identity: str | None = None,
-        provider_message_id: str | None = None,
+        medium_message_id: str | None = None,
         active: bool = True,
     ) -> None:
-        """Assert the "working-on-it" typing indicator against the inbound message.
+        """Assert the "working-on-it" typing indicator against the participant's newest message.
 
         Meta ties the typing indicator to the mark-as-read request for a specific
         inbound ``wamid`` and offers no explicit stop — it dismisses on the reply or
-        after 25 s — so ``active=False`` is a documented no-op. With no inbound
-        ``provider_message_id`` there is no message to attach typing to, so the call
-        returns quietly. Otherwise it resolves the sending ``phone_number_id`` exactly
+        after 25 s — so ``active=False`` is a documented no-op. ``medium_message_id`` is
+        the participant's newest WhatsApp message as the platform recorded it, whatever
+        resumed the run. With none (the participant wrote nothing within the retention,
+        as on a conversation the operator started) there is no message to attach typing
+        to, so the call returns quietly. Otherwise it resolves the sending ``phone_number_id`` exactly
         as ``notify`` does (``sender_identity`` else the configured default) and
         re-sends the combined read+typing body (re-marking read is idempotent). A send
         failure raises ``ChannelDeliveryError`` for the caller's refresh loop to log
@@ -293,7 +295,7 @@ class WhatsAppChannel:
         """
         if not active:
             return
-        if provider_message_id is None:
+        if medium_message_id is None:
             return
         if sender_identity is not None:
             phone_number_id = sender_identity
@@ -301,4 +303,4 @@ class WhatsAppChannel:
             phone_number_id = require_delivery_setting(
                 whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
             )
-        await mark_read_typing(phone_number_id, provider_message_id)
+        await mark_read_typing(phone_number_id, medium_message_id)

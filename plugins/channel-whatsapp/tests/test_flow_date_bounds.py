@@ -324,10 +324,11 @@ def test_a_range_pair_whose_start_is_a_choice_draws_two_controls():
     schema = _pair_schema({"enum": ["2026-04-01", "2026-04-02"]}, {"minDate": "2026-04-01"})
     flow_json, _ = build_form_flow(schema, _PAIR_PAGES)
     assert _control(flow_json, "start", 1)["type"] != "CalendarPicker"
-    assert _control(flow_json, "end", 1)["min-date"] == "${data.end__min}"
+    assert _control(flow_json, "end", 1)["min-date"] == "${data.end__floor}"
     data = build_flow_data(schema, {}, {}, _PAIR_PAGES)
     assert data["start__init"] == ""
-    assert data["end__min"] == "2026-04-01"
+    assert data["end__floor"] == "2026-04-01"
+    assert "end__min" not in data
     assert "start__min" not in data
 
 
@@ -347,3 +348,88 @@ def test_an_endpoint_driven_form_refuses_a_property_named_like_a_bound_carrier()
     )
     with pytest.raises(ChannelInputError, match="collide"):
         build_form_flow(schema)
+
+
+def test_an_endpoint_driven_form_refuses_a_property_named_like_a_range_ends_floor_carrier():
+    schema = _pair_schema({}, {})
+    schema["properties"]["end__floor"] = {"type": "string"}
+    with pytest.raises(ChannelInputError, match="collide"):
+        build_form_flow(schema, _SPLIT_PAIR_PAGES)
+
+
+# --- a two-picker range END: its picker's lower bound is its floor carrier ------------------------------
+
+# A review page keeps a same-screen pair two pickers.
+_SPLIT_PAIR_PAGES = [
+    {"title": "Dates", "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}]},
+    {"title": "Check", "elements": [], "kind": "review"},
+]
+_CROSS_PAIR_PAGES = [
+    {"title": "One", "elements": [{"kind": "field", "name": "start"}]},
+    {"title": "Two", "elements": [{"kind": "field", "name": "end"}]},
+]
+_FLOOR_DECL = {"type": "string", "__example__": ""}
+
+
+def test_a_two_picker_end_binds_its_min_date_to_its_floor_carrier():
+    schema = _pair_schema({}, {"minDate": "2026-04-01", "maxDate": "2026-06-30"})
+    flow_json, _ = build_form_flow(schema, _SPLIT_PAIR_PAGES)
+    end = _control(flow_json, "end")
+    assert end["min-date"] == "${data.end__floor}"
+    assert end["max-date"] == "${data.end__max}"
+    data_model = flow_json["screens"][0]["data"]
+    assert data_model["end__floor"] == _FLOOR_DECL
+    assert "end__min" not in data_model
+    # The START draws its own bounds only.
+    assert "min-date" not in _control(flow_json, "start")
+    data = build_flow_data(schema, {}, {}, _SPLIT_PAIR_PAGES)
+    assert data["end__floor"] == "2026-04-01"
+    assert data["end__max"] == "2026-06-30"
+    assert "end__min" not in data
+
+
+def test_a_two_picker_end_without_its_own_min_date_starts_with_no_floor():
+    schema = _pair_schema({}, {})
+    flow_json, _ = build_form_flow(schema, _SPLIT_PAIR_PAGES)
+    assert _control(flow_json, "end")["min-date"] == "${data.end__floor}"
+    assert build_flow_data(schema, {}, {}, _SPLIT_PAIR_PAGES)["end__floor"] == ""
+
+
+@pytest.mark.parametrize(
+    ("own", "start", "floor"),
+    [({}, "2026-05-04", "2026-05-04"), ({"minDate": "2026-05-09"}, "2026-05-04", "2026-05-09")],
+)
+def test_a_prefilled_start_floors_the_end_at_the_send(own: dict, start: str, floor: str):
+    schema = _pair_schema({}, own)
+    assert build_flow_data(schema, {"start": start}, {}, _SPLIT_PAIR_PAGES)["end__floor"] == floor
+
+
+def test_a_later_screens_end_declares_and_carries_its_floor_carrier():
+    schema = _pair_schema({}, {"minDate": "2026-04-01"})
+    flow_json, _ = build_form_flow(schema, _CROSS_PAIR_PAGES)
+    assert _control(flow_json, "end", 1)["min-date"] == "${data.end__floor}"
+    for index in range(2):
+        assert flow_json["screens"][index]["data"]["end__floor"] == _FLOOR_DECL, index
+        assert "end__min" not in flow_json["screens"][index]["data"], index
+    assert _footer_payload(flow_json, 0)["end__floor"] == "${data.end__floor}"
+
+
+def test_an_ask_less_two_picker_end_carries_its_floor_and_its_read_back_min_date():
+    schema = _pair_schema({}, {"minDate": "2026-04-01"})
+    flow_json, _ = build_form_flow(schema, _CROSS_PAIR_PAGES, askless=True)
+    assert _control(flow_json, "end", 1)["min-date"] == "${data.end__floor}"
+    for index in range(2):
+        data_model = flow_json["screens"][index]["data"]
+        assert data_model["end__floor"] == _FLOOR_DECL, index
+        assert data_model["end__min"] == _FLOOR_DECL, index
+    data = build_flow_data(schema, {}, {}, _CROSS_PAIR_PAGES, askless=True)
+    assert data["end__floor"] == "2026-04-01"
+    assert data["end__min"] == "2026-04-01"
+
+
+def test_an_end_whose_start_is_not_a_date_binds_its_own_min_date():
+    schema = _pair_schema({"format": "date-time"}, {"minDate": "2026-04-01"})
+    flow_json, _ = build_form_flow(schema, _SPLIT_PAIR_PAGES)
+    assert _control(flow_json, "end")["min-date"] == "${data.end__min}"
+    assert "end__floor" not in flow_json["screens"][0]["data"]
+    assert "end__floor" not in build_flow_data(schema, {}, {}, _SPLIT_PAIR_PAGES)

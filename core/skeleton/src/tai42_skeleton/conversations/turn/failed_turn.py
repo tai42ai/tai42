@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -54,8 +55,6 @@ async def _emit_turn_failed(record: ConversationRecord) -> None:
     keeps in ``error`` — never the inbound content. Best-effort: a hooks-manager failure is logged
     and swallowed so the event never changes the turn's stored outcome or its delivery.
     """
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
     payload = {
         "message_id": record.message_id,
         "thread_id": record.thread_id,
@@ -66,13 +65,8 @@ async def _emit_turn_failed(record: ConversationRecord) -> None:
         "inbound_kind": record.inbound_kind,
         "error": record.error,
     }
-    try:
-        await get_hooks_manager().on_event(topic=TURN_FAILED_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "conversations: failed to emit %r for the failed turn %s on route %r",
-            TURN_FAILED_EVENT_TOPIC,
-            record.message_id,
-            record.route_name,
-            exc_info=True,
-        )
+    await emit_platform_event(
+        TURN_FAILED_EVENT_TOPIC,
+        payload,
+        failure_desc=f"for the failed turn {record.message_id} on route {record.route_name!r}",
+    )

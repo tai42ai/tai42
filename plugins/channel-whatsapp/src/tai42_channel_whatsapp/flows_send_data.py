@@ -24,6 +24,8 @@ from tai42_channel_whatsapp.flows_choices import (
 from tai42_channel_whatsapp.flows_components import component_names
 from tai42_channel_whatsapp.flows_dates import (
     date_bound_values,
+    floor_carriers,
+    floor_ends,
     is_date_field,
     merged_range_bound_values,
     reads_bound_carriers,
@@ -79,7 +81,9 @@ def build_flow_data(
     (:func:`~tai42_channel_whatsapp.flows_dates.reads_bound_carriers`: a ``CalendarPicker``, or any
     date field of an ask-less endpoint-driven form) carries the values of the bounds its schema declares
     (:func:`~tai42_channel_whatsapp.flows_dates.date_bound_values`; a merged range START the pair's,
-    never looser than either end's, refused when they leave no date to pick). Every display slot
+    never looser than either end's, refused when they leave no date to pick); a date-range END whose
+    picker draws its START's floor carries that floor from the prefilled ``values``
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_carriers`). Every display slot
     of the form (the entry screen declares them all, as it does every field's carriers) carries
     its start value (:func:`slot_start_data`).
     Raises ``ChannelInputError``.
@@ -114,6 +118,7 @@ def build_flow_data(
     askless_endpoint = askless and form_endpoint_driven(
         properties, required, option_fields, names, range_merges, reacting=False, fields_by_screen=fields_by_screen
     )
+    floored = floor_ends(properties, option_fields, range_merges)
     data: dict[str, Any] = {}
     for name, prop in properties.items():
         if name in merged_ends:
@@ -126,7 +131,7 @@ def build_flow_data(
             continue
         data[f"{cname}__init"] = field_init_value(name, prop, values)
         if reads_bound_carriers(name, prop, option_fields, every_screen=askless_endpoint):
-            data.update(date_bound_values(cname, prop))
+            data.update(date_bound_values(cname, prop, floored=name in floored, every_screen=askless_endpoint))
         if isinstance(prop, dict) and is_choice_field(name, prop, option_fields):
             data[f"{cname}__ds"] = _choice_data_source(name, prop, options)
     data.update(
@@ -139,6 +144,7 @@ def build_flow_data(
             _CallerWords(field_invalid or {}, field_required or {}, form_lines or {}) if askless_endpoint else None,
         )
     )
+    data.update(floor_carriers(properties, names, option_fields, range_merges, list(properties), values))
     data.update(slot_start_data(resolved_pages, slot_datanames(resolved_pages)))
     return data
 

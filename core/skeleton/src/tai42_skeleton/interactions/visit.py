@@ -445,7 +445,6 @@ async def _resume_one(
         answer=answer,
         # A caller resume is not a medium message: it quotes nothing and carries no params.
         reply_to_medium_message_id=None,
-        medium_message_id=None,
         params=None,
         park_context=_mixed_context(ctx, park_candidates, request),
         park_asked_by=request.asked_by,
@@ -631,7 +630,7 @@ async def _open_step_sentinel(
     *,
     reported_owner: str | None = None,
 ) -> SuspendedInteraction | None:
-    """Build the re-park sentinel over the still-open ids of one super-step (user + caller).
+    """Build the re-park sentinel over the still-open ids of one step (user + caller).
 
     ``interaction_ids`` is every still-open id; ``caller_interaction_ids`` is the ``to="caller"``
     subset. ``resume_owner`` is the owner the run reporting the step named on its own sentinel
@@ -664,7 +663,7 @@ async def _open_step_sentinel(
     else:
         if len(owners) > 1:
             raise RuntimeError(
-                f"a suspended super-step's interactions carry differing resume owners {sorted(owners)}; "
+                f"a suspended step's interactions carry differing resume owners {sorted(owners)}; "
                 "one step has one resume owner"
             )
         owner = next(iter(owners), None)

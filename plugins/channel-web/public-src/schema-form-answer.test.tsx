@@ -256,6 +256,25 @@ describe('SchemaFormAnswer', () => {
     expect(onAnswer).toHaveBeenCalledWith('int-1', { day: '2024-01-15' });
   });
 
+  it("starts a date range END's picker at its START's date and follows the START", async () => {
+    const user = userEvent.setup();
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: {
+        from: { type: 'string', format: 'date', title: 'From' },
+        to: { type: 'string', format: 'date', title: 'To', rangeStart: 'from' },
+      },
+    };
+    renderCard(formQuestion(schema, { values: { from: '2024-03-10' }, options: {} }, null));
+
+    const [fromInput, toInput] = document.querySelectorAll('input[type="date"]');
+    expect(toInput).toHaveAttribute('min', '2024-03-10');
+
+    await user.clear(fromInput as HTMLInputElement);
+    await user.type(fromInput as HTMLInputElement, '2024-04-02');
+    expect(toInput).toHaveAttribute('min', '2024-04-02');
+  });
+
   it('renders time and date-time properties as plain text, not native pickers', () => {
     const schema: JsonSchema = {
       type: 'object',

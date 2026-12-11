@@ -95,9 +95,6 @@ class ContinuationDue:
     # continuation runs) and the answer's opaque ``params``. ``None`` when the answer carried none.
     reply_to_medium_message_id: str | None = None
     params: dict[str, str] | None = None
-    # The medium id of the answering message itself, lent to the run's working signal. ``None``
-    # when the answer came from no message.
-    medium_message_id: str | None = None
     # The output stages the park captured (``InteractionRequest.deferred_output_stages``), applied by
     # the reaper's redelivery where each preset's result reappears. ``None`` when it captured none.
     deferred_output_stages: PresetParkStages | None = None
@@ -150,7 +147,6 @@ def _continuation_due_mapping(
     reply_to_medium_message_id: str | None = None,
     params: dict[str, str] | None = None,
     deferred_output_stages: str | None = None,
-    medium_message_id: str | None = None,
 ) -> dict[str, str]:
     """The consumer-agnostic continuation-due record fields.
 
@@ -164,9 +160,8 @@ def _continuation_due_mapping(
     (``deferred_output_stages``, JSON) so a redelivery applies them, and the run's ``delivery``
     address (JSON) and ``run_delivery_id`` when the park carried them, so the reaper's DETACHED
     redelivery binds the run's address and re-establishes its delivery identity without re-reading
-    the request. The medium id of the message the answering reply quoted (never its text), the
-    answering message's own medium id and the answer's ``params`` (JSON) ride beside the answer
-    when it carried them. It carries no
+    the request. The medium id of the message the answering reply quoted (never its text) and the
+    answer's ``params`` (JSON) ride beside the answer when it carried them. It carries no
     consumer-specific data. Written into the SAME MULTI as the resolving claim
     (``record_answer``), so the outbox enqueue commits atomically with the ``answered`` state
     change — a crash can never leave a claimed answer with no due-record.
@@ -192,7 +187,6 @@ def _continuation_due_mapping(
         "reply_to_medium_message_id": reply_to_medium_message_id,
         "params": None if params is None else json.dumps(params),
         "deferred_output_stages": deferred_output_stages,
-        "medium_message_id": medium_message_id,
     }
     mapping.update({name: value for name, value in optional.items() if value is not None})
     return mapping
@@ -237,11 +231,11 @@ class KillTarget:
 class KillDue:
     """A durable kill-due record read back for redelivery — the whole-run kill's outbox.
 
-    Written in the kill's teardown MULTI and cleared only when every node of it was fired and
+    Written in the kill's teardown MULTI and cleared only when every key of it was fired and
     owned, the channel delivery was withdrawn AND the platform's terminal delivery for the
     killed run committed. Carries the killed run's OWN copied ``delivery`` address and
     ``run_delivery_id`` (so the terminal delivery and its dedup id survive the prune and a
-    redelivery), the ``chain_keys`` the killed interaction is nested under (each fired as a node
+    redelivery), the ``chain_keys`` the killed interaction is nested under (each fired as a key
     of the kill), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
     ask's delivery ``channel``, ``recipient`` and ``sender_identity`` (so a redelivery withdraws the
@@ -286,7 +280,7 @@ def _kill_due_mapping(
     kill up, and — when the killed run carried them — the run's ``delivery`` address (JSON), its
     ``run_delivery_id``, its subject descriptor (JSON), the ``chain_keys`` the interaction is
     nested under (JSON), the ask's delivery ``channel``, ``recipient`` and ``sender_identity`` and its
-    ``continuation_tool``, so a detached redelivery fires the same nodes, withdraws the same
+    ``continuation_tool``, so a detached redelivery fires the same keys, withdraws the same
     channel delivery and delivers the same terminal without re-reading a state hash the kill
     already pruned. Written into the kill's teardown MULTI, so the outbox enqueue commits
     atomically with the prune.

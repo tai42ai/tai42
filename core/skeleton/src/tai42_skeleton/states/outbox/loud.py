@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from tai42_skeleton.hooks.platform_events import emit_platform_event
+
 from .metrics import outbox_metrics
 from .models import OutboxRow
 
@@ -48,11 +50,14 @@ async def report_failed(row: OutboxRow, *, error_kind: str | None) -> None:
     }
     from .apply import on_serving_loop, spawn_tracked
 
+    emit_failed = emit_platform_event(
+        STATE_OUTBOX_SAVE_FAILED_EVENT_TOPIC, payload, failure_desc=f"for pending save {row.id}"
+    )
     if on_serving_loop():
         # The hook fan-out must never sit on the wait of the reader whose help-along failed the save.
-        spawn_tracked(_emit_save_failed(payload), name=f"tai-states-outbox-failed-{row.id}")
+        spawn_tracked(emit_failed, name=f"tai-states-outbox-failed-{row.id}")
     else:
-        await _emit_save_failed(payload)
+        await emit_failed
 
 
 async def notify_operators(message: str, *, save_id: int) -> None:
@@ -71,17 +76,3 @@ async def notify_operators(message: str, *, save_id: int) -> None:
     except Exception:
         logger.exception("states outbox: the operator notification for pending save %s could not be written", save_id)
         outbox_metrics().notify_failures.inc()
-
-
-async def _emit_save_failed(payload: dict[str, Any]) -> None:
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
-    try:
-        await get_hooks_manager().on_event(topic=STATE_OUTBOX_SAVE_FAILED_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "states outbox: failed to emit %r for pending save %s",
-            STATE_OUTBOX_SAVE_FAILED_EVENT_TOPIC,
-            payload["save_id"],
-            exc_info=True,
-        )

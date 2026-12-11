@@ -10,7 +10,9 @@ reply, so the indicator shows until that reply goes out:
 * web, two questions to the caller that one message answers (the route's ``resume_expr`` resumes
   both from ``$parked``): active frames arrive while the run works, up to the reply;
 * the ``stub_working`` counting channel, answered one at a time: no indicator call follows the
-  first answer; indicator calls follow the second.
+  first answer; indicator calls follow the second;
+* the ``stub_working`` counting channel, one question the turn waits on, answered over the medium:
+  the first indicator call after the answer names the answer's own message.
 
 The web legs read the frames the way the page does, off the chat stream; the stub leg reads the
 calls the stub channel recorded.
@@ -43,6 +45,9 @@ pytestmark = pytest.mark.needs(
 
 _WORKING = "chat.working"
 
+# A position in the web working stream: an entry id as ``(milliseconds, sequence)``.
+_Position = tuple[int, int]
+
 # How long the fire that completes the run holds it open before its reply: past the web channel's
 # refresh interval, so at least one refresh lands after the probe shows the run resumed.
 _HOLD_SECONDS = 7.0
@@ -64,6 +69,10 @@ def _park_start_expr(marker: str, channel: str, *, recipient_prefix: str = "") -
     return f'{{marker: "{marker}", channel: "{channel}", recipient: {recipient}, hold_seconds: {_HOLD_SECONDS}}}'
 
 
+def _ask_then_hold_start_expr(question: str, channel: str) -> str:
+    return f'{{question: "{question}", channel: "{channel}", recipient: .sender, seconds: {_HOLD_SECONDS}}}'
+
+
 def _caller_park_start_expr(marker: str) -> str:
     start = f'{{marker: "{marker}", to: "caller", hold_seconds: {_HOLD_SECONDS}}}'
     return _START_UNLESS_PARKED.format(start=start)
@@ -77,7 +86,8 @@ async def _create_route(
     our_identity: str,
     start_expr: str,
     resume_expr: str | None = None,
-) -> None:
+    target_name: str = "e2e_sibling_asks_park",
+) -> str:
     execution_key = uniq("wsq-exec")
     await stack.api(stack.port_b).post(
         "/api/auth/api-keys",
@@ -86,7 +96,7 @@ async def _create_route(
     body: dict[str, object] = {
         "door": "channel",
         "target_kind": "tool",
-        "target_name": "e2e_sibling_asks_park",
+        "target_name": target_name,
         "execution_key": execution_key,
         "channel": channel,
         "our_identity": our_identity,
@@ -95,7 +105,20 @@ async def _create_route(
     }
     if resume_expr is not None:
         body["resume_expr"] = {"content": resume_expr}
-    await stack.api(stack.port_b).post(f"/api/conversations/{uniq('wsq-route').replace('_', '-')}", json=body)
+    route_name = uniq("wsq-route").replace("_", "-")
+    await stack.api(stack.port_b).post(f"/api/conversations/{route_name}", json=body)
+    return route_name
+
+
+@pytest.fixture
+async def routes_deleted_after(working_signal_stack: tuple[TaiStack, str]) -> AsyncIterator[list[str]]:
+    """Names of the routes a test created, deleted when it ends: the stub legs all route the stub's
+    default identity, which one route holds at a time."""
+    stack, _ = working_signal_stack
+    route_names: list[str] = []
+    yield route_names
+    for route_name in route_names:
+        await stack.api(stack.port_b).delete(f"/api/conversations/{route_name}")
 
 
 async def _wait_records(stack: TaiStack, key: str, count: int, *, deadline: float = 30.0) -> list[dict]:
@@ -112,8 +135,8 @@ async def _parked_questions(stack: TaiStack, marker: str) -> tuple[str, str]:
     return first, second
 
 
-def _active(frames: list[tuple[str, dict]]) -> list[dict]:
-    return [data for event, data in frames if event == _WORKING and data["active"]]
+def _active(frames: list[dict]) -> list[dict]:
+    return [data for data in frames if data["active"]]
 
 
 def _reply_out(text: str) -> Callable[[str, dict], bool]:
@@ -136,9 +159,9 @@ class _StreamTail:
         self.frames.append((event, data))
         return self._is_reply(event, data)
 
-    def active_since(self, since_ms: int) -> list[dict]:
-        """The active working frames the store wrote at or after ``since_ms``, by their stream id."""
-        return [data for data in _active(self.frames) if int(data["id"].split("-")[0]) >= since_ms]
+    def working_after(self, position: _Position) -> list[dict]:
+        """The working frames written after ``position`` in the working stream, in the order written."""
+        return [data for event, data in self.frames if event == _WORKING and _position(data["id"]) > position]
 
     async def until_reply(self) -> None:
         await asyncio.wait_for(asyncio.shield(self._task), timeout=90.0)
@@ -158,14 +181,36 @@ async def _tail(web: WebChatClient, reply: str) -> AsyncIterator[_StreamTail]:
         await tail.close()
 
 
-def _store_now_ms(stack: TaiStack) -> int:
-    """The store's clock in milliseconds: the time part of the stream id of a frame written now."""
-    client = redis_lib.Redis.from_url(stack.resources.redis_url)
+def _position(entry_id: str) -> _Position:
+    milliseconds, sequence = entry_id.split("-")
+    return int(milliseconds), int(sequence)
+
+
+def _working_position(stack: TaiStack, web: WebChatClient) -> _Position:
+    """The id of the newest frame in the visitor's working stream, ``(0, 0)`` while it holds none.
+
+    The stream keeps only its newest frame and every id it hands out is above the last one, so a
+    frame written after this call sits after this position."""
+    client = redis_lib.Redis.from_url(stack.resources.redis_url, decode_responses=True)
     try:
-        seconds, micros = cast("tuple[int, int]", client.time())
+        newest = cast("list[tuple[str, dict[str, str]]]", client.xrevrange(web.working_key, count=1))
     finally:
         client.close()
-    return seconds * 1000 + micros // 1000
+    return _position(newest[0][0]) if newest else (0, 0)
+
+
+def _past_the_turns_in_flight_assert(frames: list[dict]) -> list[dict]:
+    """The frames written after the park, less the one assert the turn's own loop may have had in flight.
+
+    Once both questions stand the turn's loop asserts nothing more past that one, which its pause (or
+    its stop at the turn's end) follows with the clear."""
+    return frames[1:] if frames and frames[0]["active"] else frames
+
+
+def _assert_the_turns_in_flight_assert_was_cleared(frames: list[dict]) -> None:
+    if frames and frames[0]["active"]:
+        assert len(frames) > 1, f"the turn's in-flight assert was not followed by its clear: {frames!r}"
+        assert not frames[1]["active"], f"the turn's in-flight assert was not followed by its clear: {frames!r}"
 
 
 async def _open_web_visitor(
@@ -195,31 +240,34 @@ async def test_web_shows_no_working_frame_while_a_sibling_question_stands_then_s
     sent = await web.send(uniq("wsq-web-msg"))
     assert sent.status_code == 200, sent.text
     first, second = await _parked_questions(stack, marker)
+    parked = _working_position(stack, web)
 
     async with _tail(web, "one+two") as tail:
-        first_answered_ms = _store_now_ms(stack)
         answered = await web.answer(first, "one")
         assert answered.status_code == 200, answered.text
         (resumed,) = await _wait_records(stack, f"sibling_asks_resume:{marker}", 1)
         assert resumed["buffered"] is True
 
         async def shown_while_a_question_stands() -> list[dict] | None:
-            return tail.active_since(first_answered_ms) or None
+            return _active(_past_the_turns_in_flight_assert(tail.working_after(parked))) or None
 
         await wait_absent_async(
             shown_while_a_question_stands,
             window=_QUIET_SECONDS,
             message="a working frame showed while a question to the user stood",
         )
+        _assert_the_turns_in_flight_assert_was_cleared(tail.working_after(parked))
 
+        before_second_answer = _working_position(stack, web)
         answered = await web.answer(second, "two")
         assert answered.status_code == 200, answered.text
         resumed_both = await _wait_records(stack, f"sibling_asks_resume:{marker}", 2)
         assert [record["buffered"] for record in resumed_both] == [True, False]
-        run_resumed_ms = _store_now_ms(stack)
         await tail.until_reply()
 
-    assert tail.active_since(run_resumed_ms), f"no working frame while the run owed its reply: {tail.frames!r}"
+    assert _active(tail.working_after(before_second_answer)), (
+        f"no working frame while the run owed its reply: {tail.frames!r}"
+    )
 
 
 @pytest.mark.needs("kind:channels:web")
@@ -233,6 +281,7 @@ async def test_web_shows_working_frames_while_one_message_answering_both_caller_
     sent = await web.send(uniq("wsq-webone-msg"))
     assert sent.status_code == 200, sent.text
     await _parked_questions(stack, marker)
+    parked = _working_position(stack, web)
 
     answer = uniq("wsq-webone-ans")
     async with _tail(web, f"{answer}+{answer}") as tail:
@@ -240,40 +289,43 @@ async def test_web_shows_working_frames_while_one_message_answering_both_caller_
         assert answered.status_code == 200, answered.text
         resumed = await _wait_records(stack, f"sibling_asks_resume:{marker}", 2)
         assert [record["buffered"] for record in resumed] == [True, False]
-        run_resumed_ms = _store_now_ms(stack)
         await tail.until_reply()
 
-    assert tail.active_since(run_resumed_ms), f"no working frame while the run worked on the answers: {tail.frames!r}"
+    assert _active(_past_the_turns_in_flight_assert(tail.working_after(parked))), (
+        f"no working frame while the run worked on the answers: {tail.frames!r}"
+    )
 
 
-def _active_calls_to(stack: TaiStack, recipient: str, *, besides: str) -> list[dict]:
-    """The active indicator calls the counting stub recorded for ``recipient``, leaving out the
-    ones recorded under the inbound ``besides`` (the turn's own loop, which asserts from the moment
-    its target runs)."""
-    calls: list[dict] = []
-    for key in stack.record_keys():
-        if key.startswith("working_signal:") and key != f"working_signal:{besides}":
-            records = (json.loads(raw) for raw in stack.records(key))
-            calls.extend(record for record in records if record["recipient"] == recipient and record["active"])
-    return calls
+def _indicator_calls(stack: TaiStack, recipient: str) -> list[dict]:
+    """Every indicator call the counting stub recorded for ``recipient``, in the order the loop made them.
+
+    One loop makes its calls one after another and the stub appends each as it is made, so the list
+    is the loop's own order."""
+    return [json.loads(raw) for raw in stack.records(f"working_signal:{recipient}")]
+
+
+def _active_after(calls: list[dict], start: int) -> list[dict]:
+    return [call for call in calls[start:] if call["active"]]
 
 
 async def test_stub_indicator_is_not_called_while_a_sibling_question_stands_then_is_called_until_the_reply(
-    working_signal_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
+    working_signal_stack: tuple[TaiStack, str], uniq: Callable[[str], str], routes_deleted_after: list[str]
 ) -> None:
     stack, root_token = working_signal_stack
     marker = uniq("wsq-stub")
     user = uniq("wsquser").replace("_", "-")
     inbound_id = uniq("wsqpmid").replace("_", "-")
+    medium_id = uniq("wsqmid").replace("_", "-")
     # The ask names no sender identity, so the stub sends it from its default identity; the route
     # carries the same identity, so the questions go to the very user the run owes its reply.
-    await _create_route(
+    route_name = await _create_route(
         stack,
         uniq,
         channel="stub_working",
         our_identity=STUB_DEFAULT_IDENTITY,
         start_expr=_park_start_expr(marker, "stub_working"),
     )
+    routes_deleted_after.append(route_name)
     async with stack.mcp(port=stack.port_a, auth=root_token) as mcp:
         accepted = await mcp.call_tool(
             "e2e_channel_inbound",
@@ -282,11 +334,15 @@ async def test_stub_indicator_is_not_called_while_a_sibling_question_stands_then
                 "our_identity": STUB_DEFAULT_IDENTITY,
                 "client_address": user,
                 "provider_message_id": inbound_id,
+                "medium_message_id": medium_id,
                 "text": uniq("wsq-stub-msg"),
             },
         )
     assert not accepted.is_error, accepted
     first, second = await _parked_questions(stack, marker)
+    # Both questions stand from here on, so the turn's own loop asserts nothing more past the one assert
+    # it may have in flight, which its pause (or its stop at the turn's end) follows with the clear.
+    parked = len(_indicator_calls(stack, user))
 
     answered = await stack.api(stack.port_a).post(f"/api/interactions/{first}/answer", json={"answer": "one"})
     assert answered["status"] == "answered"
@@ -294,24 +350,104 @@ async def test_stub_indicator_is_not_called_while_a_sibling_question_stands_then
     assert resumed["buffered"] is True
 
     async def called_while_a_question_stands() -> list[dict] | None:
-        return _active_calls_to(stack, user, besides=inbound_id) or None
+        # The first call after the park may be the turn's in-flight assert; any later one is not.
+        return _active_after(_indicator_calls(stack, user), parked + 1) or None
 
     await wait_absent_async(
         called_while_a_question_stands,
         window=_QUIET_SECONDS,
         message="the indicator was called while a question to the user stood",
     )
+    after_park = _indicator_calls(stack, user)[parked:]
+    if after_park and after_park[0]["active"]:
+        assert len(after_park) > 1, f"the turn's in-flight assert was not followed by its clear: {after_park!r}"
+        assert not after_park[1]["active"], f"the turn's in-flight assert was not followed by its clear: {after_park!r}"
 
+    before_second_answer = len(_indicator_calls(stack, user))
     answered = await stack.api(stack.port_a).post(f"/api/interactions/{second}/answer", json={"answer": "two"})
     assert answered["status"] == "answered"
     resumed_both = await _wait_records(stack, f"sibling_asks_resume:{marker}", 2)
     assert [record["buffered"] for record in resumed_both] == [True, False]
 
     async def called_while_the_reply_is_owed() -> list[dict] | None:
-        return _active_calls_to(stack, user, besides=inbound_id) or None
+        return _active_after(_indicator_calls(stack, user), before_second_answer) or None
 
-    await wait_for_async(
+    calls = await wait_for_async(
         called_while_the_reply_is_owed,
         deadline=_HOLD_SECONDS,
         message="the indicator was never called while the run owed its reply",
     )
+    # Answers given off the medium carry no message: the indicator names the user's newest one.
+    assert {call["medium_message_id"] for call in calls} == {medium_id}, calls
+
+
+async def test_stub_indicator_after_a_question_answered_over_the_medium_names_the_answers_message(
+    working_signal_stack: tuple[TaiStack, str], uniq: Callable[[str], str], routes_deleted_after: list[str]
+) -> None:
+    stack, root_token = working_signal_stack
+    user = uniq("wsquser").replace("_", "-")
+    medium_id = uniq("wsqmid").replace("_", "-")
+    answer_medium_id = uniq("wsqamid").replace("_", "-")
+    route_name = await _create_route(
+        stack,
+        uniq,
+        channel="stub_working",
+        our_identity=STUB_DEFAULT_IDENTITY,
+        start_expr=_ask_then_hold_start_expr(uniq("wsq-question"), "stub_working"),
+        target_name="e2e_ask_then_hold",
+    )
+    routes_deleted_after.append(route_name)
+    async with stack.mcp(port=stack.port_a, auth=root_token) as mcp:
+        accepted = await mcp.call_tool(
+            "e2e_channel_inbound",
+            {
+                "channel": "stub_working",
+                "our_identity": STUB_DEFAULT_IDENTITY,
+                "client_address": user,
+                "provider_message_id": uniq("wsqpmid").replace("_", "-"),
+                "medium_message_id": medium_id,
+                "text": uniq("wsq-stub-msg"),
+            },
+        )
+    assert not accepted.is_error, accepted
+    (asked,) = await _wait_records(stack, f"stub_asked:{user}", 1)
+    # The turn waits on its question from here on, so it asserts nothing more past the one assert it
+    # may have in flight, which its pause follows with the clear.
+    asking = len(_indicator_calls(stack, user))
+
+    async def called_while_the_question_stands() -> list[dict] | None:
+        return _active_after(_indicator_calls(stack, user), asking + 1) or None
+
+    await wait_absent_async(
+        called_while_the_question_stands,
+        window=_QUIET_SECONDS,
+        message="the indicator was called while the question to the user stood",
+    )
+
+    before_answer = len(_indicator_calls(stack, user))
+    async with stack.mcp(port=stack.port_a, auth=root_token) as mcp:
+        answered = await mcp.call_tool(
+            "e2e_channel_inbound_answer",
+            {
+                "channel": "stub_working",
+                "our_identity": STUB_DEFAULT_IDENTITY,
+                "client_address": user,
+                "provider_message_id": uniq("wsqapmid").replace("_", "-"),
+                "interaction_id": asked["interaction_id"],
+                "medium_message_id": answer_medium_id,
+                "text": "yes",
+            },
+        )
+    assert not answered.is_error, answered
+    assert answered.data["outcome"] == "forwarded", answered.data
+
+    async def called_while_the_reply_is_owed() -> list[dict] | None:
+        return _active_after(_indicator_calls(stack, user), before_answer) or None
+
+    calls = await wait_for_async(
+        called_while_the_reply_is_owed,
+        deadline=_HOLD_SECONDS,
+        message="the indicator was never called while the turn worked on the answer",
+    )
+    # The stub appends each call as the loop makes it, so the first is the one the answer opened.
+    assert calls[0]["medium_message_id"] == answer_medium_id, calls

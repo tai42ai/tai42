@@ -36,6 +36,6 @@ def test_tools_facet_extras_reads_the_ambient_frame():
     app = TaiMCP(name="extras")
     # Outside any door frame the ambient extras are empty.
     assert app.tools.extras() == {}
-    with tool_call_frame("t", extras={"warm_start": {"node": "n1"}}):
-        assert app.tools.extras() == {"warm_start": {"node": "n1"}}
+    with tool_call_frame("t", extras={"warm_start": {"source": "s1"}}):
+        assert app.tools.extras() == {"warm_start": {"source": "s1"}}
     assert app.tools.extras() == {}

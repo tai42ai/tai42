@@ -161,7 +161,9 @@ async def _record_callback_answer(
     ``reply_to``, both beside ``answer``.
 
     This is the one door a reply over the channel is claimed through, so a won claim here is
-    written onto the send record that carried the ask (see :func:`_record_ask_reply`).
+    written onto the send record that carried the ask (see :func:`_record_ask_reply`), and the
+    reply's medium id is written as the conversation's newest inbound before the claim, so the run
+    the claim wakes or the continuation resumes reads it (see :func:`_record_newest_inbound`).
     """
     response = InteractionResponse(
         interaction_id=interaction_id,
@@ -172,6 +174,8 @@ async def _record_callback_answer(
         medium_message_id=medium_message_id,
         reply_to_medium_message_id=reply_to_medium_message_id,
     )
+    if medium_message_id is not None:
+        await _record_newest_inbound(interaction_id, medium_message_id)
     # An async park enqueues its durable continuation-due record atomically with the
     # claim; a sync question passes no timing and enqueues nothing.
     due_ttl, due_first_attempt_at_ms = (
@@ -192,11 +196,30 @@ async def _record_callback_answer(
         return callback_json({"error": "answer payload could not be serialized"}, 400)
     if not claimed:
         return callback_json({"data": {"status": "already_answered"}}, 200)
-    # This door claimed the answer: fire an async park's stored continuation ONCE
-    # (the shared post-claim seam both answer doors run).
-    await fire_continuation_after_claim(r, store, state.request, response)
+    # This door claimed the answer: record the reply on the ask's send record, then fire an async
+    # park's stored continuation ONCE (the shared post-claim seam both answer doors run).
     await _record_ask_reply(interaction_id, answer, medium_message_id, reply_to_medium_message_id)
+    await fire_continuation_after_claim(r, store, state.request, response)
     return callback_json({"data": {"interaction_id": interaction_id, "status": "answered"}}, 200)
+
+
+async def _record_newest_inbound(interaction_id: str, medium_message_id: str) -> None:
+    """Write a reply's medium id as its conversation's newest inbound, before its answer is claimed.
+
+    The conversation is the one the ask's send record was sent on. Without a conversations store,
+    or with no send record for the ask, there is no conversation to key it by and nothing is
+    written; the won claim's :func:`_record_ask_reply` logs that outcome. A store fault raises:
+    nothing is claimed yet, so the answer is refused rather than waking a run on a fact never written.
+    """
+    if conversations_settings().in_memory:
+        return
+    records = get_conversations_manager().records
+    _, record = await records.ask_send_record(interaction_id)
+    if record is None:
+        return
+    if record.channel is None or record.our_identity is None:
+        raise ValueError(f"send record {record.message_id} of ask {interaction_id} carries no channel and our_identity")
+    await records.record_newest_inbound(record.channel, record.our_identity, record.client_address, medium_message_id)
 
 
 async def _record_ask_reply(

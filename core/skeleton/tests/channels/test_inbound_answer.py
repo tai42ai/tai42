@@ -445,11 +445,12 @@ async def test_400_non_retryable_releases_notifies_alerts_and_bridges(wired, mon
 # -- 6. 5xx: raises, correlation kept, no notice/alert ---------------------------
 
 
-async def test_5xx_raises_and_keeps_correlation(wired, monkeypatch):
+@pytest.mark.parametrize("status", [500, 503])
+async def test_5xx_raises_and_keeps_correlation(wired, monkeypatch, status):
     store = FakeStore(_entry())
-    _stub_forward(monkeypatch, httpx.Response(503, text="service unavailable"))
+    _stub_forward(monkeypatch, httpx.Response(status, text="service unavailable"))
 
-    with pytest.raises(AnswerForwardError, match="HTTP 503"):
+    with pytest.raises(AnswerForwardError, match=f"HTTP {status}"):
         await handle_inbound_answer(
             channel_id="fakechan", correlation_key="k", answer="x", store=store, bridge=_bridge()
         )

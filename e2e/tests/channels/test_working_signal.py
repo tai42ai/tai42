@@ -5,10 +5,10 @@ bridged turn: the skeleton starts one detached loop where the turn's target runs
 indicator before it lapses, and stops the instant the turn's answer is about to send; a hard
 ceiling ends a stretch earlier, clearing the indicator while the loop waits dormant. These legs
 drive that over a real bridged turn on the ``stub_working`` counting channel,
-which RPUSHes every ``signal_working`` call onto a harness probe list:
+which RPUSHes every ``signal_working`` call onto a harness probe list per participant:
 
-* a long-held turn is refreshed at least twice and stops once the record leaves the in-flight
-  states (the answer sent);
+* a long-held turn is refreshed at least twice, every call naming the medium id of the message
+  the turn answers, and stops once the record leaves the in-flight states (the answer sent);
 * a low ``CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS`` ceiling caps the count even on a long turn;
 * a channel advertising no indicator (``stub_working_off``) is never signalled;
 * an api-door turn (no channel) is never signalled.
@@ -103,6 +103,7 @@ async def _drive_stub_inbound(
     our_identity: str,
     client_address: str,
     provider_message_id: str,
+    medium_message_id: str,
     text: str,
 ) -> str:
     """Accept one inbound on ``channel`` through the SUT-side probe and return the record id."""
@@ -114,6 +115,7 @@ async def _drive_stub_inbound(
                 "our_identity": our_identity,
                 "client_address": client_address,
                 "provider_message_id": provider_message_id,
+                "medium_message_id": medium_message_id,
                 "text": text,
             },
         )
@@ -121,9 +123,9 @@ async def _drive_stub_inbound(
     return result.data["message_id"]
 
 
-def _signal_records(stack: TaiStack, provider_message_id: str) -> list[dict]:
-    """Every ``signal_working`` call recorded for one turn, oldest first."""
-    return [json.loads(raw) for raw in stack.records(f"working_signal:{provider_message_id}")]
+def _signal_records(stack: TaiStack, recipient: str) -> list[dict]:
+    """Every ``signal_working`` call recorded for one participant, oldest first."""
+    return [json.loads(raw) for raw in stack.records(f"working_signal:{recipient}")]
 
 
 def _active_count(records: list[dict]) -> int:
@@ -140,13 +142,13 @@ def _all_signal_recipients(stack: TaiStack) -> set[str]:
     return recipients
 
 
-async def _wait_min_active(stack: TaiStack, provider_message_id: str, count: int, *, deadline: float) -> list[dict]:
+async def _wait_min_active(stack: TaiStack, recipient: str, count: int, *, deadline: float) -> list[dict]:
     async def probe() -> list[dict] | None:
-        records = _signal_records(stack, provider_message_id)
+        records = _signal_records(stack, recipient)
         return records if _active_count(records) >= count else None
 
     return await wait_for_async(
-        probe, deadline=deadline, message=f"fewer than {count} working-signal refreshes on {provider_message_id!r}"
+        probe, deadline=deadline, message=f"fewer than {count} working-signal refreshes to {recipient!r}"
     )
 
 
@@ -176,6 +178,7 @@ async def test_working_signal_refreshes_over_a_long_turn_then_stops_at_the_first
     our_identity = uniq("wsig-id").replace("_", "-")
     client_address = uniq("wsigclient").replace("_", "-")
     provider_message_id = uniq("wsigpmid").replace("_", "-")
+    medium_message_id = uniq("wsigmid").replace("_", "-")
     marker = uniq("wsig-barrier")
 
     await _mint_key(stack, execution_key)
@@ -195,13 +198,14 @@ async def test_working_signal_refreshes_over_a_long_turn_then_stops_at_the_first
         our_identity=our_identity,
         client_address=client_address,
         provider_message_id=provider_message_id,
+        medium_message_id=medium_message_id,
         text=uniq("wsig-text"),
     )
 
     # The turn is running (the probe barrier landed) and the loop refreshed the indicator at least
     # twice while it held.
     await _wait_barrier(stack, marker, deadline=20.0)
-    await _wait_min_active(stack, provider_message_id, 2, deadline=25.0)
+    await _wait_min_active(stack, client_address, 2, deadline=25.0)
 
     # The turn's answer sent, so the record left the in-flight states.
     await _wait_record_status(stack, route_name, message_id, _IN_FLIGHT_DONE, deadline=30.0)
@@ -209,7 +213,7 @@ async def test_working_signal_refreshes_over_a_long_turn_then_stops_at_the_first
     # Give the loop's first-send cancel a moment to fire its clear, then assert it stopped: at least
     # two asserts went out, a clear (active=False) followed, and every call named this turn.
     async def _cleared() -> list[dict] | None:
-        records = _signal_records(stack, provider_message_id)
+        records = _signal_records(stack, client_address)
         return records if any(not record["active"] for record in records) else None
 
     records = await wait_for_async(
@@ -218,7 +222,7 @@ async def test_working_signal_refreshes_over_a_long_turn_then_stops_at_the_first
     assert _active_count(records) >= 2, records
     assert records[-1]["active"] is False, records
     assert {record["recipient"] for record in records} == {client_address}, records
-    assert {record["provider_message_id"] for record in records} == {provider_message_id}, records
+    assert {record["medium_message_id"] for record in records} == {medium_message_id}, records
 
 
 @pytest.mark.needs("setting:CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS=1.2")
@@ -231,6 +235,7 @@ async def test_a_low_ceiling_caps_the_working_signal_count(
     our_identity = uniq("wsigcap-id").replace("_", "-")
     client_address = uniq("wsigcapclient").replace("_", "-")
     provider_message_id = uniq("wsigcappmid").replace("_", "-")
+    medium_message_id = uniq("wsigcapmid").replace("_", "-")
     marker = uniq("wsigcap-barrier")
 
     await _mint_key(stack, execution_key)
@@ -251,17 +256,18 @@ async def test_a_low_ceiling_caps_the_working_signal_count(
         our_identity=our_identity,
         client_address=client_address,
         provider_message_id=provider_message_id,
+        medium_message_id=medium_message_id,
         text=uniq("wsigcap-text"),
     )
 
     await _wait_barrier(stack, marker, deadline=20.0)
     # The loop asserts at least once before the low ceiling ends the stretch.
-    await _wait_min_active(stack, provider_message_id, 1, deadline=15.0)
+    await _wait_min_active(stack, client_address, 1, deadline=15.0)
     # The turn stays held well past the ceiling; once it finally sends, the record leaves the
     # in-flight states.
     await _wait_record_status(stack, route_name, message_id, _IN_FLIGHT_DONE, deadline=30.0)
 
-    records = _signal_records(stack, provider_message_id)
+    records = _signal_records(stack, client_address)
     # The ceiling bounded the refreshes. The loop refreshes every max(expiry - margin, expiry / 2)
     # seconds on a fixed grid from its start and sends a refresh only when its grid slot falls
     # before the ceiling, so it asserts at most ceil(ceiling / interval) times — with the stub's
@@ -284,6 +290,7 @@ async def test_no_working_signal_when_the_channel_advertises_no_expiry(
     our_identity = uniq("wsigoff-id").replace("_", "-")
     client_address = uniq("wsigoffclient").replace("_", "-")
     provider_message_id = uniq("wsigoffpmid").replace("_", "-")
+    medium_message_id = uniq("wsigoffmid").replace("_", "-")
     marker = uniq("wsigoff-barrier")
 
     await _mint_key(stack, execution_key)
@@ -303,6 +310,7 @@ async def test_no_working_signal_when_the_channel_advertises_no_expiry(
         our_identity=our_identity,
         client_address=client_address,
         provider_message_id=provider_message_id,
+        medium_message_id=medium_message_id,
         text=uniq("wsigoff-text"),
     )
 
@@ -310,7 +318,7 @@ async def test_no_working_signal_when_the_channel_advertises_no_expiry(
     # because the channel advertises no vendor indicator (its ``signal_working`` is never called).
     await _wait_barrier(stack, marker, deadline=20.0)
     await _wait_record_status(stack, route_name, message_id, _IN_FLIGHT_DONE, deadline=30.0)
-    assert _signal_records(stack, provider_message_id) == []
+    assert _signal_records(stack, client_address) == []
 
 
 async def test_api_door_turn_never_starts_a_working_signal(

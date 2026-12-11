@@ -1,7 +1,7 @@
 """The kill: the one seam every withdrawal door routes through, and it ends the whole run.
 
 A kill revokes the named park and every other park of its run (prune, ticket, channel, kill-due)
-before any driver is told, then fires every driver's handler on each node of the run and delivers
+before any driver is told, then fires every driver's handler on each key of the run and delivers
 the run's single terminal once through the platform ladder — durably, so whatever is not ready is
 finished by the reaper and the door never fails once its own park is revoked. The four
 conversation teardown doors (thread/person/route delete, person merge), the cancel doors and the
@@ -150,10 +150,10 @@ async def _add_park(
 
 
 def _recording_handler(record: list[tuple[str, str]]):
-    """A neutral driver that owns every node it is fired on and records each fire."""
+    """A neutral driver that owns every key it is fired on and records each fire."""
 
-    async def _handler(node: str, reason: str) -> bool:
-        record.append((node, reason))
+    async def _handler(key: str, reason: str) -> bool:
+        record.append((key, reason))
         return True
 
     return _handler
@@ -340,7 +340,7 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     fail_first = {"count": 0}
 
-    async def _handler(node: str, reason: str) -> bool:
+    async def _handler(key: str, reason: str) -> bool:
         fail_first["count"] += 1
         if fail_first["count"] == 1:
             raise RuntimeError("ancestor not torn down yet")
@@ -382,7 +382,7 @@ async def test_kill_first_retry_waits_the_redelivery_delay_not_the_reaper_interv
     monkeypatch.setattr(kill_module, "interactions_settings", lambda: settings)
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
 
-    async def _not_ready(node: str, reason: str) -> bool:
+    async def _not_ready(key: str, reason: str) -> bool:
         raise RuntimeError("not torn down yet")
 
     _register(_not_ready)
@@ -1247,23 +1247,23 @@ async def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
-# --- a kill ends the whole run: every park of the run revoked, every node of it fired ----------
+# --- a kill ends the whole run: every park of the run revoked, every key of it fired ----------
 
 _K1 = "tai42:chained-park:k1"
 _K2 = "tai42:chained-park:k2"
 
 
 def _owning_handler(owned: set[str], seen: list[str], *, not_ready: set[str] | None = None):
-    """A neutral driver that owns the nodes in ``owned`` and cannot finish yet on those in ``not_ready``."""
+    """A neutral driver that owns the keys in ``owned`` and cannot finish yet on those in ``not_ready``."""
     pending = not_ready if not_ready is not None else set()
 
-    async def _handler(node: str, reason: str) -> bool:
-        seen.append(node)
-        if node in pending:
+    async def _handler(key: str, reason: str) -> bool:
+        seen.append(key)
+        if key in pending:
             from tai42_kit.interactions.park_kill import ParkKillNotReadyError
 
-            raise ParkKillNotReadyError(node, "a drive holds it")
-        return node in owned
+            raise ParkKillNotReadyError(key, "a drive holds it")
+        return key in owned
 
     return _handler
 
@@ -1347,12 +1347,12 @@ async def test_every_park_of_the_run_is_revoked_before_any_driver_is_told(wired,
     monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
     observed: dict[str, Any] = {}
 
-    async def _handler(node: str, reason: str) -> bool:
-        if node == "a1":
+    async def _handler(key: str, reason: str) -> bool:
+        if key == "a1":
             observed["b1_state"] = await wired.store.get_state(wired.fake, "b1")
             observed["b1_ticket"] = await wired.store.continuation_due_present(wired.fake, "b1")
             # The person's answer to b1 was claimed before the kill landed: its resume drives now, after
-            # the driver ended the super-step, and lands on the aborted record.
+            # the driver ended the step, and lands on the aborted record.
             await _drive(
                 wired, tool="resume_tool", interaction_id="b1", delivery=_ADDRESS, run_delivery_id="rd-r", ticket=False
             )
@@ -1497,7 +1497,7 @@ async def test_a_kill_of_a_park_adopted_by_the_run_that_minted_the_routing_compl
         )
         terminal = PARK_COMPLETION_FAILED
 
-    # The run's own ask records nothing of the call it was raised in: its driver owns the one node.
+    # The run's own ask records nothing of the call it was raised in: its driver owns the one key.
     assert seen == [iid]
     assert not await _kill_due_present(wired, iid)
     assert _deliver_statuses(tools) == [terminal]

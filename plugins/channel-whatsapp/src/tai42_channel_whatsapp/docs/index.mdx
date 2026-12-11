@@ -90,7 +90,9 @@ In Studio, pick whatsapp as the route's Channel; the Our identity field then sho
 
 A `form` ask (an `ask` whose answer is a small JSON object) renders as an in-chat
 **WhatsApp Flow**: the participant fills the fields and submits, and the completed
-values return as the answer. A multi-page layout renders one screen per page, and
+values return as the answer. An optional field left empty is not answered: its
+property is absent from the answer (a number, a text, a choice or a range end), while a
+checkbox left unticked answers `false`; a required field cannot be submitted empty. A multi-page layout renders one screen per page, and
 per-send prefill values and option lists open the form already filled in. A short
 string `enum` renders a radio group (longer, a dropdown), an array of strings a
 checkbox group, a `format: date` a calendar picker (bounded by its date constraints); a page's
@@ -148,15 +150,15 @@ the screen, with the field's sentence under it, before the submit leaves the for
 | Shape (schema) | Checked by |
 |---|---|
 | `required` | The control itself on the current screen, on every control (a date is a calendar picker, which takes `required`); the data endpoint for a value carried from an earlier screen, where the field shows the sender's `wording.form.fields[<name>].required` |
-| `pattern` | The control itself on a text or numeric keyboard (drawn as Meta's `pattern`, with the field's second line — else its sentence — as the helper text Meta then requires); the data endpoint on the email or phone keyboard and on a text area |
-| `integer` | The control itself (a whole-number pattern on the numeric keypad) |
-| `format: time` / `date-time` | The control itself (the platform's regex as its pattern) and the data endpoint (a real calendar value) |
+| `pattern` | The control itself on a text or numeric keyboard (drawn as Meta's `pattern`, with the field's second line — else its sentence — as the helper text Meta then requires; on an optional field the drawn pattern also admits the empty value); the data endpoint on the email or phone keyboard and on a text area |
+| `integer` | The control itself (a whole-number pattern on the numeric keypad, admitting the empty value on an optional field) |
+| `format: time` / `date-time` | The control itself (the platform's regex as its pattern, admitting the empty value on an optional field) and the data endpoint (a real calendar value) |
 | `format: email` | The data endpoint (the platform's one address shape) |
 | `minLength` / `maxLength` | The control's character limits (a text area has no minimum: the data endpoint checks it) |
 | `minimum` / `maximum`, `exclusiveMinimum` / `exclusiveMaximum`, `multipleOf` | The data endpoint |
 | `minItems` / `maxItems` | The checkbox group's or chip grid's selection limits |
-| `minDate` / `maxDate` / `unavailableDates` | The calendar picker's bounds and excluded days on a `format: date` drawn as a calendar (a pair drawn as one range control: both ends' bounds together, and a send that leaves the pair no date to pick is refused, naming the pair); the data endpoint on a `format: date-time`, and on a `format: date` drawn as a choice (one with an `enum` or per-send options) |
-| a date range's order and `minDays` / `maxDays` | The range calendar picker when the pair draws as one control; else the data endpoint |
+| `minDate` / `maxDate` / `unavailableDates` | The calendar picker's bounds and excluded days on a `format: date` drawn as a calendar (a pair drawn as one range control: both ends' bounds together, and a send that leaves the pair no date to pick is refused, naming the pair); the data endpoint on a `format: date-time`, and on a `format: date` drawn as a choice (one with an `enum` or per-send options); a range end drawn as its own calendar starts at the later of its `minDate` and its start's date (below) |
+| a date range's order and `minDays` / `maxDays` | The range calendar picker when the pair draws as one control; else the data endpoint, and the end picker's lower bound follows the start after each exchange with it |
 | a range end's time order (`timeOf`: an end time before the start time on the same day) | The data endpoint |
 | any other keyword | The data endpoint |
 
@@ -171,7 +173,7 @@ value and `wording.form.fields[<name>].invalid` for any other broken shape (the 
 words, in the end user's language) when set, else this channel's own word for the
 broken shape. The error line is the sender's `wording.form.error_line` when set, else a
 *Label: sentence* list carrying each field's sentence or the platform's own sentence
-naming the bound (*Quantity: Enter a number of at least 1*). Each field sentence is
+naming the bound (*Level: Enter a number of at least 1*). Each field sentence is
 refused at deliver past Meta's `error-message` cap — 30 characters on a text field or
 text area, 80 on a calendar or choice control — naming the field and the member. Meta
 documents no cap on the error line. A shape the control checks itself shows Meta's own
@@ -192,7 +194,13 @@ CalendarPicker when both ends are drawn as calendars (neither has an `enum` or
 per-send options) and sit on the same page with the same visibility, no
 other field depends on either end, and the form has no review page, else as two date
 fields (a review page reads each field's value back as text, which a range object
-cannot render); either way the answer is the two date strings. A time paired with a
+cannot render); either way the answer is the two date strings. When a pair of two `format: date`
+fields draws as two date pickers, the end's picker starts at the later of its own `minDate` and
+the start's date. On the start's own screen, picking the start calls the data endpoint, which
+moves the end's bound; on a later screen the end's picker starts at the date the start was
+given. The bound moves only after an exchange with the data endpoint: a start hidden by a change
+on its own screen leaves the end's bound in place until the next step, and the data endpoint's
+order check, which drops a hidden start, decides the answer. A time paired with a
 range end (a `format: time` field whose `timeOf` names that end) draws as a text field
 right after its date — after the range picker, the start's time and then the end's time,
 when the pair draws as one control — wherever the schema declares it. WhatsApp Flows
@@ -452,9 +460,10 @@ slot, or when its thread is in manual mode; a parked run that resumes in a manua
 thread still shows it while its reply is owed. It is paused while a question the run
 sent stands, to the participant or to anyone else (no longer re-sent, so the indicator
 lapses on its own), and shown again once no question the run sent stands. WhatsApp's
-indicator points at an inbound message of the participant, so a parked run that resumes
-on no message of the participant — resumed by its expiry, by an answer from someone
-else, or by an answer given through the link — shows no indicator. One stretch of showing it is
+indicator points at the participant's newest WhatsApp message, so a parked run that
+resumes by its expiry, by an answer from someone else, or by an answer given through
+the link shows it too; only a conversation in which the participant has not written
+within the answer retention shows none. One stretch of showing it is
 bounded by the `CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS` ceiling (`0` disables it
 entirely), with `CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS` the margin it
 refreshes ahead of each lapse. An inbound message is marked **read** the moment it is received,

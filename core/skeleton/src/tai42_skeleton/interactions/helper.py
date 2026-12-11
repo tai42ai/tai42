@@ -72,19 +72,18 @@ DELIVERY_FAILED_EVENT_TOPIC = "interactions_delivery_failed"
 
 
 @contextmanager
-def _question_standing(run_id: str | None, interaction_id: str) -> Iterator[Callable[[str | None], None]]:
+def _question_standing(run_id: str | None, interaction_id: str) -> Iterator[Callable[[], None]]:
     """Pause the asking run's working signal for a persisted question it now waits on.
 
     The question stands whoever answers it and however it reaches them. The block receives the
-    question's close: called with the answering message's medium id, it tells the signal the
-    question was answered. Every failure inside the block (a refused delivery, a failed or
-    timed-out wait, a cancel) withdraws it and propagates; a normal exit without the close leaves
-    it standing for the ``resumed`` drive that claims a park.
+    question's close: called, it tells the signal the question was answered. Every failure inside
+    the block (a refused delivery, a failed or timed-out wait, a cancel) withdraws it and propagates;
+    a normal exit without the close leaves it standing for the ``resumed`` drive that claims a park.
     """
     working_signal.question_sent(run_id, interaction_id)
 
-    def answered(medium_message_id: str | None) -> None:
-        working_signal.question_answered(run_id, interaction_id, medium_message_id)
+    def answered() -> None:
+        working_signal.question_answered(run_id, interaction_id)
 
     try:
         yield answered
@@ -526,7 +525,7 @@ async def ask(
                 caller_interaction_ids=[interaction_id] if caller_addressed else [],
             )
 
-        received = await wait.await_answer(
+        answer = await wait.await_answer(
             store,
             window,
             interaction_id=interaction_id,
@@ -535,5 +534,5 @@ async def ask(
             question=question,
             sensitive=sensitive,
         )
-        answered(received.medium_message_id)
-        return received.answer
+        answered()
+        return answer

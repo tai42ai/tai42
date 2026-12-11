@@ -23,6 +23,7 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, InteractionReque
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions.continuation_dispatch import (
     EXPIRY_ANSWER,
     EXPIRY_ANSWERED_BY,
@@ -73,14 +74,10 @@ async def _emit_ask_expired_unanswered(request: InteractionRequest, group_id: st
     """Emit the ``interactions_ask_expired_unanswered`` platform event ONCE for a just-claimed expired park.
 
     Core states the fact; a deployment wires a hook on this topic to decide what an
-    operator sees. Best-effort: a hooks-manager failure is logged and swallowed so it
-    never perturbs the reaper's claim/continuation flow or aborts the pass — the expiry
-    continuation has already been dispatched when this runs.
+    operator sees. Best-effort through ``emit_platform_event``, so it never perturbs the reaper's
+    claim/continuation flow or aborts the pass — the expiry continuation has already been
+    dispatched when this runs.
     """
-    # Local import: reach the hooks-manager accessor only when emitting, mirroring the
-    # inbound ladder's pattern (keeps a module-load import edge out of this module).
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
     payload = {
         "interaction_id": request.interaction_id,
         "group_id": group_id,
@@ -88,35 +85,21 @@ async def _emit_ask_expired_unanswered(request: InteractionRequest, group_id: st
         "recipient": request.recipient,
         "expired_at": expired_at.isoformat(),
     }
-    try:
-        await get_hooks_manager().on_event(topic=ASK_EXPIRED_UNANSWERED_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "interactions expiry reaper: failed to emit %r for expired park %s",
-            ASK_EXPIRED_UNANSWERED_EVENT_TOPIC,
-            request.interaction_id,
-            exc_info=True,
-        )
+    await emit_platform_event(
+        ASK_EXPIRED_UNANSWERED_EVENT_TOPIC, payload, failure_desc=f"for expired park {request.interaction_id}"
+    )
 
 
 async def _emit_ask_expiry_abandoned(interaction_id: str, expiry_at: datetime) -> None:
     """Emit ``interactions_ask_expiry_abandoned`` ONCE for an async park whose expiry was abandoned.
 
-    Best-effort: a hooks-manager failure is logged and swallowed so it never perturbs the reaper
-    pass. ``expiry_at`` is the park's deadline, read off its expiry-index member.
+    Best-effort through ``emit_platform_event``, so it never perturbs the reaper pass.
+    ``expiry_at`` is the park's deadline, read off its expiry-index member.
     """
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
     payload = {"interaction_id": interaction_id, "expiry_at": expiry_at.isoformat()}
-    try:
-        await get_hooks_manager().on_event(topic=ASK_EXPIRY_ABANDONED_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "interactions expiry reaper: failed to emit %r for abandoned park %s",
-            ASK_EXPIRY_ABANDONED_EVENT_TOPIC,
-            interaction_id,
-            exc_info=True,
-        )
+    await emit_platform_event(
+        ASK_EXPIRY_ABANDONED_EVENT_TOPIC, payload, failure_desc=f"for abandoned park {interaction_id}"
+    )
 
 
 async def _settle_unresolved_expiry(r: Redis, store: InteractionStore, interaction_id: str) -> None:
@@ -309,22 +292,12 @@ async def redeliver_due_continuations_once() -> int:
 async def _emit_kill_abandoned(interaction_id: str, run_delivery_id: str | None) -> None:
     """Emit ``interactions_kill_abandoned`` ONCE for a permanently-abandoned whole-run kill.
 
-    Best-effort: a hooks-manager failure is logged and swallowed so it never perturbs the reaper
-    pass. ``run_delivery_id`` is the killed run's identity read off the kill-due record at give-up;
+    Best-effort through ``emit_platform_event``, so it never perturbs the reaper pass.
+    ``run_delivery_id`` is the killed run's identity read off the kill-due record at give-up;
     it is ``None`` only when the record itself had already aged out (the ancient-orphan reconcile).
     """
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
     payload = {"interaction_id": interaction_id, "run_delivery_id": run_delivery_id}
-    try:
-        await get_hooks_manager().on_event(topic=KILL_ABANDONED_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "interactions kill reaper: failed to emit %r for abandoned kill %s",
-            KILL_ABANDONED_EVENT_TOPIC,
-            interaction_id,
-            exc_info=True,
-        )
+    await emit_platform_event(KILL_ABANDONED_EVENT_TOPIC, payload, failure_desc=f"for abandoned kill {interaction_id}")
 
 
 async def redeliver_due_kills_once() -> int:
@@ -397,28 +370,20 @@ async def _emit_outcome_dropped_untaken(
 ) -> None:
     """Emit ``interactions_outcome_dropped_untaken`` ONCE for a dropped, never-taken waiting outcome.
 
-    Best-effort: a hooks-manager failure is logged and swallowed so it never perturbs the sweep pass.
-    Carries the run identity the outcome row stored. ``interaction_id``/``run_delivery_id``/
+    Best-effort through ``emit_platform_event``, so it never perturbs the sweep pass. Carries the run
+    identity the outcome row stored. ``interaction_id``/``run_delivery_id``/
     ``subjects`` are ``None`` when the row was claimed for the drop but carried no such field, or when
     the row already left through its Redis TTL backstop and only its orphaned index member remained.
     """
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
     payload = {
         "completion_id": completion_id,
         "interaction_id": interaction_id,
         "run_delivery_id": run_delivery_id,
         "subjects": subjects,
     }
-    try:
-        await get_hooks_manager().on_event(topic=OUTCOME_DROPPED_UNTAKEN_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "interactions retention sweep: failed to emit %r for dropped outcome %s",
-            OUTCOME_DROPPED_UNTAKEN_EVENT_TOPIC,
-            completion_id,
-            exc_info=True,
-        )
+    await emit_platform_event(
+        OUTCOME_DROPPED_UNTAKEN_EVENT_TOPIC, payload, failure_desc=f"for dropped outcome {completion_id}"
+    )
 
 
 async def sweep_untaken_outcomes_once() -> int:

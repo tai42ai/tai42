@@ -167,17 +167,15 @@ def _chips_component(cname: str, label: str, required: bool, prop: dict[str, Any
     return component
 
 
-def _calendar_component(cname: str, label: str, required: bool, prop: dict[str, Any], init: str) -> dict[str, Any]:
-    """A single-mode ``CalendarPicker`` for a date field.
+def _calendar_component(cname: str, label: str, required: bool, init: str) -> dict[str, Any]:
+    """A single-mode ``CalendarPicker`` for a date field, before its bound bindings.
 
     A date field no choice draws (:func:`~tai42_channel_whatsapp.flows_dates.draws_calendar_picker`)
     draws this control: unlike Meta's ``DatePicker`` it carries ``required``, a
-    ``helper-text`` and an ``error-message``. Each bound the schema declares (``min-date``/``max-date``,
-    excluded explicit dates as ``unavailable-dates``, excluded weekdays dropped from ``include-days``)
-    binds its screen-data carrier (:func:`~tai42_channel_whatsapp.flows_dates.date_bound_bindings`),
-    whose value each send carries. The control sets and returns a ``YYYY-MM-DD`` string. A range
-    pairing drawn as two controls has its span (``minDays``/``maxDays``) checked at the data endpoint
-    and the answer door, so the submitted answer stays the two scalar date fields.
+    ``helper-text`` and an ``error-message``. The drawn control binds each bound the schema declares
+    to its carrier (:func:`dynamic_component`). The control sets and returns a ``YYYY-MM-DD``
+    string. A range pairing drawn as two controls has its span (``minDays``/``maxDays``) checked at
+    the data endpoint and the answer door, so the submitted answer stays the two scalar date fields.
     """
     return {
         "type": "CalendarPicker",
@@ -186,7 +184,6 @@ def _calendar_component(cname: str, label: str, required: bool, prop: dict[str, 
         "mode": "single",
         "required": required,
         "init-value": init,
-        **date_bound_bindings(cname, prop),
     }
 
 
@@ -321,7 +318,7 @@ def calendar_range_component(
         "required": {"start-date": required_start, "end-date": required_end},
         "init-value": f"${{data.{start_cname}__init}}",
     }
-    component.update(date_bound_bindings(start_cname, start_prop, end_prop))
+    component.update(date_bound_bindings(start_cname, start_prop, end_prop, floored=False))
     component.update(_range_span(end_prop))
     component["error-message"] = error_binding(start_cname)
     return component
@@ -516,6 +513,8 @@ def dynamic_component(
     option_fields: set[str],
     names: dict[str, str],
     invalid: str | None = None,
+    *,
+    floored: bool,
 ) -> dict[str, Any]:
     """One Flow field component for the dynamic (per-send) form.
 
@@ -524,7 +523,11 @@ def dynamic_component(
     name). Every control reads its ``init-value`` from the screen ``data`` model and a
     choice field reads a dynamic ``data-source``, so the send injects the values/options. An
     array of strings renders a CheckboxGroup, a short string enum a RadioButtonsGroup (else a
-    Dropdown), and a ``format: date`` field a CalendarPicker bound to its carriers. Raises
+    Dropdown), and a ``format: date`` field a CalendarPicker binding each bound the schema declares
+    (``min-date``/``max-date``, excluded explicit dates as ``unavailable-dates``, excluded weekdays
+    dropped from ``include-days``) to its screen-data carrier, whose value each send carries
+    (:func:`~tai42_channel_whatsapp.flows_dates.date_bound_bindings`; a ``floored`` date-range END's
+    ``min-date`` to the floor its START gives it, :func:`~tai42_channel_whatsapp.flows_dates.floor_ends`). Raises
     ``ChannelInputError`` naming a property outside the supported subset. A field's second line
     (its schema ``description``) rides the control as ``helper-text`` where Meta allows it
     (:func:`with_helper_text`); elsewhere :func:`field_caption` draws it beside the control.
@@ -534,7 +537,10 @@ def dynamic_component(
     else the caller's ``invalid`` sentence, else this channel's helper word for the shape. A control that
     can show an error binds ``error-message`` to its ``__err`` screen-data key.
     """
-    component = with_helper_text(name, field_control(name, prop, required, option_fields, names), prop)
+    control = field_control(name, prop, required, option_fields, names)
+    if control["type"] == "CalendarPicker":
+        control.update(date_bound_bindings(names[name], prop, floored=floored))
+    component = with_helper_text(name, control, prop)
     drawn = native_pattern(prop, component)
     if drawn is not None:
         component["pattern"] = drawn.pattern
@@ -552,9 +558,16 @@ def dynamic_component(
 
 
 def field_control(
-    name: str, prop: dict[str, Any], required: bool, option_fields: set[str], names: dict[str, str]
+    name: str,
+    prop: dict[str, Any],
+    required: bool,
+    option_fields: set[str],
+    names: dict[str, str],
 ) -> dict[str, Any]:
-    """The bare Flow control for one field (see :func:`dynamic_component`), before its second line."""
+    """The bare Flow control for one field (see :func:`dynamic_component`), before its second line.
+
+    A ``CalendarPicker`` comes without its date-bound bindings, which only the drawn control carries.
+    """
     label = _field_label(name, prop)
     cname = names[name]
     prop_type = prop.get("type")
@@ -569,7 +582,7 @@ def field_control(
     if is_choice_field(name, prop, option_fields):
         return _choice_component(cname, label, required, prop, init)
     if draws_calendar_picker(name, prop, option_fields):
-        return _calendar_component(cname, label, required, prop, init)
+        return _calendar_component(cname, label, required, init)
     if prop_type == "string":
         return _string_component(name, cname, label, required, prop, init)
     if prop_type == "boolean":
@@ -613,12 +626,15 @@ def field_data_decls(
     option_fields: set[str],
     names: dict[str, str],
     range_end: dict[str, Any] | None = None,
+    *,
+    floored: bool,
 ) -> dict[str, Any]:
     """The screen-``data`` declarations a field needs where it is RENDERED.
 
     Its ``init-value`` source, for a choice field its dynamic ``data-source``, and for a date field
     the bound carriers its ``CalendarPicker`` binds
-    (:func:`~tai42_channel_whatsapp.flows_dates.control_bound_decls`) — keyed by the
+    (:func:`~tai42_channel_whatsapp.flows_dates.control_bound_decls`; a ``floored`` date-range
+    END's floor among them) — keyed by the
     field's identifier-safe component name. A merged range START (``range_end`` is its END's
     definition) declares its ``init`` as the range object (two date strings), the pair's bound
     carriers, and no ``data-source``.
@@ -636,7 +652,7 @@ def field_data_decls(
             },
             "__example__": copy.deepcopy(CHIPS_DS_ITEM_EXAMPLE if chips else DS_ITEM_EXAMPLE),
         }
-    decls.update(control_bound_decls(name, cname, prop, option_fields, range_end))
+    decls.update(control_bound_decls(name, cname, prop, option_fields, range_end, floored=floored))
     return decls
 
 
@@ -646,6 +662,8 @@ def forward_field_data(
     option_fields: set[str],
     names: dict[str, str],
     range_end: dict[str, Any] | None = None,
+    *,
+    floored: bool,
 ) -> dict[str, str]:
     """The navigate-payload entries that carry a downstream field's ``init``/``ds`` and bounds on to the next screen.
 
@@ -659,7 +677,7 @@ def forward_field_data(
     forwarded = {f"{cname}__init": f"${{data.{cname}__init}}"}
     if is_choice_field(name, prop, option_fields):
         forwarded[f"{cname}__ds"] = f"${{data.{cname}__ds}}"
-    forwarded.update(control_bound_forwards(name, cname, prop, option_fields, range_end))
+    forwarded.update(control_bound_forwards(name, cname, prop, option_fields, range_end, floored=floored))
     return forwarded
 
 

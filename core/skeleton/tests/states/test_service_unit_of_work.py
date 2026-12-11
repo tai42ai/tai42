@@ -514,7 +514,7 @@ async def test_binding_updates_write_the_store_directly_with_no_unit_open(svc: S
 async def test_binding_updates_stage_into_an_open_unit_read_back_and_a_discard_clears_them(
     svc: StatesService, pg: FakeStatesPg
 ) -> None:
-    # The door/preset binding-update seam honours an open unit exactly as the engine's node-binding seam
+    # The door/preset binding-update seam honours an open unit exactly as a plugin's own binding seam
     # does: stage into it (read-your-writes within the drive), never write around it; a discard clears it.
     await svc.put_declaration(_decl())
     async with svc.open_unit() as unit:

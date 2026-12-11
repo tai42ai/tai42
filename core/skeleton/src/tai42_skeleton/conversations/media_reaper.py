@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, inbound_media_blob_path
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
 if TYPE_CHECKING:
@@ -39,25 +40,6 @@ logger = logging.getLogger(__name__)
 # on this topic to decide what an operator sees. Best-effort, like the interactions reaper's events;
 # the payload names the ``media_id`` only, never the blob or a credential.
 MEDIA_REAP_FAILED_EVENT_TOPIC = "conversations_media_reap_failed"
-
-
-async def _emit_media_reap_failed(media_id: str) -> None:
-    """Emit ``conversations_media_reap_failed`` ONCE for a due member whose blob delete faulted.
-
-    Best-effort: a hooks-manager failure is logged and swallowed so it never perturbs the pass — the
-    member is already kept for the next pass when this runs. The payload names the ``media_id`` only.
-    """
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
-    try:
-        await get_hooks_manager().on_event(topic=MEDIA_REAP_FAILED_EVENT_TOPIC, payload={"media_id": media_id})
-    except Exception:
-        logger.warning(
-            "media retention reaper: failed to emit %r for media %s",
-            MEDIA_REAP_FAILED_EVENT_TOPIC,
-            media_id,
-            exc_info=True,
-        )
 
 
 async def _reap_one_media(manager: ResourceManager, store: InboundMediaMetaStore, media_id: str) -> None:
@@ -110,7 +92,9 @@ async def reap_expired_media_once() -> int:
                 media_id,
                 exc_info=True,
             )
-            await _emit_media_reap_failed(media_id)
+            await emit_platform_event(
+                MEDIA_REAP_FAILED_EVENT_TOPIC, {"media_id": media_id}, failure_desc=f"for media {media_id}"
+            )
     return reaped
 
 

@@ -49,6 +49,7 @@ def _new_record(
     error: str | None = None,
     origin: Literal["client", "operator"] = "client",
     operator_send: bool = False,
+    turn_message_id: str | None = None,
     inbound_form: dict[str, Any] | None = None,
     inbound_form_tag: str | None = None,
     inbound_attachments: list[MediaItem] | None = None,
@@ -78,6 +79,7 @@ def _new_record(
     the authenticated caller its thread and rate bucket are keyed by, and a ``client``
     channel-door record names none; an ``operator`` record names the operator
     that sent it on EITHER door — it rides no rate bucket and carries no inbound to dedupe.
+    ``turn_message_id`` names the turn a completion record answers.
     """
     if origin == "operator":
         if not (caller_principal and caller_principal.strip()):
@@ -103,6 +105,7 @@ def _new_record(
         caller_principal=caller_principal,
         origin=origin,
         operator_send=operator_send,
+        turn_message_id=turn_message_id,
         target_action=target_action,
         target_kind=target_kind,
         target_name=target_name,

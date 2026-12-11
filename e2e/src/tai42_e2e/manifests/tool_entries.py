@@ -134,7 +134,8 @@ _INTERACTIONS_ENTRY = {"title": "builtin-interactions", "module": "tai42_skeleto
 
 
 # The builtin subject-state tools (state_read / state_replace / state_merge /
-# state_apply): the module registers all four, so no ``include`` filter is needed. They
+# state_apply / state_apply_program): the module registers all five, so no ``include``
+# filter is needed. They
 # resolve their subject from the ambient door context and write through the
 # ``tai42_app.states`` facet — a stack with the states component bound exercises the
 # composed door→tool→store path; a stack without it sees the tools refuse 501 on call.

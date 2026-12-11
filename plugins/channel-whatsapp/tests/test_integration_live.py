@@ -333,7 +333,7 @@ _SHAPED_LIVE_SCHEMA: dict[str, Any] = {
         "start": {"type": "string", "title": "From", "format": "date"},
         "end": {"type": "string", "title": "To", "format": "date", "rangeStart": "start", "maxDays": 5},
         "email": {"type": "string", "title": "Email address", "format": "email"},
-        "qty": {"type": "integer", "title": "Quantity", "minimum": 1},
+        "level": {"type": "integer", "title": "Level", "minimum": 1},
     },
     "required": ["code", "on", "email"],
 }
@@ -536,7 +536,7 @@ async def test_shape_checked_form_publishes_endpoint_driven_and_sends(host_store
     record_property("shape_probe_interaction", delivery.interaction_id)
     record_property(
         "shape_probe_observe",
-        "empty required text; pattern mismatch on Code; dhdhdh in the email keyboard; 0 in Quantity; "
+        "empty required text; pattern mismatch on Code; dhdhdh in the email keyboard; 0 in Level; "
         "a same-screen refusal; an empty error-message on every clean field; every typed value kept after it",
     )
 

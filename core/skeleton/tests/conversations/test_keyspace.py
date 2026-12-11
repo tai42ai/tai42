@@ -163,3 +163,26 @@ def test_the_outbound_order_keyspaces():
             s.keyspace.outbound_order_key("twilio", blank, "+2")
     with pytest.raises(ValueError, match="channel"):
         s.keyspace.receipt_flag_key("twi:lio", "SM1")
+
+
+def test_the_newest_inbound_keyspace():
+    import hashlib
+    import json
+
+    import pytest
+
+    s = ConversationsSettings()
+    # The participant conversation folds into ONE opaque sha256 terminal segment under its own family,
+    # so it never shares a key with the outbound order key of the same conversation.
+    newest = s.keyspace.newest_inbound_key("chat-line", "id:+1", "+2")
+    digest = hashlib.sha256(json.dumps(["chat-line", "id:+1", "+2"], separators=(",", ":")).encode())
+    assert newest == f"conversations:inbound_newest:{digest.hexdigest()}"
+    assert s.keyspace.newest_inbound_key("chat-line", "id", "+1:+2") != newest
+    assert s.keyspace.outbound_order_key("chat-line", "id:+1", "+2") != newest
+    for blank in ("", "  "):
+        with pytest.raises(ValueError, match="channel must be a non-blank string"):
+            s.keyspace.newest_inbound_key(blank, "+1", "+2")
+        with pytest.raises(ValueError, match="our_identity must be a non-blank string"):
+            s.keyspace.newest_inbound_key("chat-line", blank, "+2")
+        with pytest.raises(ValueError, match="client_address must be a non-blank string"):
+            s.keyspace.newest_inbound_key("chat-line", "+1", blank)

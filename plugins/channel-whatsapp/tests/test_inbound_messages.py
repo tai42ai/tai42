@@ -93,7 +93,7 @@ async def test_inbound_fires_read_receipt_before_branches(
     # A bridge (uncorrelated) text marks the inbound read: the read-only Graph v23.0
     # body (no typing_indicator) to /{phone_number_id}/messages, Bearer-authed, and
     # the message still bridges. The typing indicator is the loop's job.
-    result = await handler(signed_request(message_payload(text="ship it")))
+    result = await handler(signed_request(message_payload(text="looks good")))
 
     assert result.status_code == 200
     assert len(fake_httpx.typing_calls) == 1
@@ -130,7 +130,7 @@ async def test_read_receipt_delivery_failure_is_logged_and_batch_survives(
     fake_httpx.typing_response = response(500, text="messages endpoint down")
 
     with caplog.at_level("WARNING"):
-        result = await handler(signed_request(message_payload(text="ship it")))
+        result = await handler(signed_request(message_payload(text="looks good")))
 
     assert result.status_code == 200
     assert len(fake_httpx.typing_calls) == 1  # the receipt was attempted

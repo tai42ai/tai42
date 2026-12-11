@@ -20,7 +20,7 @@ async def test_signal_working_active_sends_combined_body_from_default_identity(
 ):
     # active=True with no sender_identity resolves the configured default phone number
     # id and posts the combined read+typing body referencing the inbound wamid.
-    await WhatsAppChannel().signal_working(recipient=WA_ID, provider_message_id="wamid.IN")
+    await WhatsAppChannel().signal_working(recipient=WA_ID, medium_message_id="wamid.IN")
 
     assert len(fake_httpx.typing_calls) == 1
     signal = fake_httpx.typing_calls[0]
@@ -37,7 +37,7 @@ async def test_signal_working_active_sends_combined_body_from_default_identity(
 async def test_signal_working_active_sends_from_sender_identity(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # sender_identity set → the refresh is sent FROM that phone number id.
     await WhatsAppChannel().signal_working(
-        recipient=WA_ID, sender_identity=_OTHER_PHONE_NUMBER_ID, provider_message_id="wamid.IN"
+        recipient=WA_ID, sender_identity=_OTHER_PHONE_NUMBER_ID, medium_message_id="wamid.IN"
     )
 
     assert len(fake_httpx.typing_calls) == 1
@@ -47,12 +47,12 @@ async def test_signal_working_active_sends_from_sender_identity(fake_redis: Fake
 async def test_signal_working_inactive_is_a_no_op(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # Meta's indicator self-dismisses on the reply or after its expiry; there is no
     # stop API, so active=False sends nothing.
-    await WhatsAppChannel().signal_working(recipient=WA_ID, provider_message_id="wamid.IN", active=False)
+    await WhatsAppChannel().signal_working(recipient=WA_ID, medium_message_id="wamid.IN", active=False)
 
     assert fake_httpx.typing_calls == []
 
 
-async def test_signal_working_without_provider_message_id_is_a_no_op(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+async def test_signal_working_without_a_medium_message_id_is_a_no_op(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # With no inbound wamid there is no message to attach typing to.
     await WhatsAppChannel().signal_working(recipient=WA_ID)
 
@@ -63,4 +63,4 @@ async def test_signal_working_rejection_raises_channel_delivery_error(fake_redis
     # A send failure raises ChannelDeliveryError for the loop to log and count.
     fake_httpx.typing_response = response(500, text="messages endpoint down")
     with pytest.raises(ChannelDeliveryError):
-        await WhatsAppChannel().signal_working(recipient=WA_ID, provider_message_id="wamid.IN")
+        await WhatsAppChannel().signal_working(recipient=WA_ID, medium_message_id="wamid.IN")

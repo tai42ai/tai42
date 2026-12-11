@@ -95,7 +95,7 @@ class _StoreKillWrites(_StoreWritesBase):
           killed run's copied ``delivery`` address, ``run_delivery_id``, subject descriptor, the
           ``chain_keys`` the interaction is nested under, the ``terminal`` the door named, the
           ask's delivery ``channel``, ``recipient`` and ``sender_identity`` and its
-          ``continuation_tool``, so a crash-redelivery fires the same nodes, withdraws the same
+          ``continuation_tool``, so a crash-redelivery fires the same keys, withdraws the same
           channel delivery and delivers the same terminal.
 
         ``act_on`` is the door's precondition — the resolved target states the kill may act on. The

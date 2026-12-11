@@ -1,25 +1,18 @@
-"""The inbound seam's platform-event emits, and its media-ingestion telemetry.
+"""The inbound seam's media-ingestion telemetry.
 
-:func:`emit_event` is the one best-effort emit every inbound emitter shares. The two
-media-ingestion topics and their emitters are the served-media ingestion chokepoint's
+The two media-ingestion topics and their emitters are the served-media ingestion chokepoint's
 (``AppMedia.ingest_media``) operator record of one ingest attempt.
 """
 
 from __future__ import annotations
 
-import logging
-from typing import Any
-
 from tai42_contract.conversations import InboundRejectionReason
 
-from tai42_skeleton.hooks import cache as hooks_cache
-
-logger = logging.getLogger(__name__)
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 
 __all__ = [
     "INBOUND_MEDIA_INGESTED_EVENT_TOPIC",
     "INBOUND_MEDIA_REJECTED_EVENT_TOPIC",
-    "emit_event",
     "emit_inbound_media_ingested",
     "emit_inbound_media_rejected",
 ]
@@ -31,20 +24,6 @@ __all__ = [
 # The payload NEVER carries the ingested bytes or a vendor credential.
 INBOUND_MEDIA_INGESTED_EVENT_TOPIC = "conversations_inbound_media_ingested"
 INBOUND_MEDIA_REJECTED_EVENT_TOPIC = "conversations_inbound_media_rejected"
-
-
-async def emit_event(topic: str, payload: dict[str, Any], *, failure_desc: str) -> None:
-    """Emit ``topic`` with ``payload`` on the hooks manager, best-effort.
-
-    The one seam the inbound emitters share: the hooks-manager lookup and the
-    log-then-swallow of a hooks-manager fault, so an operator-telemetry emit never fails the
-    inbound webhook. ``failure_desc`` completes the log line ``inbound: failed to emit
-    <topic> <failure_desc>``.
-    """
-    try:
-        await hooks_cache.get_hooks_manager().on_event(topic=topic, payload=payload)
-    except Exception:
-        logger.warning("inbound: failed to emit %r %s", topic, failure_desc, exc_info=True)
 
 
 async def emit_inbound_media_ingested(
@@ -77,7 +56,7 @@ async def emit_inbound_media_ingested(
         "mime": mime,
         "pending": pending,
     }
-    await emit_event(
+    await emit_platform_event(
         INBOUND_MEDIA_INGESTED_EVENT_TOPIC,
         payload,
         failure_desc=f"for an ingested media on channel {channel_id!r}",
@@ -106,7 +85,7 @@ async def emit_inbound_media_rejected(
         "kind": kind,
         "reason": reason.value,
     }
-    await emit_event(
+    await emit_platform_event(
         INBOUND_MEDIA_REJECTED_EVENT_TOPIC,
         payload,
         failure_desc=f"for a rejected media on channel {channel_id!r}",
