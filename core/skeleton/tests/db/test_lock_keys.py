@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from tai42_kit.db import MIGRATION_LOCK_KEY
 
-from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY, MARKETPLACE_LOCK_KEY, PRESET_LOCK_NAMESPACE
+from tai42_skeleton.db.lock_keys import (
+    FIRST_PRINCIPAL_LOCK_KEY,
+    MARKETPLACE_LOCK_KEY,
+    PRESET_LOCK_NAMESPACE,
+    STATE_ATTACHMENTS_LOCK_NAMESPACE,
+)
 
 _INT64_MAX = 2**63 - 1
 _INT32_MAX = 2**31 - 1
@@ -16,5 +21,7 @@ def test_the_single_key_locks_are_distinct_positive_bigints() -> None:
     assert all(0 < key <= _INT64_MAX for key in keys)
 
 
-def test_the_preset_namespace_is_a_positive_int32() -> None:
-    assert 0 < PRESET_LOCK_NAMESPACE <= _INT32_MAX
+def test_the_two_key_namespaces_are_distinct_positive_int32s() -> None:
+    namespaces = [PRESET_LOCK_NAMESPACE, STATE_ATTACHMENTS_LOCK_NAMESPACE]
+    assert len(set(namespaces)) == len(namespaces)
+    assert all(0 < namespace <= _INT32_MAX for namespace in namespaces)

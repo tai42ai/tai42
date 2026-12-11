@@ -170,6 +170,8 @@ from tai42_contract.interactions.reply_text import (
     validate_reply_text,
 )
 from tai42_contract.interactions.visit import (
+    NO_RUN_RESULT,
+    NoRunResult,
     ParkableRunFailedError,
     ParkedEntry,
     ParkedEntryGoneError,
@@ -209,6 +211,7 @@ __all__ = [
     "MEDIA_TOTAL_URI_CHARS",
     "MEDIA_URL_MAX_CHARS",
     "NON_BLANK_PATTERN",
+    "NO_RUN_RESULT",
     "PARK_COMPLETION_FAILED",
     "PARK_COMPLETION_REPARKED",
     "PARK_COMPLETION_SUCCEEDED",
@@ -278,6 +281,7 @@ __all__ = [
     "MediaTooLargeError",
     "MediaTypeNotAllowedError",
     "NestedParkOwnershipError",
+    "NoRunResult",
     "PageAdvancedEvent",
     "PageCopy",
     "ParkDeliveryUnauthorizedError",

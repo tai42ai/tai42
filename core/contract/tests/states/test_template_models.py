@@ -24,6 +24,7 @@ from tai42_contract.states import (
     StateTemplateParameter,
     StateTemplateTrace,
     StateUnitClosedError,
+    TemplateJqCall,
     TemplateJqReference,
     path_overlaps,
 )
@@ -139,7 +140,15 @@ def test_document_section_defaults() -> None:
     doc = StateTemplateDocument.model_validate({"name": "probe"})
     assert doc.parameters == {}
     assert doc.regimes == []
+    assert doc.reads == "free"
     assert doc.trace == StateTemplateTrace()
+
+
+@pytest.mark.parametrize("reads", ["programs", "free"])
+def test_document_carries_the_read_regime_as_given(reads: str) -> None:
+    doc = StateTemplateDocument.model_validate({"name": "probe", "reads": reads})
+    assert doc.reads == reads
+    assert doc.model_dump(by_alias=True)["reads"] == reads
 
 
 @pytest.mark.parametrize(
@@ -148,6 +157,8 @@ def test_document_section_defaults() -> None:
         {"parameters": {"p": {"schema": {}, "bogus": 1}}},
         {"regimes": [{"path": ["a"], "regime": "nope"}]},
         {"trace": {"enabled": "yes"}},
+        {"reads": "templates"},
+        {"reads": None},
         {"parameters": None},
         {"regimes": None},
         {"trace": None},
@@ -178,6 +189,7 @@ def _rendered_template() -> RenderedStateTemplate:
         parameters={"p": StateTemplateParameter(schema={})},
         schema={"type": "object"},
         regimes=[],
+        reads="free",
         declarations=RenderedTemplateDeclarations(schema={"type": "object"}, check=". == {}"),
         trace=StateTemplateTrace(),
         template_jq={"a": RenderedTemplateJq(purpose="input", jq=".", params=[])},
@@ -195,6 +207,17 @@ def test_rendered_models_round_trip_by_alias() -> None:
         state="s", template=template, path=["x"], parameters={}, declarations={}, version="2:3:1.0"
     )
     assert RenderedAttachment.model_validate(attachment.model_dump()) == attachment
+
+
+def test_rendered_template_carries_the_read_regime() -> None:
+    template = _rendered_template()
+    assert template.reads == "free"
+    strict = template.model_copy(update={"reads": "programs"})
+    assert RenderedStateTemplate.model_validate(strict.model_dump()).reads == "programs"
+    with pytest.raises(ValidationError):
+        RenderedStateTemplate.model_validate({**template.model_dump(), "reads": "templates"})
+    with pytest.raises(ValidationError, match="reads"):
+        RenderedStateTemplate.model_validate({k: v for k, v in template.model_dump().items() if k != "reads"})
 
 
 def test_rendered_models_are_frozen_and_refuse_extra_keys() -> None:
@@ -247,6 +270,28 @@ def test_template_jq_reference_round_trips_and_is_frozen() -> None:
 def test_template_jq_reference_refuses(raw: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         TemplateJqReference.model_validate(raw)
+
+
+def test_template_jq_call_carries_a_name_and_its_args() -> None:
+    call = TemplateJqCall(name="alpha.rows", args={"cursor": None, "count": 3})
+    assert TemplateJqCall.model_validate(call.model_dump()) == call
+    assert call.model_dump() == {"name": "alpha.rows", "args": {"cursor": None, "count": 3}}
+    assert TemplateJqCall(name="total").args == {}
+    with pytest.raises(ValidationError):
+        call.name = "other"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"args": {}},
+        {"name": "total", "args": [1]},
+        {"name": "total", "args": {}, "extra": 1},
+    ],
+)
+def test_template_jq_call_refuses(raw: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        TemplateJqCall.model_validate(raw)
 
 
 @pytest.mark.parametrize(

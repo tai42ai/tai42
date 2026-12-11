@@ -51,17 +51,15 @@ from typing import Any
 from pydantic import RootModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from tai42_contract.agent import Agent
+from tai42_contract.agent import Agent, AgentInterruptedError, AgentTerminals
 from tai42_contract.agent.events import (
     AsksFinal,
-    MessageFinal,
-    RecursionLimitFinal,
+    InterruptFinal,
     StreamEvent,
-    StructuredFinal,
-    StructuredOutputUnresolvedFinal,
     SuspendedFinal,
 )
 from tai42_contract.app import tai42_app
+from tai42_contract.interactions import NO_RUN_RESULT
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.states import StateSubject
 from tai42_contract.tools import tool_call_frame
@@ -243,27 +241,32 @@ async def _drive_capturing_terminal(
     queue: asyncio.Queue[tuple[str, Any]],
     captured: dict[str, StreamEvent],
 ) -> Any:
-    """Drive the agent run, streaming interim events and capturing the park/final terminal for ``visit``.
+    """Drive the agent run, streaming interim events and capturing the run's answer for ``visit``.
 
     Interim events and an ``InterruptFinal`` (not a park — the client answers it and the drive ends)
-    stream live as ``("event", …)``; the park/final terminal (``SuspendedFinal`` /
-    ``StructuredFinal`` / ``MessageFinal`` / a typed non-fatal outcome —
-    ``StructuredOutputUnresolvedFinal`` / ``RecursionLimitFinal``) is captured WITHOUT streaming and
-    its ``visit`` value returned — a :class:`SuspendedInteraction` for a park, the final event itself
-    for a finish, so ``visit`` classifies the finish as a ``result`` and re-emits it as the terminal
-    frame. ``None`` when the drive ended on an interrupt (already streamed) — ``visit`` classifies it
-    ``none``.
+    stream live as ``("event", …)``. Every other terminal event is held back WITHOUT streaming, and
+    at the end of the stream the contract's terminal rule
+    (:class:`~tai42_contract.agent.AgentTerminals`, the rule the agent's own ``run`` drains by) picks
+    the run's answer: it is captured and its ``visit`` value returned — a
+    :class:`SuspendedInteraction` for a park, the answer event itself otherwise, so ``visit``
+    classifies it a ``result`` and the door re-emits it as the terminal frame.
+    :data:`~tai42_contract.interactions.NO_RUN_RESULT` — ``visit`` classifies it ``none`` — when the
+    rule answers with the interrupt the client already received, or the run ended with no terminal.
     """
+    terminals = AgentTerminals()
     async with drive_live_caller_astream(agent.astream(**run_kwargs)) as events:
         async for event in events:
-            if isinstance(
-                event,
-                SuspendedFinal | StructuredFinal | MessageFinal | StructuredOutputUnresolvedFinal | RecursionLimitFinal,
-            ):
-                captured["terminal"] = event
-                return event.to_suspended_interaction() if isinstance(event, SuspendedFinal) else event
-            await queue.put(("event", event))
-    return None
+            if not terminals.collect(event) or isinstance(event, InterruptFinal):
+                await queue.put(("event", event))
+    try:
+        answer = terminals.answer(response_format=run_kwargs.get("response_format"))
+    except AgentInterruptedError:
+        # The interrupt is the run's answer and already streamed to the client, who answers it.
+        return NO_RUN_RESULT
+    if answer is None:
+        return NO_RUN_RESULT
+    captured["terminal"] = answer
+    return answer.to_suspended_interaction() if isinstance(answer, SuspendedFinal) else answer
 
 
 def _terminal_stream_item(outcome: Any, captured: StreamEvent | None) -> tuple[str, Any] | None:
@@ -272,7 +275,8 @@ def _terminal_stream_item(outcome: Any, captured: StreamEvent | None) -> tuple[s
     ``result`` re-emits the captured finish event (the ``StructuredFinal``/``MessageFinal``
     frame); ``parked`` re-emits the captured ``SuspendedFinal`` (the suspended frame carrying the
     park's ``interaction_ids``); ``asks`` emits an :class:`AsksFinal` carrying the caller ask entries;
-    ``none`` emits nothing (an interrupt already streamed its ``interrupt_final``).
+    ``none`` emits nothing (an interrupt already streamed its ``interrupt_final``, or the run ended
+    with no terminal).
     """
     if outcome.kind == "result":
         return ("event", outcome.result)

@@ -190,7 +190,7 @@ async def test_export_replies_records_import_takes_back(tools: SurfaceTools, sto
     ]
     store.schedules.clear()
     report = await tools["backend_import_schedules"](exported)
-    assert report == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert report == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
     assert store.schedules["s1"].kwargs == {TOOL_ARG: "sample_tool", "text": "hi"}
 
 
@@ -198,10 +198,10 @@ async def test_import_skips_or_overwrites_an_existing_name(tools: SurfaceTools, 
     store.seed("s1")
     (record,) = await tools["backend_export_schedules"]()
     skipped = await tools["backend_import_schedules"]([record])
-    assert skipped == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": 1, "errors": []}
+    assert skipped == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": []}
     assert store.writes == []
     overwritten = await tools["backend_import_schedules"]([record], "overwrite")
-    assert overwritten == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert overwritten == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
 
 
 async def test_import_reports_each_bad_record_and_imports_the_rest(tools: SurfaceTools, store: FakeStore) -> None:

@@ -13,11 +13,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.agent.events import RecursionLimitFinal, SuspendedFinal
+from tai42_contract.agent.events import MessageFinal, RecursionLimitFinal, StructuredFinal, SuspendedFinal
 from tai42_contract.conversations import TargetConversationConfig
-from tai42_contract.interactions import RunTerminalFailed, reset_resume_continuation_tool, set_resume_continuation_tool
+from tai42_contract.interactions import (
+    RunTerminalFailed,
+    VisitOutcome,
+    reset_resume_continuation_tool,
+    set_resume_continuation_tool,
+)
 from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateSubject, StateUpdate
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ResultRefused
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance as app_instance
@@ -27,6 +33,8 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
+from tai42_skeleton.conversations.turn import outcome as outcome_module
+from tai42_skeleton.conversations.turn.agent_reply import EMPTY_ANSWER_ERROR
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding, resolve_async_continuation
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding, run_completion_id
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -34,7 +42,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.state_binding import DeferredBinding, current_deferred_binding
 
-from ..tools.test_state_binding_runtime import FakeResourceManager, FakeStates, _storage
+from ..tools._fake_states_facet import FakeResourceManager, FakeStates, fake_storage
 from .conftest import (
     _TURN_LOGGER,
     FakeChannel,
@@ -84,13 +92,21 @@ def _binding(**attach: Any) -> StateBinding:
 
 
 def _wire_bound(
-    monkeypatch, binding: StateBinding | None, agent: Any, states: _TurnStates | None = None
+    monkeypatch,
+    binding: StateBinding | None,
+    agent: Any,
+    states: _TurnStates | None = None,
+    *,
+    reply_expr: str | None = None,
 ) -> tuple[FakeChannel, _TurnStates]:
     states = states if states is not None else _TurnStates(record={"note": "n1"})
     channel = FakeChannel()
-    _wire(monkeypatch, serve_stores(FakeManager(_channel_route()), target_configs=_Cfg(binding)), channel)
+    route = _channel_route()
+    if reply_expr is not None:
+        route = route.model_copy(update={"reply_expr": TemplatedText(content=reply_expr)})
+    _wire(monkeypatch, serve_stores(FakeManager(route), target_configs=_Cfg(binding)), channel)
     monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
-    fake_app = SimpleNamespace(states=states, storage=_storage(FakeResourceManager()))
+    fake_app = SimpleNamespace(states=states, storage=fake_storage(FakeResourceManager()))
     monkeypatch.setattr(accessors_module, "_app", lambda: fake_app, raising=False)
     return channel, states
 
@@ -400,3 +416,166 @@ async def test_the_binding_work_runs_under_the_turn_budget(env, monkeypatch):
     await _turn()
 
     assert states.read_budget_armed == [True]
+
+
+# --- the route's check of the run's value ----------------------------------------------------------
+
+
+async def _failed_turn(message_id: str) -> str:
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.answer_status == "error"
+    assert record.error is not None
+    return record.error
+
+
+async def test_a_reply_the_route_cannot_map_applies_no_updates(env, monkeypatch):
+    agent = ProbeAgent("the answer")
+    channel, states = _wire_bound(monkeypatch, _binding(updates=[_LAST_UPDATE]), agent, reply_expr="[]")
+
+    message_id = await _turn("hello")
+
+    assert len(agent.calls) == 1
+    assert states.enqueue_batch_calls == []
+    error = await _failed_turn(message_id)
+    assert "reply_expr error: a tool reply array must carry at least one message" in error
+    assert [send.message for send in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+
+
+class _NoTerminal(ProbeAgent):
+    async def astream(self, **kwargs):  # type: ignore[override]
+        self.calls.append(kwargs)
+        return
+        yield
+
+
+@pytest.mark.parametrize(("agent", "label"), [(ProbeAgent("  "), "blank"), (_NoTerminal(), "no-terminal")])
+async def test_a_run_with_no_answer_applies_no_updates(env, monkeypatch, agent, label):
+    channel, states = _wire_bound(monkeypatch, _binding(updates=[_LAST_UPDATE]), agent)
+
+    message_id = await _turn("hello")
+
+    assert len(agent.calls) == 1, label
+    assert states.enqueue_batch_calls == []
+    assert "agent produced an empty answer" in await _failed_turn(message_id)
+    assert [send.message for send in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+
+
+async def test_a_passing_check_applies_the_updates_once_and_delivers_the_mapped_reply(env, monkeypatch):
+    agent = ProbeAgent("the answer")
+    channel, states = _wire_bound(monkeypatch, _binding(updates=[_LAST_UPDATE]), agent, reply_expr='"mapped: " + .')
+
+    await _turn("hello")
+
+    (writes,) = states.enqueue_batch_calls
+    (write,) = writes
+    assert write.ops == [{"op": "set", "path": ["last"], "value": {"out": "the answer", "msg": "hello"}}]
+    assert [send.message for send in channel.sends] == ["mapped: the answer"]
+
+
+async def test_a_live_start_with_a_null_structured_answer_observes_null(env, monkeypatch):
+    class _NullAnswer(ProbeAgent):
+        async def astream(self, **kwargs):  # type: ignore[override]
+            self.calls.append(kwargs)
+            yield StructuredFinal(data=None)
+
+    channel, states = _wire_bound(
+        monkeypatch, _binding(updates=[_LAST_UPDATE]), _NullAnswer(), reply_expr='"mapped: " + (. | tojson)'
+    )
+
+    await _turn("hello")
+
+    # `.` is the run's null value, as a resume of the same run reads it.
+    (writes,) = states.enqueue_batch_calls
+    (write,) = writes
+    assert write.ops == [{"op": "set", "path": ["last"], "value": {"out": None, "msg": "hello"}}]
+    assert [send.message for send in channel.sends] == ["mapped: null"]
+
+
+async def test_a_live_start_answers_with_the_structured_final_its_message_final_precedes(env, monkeypatch):
+    class _TextThenData(ProbeAgent):
+        async def astream(self, **kwargs):  # type: ignore[override]
+            self.calls.append(kwargs)
+            yield MessageFinal(text="the text")
+            yield StructuredFinal(data={"x": 1})
+
+    channel, states = _wire_bound(
+        monkeypatch, _binding(updates=[_LAST_UPDATE]), _TextThenData(), reply_expr='"mapped: " + (.x | tostring)'
+    )
+
+    await _turn("hello")
+
+    # The run's answer is its structured data, as every other door drains it.
+    (writes,) = states.enqueue_batch_calls
+    (write,) = writes
+    assert write.ops == [{"op": "set", "path": ["last"], "value": {"out": {"x": 1}, "msg": "hello"}}]
+    assert [send.message for send in channel.sends] == ["mapped: 1"]
+
+
+async def test_a_live_start_that_parks_after_a_preamble_parks(env, monkeypatch):
+    class _PreambleThenPark(ProbeAgent):
+        async def astream(self, **kwargs):  # type: ignore[override]
+            self.calls.append(kwargs)
+            yield MessageFinal(text="one moment")
+            yield SuspendedFinal(interaction_ids=["i1"], thread_id=_THREAD, expiry_at="2030-01-01T00:00:00+00:00")
+
+    channel, states = _wire_bound(monkeypatch, _binding(updates=[_LAST_UPDATE]), _PreambleThenPark())
+
+    message_id = await _turn("hello")
+
+    # The park wins over the text before it: nothing applies live and the turn stays silent.
+    assert states.enqueue_batch_calls == []
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.SILENT
+    assert channel.sends == []
+
+
+async def test_a_reply_mapping_fault_is_the_turns_error_outcome(env, monkeypatch):
+    agent = ProbeAgent("the answer")
+    channel, _ = _wire_bound(monkeypatch, None, agent, reply_expr='error("no reply")')
+
+    message_id = await _turn("hello")
+
+    assert "reply_expr error: no reply" in await _failed_turn(message_id)
+    assert [send.message for send in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+
+
+async def test_the_visit_carries_the_routes_check_for_a_live_resume(env, monkeypatch):
+    checks: list[Any] = []
+
+    async def _visit(**kwargs: Any) -> VisitOutcome:
+        checks.append(kwargs["result_check"])
+        return VisitOutcome(action="resumed", kind="result", result="the resumed answer")
+
+    channel, _ = _wire_bound(monkeypatch, None, ProbeAgent(), reply_expr='"mapped: " + .')
+    monkeypatch.setattr(agent_turn_module, "visit", _visit)
+
+    await _turn("hello")
+
+    (check,) = checks
+    await check("the resumed answer")
+    with pytest.raises(ResultRefused) as caught:
+        await check({"not": "a string"})
+    assert caught.value.reason.startswith("reply_expr error: ")
+    assert [send.message for send in channel.sends] == ["mapped: the resumed answer"]
+
+
+async def test_a_live_resume_with_no_answer_is_refused_as_the_turn_fails_it(env, monkeypatch):
+    checks: list[Any] = []
+
+    async def _visit(**kwargs: Any) -> VisitOutcome:
+        checks.append(kwargs["result_check"])
+        return VisitOutcome(action="resumed", kind="result", result=None)
+
+    _wire_bound(monkeypatch, None, ProbeAgent())
+    monkeypatch.setattr(agent_turn_module, "visit", _visit)
+
+    message_id = await _turn("hello")
+
+    # The check judges the resumed value as the reply reads it: no answer is the empty-answer failure.
+    (check,) = checks
+    with pytest.raises(ResultRefused) as caught:
+        await check(None)
+    assert caught.value.reason == EMPTY_ANSWER_ERROR
+    assert EMPTY_ANSWER_ERROR in await _failed_turn(message_id)

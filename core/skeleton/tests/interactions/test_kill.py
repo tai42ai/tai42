@@ -109,6 +109,7 @@ async def _add_park(
     thread_id: str | None = None,
     channel: str | None = None,
     recipient: str | None = None,
+    sender_identity: str | None = None,
     chain_keys: list[str] | None = None,
     continuation_tool: str = "resume_tool",
 ) -> None:
@@ -133,6 +134,7 @@ async def _add_park(
         delivery=delivery,
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         chain_keys=chain_keys or [],
     )
     await wired.store.add(
@@ -361,13 +363,45 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     assert await _kill_due_present(wired, "tr")
     assert not any(c["key"] == "deliver_tool" for c in tools.calls)
 
-    # Advance the backoff window (the record is seeded one reaper interval out): now it is due.
+    # Advance the backoff window (the record is seeded one redelivery delay out): now it is due.
     await wired.fake.zadd(wired.store.kill_due_index_key, {"tr": 0})
     # The reaper's kill-due leg redelivers: the handler now returns, the FAILED fires, the record clears.
     redelivered = await reaper_module.redeliver_due_kills_once()
     assert redelivered == 1
     assert any(c["key"] == "deliver_tool" for c in tools.calls)
     assert not await _kill_due_present(wired, "tr")
+
+
+async def test_kill_first_retry_waits_the_redelivery_delay_not_the_reaper_interval(
+    wired, monkeypatch, kill_handlers, caplog
+):
+    # A short reaper pass interval must not pull a kept kill-due record's first retry forward.
+    import logging
+
+    settings = wired.settings.model_copy(update={"expiry_reaper_interval_seconds": 0.01})
+    monkeypatch.setattr(kill_module, "interactions_settings", lambda: settings)
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+
+    async def _not_ready(node: str, reason: str) -> bool:
+        raise RuntimeError("not torn down yet")
+
+    _register(_not_ready)
+    await _add_park(
+        wired,
+        iid="slow",
+        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        run_delivery_id="rd-slow",
+    )
+
+    before_ms = int(datetime.now(UTC).timestamp() * 1000)
+    with caplog.at_level(logging.ERROR):
+        assert await kill_park(wired.fake, wired.store, "slow", "kg", reason="cancelled") == "pruned"
+    after_ms = int(datetime.now(UTC).timestamp() * 1000)
+
+    delay_ms = int(settings.redelivery_delay_seconds * 1000)
+    first_retry_ms = await wired.fake.zscore(wired.store.kill_due_index_key, "slow")
+    assert first_retry_ms is not None
+    assert before_ms + delay_ms <= first_retry_ms <= after_ms + delay_ms
 
 
 async def test_kill_due_redelivered_after_a_simulated_crash(wired, monkeypatch, kill_handlers):
@@ -533,6 +567,7 @@ async def test_expiry_resume_takes_the_continuation_path_not_the_kill(wired, mon
         reply_to_medium_message_id,
         params,
         mark_detached=True,
+        result_check=None,
     ):
         captured.append(interaction_id)
         from tai42_contract.interactions import SuspendedInteraction
@@ -958,6 +993,32 @@ async def test_kill_of_a_run_less_park_withdraws_the_channel_delivery(wired, mon
     assert await wired.store.get_state(wired.fake, "rl1") is None
     # A run-less park has no run to deliver a terminal to.
     assert ledger == [("withdraw", "rl1")]
+
+
+async def test_kill_withdraws_from_the_identity_the_delivery_went_from(wired, monkeypatch, kill_handlers):
+    from tai42_contract.channels import ChannelDeliveryError, ChannelWithdrawal
+
+    ledger: list[tuple[str, Any]] = []
+    stub = _StubChannel(ledger, fail_first=True)
+    _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
+    _register(_recording_handler([]))
+    await _add_park(
+        wired,
+        iid="si",
+        delivery=_ADDRESS,
+        run_delivery_id="rd-si",
+        channel="stub",
+        recipient="r1",
+        sender_identity="acme",
+    )
+
+    with pytest.raises(ChannelDeliveryError):
+        await kill_park(wired.fake, wired.store, "si", "kg", reason="cancelled")
+    await wired.fake.zadd(wired.store.kill_due_index_key, {"si": 0})
+    assert await reaper_module.redeliver_due_kills_once() == 1
+
+    # The kill and its redelivery off the kill-due record both name the delivery's identity.
+    assert stub.withdrawn == [ChannelWithdrawal(interaction_id="si", recipient="r1", sender_identity="acme")] * 2
 
 
 async def test_kill_without_a_channel_or_without_the_member_withdraws_nothing(wired, monkeypatch, kill_handlers):

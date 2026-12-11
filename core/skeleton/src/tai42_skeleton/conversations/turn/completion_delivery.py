@@ -11,27 +11,31 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import AnswerPart, ConversationRoute
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
+    DeliveryAddress,
     validate_reply_text,
 )
+from tai42_contract.tools import ResultCheck, ResultRefused
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record
 from tai42_skeleton.conversations.thread_ids import BRIDGE_THREAD_PREFIX, PersonThreadId, ThreadIdError, parse_thread_id
+from tai42_skeleton.conversations.turn.agent_reply import agent_terminal_outcome
 from tai42_skeleton.conversations.turn.context import _turn_block
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
-    _serialize_structured,
-    _text_part,
+    _SilentOutcome,
+    _tool_error,
+    outcome_check,
 )
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
@@ -150,6 +154,146 @@ async def resolve_completion_target(thread_id: str) -> tuple[ConversationRoute, 
     if route is None:
         raise CompletionDeliveryError(f"route {route_name!r} for parked thread {thread_id!r} no longer exists")
     return route, client_address
+
+
+async def _tool_mapping_routes(
+    thread_id: str, route_name: str | None
+) -> tuple[ConversationRoute, str, ConversationRoute]:
+    """The delivery route, client address and mapping route of a resumed tool outcome.
+
+    The delivery target reverses ``thread_id`` (:func:`resolve_completion_target`). The mapping
+    route is the ORIGINATING route ``route_name`` pinned at park time, not the reversed delivery
+    route — a linked person may have written from a different route since the park, whose
+    reply_expr would map the terminal wrongly; ``None`` (no pin) maps through the delivery route. A
+    pinned route that no longer exists raises :class:`CompletionDeliveryError`.
+    """
+    route, client_address = await resolve_completion_target(thread_id)
+    if route_name is None:
+        return route, client_address, route
+    pinned = await cache.get_conversations_manager().get_route(route_name)
+    if pinned is None:
+        raise CompletionDeliveryError(
+            f"originating route {route_name!r} for parked thread {thread_id!r} no longer exists"
+        )
+    return route, client_address, pinned
+
+
+async def _resumed_tool_parts(
+    result: Any,
+    *,
+    mapping_route: ConversationRoute,
+    delivery_route: ConversationRoute,
+    client_address: str,
+    target: TurnTarget,
+    parked: ConversationRecord | None,
+) -> list[AnswerPart] | None:
+    """The ordered parts a resumed tool's successful ``result`` delivers, or ``None`` for a silent outcome.
+
+    ``$turn`` is rebuilt from the originating record ``parked`` (:func:`_rebuilt_turn`) and ``result`` maps
+    through ``mapping_route``'s reply_expr with the same ordered-parts shape a live tool turn
+    delivers. A failed rebuild or mapping raises; :func:`_resumed_tool_failure` is its text.
+    """
+    turn = await _rebuilt_turn(
+        parked, mapping_route, target=target, delivery_route=delivery_route, client_address=client_address
+    )
+    return _reply_parts(await _tool_reply(mapping_route, result, turn=turn, asks=[], parked=[]))
+
+
+def _resumed_tool_failure(exc: Exception) -> str:
+    """The failure text of a resumed tool result its ``$turn`` rebuild or its mapping refused."""
+    return f"mapping the resumed tool result failed: {exc!r}"
+
+
+def tool_completion_check(delivery: DeliveryAddress) -> ResultCheck | None:
+    """The check :func:`deliver_tool_completion` applies to a successful terminal fired to ``delivery``.
+
+    The check refuses exactly what the completion's mapping refuses, with the same text: the
+    terminal maps through the pinned route's reply_expr against the rebuilt ``$turn``
+    (:func:`_resumed_tool_parts`), and a failed rebuild or mapping is a
+    :class:`~tai42_contract.tools.ResultRefused`. Resolving the routes and reading the originating
+    record are not the result's to refuse: they raise as they do in the delivery (a route that no
+    longer exists is a :class:`CompletionDeliveryError`). ``None`` for an address with no thread,
+    whose completion delivers nothing.
+    """
+    thread_id = delivery.thread_id
+    if not thread_id:
+        return None
+    context = delivery.context or {}
+
+    async def check(result: Any, /) -> None:
+        route, client_address, mapping_route = await _tool_mapping_routes(thread_id, context.get("route_name"))
+        parked = await _parked_turn(context.get("message_id"))
+        try:
+            await _resumed_tool_parts(
+                result,
+                mapping_route=mapping_route,
+                delivery_route=route,
+                client_address=client_address,
+                target=("tool", context["target_name"]),
+                parked=parked,
+            )
+        except Exception as exc:
+            raise ResultRefused(_resumed_tool_failure(exc)) from exc
+
+    return check
+
+
+async def _resumed_agent_outcome(
+    value: Any,
+    *,
+    route: ConversationRoute,
+    client_address: str,
+    target: TurnTarget,
+    parked: ConversationRecord | None,
+) -> _SilentOutcome | _ResolvedOutcome | _FailedOutcome:
+    """The outcome a resumed agent run's successful ``value`` maps to — the live turn's mapping.
+
+    The run's value maps through
+    :func:`~tai42_skeleton.conversations.turn.agent_reply.agent_terminal_outcome`, the same mapping the
+    live start and the live resume use. A route with a ``reply_expr`` maps against ``$turn`` rebuilt
+    from the originating record ``parked`` (:func:`_rebuilt_turn`); a failed rebuild is the turn's
+    failed outcome, as a failed mapping is.
+    """
+    turn: dict[str, object] | None = None
+    if route.reply_expr is not None:
+        try:
+            turn = await _rebuilt_turn(
+                parked, route, target=target, delivery_route=route, client_address=client_address
+            )
+        except Exception as exc:
+            logger.exception(
+                "conversations: rebuilding $turn for a resumed agent result on route %r failed", route.route_name
+            )
+            return _tool_error(f"mapping the resumed agent result failed: {exc!r}")
+    return await agent_terminal_outcome(route, value, turn=turn, parked=[])
+
+
+def agent_completion_check(delivery: DeliveryAddress) -> ResultCheck | None:
+    """The check :func:`deliver_agent_completion` applies to a successful terminal fired to ``delivery``.
+
+    It refuses exactly what the completion's mapping (:func:`_resumed_agent_outcome`) records as a
+    failed outcome, with the same text
+    (:func:`~tai42_skeleton.conversations.turn.outcome.outcome_check`). Resolving the thread and
+    reading the originating record are not the result's to refuse: they raise as they do in the
+    delivery. ``None`` for an address with no thread, whose completion delivers nothing.
+    """
+    thread_id = delivery.thread_id
+    if not thread_id:
+        return None
+    context = delivery.context or {}
+
+    async def mapping(value: Any) -> _SilentOutcome | _ResolvedOutcome | _FailedOutcome:
+        route, client_address = await resolve_completion_target(thread_id)
+        parked = await _parked_turn(context.get("message_id"))
+        return await _resumed_agent_outcome(
+            value,
+            route=route,
+            client_address=client_address,
+            target=("agent", context["target_name"]),
+            parked=parked,
+        )
+
+    return outcome_check(mapping)
 
 
 _TerminalKind = Literal["succeeded", "withdrawn", "failed"]
@@ -319,10 +463,10 @@ async def deliver_agent_completion(
     with the same id finds the record already committed and is a benign no-op — the durable
     record commit is the exactly-once point (as far as the store makes it: the record write is a
     best-effort HSET, so this read-then-write is the caller-side dedupe, not a store-enforced
-    uniqueness constraint — two fires racing the same id can both pass the read). A blank
-    successful answer — or a success fire carrying NO ``result`` at all, which would otherwise
-    serialize to the literal ``"null"`` — is a failed outcome exactly as a fresh turn's empty
-    answer is, so it is never a silent non-delivery. Returns ``{"message_id": completion_id}`` for
+    uniqueness constraint — two fires racing the same id can both pass the read). A successful
+    ``result`` maps exactly as the live turn maps its run's value (:func:`_resumed_agent_outcome`):
+    a blank answer, or a success fire carrying NO ``result`` at all, is the live turn's empty-answer
+    failure, so it is never a silent non-delivery. Returns ``{"message_id": completion_id}`` for
     the minted (or already minted) record. An unresolvable thread raises
     :class:`CompletionDeliveryError` loudly.
 
@@ -379,49 +523,14 @@ async def deliver_agent_completion(
     parked = await _parked_turn(message_id)
     outcome: _ResolvedOutcome | _FailedOutcome
     if kind == "succeeded":
-        if route.reply_expr is not None:
-            # The route maps the resumed final through its ``reply_expr`` exactly as a live agent
-            # turn does — over the run's result, with ``$turn`` rebuilt from the originating record.
-            # A failed rebuild (the reply-window read) is a failed outcome exactly as a failed
-            # mapping is.
-            try:
-                turn = await _rebuilt_turn(
-                    parked, route, target=target, delivery_route=route, client_address=client_address
-                )
-                mapped = await _tool_reply(route, result, turn=turn, asks=[], parked=[])
-            except Exception as exc:
-                logger.exception(
-                    "conversations: mapping a resumed agent result for route %r failed",
-                    route.route_name,
-                    exc_info=exc,
-                )
-                outcome = _FailedOutcome(error=f"mapping the resumed agent result failed: {exc!r}", reply=None)
-            else:
-                parts = _reply_parts(mapped)
-                if parts is None:
-                    # A designed silent outcome delivers nothing; it re-maps to the same null on a
-                    # redelivery, so it anchors no record.
-                    return {"message_id": None}
-                outcome = _ResolvedOutcome(parts=parts)
-        elif result is None:
-            # A success fire carrying NO result: serializing it would render the literal "null",
-            # which is not blank and would sail past the check below straight into the participant's
-            # thread. It is the same malformed-payload class the status guards catch, so it is a
-            # failed outcome and is announced for the same reason.
-            logger.warning(
-                "conversations: %s (%s) reported success with no result; recording a failed outcome "
-                "instead of delivering a serialized null",
-                COMPLETION_TOOL_NAME,
-                completion_id,
-            )
-            outcome = _FailedOutcome(error="the resumed run reported success with no result", reply=None)
-        else:
-            text = _serialize_structured(result)
-            outcome = (
-                _ResolvedOutcome(parts=[_text_part(text)])
-                if text.strip()
-                else _FailedOutcome(error="the resumed run's answer was blank", reply=None)
-            )
+        mapped = await _resumed_agent_outcome(
+            result, route=route, client_address=client_address, target=target, parked=parked
+        )
+        if isinstance(mapped, _SilentOutcome):
+            # A designed silent outcome delivers nothing; it re-maps to the same null on a
+            # redelivery, so it anchors no record.
+            return {"message_id": None}
+        outcome = mapped
     else:
         # A non-success terminal: the record keeps the run's detail, and the line is the target's
         # reply when the failure carries one, else what the turn's sender is owed — never the raw
@@ -549,27 +658,20 @@ async def deliver_tool_completion(
             completion_id,
         )
         return {"message_id": None}
-    route, client_address = await resolve_completion_target(thread_id)
-    # Map through the ORIGINATING route's reply_expr (pinned at park time), not the reversed
-    # delivery route — a linked person may have written from a different route since the park,
-    # whose reply_expr would map the terminal wrongly.
-    mapping_route = route
-    if route_name is not None:
-        pinned = await cache.get_conversations_manager().get_route(route_name)
-        if pinned is None:
-            raise CompletionDeliveryError(
-                f"originating route {route_name!r} for parked thread {thread_id!r} no longer exists"
-            )
-        mapping_route = pinned
+    route, client_address, mapping_route = await _tool_mapping_routes(thread_id, route_name)
     target: TurnTarget = ("tool", target_name)
     parked = await _parked_turn(message_id)
     outcome: _ResolvedOutcome | _FailedOutcome
     if kind == "succeeded":
         try:
-            turn = await _rebuilt_turn(
-                parked, mapping_route, target=target, delivery_route=route, client_address=client_address
+            parts = await _resumed_tool_parts(
+                result,
+                mapping_route=mapping_route,
+                delivery_route=route,
+                client_address=client_address,
+                target=target,
+                parked=parked,
             )
-            mapped = await _tool_reply(mapping_route, result, turn=turn, asks=[], parked=[])
         except Exception as exc:
             # A terminal whose ``$turn`` cannot be rebuilt (the reply-window read failed) or that
             # the route's reply_expr cannot map is a failed outcome rather than a crashed resumer or
@@ -580,11 +682,10 @@ async def deliver_tool_completion(
                 mapping_route.route_name,
                 exc_info=exc,
             )
-            outcome = _FailedOutcome(error=f"mapping the resumed tool result failed: {exc!r}", reply=None)
+            outcome = _FailedOutcome(error=_resumed_tool_failure(exc), reply=None)
         else:
             # A resumed tool reply carries the same ordered-parts shape a live tool turn does
             # (null/blank → silent, a string → one message, an array → ordered messages).
-            parts = _reply_parts(mapped)
             if parts is None:
                 # A designed silent outcome delivers nothing; it re-maps to the same null on a
                 # redelivery, so it needs no idempotency record.

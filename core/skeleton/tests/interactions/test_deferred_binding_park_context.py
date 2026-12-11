@@ -46,7 +46,7 @@ from tai42_skeleton.interactions import giveup_delivery
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
 
-from ..tools.test_state_binding_runtime import FakeStates, _app
+from ..tools._fake_states_facet import FakeStates, fake_app
 from ._continuation_support import configure_interactions_store, make_wired
 from .test_park_deferred_binding import _drain, _seed_ticket, _terminal_stub
 
@@ -109,7 +109,7 @@ def tools(monkeypatch: pytest.MonkeyPatch) -> _Tools:
 @pytest.fixture
 def states(monkeypatch: pytest.MonkeyPatch) -> _AmbientStates:
     fake = _AmbientStates(record={})
-    monkeypatch.setattr(app_instance, "build_app", lambda: _app(fake))
+    monkeypatch.setattr(app_instance, "build_app", lambda: fake_app(fake))
     return fake
 
 

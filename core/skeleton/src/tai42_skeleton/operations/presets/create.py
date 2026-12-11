@@ -39,7 +39,7 @@ from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_binds,
-    _check_body_at_door,
+    _body_save_at_door,
     _enforce_registration_tier,
     _input_schema_authoring_error,
     _write_validator_error,
@@ -155,7 +155,7 @@ async def _claim_preset_name(name: str, body: PresetBody, tags: list[str] | None
     so a nested acquire would wait on a lock its own caller holds.
     """
     # The advisory lock is read through the package object so a monkeypatch bites.
-    async with _pkg.advisory_name_lock(PRESET_LOCK_NAMESPACE, name):
+    async with _pkg.advisory_name_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, name):
         # The name's existence is re-read from the STORE here: the pre-checks above read
         # THIS worker's registry, which a sibling process's create never reaches. An
         # existing preset conflicts before the clean-slate cascade below, so a create of
@@ -290,16 +290,16 @@ async def _create_preset_core(
     Ordered name pre-checks → base rule → agent-authoring → combo/schema/bind +
     input-schema + write-validator validation → reference check → (optional)
     registration-tier fence → store check → (optional) the read of every other active
-    body for the record view → the document save rules, which attach the binding's
-    templates → the locked name claim (:func:`_claim_preset_name`: store write THEN
-    register) → one ``list_changed`` → the bus rebind fan-out. Returns the store record,
+    body for the record view → the binding save region (admit, attach) around the locked
+    name claim (:func:`_claim_preset_name`: store write THEN register) → one
+    ``list_changed`` → the bus rebind fan-out. Returns the store record,
     the per-worker fleet report and, when ``cross_references``, the record view's
     ``uses`` / ``used_by``.
 
     Every read and check up to the store check runs before the first write. The document
-    save rules attach the binding's templates (idempotently) first and run their own slot
-    checks after, so a refusal from a slot check or from the name claim leaves the
-    attachments in place, as a repeated save would.
+    save rules then open the binding save region: the binding is validated without writing,
+    its templates are attached, and the locked name claim runs inside the region, so a
+    refusal attaches nothing and a claim or store failure detaches what this save attached.
 
     EVERY door that creates a preset flows through here — the HTTP create operation, the
     in-process facet ``instance.app.presets.create`` and the declared-seed applier — so
@@ -374,12 +374,11 @@ async def _create_preset_core(
         await _cross_references(name, {ref.name for ref in own if ref.registry == "tool"}) if cross_references else None
     )
 
-    # The preset document's save rules at SAVE (the write of the runnable definition): its
-    # binding's named templates are attached idempotently and its expressions/adapters compiled,
-    # so a bad body fails the create before any row.
-    await _check_body_at_door(body, name=name)
-
-    record, census = await _claim_preset_name(name, body, tags)
+    # The preset document's save region at SAVE (the write of the runnable definition): a bad body
+    # fails the create before any row, and the binding's attachments are kept only if the claim
+    # commits.
+    async with _body_save_at_door(body, name=name):
+        record, census = await _claim_preset_name(name, body, tags)
     await instance.app.emit_list_changed("tool")
     # The fan-out waits on every sibling worker's confirmation (a fleet-sized round trip)
     # and publishes state already committed above, so it runs with the name lock

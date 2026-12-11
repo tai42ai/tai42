@@ -1,4 +1,4 @@
-"""The door-layer state-binding runtime: merge, apply-before/apply-after, and validate-and-attach at save.
+"""The door-layer state-binding runtime: merge, apply-before and apply-after.
 
 ONE binding shape rides every door (:class:`~tai42_contract.states.StateBinding`). It reaches
 the shared dispatch chokepoint through the ambient :class:`~tai42_contract.tools.ToolInvocation`
@@ -9,73 +9,38 @@ it. Building it here, at the single seam every door flows through, keeps per-doo
 drifting. Tools never see the binding.
 
 Errors are loud: an unknown state/template, an injection whose jq fails, an update whose apply
-fails, a subject that cannot be resolved — each raises and the run's outcome carries it.
+fails, a subject that cannot be resolved — each raises and the run's outcome carries it. A
+binding's save validation and the attach of its templates live in
+:mod:`tai42_skeleton.tools.binding_save`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states import (
-    AttachBody,
-    ResolvedTemplateJq,
     StateAttach,
     StateBatchWrite,
     StateBinding,
+    StateInjection,
     StateSubject,
-    TemplateJqReference,
+    TemplateJqCall,
     WriteOrigin,
-    binding_template_refs,
 )
 from tai42_contract.states.errors import (
-    AttachConflictError,
-    InvalidPathError,
-    RegimeViolationError,
-    SchemaValidationError,
-    StateNotFoundError,
-    StatesError,
-    SubjectRefusedError,
-    TemplateValidationError,
     ValueValidationError,
 )
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.utils.data import run_jq_first
-from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.template.references import assert_templates_stored
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
-
-
-# The store errors that refuse a binding's own content. Matched by exact type: a subclass or any other
-# StatesError (a store fault, an unbound store) is not a refusal and propagates.
-BINDING_REFUSALS: Final[frozenset[type[StatesError]]] = frozenset(
-    {
-        SubjectRefusedError,
-        SchemaValidationError,
-        InvalidPathError,
-        ValueValidationError,
-        RegimeViolationError,
-        TemplateValidationError,
-        StateNotFoundError,
-        AttachConflictError,
-    }
-)
-
-
-# One named ``template_jq`` reference's answer from the batch resolver: its resolution or its refusal.
-type _Resolution = ResolvedTemplateJq | StateNotFoundError | ValueValidationError
-
-
-def is_binding_refusal(exc: BaseException) -> bool:
-    """Whether ``exc`` refuses the binding's content (exact type), as opposed to a store or transport failure."""
-    return type(exc) in BINDING_REFUSALS
 
 
 @dataclass(frozen=True)
@@ -114,7 +79,7 @@ def deferred_binding_scope(binding: StateBinding, run_input: dict[str, Any], doo
         _deferred_binding.reset(token)
 
 
-async def _render_slot(app: TaiMCP, slot: str, text: TemplatedText) -> str:
+async def render_slot(app: TaiMCP, slot: str, text: TemplatedText) -> str:
     """Render one binding jq slot's templated text to its jq program before it is compiled or evaluated.
 
     The render happens HERE at the door, never inside a contract model validator.
@@ -174,7 +139,7 @@ async def _scope_engaged(app: TaiMCP, attach: StateAttach, run_input: dict[str, 
     """
     if attach.scope_expr is None:
         return True
-    expr = await _render_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr)
+    expr = await render_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr)
     verdict = await run_jq_first(expr, run_input)
     if not isinstance(verdict, bool):
         raise ValueValidationError(
@@ -196,7 +161,7 @@ async def _resolve_subject(app: TaiMCP, attach: StateAttach, run_input: dict[str
     """
     if attach.subject_expr is None:
         return await app.states.resolve_subject(attach.state, None)
-    expr = await _render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr)
+    expr = await render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr)
     resolved = await run_jq_first(expr, run_input)
     if resolved is None:
         raise ValueValidationError(
@@ -209,28 +174,76 @@ async def _resolve_subject(app: TaiMCP, attach: StateAttach, run_input: dict[str
 async def apply_binding_injections(app: TaiMCP, binding: StateBinding, arguments: dict[str, Any]) -> None:
     """Inject each engaged attach's ``input_injections`` into ``arguments`` in place BEFORE the dispatch.
 
-    A named ``template_jq`` (input purpose) is evaluated over the subject's record with NO
-    params (a named injection carries no param values — a params-declaring input jq is a loud
-    refusal); a custom ``jq`` runs over the record (its ``.``) with the run input bound as
-    ``$input``. The value lands at ``into``. An attach whose ``scope_expr`` predicate is
-    ``false`` is skipped.
+    Per engaged attach, the named ``template_jq`` (input purpose) injections are evaluated first,
+    together, in ONE :meth:`app.states.eval_template_jq_batch` call in injection order: each takes
+    as its ``$params`` the object its ``params`` jq yields over ``arguments`` as they stand before
+    the attach (``{}`` when it carries none). Then the custom ``jq`` injections run, in order, each
+    over the subject's record (its ``.``), read once per attach, with the run input bound as
+    ``$input``. Every value lands at its injection's ``into``. An attach whose ``scope_expr``
+    predicate is ``false`` is skipped.
     """
     for attach in binding.states:
         if not await _scope_engaged(app, attach, arguments):
             continue
         subject = await _resolve_subject(app, attach, arguments)
-        for injection in attach.input_injections:
-            if injection.template_jq is not None:
-                result = await app.states.eval_template_jq(attach.state, subject, injection.template_jq, {})
-                value = result.value
-            else:
-                if injection.jq is None:
-                    raise AssertionError
-                record = await app.states.read(attach.state, subject)
-                data = record.data if record is not None else {}
-                jq = await _render_slot(app, f"injection jq for state {attach.state!r}", injection.jq)
-                value = await run_jq_first(jq, data, variables={"input": arguments})
-            arguments[injection.into] = value
+        await _inject_template_values(app, attach, subject, arguments)
+        await _inject_custom_values(app, attach, subject, arguments)
+
+
+async def _inject_template_values(
+    app: TaiMCP, attach: StateAttach, subject: StateSubject, arguments: dict[str, Any]
+) -> None:
+    """Evaluate ``attach``'s named injections in one batch call and place each value at its ``into``.
+
+    Every ``params`` jq runs before any value is placed, so each sees the run input as it stood
+    before the attach. An attach with no named injection makes no call.
+    """
+    named = [injection for injection in attach.input_injections if injection.template_jq is not None]
+    if not named:
+        return
+    calls = [await _template_call(app, attach.state, injection, arguments) for injection in named]
+    results = await app.states.eval_template_jq_batch(attach.state, subject, calls)
+    for injection, result in zip(named, results, strict=True):
+        arguments[injection.into] = result.value
+
+
+async def _template_call(
+    app: TaiMCP, state: str, injection: StateInjection, arguments: dict[str, Any]
+) -> TemplateJqCall:
+    """The batch call of one named injection: its program name and the ``$params`` object its ``params`` jq yields.
+
+    A ``params`` jq that yields anything but an object is a loud refusal.
+    """
+    if injection.template_jq is None:
+        raise AssertionError
+    if injection.params is None:
+        return TemplateJqCall(name=injection.template_jq, args={})
+    jq = await render_slot(app, f"injection params for {injection.template_jq!r} on state {state!r}", injection.params)
+    args = await run_jq_first(jq, arguments)
+    if not isinstance(args, dict):
+        raise ValueValidationError(
+            f"state binding injection params for {injection.template_jq!r} on state {state!r} must yield an "
+            f"object, got {args!r}"
+        )
+    return TemplateJqCall(name=injection.template_jq, args=args)
+
+
+async def _inject_custom_values(
+    app: TaiMCP, attach: StateAttach, subject: StateSubject, arguments: dict[str, Any]
+) -> None:
+    """Run ``attach``'s custom injections in order over ONE read of the subject's record, each value at its ``into``.
+
+    An attach with no custom injection reads nothing.
+    """
+    record_data: dict[str, Any] | None = None
+    for injection in attach.input_injections:
+        if injection.jq is None:
+            continue
+        if record_data is None:
+            record = await app.states.read(attach.state, subject)
+            record_data = record.data if record is not None else {}
+        jq = await render_slot(app, f"injection jq for state {attach.state!r}", injection.jq)
+        arguments[injection.into] = await run_jq_first(jq, record_data, variables={"input": arguments})
 
 
 async def _resolve_op_id(
@@ -243,7 +256,7 @@ async def _resolve_op_id(
     """
     if op_id_expr is None:
         return None
-    expr = await _render_slot(app, f"op_id expression for state {state!r}", op_id_expr)
+    expr = await render_slot(app, f"op_id expression for state {state!r}", op_id_expr)
     value = await run_jq_first(expr, output, variables={"input": run_input})
     if value is None or isinstance(value, str):
         return value
@@ -263,7 +276,7 @@ async def _attach_update_writes(
 ) -> list[StateBatchWrite]:
     """Build one engaged attach's ``updates`` into its write set over the tool ``output``.
 
-    The node-entry record is read ONCE and every custom update authors ``$record`` against that one
+    The subject's record is read ONCE and every custom update authors ``$record`` against that one
     snapshot. A deferred apply (``idempotency_scope`` set) keys each author-op-id-less write on
     ``<scope>:<index>`` — its position in the whole binding's write set — so a redelivery replays the
     same ops idempotently.
@@ -276,7 +289,7 @@ async def _attach_update_writes(
             op_id = f"tai42:park-binding:{idempotency_scope}:{base_index + len(writes)}"
         if update.template_jq is not None:
             if update.adapter is not None:
-                adapter = await _render_slot(app, f"update adapter for state {attach.state!r}", update.adapter)
+                adapter = await render_slot(app, f"update adapter for state {attach.state!r}", update.adapter)
                 adapted = await run_jq_first(adapter, output, variables={"input": arguments})
             else:
                 adapted = arguments
@@ -296,7 +309,7 @@ async def _attach_update_writes(
         if record_data is None:
             record = await app.states.read(attach.state, subject)
             record_data = record.data if record is not None else {}
-        jq = await _render_slot(app, f"update jq for state {attach.state!r}", update.jq)
+        jq = await render_slot(app, f"update jq for state {attach.state!r}", update.jq)
         ops = await run_jq_first(jq, output, variables={"input": arguments, "record": record_data})
         if not isinstance(ops, list):
             raise ValueValidationError(
@@ -330,10 +343,10 @@ async def apply_binding_updates(
     tool output (its ``.``) with the run input bound as ``$input`` (or the run input directly
     when it declares no adapter) and is queued as a ``template_jq`` write; a custom ``jq`` authors
     the whole op batch over the tool output (its ``.``) with the run input bound as ``$input`` and
-    the record as ``$record``, queued as an ``ops`` write. The node-entry record is read ONCE per
+    the record as ``$record``, queued as an ``ops`` write. The subject's record is read ONCE per
     engaged attach, and every custom update of that attach authors ``$record`` against that one
     snapshot; the ops then land sequentially and atomically as one pending save. Every queued
-    item across every engaged attach is staged and enqueued ONCE, so a node's whole update set
+    item across every engaged attach is staged and enqueued ONCE, so a run's whole update set
     lands or fails together.
 
     Single-writer identity: a TEMPLATE update writes as one door-independent writer keyed on
@@ -376,144 +389,3 @@ async def apply_binding_updates(
         await unit.stage(items)
     else:
         await app.states.enqueue_batch(items)
-
-
-async def validate_and_attach_binding(app: TaiMCP, binding: StateBinding) -> None:
-    """Validate a binding and ATTACH its named templates at SAVE (the write of the runnable definition carrying it).
-
-    Attach-on-use: each named template is attached at its own path ``[<template>]`` — shared by
-    every door/node that binds the state — IDEMPOTENTLY (an already-attached template is left
-    as is; a second template at an occupied path is refused by ``attach``). An attach failure
-    raises and the save fails. Then each authored slot (subject/scope exprs, custom
-    injection/update jqs, op-id exprs, adapters) is RENDERED to its jq program — a slot whose
-    resource cannot be fetched, or that cannot be rendered, fails the save loudly, naming the
-    slot — and
-    the rendered program is compiled; every named ``template_jq`` referenced by an
-    injection/update is resolved against the state's attachments with the right purpose — an
-    unknown/ambiguous name, or a named update that names params but carries no adapter to fill
-    them, is a loud refusal at save.
-    """
-    await _validate_binding(app, binding, do_attach=True)
-
-
-async def validate_binding(app: TaiMCP, binding: StateBinding) -> None:
-    """Run the SAME validation as :func:`validate_and_attach_binding`, but WITHOUT attaching.
-
-    The dry-run (preset validate) door performs NO attach. Each declared template is verified
-    to EXIST (proving it could be attached) rather than actually being attached, and named
-    ``template_jq`` references resolve against the state's current attachments UNION the
-    binding's own declared templates. A bad shape/state/template/jq/adapter is the same loud
-    refusal, so the validate verdict matches what a create/save would accept.
-    """
-    await _validate_binding(app, binding, do_attach=False)
-
-
-async def _validate_templates(app: TaiMCP, attach: StateAttach, *, do_attach: bool) -> None:
-    """Per declared template of ``attach``: attach it idempotently (SAVE) or assert it exists (dry-run).
-
-    Attach-on-use, idempotent: skip an already-attached template (``attach`` would 409).
-    A dry run performs no attach — it only asserts the template exists (is attachable).
-    """
-    for template in attach.templates:
-        already = await app.states.list_attachments(attach.state, template=template)
-        if already:
-            continue
-        if do_attach:
-            await app.states.attach(attach.state, template, AttachBody(path=[template]))
-        elif await app.states.get_template(template) is None:
-            raise StateNotFoundError(f"template {template!r} to attach on state {attach.state!r} does not exist")
-
-
-async def _resolve_named_references(app: TaiMCP, attach: StateAttach) -> Iterator[_Resolution]:
-    """Resolve every named ``template_jq`` of ``attach`` in ONE batch call, in slot order (injections, then updates).
-
-    Each reference carries its purpose (``"input"`` for an injection, ``"update"`` for an update) and
-    the attach's templates as ``declared``. The answer is one item per reference in the same order —
-    its resolution or its refusal — consumed by :func:`_next_resolution` as each slot is validated.
-    An attach with no named reference makes no call.
-    """
-    refs = [
-        TemplateJqReference(state=attach.state, name=injection.template_jq, purpose="input", declared=attach.templates)
-        for injection in attach.input_injections
-        if injection.template_jq is not None
-    ] + [
-        TemplateJqReference(state=attach.state, name=update.template_jq, purpose="update", declared=attach.templates)
-        for update in attach.updates
-        if update.template_jq is not None
-    ]
-    results: Sequence[_Resolution] = await app.states.resolve_template_jq_batch(refs) if refs else []
-    return iter(results)
-
-
-def _next_resolution(resolutions: Iterator[_Resolution]) -> ResolvedTemplateJq:
-    """The next named slot's resolution, raising its refusal at that slot so the save refuses in slot order."""
-    result = next(resolutions)
-    if isinstance(result, ResolvedTemplateJq):
-        return result
-    raise result
-
-
-async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
-    """Compile each injection's custom jq, or take each named ``template_jq``'s ``"input"`` resolution."""
-    for injection in attach.input_injections:
-        if injection.jq is not None:
-            await compile_check(
-                await _render_slot(app, f"injection jq for state {attach.state!r}", injection.jq),
-                variables=["input"],
-            )
-        else:
-            if injection.template_jq is None:
-                raise AssertionError
-            _next_resolution(resolutions)
-
-
-async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
-    """Compile op_id/custom-jq, take each named update's resolution, and enforce the adapter-params rule."""
-    for update in attach.updates:
-        if update.op_id is not None:
-            await compile_check(
-                await _render_slot(app, f"op_id expression for state {attach.state!r}", update.op_id),
-                variables=["input"],
-            )
-        if update.jq is not None:
-            await compile_check(
-                await _render_slot(app, f"update jq for state {attach.state!r}", update.jq),
-                variables=["input", "record"],
-            )
-        else:
-            if update.template_jq is None:
-                raise AssertionError
-            program = _next_resolution(resolutions)
-            if update.adapter is not None:
-                await compile_check(
-                    await _render_slot(app, f"update adapter for state {attach.state!r}", update.adapter),
-                    variables=["input"],
-                )
-            elif program.params:
-                raise ValueValidationError(
-                    f"state binding update {update.template_jq!r} on state {attach.state!r} declares params "
-                    f"{program.params} but the binding carries no adapter to fill its input"
-                )
-
-
-async def _validate_binding(app: TaiMCP, binding: StateBinding, *, do_attach: bool) -> None:
-    """Run the shared binding validation for both the save and dry-run seams.
-
-    With ``do_attach`` the named templates are attached idempotently (the SAVE seam); without
-    it they are only verified to exist (the dry-run seam) — the one difference between the two
-    doors, so neither drifts from the other's verdict. Each attach's named ``template_jq``
-    references resolve in one batch call once its templates are attached (or verified). Every
-    stored id a slot names is checked first, before any attach or render.
-    """
-    await assert_templates_stored(app.storage.provider, binding_template_refs(binding), ValueValidationError)
-    for attach in binding.states:
-        await _validate_templates(app, attach, do_attach=do_attach)
-        if attach.subject_expr is not None:
-            await compile_check(
-                await _render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr)
-            )
-        if attach.scope_expr is not None:
-            await compile_check(await _render_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr))
-        resolutions = await _resolve_named_references(app, attach)
-        await _validate_injections(app, attach, resolutions)
-        await _validate_updates(app, attach, resolutions)

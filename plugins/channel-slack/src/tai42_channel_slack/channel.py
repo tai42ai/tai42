@@ -503,7 +503,7 @@ class SlackChannel:
         # failure: ChannelDeliveryError naming the env var, before any network call.
         settings = slack_settings()
         token = require_secret_for_delivery(settings.bot_token, "CHANNEL_SLACK_BOT_TOKEN")
-        pair = self.resolve_address(delivery.recipient, None)
+        pair = self.resolve_address(delivery.recipient, delivery.sender_identity)
         target = pair.address
         if delivery.answer_format == "form":
             return _sent_outcome(pair.our_identity, await _deliver_form(token, target, delivery), ts_required=False)

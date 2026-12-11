@@ -68,7 +68,7 @@ from tai42_skeleton.access_control.user import is_admin_policy
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.stored_refs import condition_template_refs
-from tai42_skeleton.versioning.restore_checks import register_restore_check
+from tai42_skeleton.versioning.restore_checks import RestoreChecker, register_restore_check
 
 _KIND = "role"
 
@@ -351,7 +351,13 @@ async def _role_restore_check(name: str, body: dict[str, Any]) -> None:
     )
 
 
-register_restore_check(_KIND, _role_restore_check)
+@asynccontextmanager
+async def _open_role_restore_check() -> AsyncIterator[RestoreChecker]:
+    """The role kind's restore checker; it has no side effect to settle at the import's end."""
+    yield _role_restore_check
+
+
+register_restore_check(_KIND, _open_role_restore_check)
 
 
 @asynccontextmanager

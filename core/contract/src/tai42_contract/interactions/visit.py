@@ -17,7 +17,7 @@ gets back is a :class:`~tai42_contract.interactions.models.ResumeBuffered`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Protocol, final, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from tai42_contract.interactions.door_contract import ResumeItem, TakeItem
     from tai42_contract.states.binding import StateBinding
+    from tai42_contract.tools.invocation import ResultCheck
 
 # The lifecycle status a parked entry shows: a pending ask, an answered ask whose continuation is
 # resuming, or a resolved run's waiting outcome (a clean finish or a stored failure).
@@ -135,6 +136,27 @@ class ParkedEntry(BaseModel):
         return {key: value for key, value in handler(self).items() if value is not None}
 
 
+@final
+class NoRunResult:
+    """The value a start or a resume hands the visit when it has no run result for its caller.
+
+    Its run's terminal reached its receiver another way (a receiver-less resume delivered it, a
+    streaming door already streamed an interrupt) or the drive ended on none: the visit classifies
+    it ``none``. A run whose value is null hands ``None``, which is a ``result``. Use the one
+    instance :data:`NO_RUN_RESULT`.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        """Name the marker."""
+        return "NO_RUN_RESULT"
+
+
+#: The one :class:`NoRunResult` instance.
+NO_RUN_RESULT: Final[NoRunResult] = NoRunResult()
+
+
 class VisitOutcome(BaseModel):
     """What one :class:`Visit` call did and hands its caller.
 
@@ -143,7 +165,7 @@ class VisitOutcome(BaseModel):
     ``result``), ``asks`` (caller asks parked — their full entries in ``asks`` AND the re-park
     sentinel over every still-open id of the step in ``suspended``, so a caller passing the step up
     hands back the sentinel itself), ``parked`` (only user asks left, the sentinel alone in
-    ``suspended``), or ``none`` (nothing ran).
+    ``suspended``), or ``none`` (nothing ran, or the run handed back :data:`NO_RUN_RESULT`).
     """
 
     action: Literal["resumed", "taken", "started", "none"]
@@ -251,6 +273,7 @@ class Visit(Protocol):
         state_binding: StateBinding | None = None,
         receives_outcome: bool = True,
         on_act: Callable[[VisitAct], Awaitable[None]] | None = None,
+        result_check: ResultCheck | None = None,
     ) -> VisitOutcome:
         """Run the visit for one door and return its :class:`VisitOutcome`.
 
@@ -263,12 +286,16 @@ class Visit(Protocol):
         inline (a route, a holder node, ``resume_parked``, a direct run) or has no receiver (a hook,
         a schedule), which decides where the platform delivers a resumed run's terminal.
         ``on_act`` is awaited at each point where the visit acts, as :class:`VisitAct` states;
-        ``None`` (the default) asks for no notice.
+        ``None`` (the default) asks for no notice. ``result_check`` is the door's declared
+        :class:`~tai42_contract.tools.ResultCheck` over the result the run hands back, deposited
+        around ``start`` and around an inline resume (a live receiver only); ``None`` declares none.
         """
         ...
 
 
 __all__ = [
+    "NO_RUN_RESULT",
+    "NoRunResult",
     "ParkableRunFailedError",
     "ParkedEntry",
     "ParkedEntryGoneError",

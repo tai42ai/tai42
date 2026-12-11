@@ -10448,7 +10448,7 @@
               }
             ],
             "default": null,
-            "description": "Reserved: the sending identity a channel message leaves FROM, set by the conversation bridge on the notification it builds to answer a route. Callers MUST NOT supply it here — a set value is rejected with a 400, never forwarded.",
+            "description": "Reserved: the sending identity a channel message leaves FROM, set by the platform to the conversation's identity when the message goes to the participant of the conversation the running turn answers. Callers MUST NOT supply it here — a set value is rejected with a 400, never forwarded.",
             "title": "Sender Identity"
           },
           "template": {
@@ -17905,7 +17905,7 @@
       },
       "StateInjection-Input": {
         "additionalProperties": false,
-        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``into`` IS the adapter for an injection — the run-input field the value lands\nunder. Frozen.",
+        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. Absent, the program\ntakes ``{}``. ``into`` IS the adapter for an\ninjection — the run-input field the value lands under. Frozen.",
         "properties": {
           "into": {
             "minLength": 1,
@@ -17941,6 +17941,26 @@
               ]
             }
           },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-tai42-expression": {
+              "blurb": "the run input the dispatch is about to run on",
+              "label": "injection params",
+              "language": "jq",
+              "returns": "the named template_jq program's $params object, carrying exactly its declared params",
+              "sample": {
+                "value": 2
+              }
+            }
+          },
           "template_jq": {
             "anyOf": [
               {
@@ -17962,7 +17982,7 @@
       },
       "StateInjection-Output": {
         "additionalProperties": false,
-        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``into`` IS the adapter for an injection — the run-input field the value lands\nunder. Frozen.",
+        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. Absent, the program\ntakes ``{}``. ``into`` IS the adapter for an\ninjection — the run-input field the value lands under. Frozen.",
         "properties": {
           "into": {
             "minLength": 1,
@@ -17996,6 +18016,26 @@
                   }
                 }
               ]
+            }
+          },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-tai42-expression": {
+              "blurb": "the run input the dispatch is about to run on",
+              "label": "injection params",
+              "language": "jq",
+              "returns": "the named template_jq program's $params object, carrying exactly its declared params",
+              "sample": {
+                "value": 2
+              }
             }
           },
           "template_jq": {
@@ -18546,6 +18586,15 @@
             "title": "Parameters",
             "type": "object"
           },
+          "reads": {
+            "default": "free",
+            "enum": [
+              "programs",
+              "free"
+            ],
+            "title": "Reads",
+            "type": "string"
+          },
           "reconcile": {
             "anyOf": [
               {
@@ -18662,7 +18711,7 @@
       },
       "StateTemplateDocument": {
         "additionalProperties": false,
-        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, attach-time\n``declarations`` and ``trace`` switch the platform owns, plus ``template_jq`` (named jq\nprograms — ``input``-purpose reads and ``update``-purpose record operations) and ``reconcile``\n(how a declarations edit settles open records) that give the record its meaning. A template is\ndata end to end: the states API serves an input-purpose result for a subject and applies an\nupdate-purpose program to a subject generically, so a template is usable through the API with no\nother engine. ``extra=\"forbid\"`` refuses any key outside these.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
+        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, read regime\n(``reads``), attach-time ``declarations`` and ``trace`` switch the platform owns, plus\n``template_jq`` (named jq programs — ``input``-purpose reads and ``update``-purpose record\noperations) and ``reconcile`` (how a declarations edit settles open records) that give the\nrecord its meaning. A template is data end to end: the states API serves an input-purpose\nresult for a subject and applies an update-purpose program to a subject generically, so a\ntemplate is usable through the API with no other engine. ``extra=\"forbid\"`` refuses any key\noutside these.\n\n``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree\nunder each attachment of the template is read only by the template's own ``input`` programs\n(the platform evaluates them over the record) and changed only by its ``update`` programs\n(applied through the platform's apply chokepoint): a consumer's own jq never holds that\nsubtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads\nthe subtree. The model carries the value; the doors that admit consumer jq enforce it.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
         "properties": {
           "declarations": {
             "anyOf": [
@@ -18696,6 +18745,15 @@
             },
             "title": "Parameters",
             "type": "object"
+          },
+          "reads": {
+            "default": "free",
+            "enum": [
+              "programs",
+              "free"
+            ],
+            "title": "Reads",
+            "type": "string"
           },
           "reconcile": {
             "anyOf": [
@@ -35100,7 +35158,7 @@
         ]
       },
       "post": {
-        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a restricted caller addressing another identity (cross-identity denial) → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this\nrequest model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``\nexcludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone\nout-of-window send exclusive with every other content/interactive field; ``options``/\n``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is\na 400). On a\nnamed channel each needs a channel that advertises the matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to an identity's feed; it is honored\neven when a channel also delivers the message (channel push AND in-app record).\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nconversation bridge sets on the notification it builds to answer a route; a caller may\nnot supply it here and a set value is rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
+        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a restricted caller addressing another identity (cross-identity denial) → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this\nrequest model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``\nexcludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone\nout-of-window send exclusive with every other content/interactive field; ``options``/\n``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is\na 400). On a\nnamed channel each needs a channel that advertises the matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to an identity's feed; it is honored\neven when a channel also delivers the message (channel push AND in-app record).\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nplatform sets to the conversation's identity when the message goes to the participant of\nthe conversation the running turn answers; a caller may not supply it here and a set value\nis rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
         "operationId": "post_api_notifications",
         "requestBody": {
           "content": {

@@ -70,6 +70,7 @@ class _StoreKillWrites(_StoreWritesBase):
         terminal: str = PARK_COMPLETION_FAILED,
         channel: str | None = None,
         recipient: str | None = None,
+        sender_identity: str | None = None,
         continuation_tool: str | None = None,
     ) -> KillEnqueueResult:
         """The whole-run kill's teardown MULTI: prune the park, clear its continuation-due, enqueue the kill-due.
@@ -93,9 +94,9 @@ class _StoreKillWrites(_StoreWritesBase):
         * a durable kill-due record + its next-attempt index member are written, carrying the
           killed run's copied ``delivery`` address, ``run_delivery_id``, subject descriptor, the
           ``chain_keys`` the interaction is nested under, the ``terminal`` the door named, the
-          ask's delivery ``channel`` and ``recipient`` and its ``continuation_tool``, so a
-          crash-redelivery fires the same nodes, withdraws the same channel delivery and delivers
-          the same terminal.
+          ask's delivery ``channel``, ``recipient`` and ``sender_identity`` and its
+          ``continuation_tool``, so a crash-redelivery fires the same nodes, withdraws the same
+          channel delivery and delivers the same terminal.
 
         ``act_on`` is the door's precondition — the resolved target states the kill may act on. The
         default (:data:`KILL_ACT_ON_ANY`) tears down a pending OR an already-resolved
@@ -130,6 +131,7 @@ class _StoreKillWrites(_StoreWritesBase):
             terminal=terminal,
             channel=channel,
             recipient=recipient,
+            sender_identity=sender_identity,
             continuation_tool=continuation_tool,
         )
 

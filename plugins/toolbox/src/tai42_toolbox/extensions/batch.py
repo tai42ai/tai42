@@ -11,7 +11,7 @@ import sys
 from typing import Any, Literal
 
 from makefun import create_function
-from pydantic import create_model
+from pydantic import ConfigDict, Field, create_model
 from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 from tai42_kit.utils.data import makefun_func_name, snake_to_pascal
@@ -27,16 +27,22 @@ def batch(func, orig_name, orig_desc):
     sig = inspect.signature(func)
 
     # Per-tool pydantic input model so each batch item validates against the tool's own schema.
+    # The item is as open as the tool: with ``**extra`` every undeclared key is kept, typed as
+    # its annotation; without it an undeclared key is refused, as the tool refuses it.
     input_fields: dict[str, Any] = {}
+    config = ConfigDict(extra="forbid")
     for key, param in sig.parameters.items():
         field_type = type_hints.get(key, Any)
-        if param.default is not param.empty:
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            input_fields["__pydantic_extra__"] = (dict[str, field_type], Field(init=False))
+            config = ConfigDict(extra="allow")
+        elif param.default is not param.empty:
             input_fields[key] = (field_type, param.default)
         else:
             input_fields[key] = (field_type, ...)
 
     input_name = f"{snake_to_pascal(orig_name)}Input"
-    input_class = create_model(input_name, **input_fields, __module__=func.__module__)
+    input_class = create_model(input_name, **input_fields, __config__=config, __module__=func.__module__)
 
     # Expose the model in the tool's module so its schema ``$ref`` resolves by qualified name.
     module = sys.modules[func.__module__]

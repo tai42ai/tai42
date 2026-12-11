@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from pydantic import ValidationError
 
 pytest.importorskip("jq")
 
@@ -458,7 +459,7 @@ class TestJobs:
         assert str(exc.value) == 'Cannot index number with string ("a")'
 
     def test_the_least_recently_used_program_leaves_a_full_cache(self, monkeypatch):
-        monkeypatch.setattr(jq_worker, "COMPILED_CACHE_SIZE", 2)
+        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", "2")
         compile_job("one", JqSource("1", "", ()))
         compile_job("two", JqSource("2", "", ()))
         assert evaluate_cached_job("one", _text(None)) == [1]
@@ -466,3 +467,16 @@ class TestJobs:
         assert evaluate_cached_job("two", _text(None)) is None
         assert evaluate_cached_job("one", _text(None)) == [1]
         assert evaluate_cached_job("three", _text(None)) == [3]
+
+    def test_the_cache_holds_512_programs_by_default(self):
+        for n in range(513):
+            compile_job(f"k{n}", JqSource(str(n), "", ()))
+        assert evaluate_cached_job("k0", _text(None)) is None
+        assert evaluate_cached_job("k1", _text(None)) == [1]
+        assert evaluate_cached_job("k512", _text(None)) == [512]
+
+    @pytest.mark.parametrize("size", ["0", "-1"])
+    def test_a_non_positive_cache_size_refuses_the_job(self, monkeypatch, size):
+        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", size)
+        with pytest.raises(ValidationError, match="compiled_cache_size"):
+            compile_job("k", JqSource("1", "", ()))

@@ -30,6 +30,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
     EXPIRY_ANSWER,
+    NO_RUN_RESULT,
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
@@ -45,7 +46,14 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.presets import PresetParkStages, preset_output_failed_outcome
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
-from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_contract.tools import (
+    ResultCheck,
+    RunDelivery,
+    ToolInvocation,
+    reset_current_tool_invocation,
+    run_delivery,
+    set_current_tool_invocation,
+)
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, fire_park_giveup
@@ -60,6 +68,7 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import delivery_fire, resume_lineage, resume_origin
 from tai42_skeleton.states.context import current_state_context, state_context
+from tai42_skeleton.tools.result_check import apply_result_check, drive_result_check, terminal_result_check
 from tai42_skeleton.tools.run_value import tool_run_value
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
 
@@ -197,6 +206,7 @@ async def _run_continuation(
     reply_to_medium_message_id: str | None,
     params: dict[str, str] | None,
     mark_detached: bool = True,
+    result_check: ResultCheck | None = None,
 ) -> Any:
     """Run ``tool`` with ``{interaction_id, ask_result}`` in the park's continuation frame.
 
@@ -219,6 +229,10 @@ async def _run_continuation(
     as a preset's live output stage maps what its asking base returns; they do not run on an expiry
     or a failure. A refusal ends the park through its driver's give-up handlers in this same
     frame (:func:`_give_up_on_answer_stage`); the continuation never runs.
+
+    ``result_check`` is deposited as the :class:`~tai42_contract.tools.ToolInvocation` around the
+    continuation's ``run_tool`` (no door binding: a binding applies at the start only), so the
+    resumed run applies it to its result before it commits any staged write.
     """
     async with _continuation_scope(
         identity, fingerprint, interaction_id, park_context, caller_ask_landing, chain_keys, mark_detached=mark_detached
@@ -234,7 +248,13 @@ async def _run_continuation(
             if refusal is not None:
                 return await _give_up_on_answer_stage(tool, interaction_id, refusal)
         arguments = {"interaction_id": interaction_id, "ask_result": ask_result}
-        return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
+        if result_check is None:
+            return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
+        token = set_current_tool_invocation(ToolInvocation(tool_name=tool, result_check=result_check))
+        try:
+            return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
+        finally:
+            reset_current_tool_invocation(token)
 
 
 def _is_expiry_or_failure(answer: Any) -> bool:
@@ -289,17 +309,22 @@ def giveup_drive_value(tool: str, handled: ParkGiveUpOutcome) -> Any:
     return tool_run_value(tool, handled.result)
 
 
-async def apply_terminal_stages(stages: PresetParkStages | None, result: Any) -> Any:
-    """``result`` with the park's terminal stages applied; a refusal raises the run's :class:`RunTerminalFailed`.
+async def checked_terminal(stages: PresetParkStages | None, result_check: ResultCheck | None, result: Any) -> Any:
+    """``result`` with the park's terminal stages applied, then judged by the door's ``result_check``.
 
-    A ``RunFailed`` and a re-park (:func:`_is_nonterminal`) pass through untouched.
+    A stage's refusal and the check's refusal each raise the run's :class:`RunTerminalFailed`
+    (:func:`~tai42_skeleton.tools.result_check.apply_result_check`), before anything commits the
+    terminal. A ``RunFailed`` and a re-park (:func:`_is_nonterminal`) pass through untouched.
     """
-    if stages is None or not stages.terminal or _is_nonterminal(result):
+    if _is_nonterminal(result) or isinstance(result, RunFailed):
         return result
-    try:
-        return await run_output_stages(stages.terminal, result)
-    except PresetOutputError as exc:
-        raise RunTerminalFailed(preset_output_failed_outcome(exc.preset, str(exc))) from exc
+    if stages is not None and stages.terminal:
+        try:
+            result = await run_output_stages(stages.terminal, result)
+        except PresetOutputError as exc:
+            raise RunTerminalFailed(preset_output_failed_outcome(exc.preset, str(exc))) from exc
+    await apply_result_check(result_check, result)
+    return result
 
 
 async def _deliver_terminal(
@@ -473,6 +498,7 @@ async def drive_and_deliver(
     run_input: Mapping[str, Any] | None = None,
     door_id: str | None = None,
     output_stages: PresetParkStages | None = None,
+    result_check: ResultCheck | None = None,
 ) -> Any:
     """The ONE delivery chokepoint every continuation runs through — drive, then deliver its terminal.
 
@@ -518,16 +544,28 @@ async def drive_and_deliver(
     terminal success before the deferred binding reads it and before it is delivered; a terminal
     stage's refusal is a ``RunTerminalFailed`` handled as above.
 
+    The door's check (:func:`~tai42_skeleton.tools.result_check.drive_result_check`) — a live
+    receiver's ``result_check``, or, receiver-less, the check the run's delivery address declares —
+    judges the terminal after its stages and before the deferred binding applies or the terminal is
+    delivered (:func:`checked_terminal`); its refusal is a ``RunTerminalFailed`` handled as above.
+    The drive deposits the run's terminal judgement — the stages pending for the resumed run, then
+    the door's check when there is one
+    (:func:`~tai42_skeleton.tools.result_check.terminal_result_check`) — whenever either exists, so
+    the resumed run's own door run applies it before its updates and whatever records that run sees
+    a refusal of either.
+
     A receiver-less drive of a run addressed to a thread holds the run's working signal for its
     whole body, and every drive first tells the signal the answer landed (``_state_resumed``), with
     ``medium_message_id`` the answering message's own medium id.
 
     The due record is cleared only AFTER a terminal is delivered, so a transient delivery failure
     leaves it for the reaper. Returns the inline receiver's outcome (or the non-terminal value); a
-    receiver-less drive returns ``None``.
+    receiver-less drive returns :data:`~tai42_contract.interactions.NO_RUN_RESULT`, its terminal
+    delivered out of band.
     """
     from tai42_skeleton.tools.state_binding import deferred_binding_scope
 
+    door_check = drive_result_check(result_check, receives_outcome=receives_outcome, delivery=delivery)
     run_delivery_ctx: AbstractContextManager[Any] = (
         nullcontext()
         if receives_outcome
@@ -575,8 +613,11 @@ async def drive_and_deliver(
                     reply_to_medium_message_id=reply_to_medium_message_id,
                     params=params,
                     mark_detached=not receives_outcome,
+                    result_check=terminal_result_check(tool, door_check)
+                    if door_check is not None or (output_stages is not None and output_stages.terminal)
+                    else None,
                 )
-                result = await apply_terminal_stages(output_stages, result)
+                result = await checked_terminal(output_stages, door_check, result)
         except RunTerminalFailed as exc:
             if receives_outcome:
                 # A live receiver owns the failure: clear the record and propagate it to the resumer.
@@ -594,7 +635,7 @@ async def drive_and_deliver(
                 "interaction %s: its run was taken down while its answer was in flight; nothing is delivered",
                 interaction_id,
             )
-            return None
+            return NO_RUN_RESULT
         except Exception:
             # A PLAIN raise: a live receiver clears the record and the error propagates; a
             # receiver-less drive KEEPS the record (never cleared here) and surfaces loudly, so the
@@ -612,7 +653,7 @@ async def drive_and_deliver(
                 run_delivery_id=run_delivery_id,
                 candidates=candidates,
             )
-            return None
+            return NO_RUN_RESULT
 
         if _is_nonterminal(result):
             await _clear_due(store, interaction_id)
@@ -644,7 +685,7 @@ async def drive_and_deliver(
             run_input=run_input,
             door_id=door_id,
         )
-        return None
+        return NO_RUN_RESULT
 
 
 async def _deliver_run_outcome(

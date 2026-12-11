@@ -95,7 +95,8 @@ def backend_export_schedules() -> list:
 @tai42_app.tools.tool
 def backend_import_schedules(schedules: list[dict], mode: ScheduleImportMode = "skip") -> dict:
     """Store each ``ScheduleRecord`` row, the tool injected under the backend's own key."""
-    created = updated = skipped_existing = 0
+    created = updated = 0
+    skipped_existing: list[int] = []
     errors: list[ScheduleImportError] = []
     for index, row in enumerate(schedules):
         try:
@@ -105,7 +106,7 @@ def backend_import_schedules(schedules: list[dict], mode: ScheduleImportMode = "
             continue
         exists = record.name in store
         if exists and mode == "skip":
-            skipped_existing += 1
+            skipped_existing.append(index)
             continue
         store[record.name] = {
             "args": record.args,

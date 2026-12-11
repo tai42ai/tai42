@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         StateTemplateDocument,
         StateUnit,
         TemplateJqApplyResult,
+        TemplateJqCall,
         TemplateJqReference,
         TemplateJqResult,
         UnitCommitResult,
@@ -175,6 +176,10 @@ class StatesFacet(_Facet):
         """
         return await self._app._states_service.attach(state, template, body, skip_reconcilers=skip_reconcilers)
 
+    async def check_attach(self, state: str, template: str, body: AttachBody) -> None:
+        """Admit the attach ``attach`` would perform, without writing; raises its refusal."""
+        await self._app._states_service.check_attach(state, template, body)
+
     async def update_attachment_declarations(
         self,
         state: str,
@@ -197,6 +202,13 @@ class StatesFacet(_Facet):
         return await self._app._states_service.detach(state, template)
 
     # -- backup restore --
+    def attachments_lock(self) -> AbstractAsyncContextManager[None]:
+        """Hold the fleet-wide attachments lock for the body; a nested hold in the same task is a no-op.
+
+        Skeleton-only (a door binding's save region), off the ``AppStates`` protocol.
+        """
+        return self._app._states_service.attachments_lock()
+
     async def drain_pending_saves(
         self, state: str, *, held: Literal["raise", "skip", "count"], scan: str
     ) -> list[HeldPendingSave]:
@@ -298,6 +310,12 @@ class StatesFacet(_Facet):
     ) -> TemplateJqResult:
         """Evaluate template ``name``'s jq program against ``subject`` under ``state`` without writing."""
         return await self._app._states_service.eval_template_jq(state, subject, name, params)
+
+    async def eval_template_jq_batch(
+        self, state: str, subject: StateSubject, calls: Sequence[TemplateJqCall]
+    ) -> list[TemplateJqResult]:
+        """Evaluate every input program call in ``calls`` against ``subject`` under ``state`` in one pass, in order."""
+        return await self._app._states_service.eval_template_jq_batch(state, subject, calls)
 
     async def apply_template_jq(
         self,

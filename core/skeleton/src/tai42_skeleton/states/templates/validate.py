@@ -255,6 +255,7 @@ async def validate_template(doc: Any) -> StateTemplate:
         parameters=dict(parameters),
         schema=schema,
         regimes=list(typed.regimes),
+        reads=typed.reads,
         declarations=typed.declarations,
         trace=typed.trace,
         template_jq=template_jq,

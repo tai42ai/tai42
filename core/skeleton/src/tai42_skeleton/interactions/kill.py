@@ -104,7 +104,10 @@ async def _revoke(
         result = await store.prune_pending(r, interaction_id, group_id or target.group_id or "", reason=reason)
         if result == "pruned":
             await withdraw_channel_delivery(
-                channel=target.channel, recipient=target.recipient, interaction_id=interaction_id
+                channel=target.channel,
+                recipient=target.recipient,
+                sender_identity=target.sender_identity,
+                interaction_id=interaction_id,
             )
         return result, None
 
@@ -123,11 +126,12 @@ async def _revoke(
         terminal=terminal,
         channel=target.channel,
         recipient=target.recipient,
+        sender_identity=target.sender_identity,
         continuation_tool=target.continuation_tool,
         # A generous TTL backstop; the record's own ``deadline_ms`` (one horizon out) governs the
         # reaper's give-up while the record still stands, so ``run_delivery_id`` is readable then.
         kill_due_ttl=2 * horizon,
-        first_attempt_at_ms=now_ms + int(interactions_settings().expiry_reaper_interval_seconds * 1000),
+        first_attempt_at_ms=now_ms + int(interactions_settings().redelivery_delay_seconds * 1000),
         deadline_ms=deadline_ms,
         act_on=act_on,
     )
@@ -137,7 +141,12 @@ async def _revoke(
         # A single-park door on a park answered in the claim window: nothing was written, the run
         # keeps resuming under its own continuation.
         return "answered", None
-    await withdraw_channel_delivery(channel=target.channel, recipient=target.recipient, interaction_id=interaction_id)
+    await withdraw_channel_delivery(
+        channel=target.channel,
+        recipient=target.recipient,
+        sender_identity=target.sender_identity,
+        interaction_id=interaction_id,
+    )
     due = KillDue(
         interaction_id=interaction_id,
         reason=reason,
@@ -150,6 +159,7 @@ async def _revoke(
         terminal=terminal,
         channel=target.channel,
         recipient=target.recipient,
+        sender_identity=target.sender_identity,
         continuation_tool=target.continuation_tool,
     )
     return result, due
@@ -281,14 +291,19 @@ async def redeliver_kill(store: InteractionStore, due: KillDue) -> None:
     """The reaper's kill-due redelivery: re-withdraw the channel delivery, then finish the kill again.
 
     Reads the run's delivery identity, the killed park's lineage and continuation tool, the ask's
-    channel and address and the door's terminal off the durable kill-due record (the kill already
+    channel, address and sending identity and the door's terminal off the durable kill-due record (the kill already
     pruned the state), so it never re-reads a state hash. The withdrawal is idempotent; a raise
     there propagates (the reaper's per-member guard logs and leaves the record for the next
     backoff window). The run index is re-read, so a park a crashed pass never revoked is revoked
     now; every record still standing is completed by its own redelivery.
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        await withdraw_channel_delivery(channel=due.channel, recipient=due.recipient, interaction_id=due.interaction_id)
+        await withdraw_channel_delivery(
+            channel=due.channel,
+            recipient=due.recipient,
+            sender_identity=due.sender_identity,
+            interaction_id=due.interaction_id,
+        )
         await _finish_kill(r, store, due, walked={due.interaction_id})
 
 

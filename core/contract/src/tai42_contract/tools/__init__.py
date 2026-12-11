@@ -27,9 +27,12 @@ from tai42_contract.tools.call_frame import (
     tool_call_frame,
 )
 from tai42_contract.tools.invocation import (
+    ResultCheck,
+    ResultRefused,
     ToolInvocation,
     current_tool_invocation,
     reset_current_tool_invocation,
+    result_refused_outcome,
     set_current_tool_invocation,
 )
 from tai42_contract.tools.meta import (
@@ -538,6 +541,8 @@ __all__ = [
     "ComposedToolRef",
     "NestedDoorFrameError",
     "ReferenceHolder",
+    "ResultCheck",
+    "ResultRefused",
     "RunDelivery",
     "StateTemplateDetachReferee",
     "TemplateDeleteReferee",
@@ -560,6 +565,7 @@ __all__ = [
     "get_run_delivery",
     "get_run_delivery_id",
     "reset_current_tool_invocation",
+    "result_refused_outcome",
     "run_delivery",
     "set_current_tool_invocation",
     "tool_call_frame",

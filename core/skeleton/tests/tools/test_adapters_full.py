@@ -18,10 +18,11 @@ from unittest.mock import patch
 import mcp.types
 import pytest
 from langchain_core.tools import BaseTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
 from tai42_skeleton.manifest.transport import detect_transport
+from tai42_skeleton.tools.adapters.input_root import input_root
 from tai42_skeleton.tools.adapters.lc_tool_to_func import lc_tool_to_func
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
     _build_input_model,
@@ -168,6 +169,11 @@ def test_unmarked_single_result_field_value_not_unwrapped():
     assert out == {"result": "value"}
 
 
+def _declared_names(func) -> set[str]:
+    """The names of ``func``'s keyword parameters; an open root's ``**extra`` is not one."""
+    return {p.name for p in inspect.signature(func).parameters.values() if p.kind is not inspect.Parameter.VAR_KEYWORD}
+
+
 def test_build_signature_carries_field_default():
     # A field WITH a default flows its default into the synthesized parameter
     # (the non-PydanticUndefined branch of ``_build_signature``); a required
@@ -178,7 +184,7 @@ def test_build_signature_carries_field_default():
         q: str
         n: int = 7
 
-    sig = _build_signature(_M, {}, 50)
+    sig = _build_signature(input_root(_M, "t"), {}, 50)
     assert sig.parameters["q"].default is inspect.Parameter.empty
     assert sig.parameters["n"].default == 7
 
@@ -190,8 +196,8 @@ def test_build_input_value_applies_alias_and_drops_unset():
 
     # A usable alias is the exposed signature name, so callers pass by it; the
     # dump emits the alias and drops the unset Optional ``n``.
-    out = _build_input_value(_M, query="hi")
-    assert out == {"query": "hi"}
+    wire, recorded = _build_input_value(_M, {"query": "hi"})
+    assert wire == recorded == {"query": "hi"}
 
 
 def _tool_with_arg(arg_name: str):
@@ -214,7 +220,7 @@ def test_reserved_word_arg_exposed_verbatim_and_reaches_wire():
     # verbatim and the value reaches the wire under the original name.
     client = _FakeMcpClient(_ok_result())
     func = mcp_tool_to_func(_http_config(), cast(mcp.types.Tool, _tool_with_arg("type")), name="t", module="mod")
-    assert set(inspect.signature(func).parameters) == {"type"}
+    assert _declared_names(func) == {"type"}
     with patch(_CLIENT, return_value=client):
         asyncio.run(func(type="x"))
     assert client.captured_args[0][1] == {"type": "x"}
@@ -225,7 +231,7 @@ def test_non_identifier_arg_exposes_sanitized_name_but_wire_keeps_original():
     # sanitized ``a_b`` while the wire still carries the original ``a-b``.
     client = _FakeMcpClient(_ok_result())
     func = mcp_tool_to_func(_http_config(), cast(mcp.types.Tool, _tool_with_arg("a-b")), name="t", module="mod")
-    assert set(inspect.signature(func).parameters) == {"a_b"}
+    assert _declared_names(func) == {"a_b"}
     with patch(_CLIENT, return_value=client):
         asyncio.run(func(a_b="x"))
     assert client.captured_args[0][1] == {"a-b": "x"}
@@ -236,7 +242,7 @@ def test_keyword_arg_exposes_sanitized_name_but_wire_keeps_original():
     # signature exposes the sanitized ``class_`` while the wire carries ``class``.
     client = _FakeMcpClient(_ok_result())
     func = mcp_tool_to_func(_http_config(), cast(mcp.types.Tool, _tool_with_arg("class")), name="t", module="mod")
-    assert set(inspect.signature(func).parameters) == {"class_"}
+    assert _declared_names(func) == {"class_"}
     with patch(_CLIENT, return_value=client):
         asyncio.run(func(class_="x"))
     assert client.captured_args[0][1] == {"class": "x"}
@@ -301,7 +307,7 @@ def test_mcp_tool_to_func_builds_signature():
     # attributes off; the fake matches those, so cast it to the declared type.
     func = mcp_tool_to_func(_http_config(), cast(mcp.types.Tool, _FakeTool()), name="lookup", module="srv")
     assert callable(func)
-    assert set(inspect.signature(func).parameters) == {"q"}
+    assert _declared_names(func) == {"q"}
     assert func.__name__ == "lookup"
 
 
@@ -316,7 +322,7 @@ def test_mcp_tool_to_func_non_identifier_name_binds():
     assert func.__name__.isidentifier()
     assert not keyword.iskeyword(func.__name__)
     # The signature (return annotation included) still compiled correctly.
-    assert set(inspect.signature(func).parameters) == {"q"}
+    assert _declared_names(func) == {"q"}
 
 
 def test_wrapper_non_managed_dispatches_and_extracts_output():
@@ -483,6 +489,10 @@ def test_wrapper_error_response_annotates_span_and_returns():
     recorded = {}
 
     class _Writer:
+        @staticmethod
+        def current_trace_id():
+            return None
+
         def update_current_span(self, level, status_message):
             recorded["level"] = level
             recorded["msg"] = status_message
@@ -601,6 +611,33 @@ def test_lc_tool_aliased_field_binds_without_keyerror():
     # signature by the FIELD name (not the alias).
     func = lc_tool_to_func(_AliasTool(), async_mode=False)
     assert set(inspect.signature(func).parameters) == {"q"}
+
+
+class _OpenArgs(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    __pydantic_extra__: dict[str, int] = Field(init=False)
+
+    x: int
+
+
+class _OpenTool(BaseTool):
+    name: str = "open"
+    description: str = "echo every key"
+    args_schema: type = _OpenArgs
+
+    def _run(self, **kwargs):
+        return kwargs
+
+
+def test_lc_tool_with_an_open_args_schema_passes_its_undeclared_keys():
+    func = lc_tool_to_func(_OpenTool(), async_mode=False)
+    params = list(inspect.signature(func).parameters.values())
+
+    assert [p.name for p in params] == ["x", "extra"]
+    assert params[-1].kind is inspect.Parameter.VAR_KEYWORD
+    assert func(x=1, k=2) == {"x": 1, "k": 2}
+    with pytest.raises(ValidationError):
+        func(x=1, k="s")
 
 
 class _NoneArgs(BaseModel):

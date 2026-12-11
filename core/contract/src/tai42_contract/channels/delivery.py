@@ -44,6 +44,12 @@ with warnings.catch_warnings():
         plugin sends to its operator-configured default recipient. It is an
         address only, never a secret or credential.
 
+        ``sender_identity`` is the OPTIONAL address to send FROM when the channel fronts
+        several operator identities, resolved with ``recipient`` exactly as a
+        :class:`ChannelNotification`'s is: the identity of the conversation the question is
+        asked in, set by the platform, never caller-supplied, and an address only — never a
+        secret. ``None`` -> the channel's own default identity.
+
         ``media`` is OPTIONAL display media the channel renders alongside the
         question (reusing :class:`MediaItem`, the same shape and list-level caps the
         ask REQUEST carries); a present list is non-empty. It is a pure enhancement,
@@ -58,6 +64,7 @@ with warnings.catch_warnings():
 
         interaction_id: str
         recipient: str | None = None  # caller-requested address; None -> plugin default
+        sender_identity: str | None = None  # the conversation's sending identity; None -> plugin default
         question: str
         answer_format: str  # channel-delivered set: "text" | "confirm" | "select" | "form" | "external"
         # The form's JSON answer schema; present exactly when answer_format == "form".
@@ -106,6 +113,11 @@ with warnings.catch_warnings():
             if value is not None and not value.strip():
                 raise ValueError("recipient must be a non-empty address when present")
             return value
+
+        @field_validator("sender_identity")
+        @classmethod
+        def _sender_identity_address(cls, value: str | None) -> str | None:
+            return None if value is None else _check_address(value)
 
         @field_validator("answer_format")
         @classmethod

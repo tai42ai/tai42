@@ -8,6 +8,7 @@ effective schema; subject validation refuses a subject a state's declaration doe
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
@@ -39,6 +40,17 @@ from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
 from tai42_skeleton.states.templates import StateTemplate, compose_effective_schema, regime_for
+
+
+@dataclass(frozen=True)
+class _AttachAdmission:
+    """An admitted attach: what its write stores, and the template document its reconcilers see."""
+
+    path: list[str]
+    resolved: dict[str, Any]
+    declarations: dict[str, Any]
+    effective: dict[str, Any]
+    template_doc: StateTemplateDocument
 
 
 def _deadline() -> float:
@@ -194,15 +206,65 @@ class _AttachmentMixin(_StatesServiceBase):
         ``skip_reconcilers`` (backup restore only) runs the validators but not the
         reconcilers — a restored attachment is a snapshot, not a re-attach. The state's pending
         saves are applied first; the validators and reconcilers read the committed records of the
-        subjects held by a failed save, and the held saves are returned.
+        subjects held by a failed save, and the held saves are returned. The admission and the
+        write run under the attachments lock, so what the validators judge cannot change before
+        the write.
         """
         self._ensure_available()
+        options = dict(body.options or {})
+        async with self.attachments_lock():
+            decl = await self._require_declaration(state)
+            held = await drain_state(self, state, _deadline(), held="skip", scan="attach")
+            admitted = await self._admit_attach(state, template_name, body, decl)
+            reconcilers = [] if skip_reconcilers else self._attach_reconcilers.all()
+            if reconcilers:
+                async with self._store.begin() as conn:
+                    await self._run_attach_reconcilers(
+                        reconcilers,
+                        state,
+                        admitted.template_doc,
+                        "attach",
+                        previous_declarations=None,
+                        new_declarations=admitted.declarations,
+                        options=options,
+                        conn=conn,
+                    )
+                    await self._store.upsert_attachment(
+                        state,
+                        template_name,
+                        admitted.path,
+                        admitted.resolved,
+                        admitted.declarations,
+                        effective_schema=admitted.effective,
+                        conn=conn,
+                    )
+            else:
+                await self._store.upsert_attachment(
+                    state,
+                    template_name,
+                    admitted.path,
+                    admitted.resolved,
+                    admitted.declarations,
+                    effective_schema=admitted.effective,
+                )
+            return held
+
+    async def check_attach(self, state: str, template_name: str, body: AttachBody) -> None:
+        """Admit the attach :meth:`attach` would perform, without writing.
+
+        The same path, conflict, value, schema and attach-validator refusals, raised the same way;
+        nothing when it would succeed. Takes no lock and applies no pending save.
+        """
+        self._ensure_available()
+        await self._admit_attach(state, template_name, body, await self._require_declaration(state))
+
+    async def _admit_attach(
+        self, state: str, template_name: str, body: AttachBody, decl: dict[str, Any]
+    ) -> _AttachAdmission:
+        """Every refusal of attaching ``template_name`` on ``state``, and what its write stores."""
         path = list(body.path)
         parameters = dict(body.parameters or {})
         declarations = dict(body.declarations or {})
-        options = dict(body.options or {})
-        decl = await self._require_declaration(state)
-        held = await drain_state(self, state, _deadline(), held="skip", scan="attach")
         template = await self._get_template_or_raise(template_name)
         self._validate_attach_path(path)
         if await self._store.get_attachment(state, template_name) is not None:
@@ -218,28 +280,8 @@ class _AttachmentMixin(_StatesServiceBase):
             [*[(m, p, pa) for m, p, pa, _d in existing], (template, list(path), resolved)],
         )
         template_doc = StateTemplateDocument.model_validate(template.to_document())
-        await self._run_attach_validators(state, template_doc, declarations, effective)
-        reconcilers = [] if skip_reconcilers else self._attach_reconcilers.all()
-        if reconcilers:
-            async with self._store.begin() as conn:
-                await self._run_attach_reconcilers(
-                    reconcilers,
-                    state,
-                    template_doc,
-                    "attach",
-                    previous_declarations=None,
-                    new_declarations=declarations,
-                    options=options,
-                    conn=conn,
-                )
-                await self._store.upsert_attachment(
-                    state, template_name, path, resolved, declarations, effective_schema=effective, conn=conn
-                )
-        else:
-            await self._store.upsert_attachment(
-                state, template_name, path, resolved, declarations, effective_schema=effective
-            )
-        return held
+        await self._run_attach_validators(state, path, template_doc, declarations, effective)
+        return _AttachAdmission(path, resolved, declarations, effective, template_doc)
 
     async def update_attachment_declarations(
         self,
@@ -256,41 +298,42 @@ class _AttachmentMixin(_StatesServiceBase):
         and the write share ONE transaction. ``options`` is a per-operation directive
         passed to the reconcilers, never stored. ``skip_reconcilers`` (backup restore only)
         runs the validators but not the reconcilers. The state's pending saves are applied first;
-        the saves held by a failed save are returned.
+        the saves held by a failed save are returned. Runs under the attachments lock.
         """
         self._ensure_available()
         declarations = dict(declarations or {})
         options = dict(options or {})
-        row = await self._store.get_attachment(state, template_name)
-        if row is None:
-            raise StateNotFoundError(f"template {template_name!r} is not attached on state {state!r}")
-        held = await drain_state(self, state, _deadline(), held="skip", scan="update_attachment_declarations")
-        template = await self._get_template_or_raise(template_name)
-        await self._validate_attach_values(template, dict(row["parameters"] or {}), declarations)
-        effective = await self._compose_effective(state, (await self._require_declaration(state))["schema"])
-        template_doc = StateTemplateDocument.model_validate(template.to_document())
-        await self._run_attach_validators(state, template_doc, declarations, effective)
-        reconcilers = [] if skip_reconcilers else self._attach_reconcilers.all()
-        if reconcilers:
-            async with self._store.begin() as conn:
-                await self._run_attach_reconcilers(
-                    reconcilers,
-                    state,
-                    template_doc,
-                    "update_declarations",
-                    previous_declarations=dict(row["declarations"] or {}),
-                    new_declarations=declarations,
-                    options=options,
-                    conn=conn,
-                )
+        async with self.attachments_lock():
+            row = await self._store.get_attachment(state, template_name)
+            if row is None:
+                raise StateNotFoundError(f"template {template_name!r} is not attached on state {state!r}")
+            held = await drain_state(self, state, _deadline(), held="skip", scan="update_attachment_declarations")
+            template = await self._get_template_or_raise(template_name)
+            await self._validate_attach_values(template, dict(row["parameters"] or {}), declarations)
+            effective = await self._compose_effective(state, (await self._require_declaration(state))["schema"])
+            template_doc = StateTemplateDocument.model_validate(template.to_document())
+            await self._run_attach_validators(state, list(row["path"]), template_doc, declarations, effective)
+            reconcilers = [] if skip_reconcilers else self._attach_reconcilers.all()
+            if reconcilers:
+                async with self._store.begin() as conn:
+                    await self._run_attach_reconcilers(
+                        reconcilers,
+                        state,
+                        template_doc,
+                        "update_declarations",
+                        previous_declarations=dict(row["declarations"] or {}),
+                        new_declarations=declarations,
+                        options=options,
+                        conn=conn,
+                    )
+                    await self._store.update_attachment_declarations(
+                        state, template_name, declarations, effective_schema=effective, conn=conn
+                    )
+            else:
                 await self._store.update_attachment_declarations(
-                    state, template_name, declarations, effective_schema=effective, conn=conn
+                    state, template_name, declarations, effective_schema=effective
                 )
-        else:
-            await self._store.update_attachment_declarations(
-                state, template_name, declarations, effective_schema=effective
-            )
-        return held
+            return held
 
     async def detach(self, state: str, template_name: str) -> None:
         """Remove an attachment and recompose the state's effective schema (nothing else)."""

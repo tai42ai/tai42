@@ -224,8 +224,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         """Import schedule records produced by ``backend_export_schedules``, keyed by name.
 
         Each entry is validated as a ``ScheduleRecord`` and written as the schedule of its name.
-        Under ``mode="skip"`` (the default) a name already stored is left untouched and counted in
-        ``skipped_existing``; under ``overwrite`` it is replaced. A new name is created under both.
+        Under ``mode="skip"`` (the default) a name already stored is left untouched and its row's
+        index listed in ``skipped_existing``; under ``overwrite`` it is replaced. A new name is created under both.
 
         A record the backend cannot represent is refused as an error row before any write: a
         relative interval on a backend that honours none, and a disabled record on a backend that
@@ -235,7 +235,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies a ``ScheduleImportReport`` dump: ``created``, ``updated``, ``skipped``,
         ``skipped_existing`` and ``errors`` (each ``{"index", "name", "error"}``).
         """
-        created = updated = skipped = skipped_existing = 0
+        created = updated = skipped = 0
+        skipped_existing: list[int] = []
         errors: list[ScheduleImportError] = []
         for index, entry in enumerate(schedules):
             raw_name = entry.get("name") if isinstance(entry, dict) else None
@@ -253,7 +254,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
                     continue
                 exists = await store.exists(record.name)
                 if exists and mode == "skip":
-                    skipped_existing += 1
+                    skipped_existing.append(index)
                     continue
                 await store.write(record)
                 if exists:

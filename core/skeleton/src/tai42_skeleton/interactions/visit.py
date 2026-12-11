@@ -17,9 +17,10 @@ cancel / resume / take / start order ONCE for every caller, in this fixed order:
    waiting outcome (``finished`` → its result, ``failed`` → re-raised as
    :class:`~tai42_contract.interactions.ParkableRunFailedError`).
 4. Start — only when nothing was resumed or taken and ``start`` is not ``None``: ``await
-   start(extras)`` under the door's ``state_binding`` (deposited as a
-   :class:`~tai42_contract.tools.ToolInvocation` ONLY here, never around a resume/take/cancel
-   continuation).
+   start(extras)`` under the door's ``state_binding`` and ``result_check``, deposited as a
+   :class:`~tai42_contract.tools.ToolInvocation`. The binding is deposited ONLY here, never around
+   a resume/take/cancel continuation; the result check is deposited here and around every inline
+   resume drive (step 3), so the run applies it to whichever result it hands back to the door.
 5. Normalise what came back (from a start or a resume) into caller asks / a re-park / a final
    result — classified PER ASK from the sentinel's two id lists (a ``SuspendedInteraction``) or the
    store's ``to`` (a ``ResumeBuffered``), never one representative ask.
@@ -41,6 +42,7 @@ from tai42_contract.interactions import (
     AnswerFormat,
     FormReactionClosedError,
     InteractionResponse,
+    NoRunResult,
     ParkableRunFailedError,
     ParkedEntry,
     ParkedEntryGoneError,
@@ -77,6 +79,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
+from tai42_skeleton.tools.result_check import terminal_result_check
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -84,6 +87,7 @@ if TYPE_CHECKING:
     from tai42_contract.interactions import InteractionRequest
     from tai42_contract.states import SubjectCandidates
     from tai42_contract.states.binding import StateBinding
+    from tai42_contract.tools import ResultCheck
 
 
 # The answerer recorded for a caller resume: the resolving run, not a human.
@@ -103,6 +107,7 @@ async def visit(
     state_binding: StateBinding | None = None,
     receives_outcome: bool = True,
     on_act: Callable[[VisitAct], Awaitable[None]] | None = None,
+    result_check: ResultCheck | None = None,
 ) -> VisitOutcome:
     """Drive one door's parkable run through the shared cancel / resume / take / start order.
 
@@ -120,6 +125,10 @@ async def visit(
     ``on_act`` is awaited at each point the visit acts, as
     :class:`~tai42_contract.interactions.VisitAct` states: before the cancels, before and after each
     resume or take claim, and before the start — never during the pre-check or the run-entry drain.
+
+    ``result_check`` is the door's declared check over the result its run hands back, applied by
+    the run before it commits any staged write: deposited around the start and around each inline
+    resume drive of a live receiver. A take claims an outcome already committed and applies none.
     """
     resumes = [item for item in resume if isinstance(item, ResumeItem)]
     takes = [item for item in resume if isinstance(item, TakeItem)]
@@ -144,7 +153,7 @@ async def visit(
         # --- 3/4/5. At most one action besides cancel, then normalise what came back. ---
         if resumes:
             result = await _drive_resumes(
-                store, ctx, candidates, resumes, parked, receives_outcome, effective_answers, on_act
+                store, ctx, candidates, resumes, parked, receives_outcome, effective_answers, on_act, result_check
             )
             kind, value, asks, suspended = await _normalise(store, candidates, result)
             return VisitOutcome(
@@ -156,7 +165,7 @@ async def visit(
         if start is not None:
             if on_act is not None:
                 await on_act(VisitAct(action="start", interaction_ids=(), phase="before"))
-            started = await _run_start(target_name, start, extras, state_binding)
+            started = await _run_start(target_name, start, extras, state_binding, result_check)
             kind, value, asks, suspended = await _normalise(store, candidates, started)
             return VisitOutcome(
                 action="started", cancelled=cancelled, kind=kind, result=value, asks=asks, suspended=suspended
@@ -349,6 +358,7 @@ async def _drive_resumes(
     receives_outcome: bool,
     effective_answers: dict[str, Any],
     on_act: Callable[[VisitAct], Awaitable[None]] | None,
+    result_check: ResultCheck | None,
 ) -> Any:
     """Claim each sibling answer and drive it inline through the ONE chokepoint; return the LAST outcome.
 
@@ -361,7 +371,9 @@ async def _drive_resumes(
         raise ParkedEntryGoneError("no interactions store is configured")
     result: Any = None
     for item in resumes:
-        result = await _resume_one(store, ctx, candidates, item, receives_outcome, effective_answers[item.id], on_act)
+        result = await _resume_one(
+            store, ctx, candidates, item, receives_outcome, effective_answers[item.id], on_act, result_check
+        )
         # The answer was claimed and its continuation driven: record this id on the
         # ambient run record's resumed-interaction list. A pre-check refusal raises
         # before ever reaching here, so nothing is recorded for a refused visit.
@@ -377,6 +389,7 @@ async def _resume_one(
     receives_outcome: bool,
     answer: Any,
     on_act: Callable[[VisitAct], Awaitable[None]] | None,
+    result_check: ResultCheck | None,
 ) -> Any:
     """Atomically claim ``item``'s answer and drive its continuation inline through the chokepoint.
 
@@ -389,7 +402,8 @@ async def _resume_one(
     the PARK's subject candidates. ``answer`` is the EFFECTIVE answer ``check_answer`` returned (a
     FORM's hidden fields dropped) — recorded and delivered, so a resumed run receives the same
     effective answer every other answer door records. ``on_act`` hears ``before`` right before the
-    claim call and ``committed`` right after the claim committed.
+    claim call and ``committed`` right after the claim committed. ``result_check`` is the door's
+    check the drive deposits around the continuation (a live receiver's only).
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, item.id)
@@ -445,6 +459,7 @@ async def _resume_one(
         run_input=request.run_input,
         door_id=request.door_id,
         output_stages=request.deferred_output_stages,
+        result_check=result_check,
     )
 
 
@@ -511,17 +526,28 @@ async def _run_start(
     start: Callable[[Mapping[str, Any]], Awaitable[Any]],
     extras: Mapping[str, Any],
     state_binding: StateBinding | None,
+    result_check: ResultCheck | None,
 ) -> Any:
-    """Run ``start(extras)`` under the door's ``state_binding``, deposited ONLY here.
+    """Run ``start(extras)`` under the door's ``state_binding`` and ``result_check``.
 
-    The binding rides the ambient invoked-tool seam to the dispatch chokepoint, which applies it
-    around the started target and never around a resume/take/cancel continuation. ``None`` deposits
-    nothing: a bindingless door, or a door whose start applies its binding around its own drive.
-    Token discipline: reset in the ``finally``.
+    Both ride the ambient invoked-tool seam to the dispatch chokepoint, which carries them to the
+    started target's own deposit. The binding is applied around the started target and never
+    around a resume/take/cancel continuation. The result check is deposited composed with the
+    output stages still pending for the run (:func:`terminal_result_check`), so the run judges the
+    value the door receives; a resume deposits it again around its drive
+    (:func:`~tai42_skeleton.interactions.continuation.drive_and_deliver`). Neither given deposits
+    nothing: a bindingless, checkless door, or a door whose start applies its binding around its
+    own drive. Token discipline: reset in the ``finally``.
     """
-    if state_binding is None:
+    if state_binding is None and result_check is None:
         return await start(extras)
-    token = set_current_tool_invocation(ToolInvocation(tool_name=target_name, state_binding=state_binding))
+    token = set_current_tool_invocation(
+        ToolInvocation(
+            tool_name=target_name,
+            state_binding=state_binding,
+            result_check=terminal_result_check(target_name, result_check) if result_check is not None else None,
+        )
+    )
     try:
         return await start(extras)
     finally:
@@ -539,14 +565,15 @@ async def _normalise(
     A ``SuspendedInteraction`` with caller asks → ``asks`` (their full entries); with only user asks
     → ``parked`` (the sentinel). A ``ResumeBuffered`` partitions ``remaining_ids`` by the store's
     ``to`` → ``asks`` for any caller ask left, else ``parked`` with a sentinel over the user ids.
-    ``None`` (a receiver-less terminal already delivered out of band) → ``none``; anything else is
-    the final result.
+    :data:`~tai42_contract.interactions.NO_RUN_RESULT` (a terminal that reached its receiver another
+    way, or none) → ``none``; anything else — ``None`` included, a run whose value is null — is the
+    final result.
     """
     if isinstance(value, SuspendedInteraction):
         return await _normalise_suspended(store, candidates, value)
     if isinstance(value, ResumeBuffered):
         return await _normalise_buffered(store, candidates, value)
-    if value is None:
+    if isinstance(value, NoRunResult):
         return "none", None, [], None
     return "result", value, [], None
 

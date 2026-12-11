@@ -197,19 +197,22 @@ class BaseHooksManager(ABC):
         """Register the hook described by ``params``; return whether it was newly added.
 
         The one write service every hook write runs through (the register door and the backup
-        restore alike): the stored template ids it names exist, the inline jq compiles, then a
-        carried state binding is validated and its templates attached, then the backend stores the
-        hook. A refusal raises before anything is stored.
+        restore alike): the stored template ids it names exist and the inline jq compiles, then a
+        carried state binding opens its save region — validated, its templates attached — and the
+        backend stores the hook inside it. A refusal raises before anything is stored; a store
+        failure detaches what the region attached.
         """
         from tai42_skeleton.app import instance
 
         await assert_templates_stored(instance.app.storage.provider, hook_template_refs(params), ValueError)
         await self.validate_jq_fields(params)
-        if params.state_binding is not None:
-            from tai42_skeleton.tools import state_binding
+        if params.state_binding is None:
+            return await self._store_hook(params)
+        from tai42_skeleton.tools import binding_save
+        from tai42_skeleton.tools.programs_attach_guard import hook_holder
 
-            await state_binding.validate_and_attach_binding(instance.app, params.state_binding)
-        return await self._store_hook(params)
+        async with binding_save.saved_binding(instance.app, params.state_binding, holder=hook_holder(params.name)):
+            return await self._store_hook(params)
 
     @abstractmethod
     async def _store_hook(self, params: HookParams) -> bool:

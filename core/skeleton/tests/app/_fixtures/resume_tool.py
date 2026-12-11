@@ -2,7 +2,7 @@
 
 ``resume_tool`` is a REAL registered continuation face the visit drives through ``run_tool``: it
 branches on the answer inside its ``ask_result`` to return each outcome shape a driver can produce (a terminal
-result, a re-park sentinel, a ``ResumeBuffered`` partial, a ``RunTerminalFailed`` terminal, or a
+result (a null one included), a re-park sentinel, a ``ResumeBuffered`` partial, a ``RunTerminalFailed`` terminal, or a
 plain raise), and records whether an ambient door ``ToolInvocation`` binding was present when it
 ran (it must NOT be — the visit binds a door only around a START). ``extras_target`` declares one
 extras key so the undeclared-extras pre-check has a target to check against.
@@ -51,6 +51,8 @@ async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
         raise RunTerminalFailed({"status": "failed", "reason": answer.get("reason", "aborted")})
     if kind == "boom":
         raise RuntimeError("resume drive blew up")
+    if kind == "null":
+        return None
     return {
         "status": "success",
         "value": answer.get("value") if isinstance(answer, dict) else answer,

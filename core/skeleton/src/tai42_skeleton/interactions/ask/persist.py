@@ -36,6 +36,7 @@ def build_request(
     sensitive: bool,
     channel: str | None,
     recipient: str | None,
+    sender_identity: str | None = None,
     audience: str | None,
     stored_media: list[MediaItem] | None,
     park_binding: AsyncParkBinding,
@@ -48,7 +49,7 @@ def build_request(
     """Build the durable ``InteractionRequest`` for the question.
 
     Carries its answer format + payload, the digression policy/notice, the deadline window,
-    the delivery channel/recipient/audience, the addressing (``to``/``payload``), the expiry
+    the delivery channel/recipient/sending identity/audience, the addressing (``to``/``payload``), the expiry
     disposition, the stored media, and (for an async park) the resolved continuation binding
     plus the run's captured delivery identity + address.
     """
@@ -74,6 +75,7 @@ def build_request(
         sensitive=sensitive,
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         audience=audience,
         # Origin of the raising run (a background tool-run id), read from the
         # contextvar the run binds; None outside a bound tool run.
@@ -129,6 +131,7 @@ async def persist_question(
     sensitive: bool,
     channel: str | None,
     recipient: str | None,
+    sender_identity: str | None = None,
     audience: str | None,
     media: list[MediaItem | dict[str, Any]] | None,
     mode: Literal["sync", "async"],
@@ -181,6 +184,7 @@ async def persist_question(
             sensitive=sensitive,
             channel=channel,
             recipient=recipient,
+            sender_identity=sender_identity,
             audience=audience,
             stored_media=stored_media,
             park_binding=park_binding,

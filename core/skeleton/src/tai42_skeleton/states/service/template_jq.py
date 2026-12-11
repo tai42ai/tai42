@@ -19,11 +19,13 @@ from tai42_contract.states.models import (
     CompletedOrigin,
     StateSubject,
     TemplateJqApplyResult,
+    TemplateJqCall,
     TemplateJqResult,
     WriteOrigin,
 )
 from tai42_kit.states.template_jq import (
     BoundProgram,
+    RecordData,
     derive_update_ops,
     evaluate_input_program,
     select_template_jq,
@@ -167,18 +169,44 @@ class _TemplateJqMixin(_StatesServiceBase):
     ) -> TemplateJqResult:
         """Evaluate an ``input``-purpose ``template_jq`` program ``name`` over ``subject``'s record.
 
-        Returns its value. ``args`` supplies the program's declared ``params`` as the single
-        ``$params`` object (every declared key must be present — value may be null — and an
-        undeclared key is a loud refusal); the jq runs over the record's attached subtree with
-        the attachment's ``$parameters``/``$declarations`` bound and the sibling ``tjq_<name>``
-        input-program prelude. Read-only. An ``update``-purpose name is a
-        :class:`ValueValidationError`.
+        The batch of one: :meth:`eval_template_jq_batch` with the single call ``(name, args)``.
+        """
+        (result,) = await self.eval_template_jq_batch(state, subject, [TemplateJqCall(name=name, args=args)], conn=conn)
+        return result
+
+    async def eval_template_jq_batch(
+        self,
+        state: str,
+        subject: StateSubject,
+        calls: Sequence[TemplateJqCall],
+        *,
+        conn: AsyncConnection[Any] | None = None,
+    ) -> list[TemplateJqResult]:
+        """Evaluate every ``input``-purpose ``template_jq`` call in ``calls`` over ``subject``'s record, in call order.
+
+        ``subject`` is admitted once; every name resolves on the one declaration version that
+        admission read; the record — a bound unit's projection when one is bound — is read at most
+        once, by the first program that reaches it, and every later program runs over that same
+        document. Each program takes its call's ``args`` as the single ``$params`` object (every
+        declared key present — a value may be null — and a missing or undeclared key is a loud
+        refusal, raised before that program runs) and runs over its attachment's subtree with the
+        attachment's ``$parameters``/``$declarations`` bound and the sibling ``tjq_<name>``
+        input-program prelude. Read-only. Any refused call refuses the batch. ``conn`` reads the
+        record on the caller's connection when given.
         """
         self._ensure_available()
+        if not calls:
+            return []
         version, _kinds, _default = await self._admit_subject(state, subject)
-        program = await self._bound_program(await self._resolve_template_jq(state, version, name, purpose="input"))
-        value = await evaluate_input_program(program, args, lambda: self._record_data(state, subject, conn))
-        return TemplateJqResult(name=name, value=value)
+        programs = [
+            await self._bound_program(await self._resolve_template_jq(state, version, call.name, purpose="input"))
+            for call in calls
+        ]
+        record = _SharedRecordRead(lambda: self._record_data(state, subject, conn))
+        return [
+            TemplateJqResult(name=call.name, value=await evaluate_input_program(program, call.args, record.read))
+            for call, program in zip(calls, programs, strict=True)
+        ]
 
     async def _resolve_template_jq_ops(
         self,
@@ -277,3 +305,21 @@ class _TemplateJqMixin(_StatesServiceBase):
         return TemplateJqApplyResult(
             name=name, applied=applied.applied, data=applied.data, seq=applied.seq, skipped=applied.skipped
         )
+
+
+class _SharedRecordRead:
+    """One record read shared by every program of a batch: the first caller reads, every later one reuses it."""
+
+    __slots__ = ("_data", "_fetch", "_read")
+
+    def __init__(self, fetch: RecordData) -> None:
+        self._fetch = fetch
+        self._read = False
+        self._data: Mapping[str, Any] | None = None
+
+    async def read(self) -> Mapping[str, Any] | None:
+        """The record document, fetched on the first call only."""
+        if not self._read:
+            self._data = await self._fetch()
+            self._read = True
+        return self._data

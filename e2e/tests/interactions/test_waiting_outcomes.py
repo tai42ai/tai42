@@ -83,7 +83,11 @@ async def test_taking_a_failed_waiting_outcome_fails_the_taker(
     assert take_view["error"]
 
 
-@pytest.mark.needs("store:redis", "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1")
+@pytest.mark.needs(
+    "store:redis",
+    "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1",
+    "setting:INTERACTIONS_REDELIVERY_DELAY_SECONDS=1",
+)
 async def test_a_resumer_killed_mid_resume_is_redelivered_and_the_outcome_is_taken(
     caller_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -109,7 +113,9 @@ async def test_a_resumer_killed_mid_resume_is_redelivered_and_the_outcome_is_tak
     assert len(records) == 2, f"the drive must run twice (fail then redeliver), saw {records!r}"
 
 
-@pytest.mark.needs("setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1")
+@pytest.mark.needs(
+    "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1", "setting:INTERACTIONS_REDELIVERY_DELAY_SECONDS=1"
+)
 async def test_a_redelivered_resume_that_re_parks_records_the_restored_chain(
     caller_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:

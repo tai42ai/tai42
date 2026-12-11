@@ -1,14 +1,20 @@
 """The FastMCP tool subclass that reveals wrapped secrets (and re-emits the suspended-interaction marker)."""
 
+import inspect
+from collections.abc import Callable
 from typing import Any
 
 import mcp.types
+from fastmcp.decorators import get_fastmcp_meta
 from fastmcp.tools.base import ToolResult
 from fastmcp.tools.function_tool import FunctionTool
+from makefun import create_function
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.secrets import contains_secrets, mask_secrets, unwrap_secrets
 from tai42_kit.interactions.park_marker import resume_buffered_marker, suspended_interaction_marker
+from tai42_kit.utils.data import makefun_func_name
 
+from tai42_skeleton.tools.binding.schema import _parse_tool_function, _refuse_var_positional, _resolved_signature
 from tai42_skeleton.tools.reveal_gate import inprocess_reveal_gate, note_secret_reveal
 
 
@@ -34,6 +40,36 @@ class _SecretRevealingTool(FunctionTool):
     serialize raises, the text block masks it), not in a result-transforming
     middleware that only sees the already-serialized ``ToolResult``.
     """
+
+    @classmethod
+    def from_function(cls, fn: Callable[..., Any], **kwargs: Any) -> FunctionTool:  # pyright: ignore[reportIncompatibleMethodOverride]
+        """Build the tool from ``fn`` as FastMCP does, its root as open as ``fn``'s.
+
+        FastMCP refuses a function taking ``**extra``; such a function's tool is assembled by
+        FastMCP from the same function without it, then takes ``fn`` and the platform's parse
+        of its parameters (:func:`_parse_tool_function`), whose root admits every undeclared
+        key as the ``**extra`` annotation says.
+        """
+        _refuse_var_positional(fn)
+        if all(p.kind is not inspect.Parameter.VAR_KEYWORD for p in inspect.signature(fn).parameters.values()):
+            return super().from_function(fn, **kwargs)
+        signature = _resolved_signature(fn)
+        declared = [p for p in signature.parameters.values() if p.kind is not inspect.Parameter.VAR_KEYWORD]
+        name = getattr(fn, "__name__", type(fn).__name__)
+        closed = create_function(
+            func_signature=signature.replace(parameters=declared),
+            func_impl=fn,
+            func_name=makefun_func_name(name),
+            qualname=getattr(fn, "__qualname__", name),
+            module_name=fn.__module__,
+        )
+        closed.__name__ = name
+        closed.__doc__ = fn.__doc__
+        if (fastmcp_meta := get_fastmcp_meta(fn)) is not None:
+            closed.__fastmcp__ = fastmcp_meta  # pyright: ignore[reportFunctionMemberAccess]
+        parsed = _parse_tool_function(fn)
+        tool = super().from_function(closed, **kwargs)
+        return tool.model_copy(update={"fn": parsed.fn, "parameters": parsed.input_schema})
 
     def convert_result(self, raw_value: Any) -> ToolResult:
         if isinstance(raw_value, mcp.types.CallToolResult) and raw_value.isError:

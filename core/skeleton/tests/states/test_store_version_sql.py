@@ -179,7 +179,7 @@ async def test_a_refused_replace_writes_nothing(svc: StatesService, pg: FakeStat
     await svc.put_template(_template(), replace=False)
     await svc.attach("alerts", "tpl", AttachBody(path=["b"]))
 
-    async def refusing(state, doc, declarations, effective) -> None:
+    async def refusing(state, path, doc, declarations, effective) -> None:
         from tai42_contract.states.errors import TemplateValidationError
 
         raise TemplateValidationError(f"refused for {state}")

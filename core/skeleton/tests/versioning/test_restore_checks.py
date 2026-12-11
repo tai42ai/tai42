@@ -1,13 +1,15 @@
 """The per-kind restore checks of the versioned-document restore, proven with a neutral kind.
 
-A kind registers a check over its document's ACTIVE version body; the restore runs it before
-writing the document: a refusal skips the document and its version rows and is reported, any
-other error fails the section. The registry is a process registry keyed by kind; the tests
+A kind registers a checker opener; the restore opens the checker of each kind it writes around
+the import and runs it over each document's ACTIVE version body before writing the document: a
+refusal skips the document and its version rows and is reported, any other error fails the
+section. The registry is a process registry keyed by kind; the tests
 register into it through ``monkeypatch`` so nothing leaks between tests.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -19,7 +21,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.versioning import restore_checks
 from tai42_skeleton.versioning.backup import import_versioned_documents
-from tai42_skeleton.versioning.restore_checks import register_restore_check, restore_check
+from tai42_skeleton.versioning.restore_checks import RestoreChecker, register_restore_check, restore_check_opener
 
 from .test_backup import _FakeVersioningBackupPg
 
@@ -61,7 +63,11 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
         if refusal == "transport":
             raise ConnectionError("database down")
 
-    monkeypatch.setitem(restore_checks._checks, _KIND, _check)
+    @asynccontextmanager
+    async def _open() -> AsyncIterator[RestoreChecker]:
+        yield _check
+
+    monkeypatch.setitem(restore_checks._openers, _KIND, _open)
     return calls
 
 
@@ -87,26 +93,58 @@ def _version(version_id: int, doc_id: int, version: int, body: dict) -> dict:
     }
 
 
-def test_a_registered_check_is_served_by_its_kind(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(restore_checks, "_checks", {})
-
+@asynccontextmanager
+async def _open_noop() -> AsyncIterator[RestoreChecker]:
     async def _check(name: str, body: dict[str, Any]) -> None:
         return None
 
-    register_restore_check(_KIND, _check)
-    assert restore_check(_KIND) is _check
-    assert restore_check("other-kind") is None
+    yield _check
 
 
-def test_a_second_check_for_one_kind_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(restore_checks, "_checks", {})
+def test_a_registered_opener_is_served_by_its_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(restore_checks, "_openers", {})
+    register_restore_check(_KIND, _open_noop)
+    assert restore_check_opener(_KIND) is _open_noop
+    assert restore_check_opener("other-kind") is None
 
-    async def _check(name: str, body: dict[str, Any]) -> None:
-        return None
 
-    register_restore_check(_KIND, _check)
+def test_a_second_opener_for_one_kind_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(restore_checks, "_openers", {})
+    register_restore_check(_KIND, _open_noop)
     with pytest.raises(ValueError, match="already registered"):
-        register_restore_check(_KIND, _check)
+        register_restore_check(_KIND, _open_noop)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_the_checker_stays_open_until_the_import_ends_and_sees_how_it_ended(
+    pg, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    events: list[str] = []
+
+    async def _check(name: str, body: dict[str, Any]) -> None:
+        events.append(f"check {name}")
+        if body.get("down"):
+            raise ConnectionError("database down")
+
+    @asynccontextmanager
+    async def _open() -> AsyncIterator[RestoreChecker]:
+        events.append("open")
+        try:
+            yield _check
+        except BaseException as exc:
+            events.append(f"close on {type(exc).__name__}")
+            raise
+        events.append("close")
+
+    monkeypatch.setitem(restore_checks._openers, _KIND, _open)
+    payload = {"documents": [_document(1, "doc-a")], "versions": [_version(1, 1, 1, {"down": fails})]}
+    if fails:
+        with pytest.raises(ConnectionError):
+            await import_versioned_documents(payload)
+        assert events == ["open", "check doc-a", "close on ConnectionError"]
+    else:
+        await import_versioned_documents(payload)
+        assert events == ["open", "check doc-a", "close"]
 
 
 async def test_the_check_runs_over_the_active_version_body_with_the_document_name(pg, seen) -> None:
@@ -196,7 +234,7 @@ async def test_an_existing_document_under_overwrite_is_checked(pg, seen) -> None
     assert report.skipped == 1
 
 
-def test_presets_register_their_restore_check() -> None:
+def test_presets_register_their_restore_checker_opener() -> None:
     import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
 
-    assert restore_check("preset") is not None
+    assert restore_check_opener("preset") is not None

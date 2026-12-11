@@ -31,7 +31,7 @@ from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_binds,
-    _check_body_at_door,
+    _body_save_at_door,
     _enforce_registration_tier,
     _input_schema_authoring_error,
     _write_validator_error,
@@ -193,61 +193,62 @@ async def _save_version_core(
     # it, must still bind against the new version — judged before the write, so a save that would
     # strand a route is a 409 that commits nothing.
     await assert_bound_routes_still_bind(name, new_body, SaveWrite())
+    # Registration-tier fence: the tier is the CURRENT preset's base tool,
+    # so editing a fenced base tool's preset is admin-fenced too. Skipped for a platform
+    # seed (``enforce_tier=False``) — no caller to fence. It runs before the save region so a
+    # fenced edit attaches nothing.
+    if enforce_tier:
+        await _enforce_registration_tier(new_body.base_tool)
+
     # The preset document's save rules over the new body, exactly as create runs them. Only a
-    # NEWLY provided binding is attach-validated — its named templates attach idempotently and
-    # its expressions/adapters compile, so a bad edit is a 4xx that persists nothing. A
-    # carried-forward binding was vetted at its own save; an explicit ``null`` clears and
-    # attaches nothing.
-    await _check_body_at_door(
+    # NEWLY provided binding opens a save region — it is validated without writing, its named
+    # templates attach, and they are kept only if the row write and reload complete, so a bad
+    # edit or a failed reload persists nothing. A carried-forward binding was vetted at its own
+    # save; an explicit ``null`` clears and attaches nothing.
+    async with _body_save_at_door(
         new_body.model_copy(
             update={"state_binding": state_binding if isinstance(state_binding, StateBinding) else None}
         ),
         name=name,
-    )
-    # Registration-tier fence: the tier is the CURRENT preset's base tool,
-    # so editing a fenced base tool's preset is admin-fenced too. Skipped for a platform
-    # seed (``enforce_tier=False``) — no caller to fence.
-    if enforce_tier:
-        await _enforce_registration_tier(new_body.base_tool)
+    ):
+        # Snapshot the OLD wire tool + its extension combos BEFORE the store write —
+        # reload tears the old tool down, and after the write the active body already
+        # holds the new value.
+        old_extensions = active.extensions
+        old_wire = await _wire_snapshot(name)
+        prior_active = prior_record.active_version
+        # Same pre-write point, for the same reason: the save+reload below is the local
+        # apply the fan-out's own census would be taken after.
+        census = await fanout._census_at_start(fanout._RELOAD_OP)
 
-    # Snapshot the OLD wire tool + its extension combos BEFORE the store write —
-    # reload tears the old tool down, and after the write the active body already
-    # holds the new value.
-    old_extensions = active.extensions
-    old_wire = await _wire_snapshot(name)
-    prior_active = prior_record.active_version
-    # Same pre-write point, for the same reason: the save+reload below is the local
-    # apply the fan-out's own census would be taken after.
-    census = await fanout._census_at_start(fanout._RELOAD_OP)
+        try:
+            row = await store.save_version(
+                name,
+                fixed_kwargs=fixed_kwargs,
+                extensions=extensions,
+                output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
+                description=description,
+                input_schema=input_schema,
+                input_map=input_map,
+                output_map=output_map,
+                state_binding=state_binding,
+                tags=tags,
+            )
+        except ValueError as exc:
+            raise BadRequestError(str(exc)) from exc
+        except PresetNotFoundError as exc:
+            raise NotFoundError(f"preset {name!r} not found") from exc
 
-    try:
-        row = await store.save_version(
-            name,
-            fixed_kwargs=fixed_kwargs,
-            extensions=extensions,
-            output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
-            description=description,
-            input_schema=input_schema,
-            input_map=input_map,
-            output_map=output_map,
-            state_binding=state_binding,
-            tags=tags,
-        )
-    except ValueError as exc:
-        raise BadRequestError(str(exc)) from exc
-    except PresetNotFoundError as exc:
-        raise NotFoundError(f"preset {name!r} not found") from exc
-
-    # A residual re-register failure (the environment changed after the pre-write
-    # validation) re-points the store's active version back to the prior one so the
-    # committed row stays as inert history and store + live never diverge, then
-    # re-raises loudly; the emit below is never reached, so a failed save fires
-    # nothing.
-    try:
-        await instance.app.preset_manager.reload(name)
-    except Exception:
-        await store.rollback(name, prior_active)
-        raise
+        # A residual re-register failure (the environment changed after the pre-write
+        # validation) re-points the store's active version back to the prior one so the
+        # committed row stays as inert history and store + live never diverge, then
+        # re-raises loudly; the emit below is never reached, so a failed save fires
+        # nothing.
+        try:
+            await instance.app.preset_manager.reload(name)
+        except Exception:
+            await store.rollback(name, prior_active)
+            raise
 
     new_actual_extensions = (await store.get_active_body(name)).extensions
     new_wire = await _wire_snapshot(name)
@@ -364,23 +365,23 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     # Registration-tier fence: the tier is the target body's base tool.
     await _enforce_registration_tier(target_body.base_tool)
     # A rollback ACTIVATES the target version's body and its own door binding, so the document
-    # rules run over it and its binding is attach-validated exactly as create and save-version
-    # do (templates detached since the version was authored are re-attached idempotently); a
-    # binding whose templates are gone is a loud 4xx that re-points nothing.
-    await _check_body_at_door(target_body, name=name)
+    # rules run over it and its binding is admitted and attached exactly as create and
+    # save-version do (templates detached since the version was authored are re-attached, and
+    # detached again if the rollback does not complete); a binding whose templates are gone is a
+    # loud 4xx that re-points nothing.
+    async with _body_save_at_door(target_body, name=name):
+        prior_active = prior_record.active_version
+        # Pinned before the rollback+reload local apply — see :func:`_census_at_start`.
+        census = await fanout._census_at_start(fanout._RELOAD_OP)
+        record = await store.rollback(name, version)
 
-    prior_active = prior_record.active_version
-    # Pinned before the rollback+reload local apply — see :func:`_census_at_start`.
-    census = await fanout._census_at_start(fanout._RELOAD_OP)
-    record = await store.rollback(name, version)
-
-    # Residual re-register failure: re-point the active version back to the prior
-    # one so store + live never diverge, then re-raise loudly.
-    try:
-        await instance.app.preset_manager.reload(name)
-    except Exception:
-        await store.rollback(name, prior_active)
-        raise
+        # Residual re-register failure: re-point the active version back to the prior
+        # one so store + live never diverge, then re-raise loudly.
+        try:
+            await instance.app.preset_manager.reload(name)
+        except Exception:
+            await store.rollback(name, prior_active)
+            raise
 
     new_extensions = (await store.get_active_body(name)).extensions
     new_wire = await _wire_snapshot(name)

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from tai42_contract.states.models import (
     PathSegment,
+    ReadsRegime,
     StateRegimeRule,
     StateTemplateParameter,
     StateTemplateTrace,
@@ -43,8 +44,9 @@ class RenderedStateTemplate(BaseModel):
     """A stored template as the platform renders it: every body is jq text, the fragment a plain schema.
 
     ``input_order`` lists the input programs dependency-first (a program after every sibling it
-    calls). ``version`` is an opaque token that changes whenever anything the rendering read
-    changes; compare it for equality only.
+    calls). ``reads`` is the template's read regime as the document declares it; every consumer
+    of a rendering reads it here, never from the raw document. ``version`` is an opaque token
+    that changes whenever anything the rendering read changes; compare it for equality only.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True, serialize_by_alias=True)
@@ -55,6 +57,7 @@ class RenderedStateTemplate(BaseModel):
     parameters: dict[str, StateTemplateParameter]
     schema_: dict[str, Any] = Field(alias="schema")
     regimes: list[StateRegimeRule]
+    reads: ReadsRegime
     declarations: RenderedTemplateDeclarations | None
     trace: StateTemplateTrace
     template_jq: dict[str, RenderedTemplateJq]

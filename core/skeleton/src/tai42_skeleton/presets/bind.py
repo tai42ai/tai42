@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
+from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import ArgTransform, forward, forward_raw
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import SecretValue
@@ -72,7 +73,7 @@ from tai42_kit.utils.render import resolve_schema_body
 from tai42_skeleton.presets.maps import resolve_preset_maps
 from tai42_skeleton.presets.output_stage import apply_output_stage_live
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
-from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation
+from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
 from tai42_skeleton.tools.binding.transformed_run import SchemaInputTool
 from tai42_skeleton.tools.stage_frames import stage_frame
 
@@ -132,8 +133,11 @@ async def preset_bind(
     # schema — a top-level ``token: str``, a ``list[str]`` element, a typed model field,
     # a ``dict[str, str]`` value — so it survives the base tool's pydantic argument
     # validation and reaches the tool body; a reference under a PERMISSIVE leaf (``Any``
-    # / ``object``) stays wrapped so a value that reaches a recording door is masked.
-    fixed_kwargs = reveal_for_validation(fixed_kwargs, base.parameters)
+    # / ``object``) stays wrapped so a value that reaches a recording door is masked, and so
+    # does one for a parameter the base tool marks as taking the wrapper itself.
+    # A base with no Python function behind it declares no marked parameter.
+    accepting = secret_accepting_keys(base.fn, fixed_kwargs) if isinstance(base, FunctionTool) else frozenset()
+    fixed_kwargs = reveal_for_validation(fixed_kwargs, base.parameters, accepting=accepting)
 
     is_agent = base_tool in app.agents.all_agents()
     # An agent base with a schema and no map forces the schema through ``response_format``

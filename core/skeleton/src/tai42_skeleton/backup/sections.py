@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Self
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, model_validator
@@ -33,6 +34,7 @@ from tai42_contract.backend import (
     SCHEDULE_EXPORT_TOOL,
     SCHEDULE_IMPORT_TOOL,
     ScheduleImportError,
+    ScheduleImportMode,
     ScheduleImportReport,
     ScheduleRecord,
 )
@@ -48,11 +50,12 @@ from tai42_skeleton.operations.errors import translate_orphan_env_write
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
 from tai42_skeleton.storage.prefix_marks import covering_prefix
-from tai42_skeleton.tools.state_binding import is_binding_refusal
+from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.service import ApplyResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
+    from tai42_skeleton.tools.binding_save import BindingSave
 
 logger = logging.getLogger(__name__)
 
@@ -393,77 +396,118 @@ async def _export_schedules() -> list[dict[str, Any]]:
     return [record.model_dump(mode="json") for record in records]
 
 
-async def _check_schedule_rows(payload: Any) -> tuple[Any, list[int], list[dict[str, Any]]]:
-    """Run the schedule definition check over every row carrying a door contract or a door binding.
+async def _check_schedule_row(row: Any, save: BindingSave | None) -> str | None:
+    """Run the schedule definition check over one row carrying a door contract or a door binding.
 
-    Returns the rows to forward to the backend, each forwarded row's index in ``payload``, and
-    one ``{"index", "name", "error"}`` record per refused row. A ``ScheduleRecord`` row carries
-    its contract and its binding under the reserved keys of its ``kwargs``; a row of any other
-    shape carries neither in a form the platform can read and is forwarded untouched for the
-    backend to judge (it refuses a row that is not a ``ScheduleRecord`` as a per-row error). A
-    refusal (a malformed contract or binding, a stored id the store lacks, a binding the states
-    store refuses) keeps the row from the backend; any other error fails the section.
+    Returns the refusal text, or ``None`` for a row the backend may be handed. ``save`` is the
+    row's open binding save region, ``None`` exactly when the row carries no binding. A
+    ``ScheduleRecord`` row carries its contract and its binding under the reserved keys of its
+    ``kwargs``; a row of any other shape carries neither in a form the platform can read and is
+    forwarded untouched for the backend to judge (it refuses a row that is not a ``ScheduleRecord``
+    as a per-row error). A refusal (a malformed contract or binding, a stored id the store lacks, a
+    binding the states store refuses) keeps the row from the backend; any other error fails the
+    section.
     """
-    if not isinstance(payload, list):
-        return payload, [], []
-    forwarded: list[Any] = []
-    positions: list[int] = []
-    refused: list[dict[str, Any]] = []
-    for index, row in enumerate(payload):
-        kwargs = row.get("kwargs") if isinstance(row, dict) else None
-        raw = kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None
-        raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG) if isinstance(kwargs, dict) else None
-        if raw is not None or raw_contract is not None:
-            try:
-                await check_schedule_definition(
-                    StateBinding.model_validate(raw) if raw is not None else None,
-                    ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None,
-                )
-            except ValueError as exc:
-                refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
-                continue
-            except StatesError as exc:
-                if not is_binding_refusal(exc):
-                    raise
-                refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
-                continue
-        forwarded.append(row)
-        positions.append(index)
-    return forwarded, positions, refused
+    kwargs = row.get("kwargs") if isinstance(row, dict) else None
+    raw = _row_binding(row)
+    raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG) if isinstance(kwargs, dict) else None
+    if raw is None and raw_contract is None:
+        return None
+    name = row.get("name") if isinstance(row, dict) else None
+    try:
+        await check_schedule_definition(
+            save,
+            StateBinding.model_validate(raw) if raw is not None else None,
+            ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None,
+            name=name if isinstance(name, str) else None,
+        )
+    except ValueError as exc:
+        return str(exc)
+    except StatesError as exc:
+        if not is_binding_refusal(exc):
+            raise
+        return str(exc)
+    return None
+
+
+def _row_binding(row: Any) -> Any:
+    """The raw door binding a schedule row carries under its ``kwargs``, or ``None``."""
+    kwargs = row.get("kwargs") if isinstance(row, dict) else None
+    return kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None
 
 
 async def _import_schedules(payload: Any) -> BackupSectionReport:
-    # The mode is forwarded explicitly across the tool boundary (a backend cannot read this
-    # process's import-mode context); the backend validates each row as a ``ScheduleRecord``.
-    forwarded, positions, refused = await _check_schedule_rows(payload)
-    raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": current_import_mode()})
-    report = _schedules_report(raw, positions)
-    report.errors = [_schedule_error_text(entry) for entry in refused] + report.errors
-    report.skipped += len(refused)
+    """Restore the schedules one row per import call.
+
+    A row carrying a binding is restored in a binding save region of its own, because the backend
+    commits per row. The region admits the row's binding, the row is handed to the backend alone,
+    and the attachments stay only if the backend reports it wrote the row: a row it reports as an
+    error or as already existing is undone. The mode is forwarded on every call (a backend cannot
+    read this process's import-mode context). A document that is not a row list is the backend's
+    to judge and is forwarded as it is, in one call.
+    """
+    mode = current_import_mode()
+    if not isinstance(payload, list):
+        raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": payload, "mode": mode})
+        return _schedules_report(_schedule_import_report(raw), [])
+    report = _empty_report()
+    for index, row in enumerate(payload):
+        restored = await _restore_schedule_row(index, row, mode)
+        report.created += restored.created
+        report.updated += restored.updated
+        report.skipped += restored.skipped
+        report.details["skipped_existing"] += restored.details["skipped_existing"]
+        report.errors.extend(restored.errors)
     return report
 
 
-def _schedules_report(raw: Any, positions: list[int]) -> BackupSectionReport:
-    """Map the scheduling backend's import result into the typed section report.
+async def _restore_schedule_row(index: int, row: Any, mode: ScheduleImportMode) -> BackupSectionReport:
+    """Restore the payload's row ``index``: checked, then handed to the backend alone (the backend validates it)."""
+    from tai42_skeleton.app import instance
 
-    The result must be a ``ScheduleImportReport``: its counts fill the typed fields, its per-row
-    errors (each rendered as a string) fill ``errors``, and ``skipped_existing`` rides ``details``.
-    Any other shape raises ``TypeError`` naming the violation, so the section errors loudly rather
-    than mis-reporting a restore. ``positions`` maps the backend's row index (over the rows it was
-    handed) back to the row's index in the restored document.
+    region = binding_save(instance.app) if _row_binding(row) is not None else nullcontext(None)
+    async with region as save:
+        refusal = await _check_schedule_row(row, save)
+        if refusal is not None:
+            return BackupSectionReport(
+                skipped=1,
+                errors=[_schedule_error_text({"index": index, "name": row.get("name"), "error": refusal})],
+                details={"skipped_existing": 0},
+            )
+        raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": [row], "mode": mode})
+        imported = _schedule_import_report(raw)
+        if save is not None and (imported.errors or imported.skipped_existing):
+            await save.undo()
+    return _schedules_report(imported, [index])
+
+
+def _schedule_import_report(raw: Any) -> ScheduleImportReport:
+    """The scheduling backend's import result as a ``ScheduleImportReport``; any other shape raises ``TypeError``.
+
+    The section errors loudly rather than mis-reporting a restore.
     """
     try:
-        report = ScheduleImportReport.model_validate(raw)
+        return ScheduleImportReport.model_validate(raw)
     except ValidationError as exc:
         raise TypeError(
             f"the scheduling backend's {SCHEDULE_IMPORT_TOOL} returned a report that is not ScheduleImportReport: {exc}"
         ) from exc
+
+
+def _schedules_report(report: ScheduleImportReport, positions: list[int]) -> BackupSectionReport:
+    """Map the scheduling backend's import report into the typed section report.
+
+    Its counts fill the typed fields, its per-row errors (each rendered as a string) fill
+    ``errors``, and the count of its ``skipped_existing`` rows rides ``details``. ``positions``
+    maps the backend's row index (over the rows it was handed) back to the row's index in the
+    restored document.
+    """
     return BackupSectionReport(
         created=report.created,
         updated=report.updated,
         skipped=report.skipped,
         errors=[_schedule_error_text(_document_row(entry, positions)) for entry in report.errors],
-        details={"skipped_existing": report.skipped_existing},
+        details={"skipped_existing": len(report.skipped_existing)},
     )
 
 

@@ -139,7 +139,7 @@ async def test_interval_schedule_round_trips(fake_redis) -> None:
 
     dst = type(src)()
     result = await _import(dst, exported)
-    assert result == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert result == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "interval_one")
     assert orjson.loads(stored[b"schedule"]) == INTERVAL_CADENCE
@@ -167,7 +167,7 @@ async def test_crontab_schedule_round_trips(fake_redis) -> None:
 
     dst = type(src)()
     result = await _import(dst, exported)
-    assert result == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert result == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "cron_one")
     assert orjson.loads(stored[b"kwargs"]) == CRONTAB_KWARGS
@@ -232,11 +232,11 @@ async def test_import_upsert_overwrites_existing_name(fake_redis) -> None:
     record = _record("dup")
 
     first = await _import(dst, [record])
-    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
     changed = dict(record, tool="changed")
     second = await _import(dst, [changed], mode="overwrite")
-    assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "dup")
     assert orjson.loads(stored[b"kwargs"]) == {"payload": "x", _TOOL_ARG: "changed"}
@@ -244,19 +244,19 @@ async def test_import_upsert_overwrites_existing_name(fake_redis) -> None:
 
 async def test_import_skip_leaves_existing_untouched(fake_redis) -> None:
     """Under ``skip`` (the default the host forwards) an existing name is left in
-    place — not aborted, not re-applied — and counted in ``skipped_existing``. This
+    place — not aborted, not re-applied — and its index listed in ``skipped_existing``. This
     is the mode the backup restore passes across the tool boundary, so the tool must
     accept and honor it on this backend exactly as every backend does."""
     dst = fake_redis
     record = _record("dup")
 
     first = await _import(dst, [record], mode="skip")
-    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
     original_job_id = _read_hash(dst, "dup")[b"job_id"]
 
     changed = dict(record, tool="changed")
     second = await _import(dst, [changed], mode="skip")
-    assert second == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": 1, "errors": []}
+    assert second == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": []}
 
     # The original schedule is untouched — the changed re-import never applied.
     stored = _read_hash(dst, "dup")
@@ -315,7 +315,7 @@ async def test_pending_abort_confirmation_does_not_block_import(fake_redis) -> N
     async with _redis_bound(dst, job_cls=_PendingAbortJob):
         result = await backend_tools().backend_import_schedules([record], "overwrite")
 
-    assert result == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": []}
+    assert result == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
     assert _read_hash(dst, "dup")[b"job_id"] != b"seed-job"
 
 

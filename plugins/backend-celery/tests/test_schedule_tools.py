@@ -435,7 +435,7 @@ async def test_import_then_export_round_trips_interval_and_crontab(roundtrip_red
     the tool (stored under the backend's own non-default key), kwargs, cadence, and enabled
     all come back unchanged."""
     result = await tools.backend_import_schedules([_INTERVAL_RECORD, _CRONTAB_RECORD])
-    assert result == {"created": 2, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": _EMPTY_ERRORS}
+    assert result == {"created": 2, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": _EMPTY_ERRORS}
 
     stored = json.loads(roundtrip_redis.hashes["redbeat:nightly-sync"]["definition"])
     assert stored["kwargs"] == {"payload": "x", _TOOL_ARG: "my_tool"}
@@ -449,11 +449,11 @@ async def test_import_then_export_round_trips_interval_and_crontab(roundtrip_red
 async def test_import_overwrite_replaces_existing(roundtrip_redis, tools):
     """Under ``overwrite`` a re-import of the same name replaces it, counted 'updated'."""
     first = await tools.backend_import_schedules([_INTERVAL_RECORD])
-    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": _EMPTY_ERRORS}
+    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": _EMPTY_ERRORS}
 
     changed = dict(_INTERVAL_RECORD, cadence={"kind": "interval", "every": 99.0, "relative": False})
     second = await tools.backend_import_schedules([changed], "overwrite")
-    assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": _EMPTY_ERRORS}
+    assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": _EMPTY_ERRORS}
 
     exported = await tools.backend_export_schedules()
     assert len(exported) == 1  # upsert, not a duplicate
@@ -462,13 +462,13 @@ async def test_import_overwrite_replaces_existing(roundtrip_redis, tools):
 
 async def test_import_skip_leaves_existing_untouched(roundtrip_redis, tools):
     """Under ``skip`` (the default the host forwards) an existing name is left in
-    place — not re-applied — and counted in ``skipped_existing``."""
+    place — not re-applied — and its index listed in ``skipped_existing``."""
     first = await tools.backend_import_schedules([_INTERVAL_RECORD], "skip")
-    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": _EMPTY_ERRORS}
+    assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": _EMPTY_ERRORS}
 
     changed = dict(_INTERVAL_RECORD, cadence={"kind": "interval", "every": 99.0, "relative": False})
     second = await tools.backend_import_schedules([changed], "skip")
-    assert second == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": 1, "errors": _EMPTY_ERRORS}
+    assert second == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": _EMPTY_ERRORS}
 
     exported = await tools.backend_export_schedules()
     assert len(exported) == 1

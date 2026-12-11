@@ -178,8 +178,8 @@ def test_a_list_row_refuses_an_iso_that_disagrees_with_the_timestamp(fields: dic
 
 
 def test_an_import_report_refuses_an_unknown_key() -> None:
-    report: dict[str, Any] = {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": 2, "errors": []}
-    assert ScheduleImportReport.model_validate(report).skipped_existing == 2
+    report: dict[str, Any] = {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [0, 3], "errors": []}
+    assert ScheduleImportReport.model_validate(report).skipped_existing == [0, 3]
     with pytest.raises(ValidationError):
         ScheduleImportReport.model_validate({**report, "extra": 1})
     with pytest.raises(ValidationError):

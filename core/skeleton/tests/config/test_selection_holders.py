@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 import mcp
 import pytest
 import yaml
+from tai42_contract.app import tai42_app
 from tai42_contract.errors import UnavailableError
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
@@ -110,9 +111,10 @@ _TAGS = {"schedule": "schedules", "preset": "presets"}
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
-    """The world with the server's listing scripted on the reload admin."""
+    """The world with the server's listing scripted on the reload admin, the process app bound on ``tai42_app``."""
     instance.app._rename_referee_registry.reset()
-    yield _World(monkeypatch)
+    with tai42_app.bound(instance.app):
+        yield _World(monkeypatch)
     instance.app._rename_referee_registry.reset()
 
 

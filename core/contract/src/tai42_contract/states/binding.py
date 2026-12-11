@@ -34,8 +34,11 @@ class StateInjection(BaseModel):
     Exactly one source is set: ``template_jq`` names an ``input``-purpose template jq
     (``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated
     text rendering to a custom program over the record (its ``.``) with the run input bound as
-    ``$input``. ``into`` IS the adapter for an injection — the run-input field the value lands
-    under. Frozen.
+    ``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq
+    over the run input (its ``.``) that produces the named program's ``$params`` object; the
+    variables in scope are those the binding's runtime binds for its slots. Absent, the program
+    takes ``{}``. ``into`` IS the adapter for an
+    injection — the run-input field the value lands under. Frozen.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -55,12 +58,29 @@ class StateInjection(BaseModel):
             }
         ),
     ] = None
+    params: Annotated[
+        TemplatedText | None,
+        Field(
+            json_schema_extra={
+                EXPRESSION_ANNOTATION_KEY: expression_annotation(
+                    label="injection params",
+                    blurb="the run input the dispatch is about to run on",
+                    returns="the named template_jq program's $params object, carrying exactly its declared params",
+                    sample={"value": 2},
+                )
+            }
+        ),
+    ] = None
     into: str = Field(min_length=1)
 
     @model_validator(mode="after")
     def _exactly_one_source(self) -> StateInjection:
         if (self.template_jq is None) == (self.jq is None):
             raise ValueError("an injection sets exactly one of 'template_jq' or 'jq'")
+        if self.params is not None and self.template_jq is None:
+            raise ValueError(
+                "an injection sets 'params' only with 'template_jq' — a custom 'jq' reads the run input as $input"
+            )
         return self
 
 
@@ -210,7 +230,7 @@ def binding_template_refs(binding: StateBinding) -> list[TemplateRef]:
     """One :class:`~tai42_contract.tools.TemplateRef` per stored template id ``binding`` names, in field order.
 
     Sites read ``states[<i>].subject_expr``, ``states[<i>].scope_expr``,
-    ``states[<i>].input_injections[<j>].jq`` and ``states[<i>].updates[<j>].jq|adapter|op_id``.
+    ``states[<i>].input_injections[<j>].jq|params`` and ``states[<i>].updates[<j>].jq|adapter|op_id``.
     A slot given inline (``content``) names nothing.
     """
     from tai42_contract.tools import TemplateRef
@@ -226,6 +246,7 @@ def binding_template_refs(binding: StateBinding) -> list[TemplateRef]:
         add(attach.scope_expr, f"states[{i}].scope_expr")
         for j, injection in enumerate(attach.input_injections):
             add(injection.jq, f"states[{i}].input_injections[{j}].jq")
+            add(injection.params, f"states[{i}].input_injections[{j}].params")
         for j, update in enumerate(attach.updates):
             add(update.jq, f"states[{i}].updates[{j}].jq")
             add(update.adapter, f"states[{i}].updates[{j}].adapter")

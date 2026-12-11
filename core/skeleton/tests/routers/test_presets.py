@@ -13,6 +13,7 @@ notification count is asserted exactly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -45,6 +46,7 @@ from tai42_skeleton.routers import presets as router
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.binding_save_seam import patch_binding_save, patch_saved_binding
 from .._fakes.recording_storage import RecordingStorage
 from .._writer_exit_edge import stand_in_edge
 from ..versioning.conftest import FakeVersioningPg
@@ -2955,14 +2957,24 @@ def _patch_fake_states(monkeypatch, *, existing: set[str], attached: set[tuple[s
             if (state is None or s == state) and (template is None or t == template)
         ]
 
-    async def attach(state, template, body, *, skip_reconcilers=False):
+    async def check_attach(state, template, body):
         if template not in existing:
             raise StateNotFoundError(f"template {template!r} does not exist")
+
+    async def attach(state, template, body, *, skip_reconcilers=False):
+        await check_attach(state, template, body)
         attached.add((state, template))
         calls.append((state, template))
 
-    monkeypatch.setattr(instance.app._states_facet, "list_attachments", list_attachments)
-    monkeypatch.setattr(instance.app._states_facet, "attach", attach)
+    async def detach(state, template):
+        attached.discard((state, template))
+
+    facet = instance.app._states_facet
+    monkeypatch.setattr(facet, "list_attachments", list_attachments)
+    monkeypatch.setattr(facet, "check_attach", check_attach)
+    monkeypatch.setattr(facet, "attach", attach)
+    monkeypatch.setattr(facet, "detach", detach)
+    monkeypatch.setattr(facet, "attachments_lock", contextlib.nullcontext)
     return calls
 
 
@@ -3042,23 +3054,28 @@ _GHOST_BINDING = {"states": [{"state": "ghost", "subject_expr": {"content": ".x"
 
 
 def _patch_binding_seams(monkeypatch, *, attach_error=None, validate_error=None) -> dict[str, list]:
-    """Patch both binding seams the preset document check reaches; record every call per seam."""
-    from tai42_skeleton.tools import state_binding as state_binding_module
+    """Patch the binding seams the preset doors reach; record every call per seam.
 
-    calls: dict[str, list] = {"attach": [], "validate": []}
+    ``attach`` records the door saves and ``exits`` how each door save's body ended; ``restore``
+    the restore region's admissions (both raise ``attach_error``); ``validate`` the dry runs
+    (which raise ``validate_error``).
+    """
+    from tai42_skeleton.tools import binding_save
 
-    async def _attach(app, binding) -> None:
-        calls["attach"].append(binding)
-        if attach_error is not None:
-            raise attach_error
+    exits: list = []
+    calls: dict[str, list] = {
+        "exits": exits,
+        "attach": patch_saved_binding(monkeypatch, attach_error, exits=exits),
+        "restore": patch_binding_save(monkeypatch, binding_save, attach_error).calls,
+        "validate": [],
+    }
 
-    async def _validate_only(app, binding) -> None:
+    async def _validate_only(app, binding, *, holder) -> None:
         calls["validate"].append(binding)
         if validate_error is not None:
             raise validate_error
 
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _attach)
-    monkeypatch.setattr(state_binding_module, "validate_binding", _validate_only)
+    monkeypatch.setattr(binding_save, "validate_binding", _validate_only)
     return calls
 
 
@@ -3152,13 +3169,13 @@ def test_a_dry_run_binding_refusal_is_an_invalid_state_binding_verdict(pg, emit,
 
 
 def test_a_document_rule_refusal_answers_its_own_text_never_the_binding_prefix(pg, emit, monkeypatch) -> None:
-    from tai42_skeleton.operations.presets import authoring
+    from tai42_skeleton.presets import definition
     from tai42_skeleton.presets.definition import PresetDefinitionError
 
-    async def _refuse(body, *, name, attach) -> None:
+    async def _refuse(body, *, name) -> None:
         raise PresetDefinitionError("probe body refusal")
 
-    monkeypatch.setattr(authoring, "check_preset_body", _refuse)
+    monkeypatch.setattr(definition, "_check_document", _refuse)
 
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -3303,16 +3320,12 @@ def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_documen
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
     _wire_backup_onto(pg, monkeypatch)
-    calls = _patch_binding_seams(monkeypatch)
-
-    async def _attach(app, binding) -> None:
-        calls["attach"].append(binding)
-        if binding.states[0].state == "ghost":
-            raise StateNotFoundError("state 'ghost' is not declared")
-
-    from tai42_skeleton.tools import state_binding as state_binding_module
-
-    monkeypatch.setattr(state_binding_module, "validate_and_attach_binding", _attach)
+    calls = _patch_binding_seams(
+        monkeypatch,
+        attach_error=lambda b: (
+            StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None
+        ),
+    )
     payload = _restore_payload(
         (9021, "probe-bad", {"base_tool": "weather", "description": "d", "state_binding": _GHOST_BINDING}),
         (9022, "probe-good", {"base_tool": "weather", "description": "d", "state_binding": _ROUTE_BINDING}),
@@ -3323,7 +3336,7 @@ def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_documen
             report = await import_versioned_documents(payload)
             assert report.errors == ["preset 'probe-bad': state 'ghost' is not declared"]
             assert (report.created, report.skipped) == (1, 1)
-            assert [b.states[0].state for b in calls["attach"]] == ["ghost", "status"]
+            assert [b.states[0].state for b, _holder in calls["restore"]] == ["ghost", "status"]
             assert {d["name"] for d in _non_role_documents(pg)} == {"probe-good"}
 
     asyncio.run(run())
@@ -3358,8 +3371,80 @@ def test_a_store_fault_during_a_preset_restore_fails_the_section_and_skips_nothi
             section = data["sections"]["versioned_documents"]
             assert section["errors"] == ["store down"]
             assert (section["created"], section["updated"], section["skipped"]) == (0, 0, 0)
-            assert len(calls["attach"]) == 1
+            assert len(calls["restore"]) == 1
             assert _non_role_documents(pg) == []
+
+    asyncio.run(run())
+
+
+# -- each preset door writes inside its binding save region --------------------------------------
+#
+# The region detaches what it attached when its body raises (tests/tools/test_binding_save.py);
+# these pin that each door's write and its failure run inside the region.
+
+
+def test_a_create_whose_name_claim_fails_raises_inside_its_binding_save_region(pg, emit, monkeypatch) -> None:
+    from tai42_skeleton.operations.errors import ConflictError
+    from tai42_skeleton.operations.presets import create
+
+    async def _claim_conflicts(name, body, tags):
+        raise ConflictError(f"preset {name!r} already exists")
+
+    monkeypatch.setattr(create, "_claim_preset_name", _claim_conflicts)
+
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            calls = _patch_binding_seams(monkeypatch)
+            resp = await router.create_preset(
+                _request("POST", "/api/presets", body=_create_body("wv", state_binding=_ROUTE_BINDING))
+            )
+            assert resp.status_code == 409, _err(resp)
+            assert len(calls["attach"]) == 1
+            assert [exc is not None for exc in calls["exits"]] == [True]
+
+    asyncio.run(run())
+
+
+def test_a_save_version_whose_reload_fails_re_points_and_raises_inside_its_binding_save_region(
+    pg, emit, monkeypatch
+) -> None:
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
+            calls = _patch_binding_seams(monkeypatch)
+
+            async def _boom(_name):
+                raise TaiValidationError("residual reload failure")
+
+            monkeypatch.setattr(instance.app.preset_manager, "reload", _boom)
+            with pytest.raises(TaiValidationError):
+                await router.save_version(
+                    _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _ROUTE_BINDING})
+                )
+            assert [type(exc) for exc in calls["exits"]] == [TaiValidationError]
+            record = await instance.app.presets.store.get_preset("wv")
+            assert record.active_version == 1
+
+    asyncio.run(run())
+
+
+def test_a_rollback_whose_reload_fails_raises_inside_its_binding_save_region(pg, emit, monkeypatch) -> None:
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            calls = _patch_binding_seams(monkeypatch)
+            await _create_versioned("wv", state_binding=_ROUTE_BINDING)
+            await instance.app.presets.store.save_version("wv", fixed_kwargs={"units": "v2"})
+            await instance.app.preset_manager.reload("wv")
+
+            async def _boom(_name):
+                raise TaiValidationError("residual reload failure")
+
+            monkeypatch.setattr(instance.app.preset_manager, "reload", _boom)
+            with pytest.raises(TaiValidationError):
+                await router.rollback_preset(
+                    _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                )
+            assert [type(exc) for exc in calls["exits"]] == [type(None), TaiValidationError]
 
     asyncio.run(run())
 

@@ -9,7 +9,7 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 
 
 async def register_conversation_completion_tools() -> None:
-    """Force-register the two hidden completion-delivery tools.
+    """Force-register the two hidden completion-delivery tools, and each completion's result check.
 
     The continuations a parked turn's resumed outcome is delivered through: ``conversation_deliver``
     for a parked AGENT turn (the agent's own final answer) and ``deliver_tool_completion`` for a
@@ -19,13 +19,20 @@ async def register_conversation_completion_tools() -> None:
     registered ``force=True`` and ``TOOL_META_HIDDEN`` — never offered to a model, reached only
     when a resumed run's resumer fires it. Registered in every epoch build, so the completion
     continuation the turn engine binds always resolves.
+
+    Each completion declares its result check (:func:`agent_completion_check`,
+    :func:`tool_completion_check`), so a receiver-less drive of a parked turn refuses a terminal the
+    completion would fail on before the run commits a staged write.
     """
     from tai42_skeleton.conversations.turn import (
         COMPLETION_TOOL_NAME,
         DELIVER_TOOL_COMPLETION_NAME,
+        agent_completion_check,
         deliver_agent_completion,
         deliver_tool_completion,
+        tool_completion_check,
     )
+    from tai42_skeleton.tools.result_check import declare_completion_check
 
     tai42_app.tools.tool(
         deliver_agent_completion,
@@ -41,6 +48,8 @@ async def register_conversation_completion_tools() -> None:
         meta={TOOL_META_HIDDEN: True},
         force=True,
     )
+    declare_completion_check(COMPLETION_TOOL_NAME, agent_completion_check)
+    declare_completion_check(DELIVER_TOOL_COMPLETION_NAME, tool_completion_check)
 
 
 async def redrive_pending_conversations() -> None:

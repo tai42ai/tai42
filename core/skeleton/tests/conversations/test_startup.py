@@ -83,6 +83,7 @@ async def test_startup_registers_the_completion_tools(monkeypatch):
     # ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via reply_expr). Each
     # ``tool(...)`` call carries the exact name, hidden meta and force flag.
     from tai42_contract.app import tai42_app
+    from tai42_contract.interactions import DeliveryAddress
 
     from tai42_skeleton.conversations.turn import (
         COMPLETION_TOOL_NAME,
@@ -90,6 +91,8 @@ async def test_startup_registers_the_completion_tools(monkeypatch):
         deliver_agent_completion,
         deliver_tool_completion,
     )
+    from tai42_skeleton.tools import result_check as result_check_module
+    from tai42_skeleton.tools.result_check import completion_check_for
 
     calls: list = []
     original_tool = skeleton_app.tools.tool
@@ -98,6 +101,7 @@ async def test_startup_registers_the_completion_tools(monkeypatch):
         calls.append((func, kwargs))
         return func
 
+    monkeypatch.setattr(result_check_module, "_COMPLETION_CHECKS", {})
     with tai42_app.bound(skeleton_app):
         monkeypatch.setattr(skeleton_app.tools, "tool", _record_tool)
         try:
@@ -115,6 +119,12 @@ async def test_startup_registers_the_completion_tools(monkeypatch):
     for kwargs in (agent_kwargs, tool_kwargs):
         assert kwargs["force"] is True
         assert kwargs["meta"] == {"tai42/hidden": True}
+    # Each completion declares the check a receiver-less drive applies before it commits.
+    thread = "bridge:tool-line:+15550002222"
+    tool_address = DeliveryAddress(tool=DELIVER_TOOL_COMPLETION_NAME, context={}, thread_id=thread)
+    assert completion_check_for(tool_address) is not None
+    agent_address = DeliveryAddress(tool=COMPLETION_TOOL_NAME, context={}, thread_id="bridge:line:+15550002222")
+    assert completion_check_for(agent_address) is not None
 
 
 async def test_startup_redrives_intake_then_delivery(monkeypatch, order):

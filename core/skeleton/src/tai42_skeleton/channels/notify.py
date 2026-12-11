@@ -60,6 +60,7 @@ from tai42_skeleton.channels.notifications_sink import record_notification
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.channels.send_receipts import index_send
 from tai42_skeleton.channels.send_span import active_trace_id, send_span
+from tai42_skeleton.conversations.run_identity import conversation_sender_identity
 from tai42_skeleton.conversations.sends import notification_part, recorded_send
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.media import substitute_media
@@ -73,9 +74,9 @@ logger = logging.getLogger(__name__)
 class SenderIdentityNotAllowedError(Exception):
     """A caller supplied ``sender_identity`` on the ``notify_user`` door.
 
-    ``sender_identity`` belongs to the conversation bridge alone; a caller-supplied value
-    is rejected, never honored — it would let a caller pick which of an operator's sending
-    identities a message leaves from. A domain exception, not the operations-layer
+    ``sender_identity`` is set by the platform from the conversation a send goes into; a
+    caller-supplied value is rejected, never honored — it would let a caller pick which of an
+    operator's sending identities a message leaves from. A domain exception, not the operations-layer
     ``BadRequestError``, so this module needs no upward dependency; the door maps it.
     """
 
@@ -386,8 +387,11 @@ async def notify_user(
     such surface. It threads onto the ``ChannelNotification`` the channel receives and is recorded
     on the in-app feed (feed parity) for an ``audience``-addressed send.
 
-    The notification carries no ``sender_identity`` — that field is the conversation
-    bridge's — so the channel sends from its own configured identity.
+    A channel notification to the participant of the conversation the running turn answers (the
+    conversation's channel and participant) goes from that conversation's identity, exactly as the
+    turn's reply and an ask to that participant do; any other channel notification carries no
+    ``sender_identity``, so the channel sends from its own configured identity. The identity is
+    never caller-supplied, and it is not part of the in-app feed record.
 
     Raises ``ValueError`` for a non-string message, a blank message with no media to
     carry it (the contract admits a blank ``message`` ONLY for a media-only send), an
@@ -502,6 +506,7 @@ async def notify_user(
     notification = ChannelNotification(
         message=message,
         recipient=recipient,
+        sender_identity=await conversation_sender_identity(channel, recipient),
         media=media,
         template=template,
         options=options,

@@ -1,4 +1,4 @@
-"""Fleet-wide mutual exclusion over the skeleton database — the advisory-lock seam.
+"""Fleet-wide mutual exclusion over a component's database — the advisory-lock seam.
 
 A read-then-write every process of a multi-process deployment runs against ONE shared
 database is atomic only under a lock the whole fleet shares. This module holds that
@@ -27,8 +27,6 @@ from contextlib import asynccontextmanager
 from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db.discovery import SKELETON_COMPONENT
-
 # The signed 32-bit range PostgreSQL's two-integer advisory-lock keys live in.
 _INT32_BYTES = 4
 
@@ -45,8 +43,11 @@ def _name_lock_key(name: str) -> int:
 
 
 @asynccontextmanager
-async def advisory_name_lock(namespace: int, name: str) -> AsyncIterator[None]:
-    """Hold the fleet-wide ``(namespace, name)`` advisory lock for the context body.
+async def advisory_name_lock(component: str, namespace: int, name: str) -> AsyncIterator[None]:
+    """Hold the fleet-wide ``(namespace, name)`` advisory lock on ``component``'s database for the context body.
+
+    ``component`` is the kit DB component whose database holds the fact the lock protects, so
+    the lock binds no database its caller does not already use.
 
     *namespace* is a signed-int32 constant the calling feature owns, so two features
     locking the same name do not exclude each other. The acquire BLOCKS (it is not a
@@ -55,12 +56,12 @@ async def advisory_name_lock(namespace: int, name: str) -> AsyncIterator[None]:
     work undone. The wait is bounded by the session ``statement_timeout`` the store's
     DSN carries, which surfaces a stuck holder as a loud error rather than a hang.
 
-    The caller must have established that the skeleton store is configured; opening
+    The caller must have established that the component's store is configured; opening
     the lock connection is what a configured store means, and an unconfigured one
     fails loudly here rather than being silently skipped.
     """
     async with (
-        pinned_connection(component_store_settings(SKELETON_COMPONENT)) as conn,
+        pinned_connection(component_store_settings(component)) as conn,
         conn.transaction(),
     ):
         await conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (namespace, _name_lock_key(name)))

@@ -9,32 +9,42 @@ from makefun import create_function
 from pydantic import BaseModel
 from tai42_kit.utils.data.string_util import makefun_func_name
 
+from tai42_skeleton.tools.adapters.input_root import extra_parameter, input_root
+
 
 def build_signature(
     input_model: type[BaseModel] | None,
     return_annotation: Any = Any,  # Default to Any; customize if you have output schemas
 ) -> Signature:
-    """Synthesize a function signature from ``input_model``'s fields (or a lone ``input: str`` when None)."""
+    """Synthesize a function signature from ``input_model``'s fields (or a lone ``input: str`` when None).
+
+    A model that allows extra keys adds a trailing ``**extra`` typed as its extra values.
+    """
     if input_model is None:
-        params = [Parameter("input", Parameter.POSITIONAL_OR_KEYWORD, annotation=str)]
-    else:
-        # Iterate ``model_fields`` directly and key each parameter by FIELD name:
-        # the JSON-schema ``properties`` are keyed by ALIAS, so indexing
-        # ``model_fields`` by a property key breaks for a ``Field(alias=...)``
-        # field. Callers pass by field name; ``_tool_input`` maps to the alias.
-        params = [
-            Parameter(
-                name=field_name,
-                kind=Parameter.KEYWORD_ONLY,
-                # call_default_factory so a ``default_factory`` field (e.g.
-                # ``tool_names: list = Field(default_factory=list)``) synthesizes
-                # with its real default ([]), not None — passing None back into
-                # the model would fail validation for a non-Optional field.
-                default=Parameter.empty if field.is_required() else field.get_default(call_default_factory=True),
-                annotation=field.annotation,
-            )
-            for field_name, field in input_model.model_fields.items()
-        ]
+        return Signature(
+            parameters=[Parameter("input", Parameter.POSITIONAL_OR_KEYWORD, annotation=str)],
+            return_annotation=return_annotation,
+        )
+    shape = input_root(input_model, input_model.__name__)
+    # Iterate the fields directly and key each parameter by FIELD name:
+    # the JSON-schema ``properties`` are keyed by ALIAS, so indexing
+    # ``model_fields`` by a property key breaks for a ``Field(alias=...)``
+    # field. Callers pass by field name; ``_tool_input`` maps to the alias.
+    params = [
+        Parameter(
+            name=field_name,
+            kind=Parameter.KEYWORD_ONLY,
+            # call_default_factory so a ``default_factory`` field (e.g.
+            # ``tool_names: list = Field(default_factory=list)``) synthesizes
+            # with its real default ([]), not None — passing None back into
+            # the model would fail validation for a non-Optional field.
+            default=Parameter.empty if field.is_required() else field.get_default(call_default_factory=True),
+            annotation=field.annotation,
+        )
+        for field_name, field in shape.fields.items()
+    ]
+    if shape.is_open:
+        params.append(extra_parameter(set(shape.fields), shape.extra_type))
 
     return Signature(parameters=params, return_annotation=return_annotation)
 
@@ -80,10 +90,9 @@ def lc_tool_to_func(
         # assumed). Dump by alias, excluding only fields still at their default —
         # NOT ``exclude_none``, which would drop an explicitly-passed ``None``
         # indistinguishably from an unset field, silently rewriting the call.
-        data = {}
-        for field_name, field in input_model.model_fields.items():
-            if field_name in kwargs:
-                data[field.alias or field_name] = kwargs[field_name]
+        # Every other key is an open model's extra and keeps its own name.
+        fields = input_model.model_fields
+        data = {(fields[key].alias or key) if key in fields else key: value for key, value in kwargs.items()}
         return input_model.model_validate(data).model_dump(by_alias=True, exclude_defaults=True)
 
     async def _impl_async(**kwargs: Any) -> Any:

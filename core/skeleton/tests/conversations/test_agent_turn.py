@@ -446,8 +446,8 @@ async def test_the_conversation_door_reads_the_park_off_the_terminal_with_no_sto
 
 
 async def test_the_conversation_door_closes_the_agent_stream_before_it_returns():
-    # The drive returns at the terminal event; the agent stream is closed before the drive
-    # returns, so its cleanup runs inside the turn and a cleanup failure raises out of it.
+    # The drive reads the stream to its end and closes it before it returns, so its cleanup runs
+    # inside the turn and a cleanup failure raises out of it.
     from tests.agent._memoryless import MemorylessTestAgent
 
     from tai42_skeleton.conversations.turn import agent_turn
@@ -464,7 +464,6 @@ async def test_the_conversation_door_closes_the_agent_stream_before_it_returns()
         async def astream(self, **_kwargs):
             try:
                 yield MessageFinal(text="done")
-                yield MessageFinal(text="never read")
             finally:
                 closed.append(True)
                 raise RuntimeError("stream cleanup failed")

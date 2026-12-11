@@ -7,13 +7,14 @@ messages through the public message door and receive agent output on their own S
 stream. The transcript is keyed by ``(identity, address)`` — the web route identity
 and that visitor's id.
 
-``ChannelDelivery`` carries no ``sender_identity``, so a web ask names its target as
-``recipient = "<identity>:<visitor-id>"``: the channel splits it back into
-the transcript pair and stores both in the pending-question record so the later
-``chat.answered`` frame lands on the same stream. ``notify`` takes either shape:
-the conversation bridge sets ``sender_identity`` and a bare visitor-id
-``recipient``; the ``notify_user`` door sets no ``sender_identity``, so its
-``recipient`` carries the same composite encoding as a delivery.
+``deliver`` and ``notify`` take either addressing shape. A send that carries a
+``sender_identity`` (a conversation reply, or an ask or ``notify_user`` send to the
+visitor of the web conversation the running turn answers) names the bare visitor id as
+``recipient``; a send without one (an ask or ``notify_user`` send outside any
+conversation) names its target as ``recipient = "<identity>:<visitor-id>"``, split back
+into the transcript pair. A
+question stores the pair in its pending-question record so the later
+``chat.answered`` frame lands on the same stream.
 
 This channel advertises media, interactive (options) and form notification support
 but no template capability: a template is a vendor construct, so the central
@@ -372,9 +373,9 @@ class WebChannel:
     def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         """The web route identity and the visitor id a send goes to, from either addressing.
 
-        With ``sender_identity`` set (the conversation bridge) it IS the web route identity and
-        ``recipient`` is the bare visitor id. Without it (the ``notify_user`` door and every
-        delivery) the identity rides in ``recipient`` as the composite
+        With ``sender_identity`` set (a conversation's send) it IS the web route identity and
+        ``recipient`` is the bare visitor id. Without it (an ask or ``notify_user`` send outside
+        any conversation) the identity rides in ``recipient`` as the composite
         ``"<identity>:<visitor-id>"``. Both require a recipient: this channel has no default. A
         missing or malformed recipient is a ``ChannelAddressError``; an unusable bridge identity
         is a ``ChannelDeliveryError``. The pair is the one the message door passes to ``accept``
@@ -404,7 +405,7 @@ class WebChannel:
 
         Returns the outcome: the transcript pair and the question entry's id.
         """
-        target = self.resolve_address(delivery.recipient, None)
+        target = self.resolve_address(delivery.recipient, delivery.sender_identity)
         identity, address = target.our_identity, target.address
         record = QuestionRecord(
             callback_url=delivery.callback_url,
@@ -472,11 +473,10 @@ class WebChannel:
         """Append one agent entry to the recipient's transcript and return the send's outcome.
 
         The transcript pair comes from whichever addressing the caller used, resolved by
-        ``resolve_address``: with ``sender_identity`` set (the conversation bridge) it IS the
-        web route identity and ``recipient`` is the bare visitor id; without it (the
-        ``notify_user`` door, which never sets that bridge-owned field) the identity rides in
-        ``recipient`` as the composite ``"<identity>:<visitor-id>"``, exactly as a delivery
-        addresses one. The outcome carries that pair and the one minted entry id.
+        ``resolve_address``: with ``sender_identity`` set (a send into a web conversation) it IS
+        the web route identity and ``recipient`` is the bare visitor id; without it (a send outside
+        any conversation) the identity rides in ``recipient`` as the composite
+        ``"<identity>:<visitor-id>"``. The outcome carries that pair and the one minted entry id.
 
         A plain text-only notification lands as a ``chat.message`` entry. A notification
         carrying ANY card content — ``media``, ``options``, ``sections``, ``header``,

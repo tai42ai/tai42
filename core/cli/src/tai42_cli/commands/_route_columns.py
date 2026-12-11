@@ -526,6 +526,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "parameters",
             "schema_",
             "regimes",
+            "reads",
             "declarations",
             "trace",
             "template_jq",

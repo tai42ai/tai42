@@ -115,12 +115,51 @@ def test_wrap_rejects_var_positional():
         ask_external(tool, "tool", "desc")
 
 
-def test_wrap_rejects_var_keyword():
-    def tool(*, callback_url, **kwargs):
+def test_wrap_carries_an_open_root_last():
+    def tool(*, document: str, callback_url: str, **extra: int) -> str:
         return "https://x.example"
 
-    with pytest.raises(TaiValidationError, match="cannot use parameter 'kwargs'"):
-        ask_external(tool, "tool", "desc")
+    composed = ask_external(tool, "tool", "desc")
+    params = list(inspect.signature(composed).parameters.values())
+
+    assert params[-1].name == "extra"
+    assert params[-1].kind is inspect.Parameter.VAR_KEYWORD
+    assert params[-1].annotation == "int"  # this module's annotations are postponed
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in params[:-1])
+
+
+async def test_an_open_roots_undeclared_keys_reach_the_wrapped_tool(monkeypatch) -> None:
+    received: dict[str, Any] = {}
+
+    async def _fake_ask(question, *, answer_format, schema, timeout, link, verifier):
+        await link("https://callback.example/cb")
+        return AskAnswer(answer="answered", reply_to=None, params=None)
+
+    monkeypatch.setitem(ask_external.__globals__, "ask", _fake_ask)
+
+    async def make_url(*, callback_url: str, **extra: int) -> str:
+        received.update(extra)
+        return "https://ext.example/go"
+
+    composed = ask_external(make_url, "make_url", "desc")
+    with tai42_app.bound(_AnswerApp()):
+        await composed(question="Approve?", k=1)
+    assert received == {"k": 1}
+
+
+async def test_a_caller_given_callback_url_on_an_open_root_is_refused(monkeypatch) -> None:
+    async def _fake_ask(question, *, answer_format, schema, timeout, link, verifier):
+        await link("https://callback.example/cb")
+        return AskAnswer(answer="answered", reply_to=None, params=None)
+
+    monkeypatch.setitem(ask_external.__globals__, "ask", _fake_ask)
+
+    async def make_url(*, callback_url: str, **extra: str) -> str:
+        return "https://ext.example/go"
+
+    composed = ask_external(make_url, "make_url", "desc")
+    with tai42_app.bound(_AnswerApp()), pytest.raises(TaiValidationError, match="'callback_url' is supplied by"):
+        await composed(question="Approve?", callback_url="https://caller.example/cb")
 
 
 def test_wrap_rejects_positional_only_callback_url():

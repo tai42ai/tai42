@@ -51,14 +51,16 @@ async def e2e_tool_target_park(
     answer_format: str = "text",
     schema: dict[str, Any] | None = None,
     on_expiry: str = "kill",
+    on_mismatch: str = "retry",
 ) -> object:
     """A conversation tool-target that async-parks on ``ask`` and later delivers its
     resumed reply back through the door's generic park-completion binding.
 
-    ``marker`` is the question. ``channel``/``recipient``/``answer_format``/``schema``/``on_expiry``
-    pass straight to ``ask``, so a route's ``start_expr`` can park the ask on a channel (a form
-    to the inbound sender, say) or pick its unanswered-park policy (``"kill"``, the default, or
-    ``"resume"``); left unset the ask is an inbox-only text question killed on expiry.
+    ``marker`` is the question. ``channel``/``recipient``/``answer_format``/``schema``/``on_expiry``/
+    ``on_mismatch`` pass straight to ``ask``, so a route's ``start_expr`` can park the ask on a
+    channel (a form to the inbound sender, say), pick its unanswered-park policy (``"kill"``, the
+    default, or ``"resume"``) or its unmatched-reply policy (``"retry"``, the default, or
+    ``"bridge"``); left unset the ask is an inbox-only text question killed on expiry.
 
     Runs as the target of a ``target_kind=tool`` conversation route. The conversation door binds a
     delivery address naming ``deliver_tool_completion``, the turn's thread and its opaque
@@ -77,7 +79,7 @@ async def e2e_tool_target_park(
     from datetime import UTC, datetime, timedelta
     from typing import cast
 
-    from tai42_contract.interactions import get_park_completion
+    from tai42_contract.interactions import AnswerMismatchPolicy, get_park_completion
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.interactions import ask
@@ -101,6 +103,7 @@ async def e2e_tool_target_park(
                 answer_format=answer_format,
                 schema=schema,
                 on_expiry=_on_expiry_policy(on_expiry),
+                on_mismatch=AnswerMismatchPolicy(on_mismatch),
             )
         )
 

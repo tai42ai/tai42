@@ -33,7 +33,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import get_run_delivery, get_run_delivery_id
+from tai42_contract.tools import ResultRefused, get_run_delivery, get_run_delivery_id, result_refused_outcome
 from tai42_kit.interactions import park_giveup
 from tai42_kit.interactions.park_adoption import terminal_chain_notice
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, register_park_giveup_handler
@@ -48,6 +48,8 @@ from tai42_skeleton.interactions import giveup_delivery
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.runs.chokepoint import get_resume_origin
+from tai42_skeleton.tools import result_check as result_check_module
+from tai42_skeleton.tools.result_check import declare_completion_check
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 from tai42_skeleton.tools.state_binding import current_deferred_binding
 
@@ -285,6 +287,36 @@ async def test_a_raising_handler_is_logged_the_failed_still_delivered_and_the_er
     (fire,) = _door_fires(tools)
     assert fire["status"] == PARK_COMPLETION_FAILED
     assert fire["result"] == ABANDONED
+
+
+async def test_a_handled_answer_its_addresses_check_refuses_is_delivered_failed_with_no_binding_applied(
+    wired, monkeypatch, binds
+) -> None:
+    _driver, wiring = _probe("the caller's on_error answer")
+    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+    applied: list[dict[str, Any]] = []
+    judged: list[Any] = []
+
+    async def _apply(**kwargs: Any) -> None:
+        applied.append(kwargs)
+
+    async def _refusing(result: Any, /) -> None:
+        judged.append(result)
+        raise ResultRefused("no")
+
+    monkeypatch.setattr(continuation_module, "apply_deferred_binding", _apply)
+    monkeypatch.setattr(result_check_module, "_COMPLETION_CHECKS", {})
+    declare_completion_check("door_address", lambda _address: _refusing)
+    binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
+    request = _request(deferred_binding=binding, run_input={"k": "v"}, door_id="door-1")
+
+    await giveup_delivery.deliver_park_giveup(wired.store, request, fingerprint=None)
+
+    assert judged == ["the caller's on_error answer"]
+    assert applied == []
+    (fire,) = _door_fires(tools)
+    assert fire["status"] == PARK_COMPLETION_FAILED
+    assert fire["result"] == result_refused_outcome("no")
 
 
 @dataclass

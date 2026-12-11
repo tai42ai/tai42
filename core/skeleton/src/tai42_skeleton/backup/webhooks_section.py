@@ -27,7 +27,7 @@ from tai42_skeleton.hooks.trigger_links import (
     restore_tombstone,
     restore_trigger_link,
 )
-from tai42_skeleton.tools.state_binding import is_binding_refusal
+from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 
 async def _export_webhooks() -> dict[str, Any]:

@@ -136,6 +136,22 @@ def capture_park_stages(chain_keys: Sequence[str]) -> PresetParkStages | None:
     return PresetParkStages(answer=answer, terminal=terminal, chained=chained)
 
 
+def pending_terminal_stages() -> list[PresetOutputStage]:
+    """The output stages that map the current run's terminal once it returns, in the order they apply.
+
+    The frames pushed under the door's face apply live as each enclosing preset's forward returns,
+    innermost first; a platform drive's terminal stages apply after the drive returns.
+    """
+    door_face = _DOOR_FACE.get()
+    stages = [
+        frame.stage for frame in reversed(_STAGE_FRAMES.get()) if door_face is not None and frame.face is door_face
+    ]
+    drive = _DRIVE_STAGES.get()
+    if drive is not None:
+        stages.extend(drive.terminal)
+    return stages
+
+
 async def settle_chained_terminal(chain_key: str, result: Any) -> Any:
     """``result`` with the current drive's chained stages for ``chain_key`` applied.
 
