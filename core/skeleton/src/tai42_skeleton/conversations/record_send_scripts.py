@@ -13,6 +13,7 @@ from tai42_skeleton.conversations.record_scripts import (
     _F_ASK_REPLY,
     _F_SENDS,
     _INDEXED_STATUSES,
+    _LANDING_LIB,
     _OWNED_LIB,
     _ROUTE_ROW_KEY,
     _ROUTE_THREADS_KEY,
@@ -70,21 +71,21 @@ end
 # (named in its ``forgotten_threads``), or a person thread whose person row is gone or carries the
 # erase mark, is deleted with its keys and answers ``{-1, 'forgotten'}`` / ``{-1, 'person_closed'}``.
 _SEND_PLACEMENT_CHECKS = """
-if redis.call('EXISTS', rk) == 0 then return {-1, 'gone'} end
+if redis.call('EXISTS', rk) == 0 then return answer(-1, 'gone') end
 local status = redis.call('HGET', rk, 'delivery_status')
-if status ~= 'sending' then return {-2, status or ''} end
+if status ~= 'sending' then return answer(-2, status) end
 local forgotten = redis.call('HGET', rk, 'forgotten_threads')
 if forgotten and forgotten ~= '' then
   for _, thread in ipairs(cjson.decode(forgotten)) do
     if thread == place_thread then
       delete_row(rk, mid, flag_prefixes)
-      return {-1, 'forgotten'}
+      return answer(-1, 'forgotten')
     end
   end
 end
 if person_row and (redis.call('EXISTS', person_row) == 0 or redis.call('EXISTS', person_mark) == 1) then
   delete_row(rk, mid, flag_prefixes)
-  return {-1, 'person_closed'}
+  return answer(-1, 'person_closed')
 end
 """
 
@@ -149,6 +150,7 @@ _COMPLETE_SEND_LUA = f"""
 -- conversations:record:complete_send
 {_DELETE_ROW_LIB}
 {_WRITER_LIB}
+{_LANDING_LIB}
 {_send_locals("ARGV[5]", "ARGV[10]", "ARGV[11]", "ARGV[12]", "ARGV[13]", "ARGV[15]", "ARGV[16]", "ARGV[17]")}
 {_SEND_PLACEMENT_CHECKS}
 local final = 'provisional'
@@ -170,7 +172,7 @@ for i = after, after + n_k3 - 1 do own_value(rk, KEYS[i], mid, ARGV[9]) end
 for i = after + n_k3, #KEYS do own_ref(rk, KEYS[i], mid, ARGV[9]) end
 if final == 'delivered' then refresh_refs(rk, ARGV[9]) end
 {_SEND_PLACEMENT_WRITES}
-return {{placed, final}}
+return landed(placed, final)
 """
 
 # End a send record that returned no outcome, only while it is still ``sending``: move it to
@@ -187,6 +189,7 @@ _END_SEND_LUA = f"""
 -- conversations:record:end_send
 {_DELETE_ROW_LIB}
 {_WRITER_LIB}
+{_LANDING_LIB}
 {_send_locals("ARGV[5]", "ARGV[8]", "ARGV[9]", "ARGV[10]", "ARGV[11]", _END_SEND_WRITER_DOOR, "ARGV[12]", "ARGV[13]")}
 {_SEND_PLACEMENT_CHECKS}
 local final, content = ARGV[3], ARGV[1]
@@ -203,7 +206,7 @@ end
 redis.call('PEXPIRE', rk, ARGV[7])
 refresh_refs(rk, ARGV[7])
 {_SEND_PLACEMENT_WRITES}
-return {{placed, final}}
+return landed(placed, final)
 """
 
 # Write a bridge reply chunk's keyspace-3 keys and message refs on its row, idempotently per
@@ -229,17 +232,19 @@ return 1
 # ``ask_reply`` field; a ``provisional``, ``failed`` or ``outcome_unknown`` row moves to
 # ``delivered`` (a reply proves the question arrived) with the retention TTL on the row and its
 # ref lists, its content rewritten without the error when the caller passes one; a ``sending`` or
-# ``delivered`` row keeps its state. The reply's message ref is written when its key is passed.
-# Returns 1 written, -1 the row is gone. KEYS = the shared layout's record, status indexes and
+# ``delivered`` row keeps its state. With the ref flag, the reply's message ref is written.
+# Answers 1 written, -1 the row is gone, with the landed row only when the reply moved it to
+# ``delivered`` (``_LANDING_LIB``). KEYS = the shared layout's record, status indexes and
 # target index (``delivered``), then the ref key (only with the ref flag). ARGV = reply_json,
 # message_id, now, ttl_ms, delivered_score, expected_status, content_json ('' keeps the content),
 # ref_flag.
 _ASK_REPLY_LUA = f"""
 -- conversations:record:ask_reply
 {_OWNED_LIB}
-if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+{_LANDING_LIB}
+if redis.call('EXISTS', KEYS[1]) == 0 then return answer(-1) end
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if status ~= ARGV[6] then return -3 end
+if status ~= ARGV[6] then return answer(-3) end
 redis.call('HSET', KEYS[1], '{_F_ASK_REPLY}', ARGV[1], 'updated_at', ARGV[3])
 local settles = status == 'provisional' or status == 'failed' or status == 'outcome_unknown'
 if settles then
@@ -248,9 +253,14 @@ if settles then
   {_reindex("ARGV[2]", "ARGV[5]")}
   redis.call('PEXPIRE', KEYS[1], ARGV[4])
 end
-if ARGV[8] ~= '' then own_ref(KEYS[1], KEYS[{3 + len(_INDEXED_STATUSES)}], ARGV[2], ARGV[4]) end
-if settles then refresh_refs(KEYS[1], ARGV[4]) end
-return 1
+if ARGV[8] ~= '' then
+  own_ref(KEYS[1], KEYS[{3 + len(_INDEXED_STATUSES)}], ARGV[2], ARGV[4])
+end
+if settles then
+  refresh_refs(KEYS[1], ARGV[4])
+  return landed(1)
+end
+return answer(1)
 """
 
 # Mark one member of a route's in-flight set for a thread being forgotten: a gone row, or one no

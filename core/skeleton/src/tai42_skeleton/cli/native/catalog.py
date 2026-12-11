@@ -106,6 +106,14 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "description": "Apply a batch of path operations to the calling subject's document for a state.",
     },
     {
+        "name": "state_apply_program",
+        "kind": "tool",
+        "package": "tai42-skeleton",
+        "source": "builtin",
+        "module": "tai42_skeleton.tools.builtin.states",
+        "description": "Apply a named update-purpose template_jq program to the calling subject's state document.",
+    },
+    {
         "name": "file_loader",
         "kind": "tool",
         "package": "tai42-skeleton",

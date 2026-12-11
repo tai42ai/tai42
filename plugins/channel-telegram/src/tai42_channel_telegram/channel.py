@@ -432,7 +432,7 @@ class TelegramChannel:
         *,
         recipient: str,
         sender_identity: str | None = None,
-        provider_message_id: str | None = None,
+        medium_message_id: str | None = None,
         active: bool = True,
     ) -> None:
         """Show ``recipient`` a "working on it" typing action; refreshed by the skeleton loop.

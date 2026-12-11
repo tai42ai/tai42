@@ -32,7 +32,7 @@ from tai42_kit.interactions.park_index import (
     ParkIndex,
     ResolutionMissingError,
     ResolutionRecord,
-    superstep_id,
+    step_id,
 )
 
 from tai42_agents._internal.park import park_binding
@@ -62,7 +62,7 @@ async def _write_park(
     completion_context: dict[str, Any] | None = None,
     agent_name: str = "tools_agent",
 ) -> str:
-    step = superstep_id(interaction_ids)
+    step = step_id(interaction_ids)
     entries = {
         iid: {
             "agent_name": agent_name,
@@ -77,7 +77,7 @@ async def _write_park(
     }
     await agents_park_index().persist(
         thread_id=thread_id,
-        superstep=step,
+        step=step,
         entries=entries,
         expected=dict.fromkeys(interaction_ids),
         entry_ttl=dict.fromkeys(interaction_ids, 100),
@@ -406,7 +406,7 @@ def test_kill_handler_defers_while_a_live_drive_holds_the_lease(fake_park_redis:
 
         with pytest.raises(ParkKillNotReadyError) as raised:
             await agent_park_kill_handler("i1", "thread deleted")
-        assert raised.value.node == "i1"
+        assert raised.value.key == "i1"
 
         # It wrote NOTHING: the live drive's lease is untouched, the park entry stays live, the
         # barrier stands, and no resolution record exists.
@@ -465,7 +465,7 @@ def test_drive_whose_lease_a_kill_took_does_not_fire_its_chain_and_raises(fake_p
     class _Agent:
         async def aresume_park(self, *, rebuild_kwargs: Any, thread_id: str, resume_map: Any) -> Any:
             # The drive produced a clean terminal, but while it ran its lease was taken.
-            await fake_park_redis.set(agents_park_index().lease_key(thread_id, superstep_id(["i1"])), "kill-token")
+            await fake_park_redis.set(agents_park_index().lease_key(thread_id, step_id(["i1"])), "kill-token")
             return "leaf terminal"
 
     APP.agents.registry["lease_losing_agent"] = _Agent()  # type: ignore[assignment]
@@ -501,7 +501,7 @@ def test_drive_whose_lease_a_kill_reclaimed_leaves_the_kills_resolution_for_the_
             # The drive produced a clean terminal, but while it ran its lease lapsed and a
             # whole-run kill reclaimed the super-step and finalized it aborted.
             index = agents_park_index()
-            step = superstep_id(["i1"])
+            step = step_id(["i1"])
             await fake_park_redis.delete(index.lease_key(thread_id, step))
             async with index.claim(thread_id, step) as kill_lease:
                 await index.finalize(kill_lease, member_ids=["i1"], resolution="aborted", value=killed)
@@ -647,7 +647,7 @@ def test_agent_resume_rejects_an_answer_the_super_step_does_not_expect(fake_park
 
     async def go() -> None:
         index = agents_park_index()
-        step = superstep_id(["i1"])
+        step = step_id(["i1"])
         entry = {
             "agent_name": "tools_agent",
             "thread_id": "t",
@@ -660,7 +660,7 @@ def test_agent_resume_rejects_an_answer_the_super_step_does_not_expect(fake_park
         # ``stray`` holds a park entry pointing at the super-step, but the barrier expects only i1.
         await index.persist(
             thread_id="t",
-            superstep=step,
+            step=step,
             entries={"i1": entry, "stray": entry},
             expected={"i1": None},
             entry_ttl={"i1": 100, "stray": 100},

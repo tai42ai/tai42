@@ -113,7 +113,7 @@ def test_a_value_the_annotation_refuses_is_a_value_free_error() -> None:
 def test_a_base_declaring_a_template_extractor_has_its_annotations_unread() -> None:
     async def body() -> None:
         refs = await kwargs_references("jq_refs_tool", {"prompt": {"id": "t/one"}}, "fixed_kwargs", body_root=True)
-        assert [(ref.name, ref.registry, ref.site) for ref in refs] == [("jq/missing", "template", "node 'fetch' expr")]
+        assert [(ref.name, ref.registry, ref.site) for ref in refs] == [("jq/missing", "template", "item 'fetch' expr")]
 
     _within_app(body)
 

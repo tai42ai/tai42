@@ -23,7 +23,7 @@ class QuestionFormat(BaseModel):
     SELECT's ``options``, a FORM's ``schema``/``data``/``pages``/``reactions``, an
     EXTERNAL's or FREE's optional ``schema``); ``None`` when the format carries none.
     Deliberately NOT the whole
-    stored request — a caller with only a declared node format can build one directly.
+    stored request — a caller with only a declared format can build one directly.
     """
 
     answer_format: AnswerFormat

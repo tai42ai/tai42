@@ -116,6 +116,7 @@ from tai42_channel_whatsapp.flows_components import (
 )
 from tai42_channel_whatsapp.flows_dates import (
     declared_date_bounds,
+    floor_ends,
     schema_without_date_bound_values,
 )
 from tai42_channel_whatsapp.flows_endpoint import (
@@ -126,6 +127,7 @@ from tai42_channel_whatsapp.flows_endpoint import (
     form_endpoint_driven,
     guard_endpoint_names,
     reaction_sets,
+    same_screen_floor_starts,
     screen_data_refs,
 )
 from tai42_channel_whatsapp.flows_resolve import (
@@ -471,7 +473,9 @@ def _build_form_screen(
 
     The page's elements draw in :func:`~tai42_channel_whatsapp.flows_resolve.form_element_order` —
     a display element as its display component in its place among the fields; each control draws its native shapes
-    and binds its ``error-message``; a reacting field carries a ``data_exchange`` action; a
+    and binds its ``error-message``; a reacting field, and the START of a date-range END drawn on the
+    same screen (:func:`~tai42_channel_whatsapp.flows_endpoint.same_screen_floor_starts`), carry a
+    ``data_exchange`` action; a
     ``visibleWhen`` field renders under client-side ``If``s — one per
     matching value when shown for several (Meta's ``||`` refuses a disjunction of equality
     comparisons), each case uniquely named, its answer riding the data_exchange payload one plain
@@ -494,6 +498,7 @@ def _build_form_screen(
     variants = screen_field_variants(this_fields, earlier_fields, spec.properties, spec.names)
     merged_ends = set(spec.range_merges)
     merged_starts = {start: end for end, start in spec.range_merges.items()}
+    floor_starts = same_screen_floor_starts(this_fields, spec.properties, spec.option_fields, spec.range_merges)
     components: list[dict[str, Any]] = []
     for element in form_element_order(page["elements"], spec.properties, spec.range_merges):
         if element["kind"] != "field":
@@ -538,9 +543,10 @@ def _build_form_screen(
             spec.option_fields,
             spec.names,
             spec.field_invalid.get(name),
+            floored=name in spec.floor_ends,
         )
         caption = field_caption(name, component, spec.properties[name])
-        if name in spec.field_changed:
+        if name in spec.field_changed or name in floor_starts:
             component = attach_field_reaction(
                 component, name, this_fields, earlier_fields, spec.names, variants, spec.range_merges, screen_data
             )
@@ -705,6 +711,7 @@ def build_form_flow(
         err_fields=error_fields(properties, required, option_fields, names, set(range_merges)),
         askless_endpoint=askless and endpoint,
         boolean_words=dict(boolean_words or {}),
+        floor_ends=floor_ends(properties, option_fields, range_merges),
     )
 
     screen_count = len(resolved_pages)

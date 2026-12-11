@@ -26,6 +26,7 @@ from tai42_kit.interactions.form_vocabulary import (
     evaluate_visible_when,
     field_names_of,
     hidden_fields,
+    range_end_floors,
 )
 from tai42_kit.interactions.media_caps import (
     MediaIngestCapSettings,
@@ -62,4 +63,5 @@ __all__ = [
     "offered_picks",
     "parked_entries_for_jq",
     "pin_callback_url",
+    "range_end_floors",
 ]

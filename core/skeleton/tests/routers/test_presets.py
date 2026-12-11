@@ -2300,7 +2300,7 @@ def test_referees_refuses_a_missing_or_unknown_action(pg, emit):
 
 @pytest.mark.usefixtures("admin_caller")
 def test_referees_delete_lists_the_delete_vetoes_the_gate_refuses_on(pg, emit):
-    holder = ReferenceHolder(kind="fixture holder", tag="tools", name="n1", summary="node 'n1' binding references it")
+    holder = ReferenceHolder(kind="fixture holder", tag="tools", name="n1", summary="item 'n1' binding references it")
 
     async def _veto(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         return {name: [holder] for name in names if name == "ver"}

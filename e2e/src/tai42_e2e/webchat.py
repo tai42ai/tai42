@@ -32,10 +32,12 @@ import redis as redis_lib
 SESSION_COOKIE = "tai_web_session"
 
 # The plugin's own key shapes in its store: a session registration holds the visitor id a
-# cookie token resolves to, and a transcript stream is keyed by the (identity, visitor id)
-# pair. A spec reads both directly when it needs the server-side fact the doors withhold.
+# cookie token resolves to, and a transcript stream and a working stream are each keyed by the
+# (identity, visitor id) pair. A spec reads them directly when it needs the server-side fact the
+# doors withhold.
 SESSION_KEY_PREFIX = "channel:web:session:"
 TRANSCRIPT_KEY_PREFIX = "channel:web:transcript:"
+WORKING_KEY_PREFIX = "channel:web:working:"
 
 _BACKLOG_DONE = "chat.backlog_done"
 
@@ -165,6 +167,12 @@ class WebChatClient:
         """The plugin's transcript stream key for this visitor's pair — the store a spec
         censuses directly when it needs the write rather than the read."""
         return f"{TRANSCRIPT_KEY_PREFIX}{self.identity}:{self.visitor_id}"
+
+    @property
+    def working_key(self) -> str:
+        """The plugin's working stream key for this visitor's pair: every ``chat.working`` frame is
+        appended there, so its entry ids order the frames."""
+        return f"{WORKING_KEY_PREFIX}{self.identity}:{self.visitor_id}"
 
     def _url(self, path: str) -> str:
         return f"{self.base_url}/api/channels/web{path}"

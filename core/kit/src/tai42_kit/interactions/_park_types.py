@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from tai42_contract.agent import RecursionLimitFinal, StructuredOutputUnresolvedFinal
 from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
 
-# What a resolved super-step's record says it resolved as: ``terminal`` (the outermost outcome),
+# What a resolved step's record says it resolved as: ``terminal`` (the outermost outcome),
 # ``suspended`` (the run parked again), ``aborted`` (torn down by an abort or a kill).
 Resolution = Literal["terminal", "suspended", "aborted"]
 _RESOLUTIONS: Final[frozenset[str]] = frozenset(get_args(Resolution))
@@ -21,47 +21,47 @@ class ParkIndexError(RuntimeError):
 
 
 class DriveInProgressError(ParkIndexError):
-    """Another worker holds the super-step's drive lease.
+    """Another worker holds the step's drive lease.
 
     Raised (never a benign return) so the platform keeps the caller's durable retry ticket and
     redelivers until the live drive completes or its lease expires.
     """
 
-    def __init__(self, thread_id: str, superstep: str) -> None:
-        """Name the super-step."""
+    def __init__(self, thread_id: str, step: str) -> None:
+        """Name the step."""
         self.thread_id = thread_id
-        self.superstep = superstep
-        super().__init__(f"a drive of thread {thread_id!r} super-step {superstep!r} is in progress elsewhere")
+        self.step = step
+        super().__init__(f"a drive of thread {thread_id!r} step {step!r} is in progress elsewhere")
 
 
 class LeaseLostError(ParkIndexError):
-    """The caller no longer holds the drive lease its write is guarded by; another writer owns the super-step."""
+    """The caller no longer holds the drive lease its write is guarded by; another writer owns the step."""
 
-    def __init__(self, thread_id: str, superstep: str) -> None:
-        """Name the super-step."""
+    def __init__(self, thread_id: str, step: str) -> None:
+        """Name the step."""
         self.thread_id = thread_id
-        self.superstep = superstep
-        super().__init__(f"the drive lease of thread {thread_id!r} super-step {superstep!r} was lost")
+        self.step = step
+        super().__init__(f"the drive lease of thread {thread_id!r} step {step!r} was lost")
 
 
 class BarrierNotFoundError(ParkIndexError):
-    """The super-step barrier an answer converges on is gone (expired or never written)."""
+    """The step barrier an answer converges on is gone (expired or never written)."""
 
-    def __init__(self, thread_id: str, superstep: str) -> None:
-        """Name the super-step."""
+    def __init__(self, thread_id: str, step: str) -> None:
+        """Name the step."""
         self.thread_id = thread_id
-        self.superstep = superstep
-        super().__init__(f"no park barrier for thread {thread_id!r} super-step {superstep!r}")
+        self.step = step
+        super().__init__(f"no park barrier for thread {thread_id!r} step {step!r}")
 
 
-class SuperstepAlreadyResolvedError(ParkIndexError):
-    """The barrier was finalized while an answer was being buffered into it; the super-step already resolved."""
+class StepAlreadyResolvedError(ParkIndexError):
+    """The barrier was finalized while an answer was being buffered into it; the step already resolved."""
 
-    def __init__(self, thread_id: str, superstep: str) -> None:
-        """Name the super-step."""
+    def __init__(self, thread_id: str, step: str) -> None:
+        """Name the step."""
         self.thread_id = thread_id
-        self.superstep = superstep
-        super().__init__(f"thread {thread_id!r} super-step {superstep!r} already resolved")
+        self.step = step
+        super().__init__(f"thread {thread_id!r} step {step!r} already resolved")
 
 
 class ParkIndexCorruptError(ParkIndexError):
@@ -75,13 +75,11 @@ class ParkValueCodecError(ParkIndexError):
 class ResolutionMissingError(ParkIndexError):
     """A resolved tombstone points at a resolution record that is gone."""
 
-    def __init__(self, thread_id: str, superstep: str) -> None:
-        """Name the super-step."""
+    def __init__(self, thread_id: str, step: str) -> None:
+        """Name the step."""
         self.thread_id = thread_id
-        self.superstep = superstep
-        super().__init__(
-            f"thread {thread_id!r} super-step {superstep!r} is tombstoned as resolved but has no resolution record"
-        )
+        self.step = step
+        super().__init__(f"thread {thread_id!r} step {step!r} is tombstoned as resolved but has no resolution record")
 
 
 _CONTRACT_TYPES: Final[dict[str, type[BaseModel]]] = {
@@ -145,7 +143,7 @@ def validated_resolution(word: Any) -> Resolution:
 
 @dataclass(frozen=True)
 class Barrier:
-    """A super-step barrier: the consumer's ``expected`` map, the answers buffered so far, its own fields."""
+    """A step barrier: the consumer's ``expected`` map, the answers buffered so far, its own fields."""
 
     expected: dict[str, Any]
     outputs: dict[str, Any]
@@ -163,7 +161,7 @@ class BufferResult:
 
 @dataclass(frozen=True)
 class ResolutionRecord:
-    """What a resolved super-step stored: how it resolved and the value a redelivery replays."""
+    """What a resolved step stored: how it resolved and the value a redelivery replays."""
 
     resolution: Resolution
     value: Any

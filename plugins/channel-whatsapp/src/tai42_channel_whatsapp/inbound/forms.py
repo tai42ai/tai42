@@ -127,6 +127,16 @@ def coerce_value(value: Any, prop: Any) -> Any:
     return value
 
 
+def left_empty(value: Any) -> bool:
+    """Whether ``value`` is the empty value a Flow control reports for a field the participant left empty.
+
+    ``""`` on a text control (every control starts from its ``init-value``, the empty string when
+    nothing is prefilled), ``[]`` on a CheckboxGroup or a single-pick ChipsSelector. Such a field is
+    not answered.
+    """
+    return value == "" or value == []
+
+
 def _coerce_bool(value: str) -> bool:
     """A ``"true"``/``"false"`` string as a bool, else raise ``ValueError``."""
     lowered = value.strip().lower()
@@ -156,6 +166,10 @@ def _coerce_form_answer(
     A ``rangeStart`` pair drawn as ONE range control returns its value as a ``{start-date,
     end-date}`` object under the START's key; :func:`split_range_values` splits it back onto the
     two schema date keys, so the forwarded answer is always the two scalar date strings.
+
+    A field left empty (:func:`left_empty`, a range end included) is not answered: its key is
+    absent from the answer, as for an optional property JSON Schema leaves unset, so a required
+    one is refused as missing.
     """
     properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
     props = properties if isinstance(properties, dict) else {}
@@ -166,7 +180,7 @@ def _coerce_form_answer(
             logger.warning("whatsapp nfm_reply carried unknown payload label %r; forwarding under its own key", key)
             schema_key = key
         coerced[schema_key] = coerce_value(value, props.get(schema_key))
-    return split_range_values(props, coerced)
+    return {key: value for key, value in split_range_values(props, coerced).items() if not left_empty(value)}
 
 
 async def handle_form_reply(

@@ -130,13 +130,18 @@ class Channel(Protocol):
     caller's refresh loop never starts, read defensively with ``getattr(channel,
     "working_signal_expiry_seconds", None)``. An OPTIONAL method ``async def
     signal_working(self, *, recipient: str, sender_identity: str | None = None,
-    provider_message_id: str | None = None, active: bool = True) -> None`` asserts
+    medium_message_id: str | None = None, active: bool = True) -> None`` asserts
     (``active=True``) or clears (``active=False``) the working-on-it indicator to
     ``recipient`` (the participant address, as ``notify`` addresses one), optionally
-    from ``sender_identity`` (``None`` = channel default). ``provider_message_id`` is the
-    id of the newest inbound message from the recipient that this work answers, as the
-    channel reported it, or ``None`` when there is none; a medium whose API ties the
-    indicator to a specific inbound message references it. A channel whose indicator
+    from ``sender_identity`` (``None`` = channel default). ``medium_message_id`` is the
+    id the medium gave the newest message the recipient sent on this conversation — the
+    same id a quote of that message names — or ``None`` when the conversation holds no
+    such message within its retention. The platform reads it from the conversation's
+    store, so it is the same whatever started or resumed the work: a message, an answer
+    over the medium, an answer given elsewhere, a caller's resume, a redelivery or an
+    expiry. A medium whose API ties the indicator to a specific inbound message
+    references it; a medium whose indicator belongs to the conversation ignores it. A
+    channel whose indicator
     self-expires implements only the assert and treats ``active=False`` as a no-op; a
     channel that emits explicit frames sends a start frame on ``True`` and a stop frame
     on ``False``. It is fire-and-forget, carries no reply, and raises

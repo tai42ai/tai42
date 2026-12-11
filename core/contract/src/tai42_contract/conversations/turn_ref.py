@@ -4,14 +4,14 @@ For the duration of a conversation turn the platform deposits WHICH turn is in f
 in-process code reads it to learn the turn it serves without the reference being threaded
 through every call. Outside any turn the reader returns ``None``.
 
-The channel lives in the CONTRACT (not the skeleton) on purpose: a reader (a tool body, an
-engine node) and the turn engine that arms it can sit in different packages that share only
+The channel lives in the CONTRACT (not the skeleton) on purpose: a reader (a tool body, a
+plugin) and the turn engine that arms it can sit in different packages that share only
 :mod:`tai42_contract`, so the ambient channel must live in the layer both may import. The
 contract interprets NOTHING about the deposited reference — a logic-free channel, mirroring
 the tool-invocation ContextVar discipline.
 
 A task created inside a deposited block runs on a COPY and keeps the deposit for its lifetime,
-so the engine's fan-out and a detached continuation stay attributed to the turn.
+so a run's fan-out and a detached continuation stay attributed to the turn.
 """
 
 from __future__ import annotations

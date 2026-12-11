@@ -85,7 +85,7 @@ def test_a_nested_client_tool_handle_refuses_a_reserved_thread_the_agent_reports
         async with app.app_context(_manifest()):
             _run_seen().clear()
             [handle] = await app.tools.get_client_tools(["scoped_memory"])
-            # The refusal is the run tool body's own failure, so the engine reads it as the tool's error.
+            # The refusal is the run tool body's own failure, so the agent reads it as the tool's error.
             with pytest.raises(ClientToolError, match="thread_id may not use the reserved 'bridge:' namespace"):
                 await handle.invoke(_reserved_thread())
             assert _run_seen() == []

@@ -2,8 +2,7 @@
 
 A receiver-less drive of a run addressed to a thread holds the run's signal for its whole body and
 first states the answer it resumes on, with the run's questions still open; a drive with a live
-receiver states the answer only to a signal running for the receiver's run. The answering message's
-medium id rides every resume door to the drive.
+receiver states the answer only to a signal running for the receiver's run.
 """
 
 from __future__ import annotations
@@ -26,12 +25,10 @@ from tai42_contract.interactions import (
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
 from tai42_skeleton.interactions import continuation as continuation_module
-from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
-from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
-from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore
 
-from ._continuation_support import async_req, configure_interactions_store, drain, make_wired
+from ._continuation_support import async_req, configure_interactions_store, make_wired
 
 RUN_DELIVERY = "rd-ws"
 THREAD = "bridge:line:+15550002222"
@@ -68,8 +65,8 @@ class _Signal:
     def has_loop(self, run_id: str | None) -> bool:
         return run_id in self.loops
 
-    def resumed(self, run_id: str, interaction_id: str, *, medium_message_id: str | None, pending) -> None:
-        self.events.append(("resumed", run_id, interaction_id, medium_message_id, list(pending)))
+    def resumed(self, run_id: str, interaction_id: str, *, pending) -> None:
+        self.events.append(("resumed", run_id, interaction_id, list(pending)))
 
 
 @pytest.fixture
@@ -107,7 +104,6 @@ async def _drive(
     wired,
     *,
     interaction_id: str = "q1",
-    medium_message_id: str | None = "M-1",
     delivery: DeliveryAddress | None = ADDRESS,
     run_delivery_id: str | None = RUN_DELIVERY,
     receives_outcome: bool = False,
@@ -120,7 +116,6 @@ async def _drive(
         interaction_id=interaction_id,
         answer="yes",
         reply_to_medium_message_id=None,
-        medium_message_id=medium_message_id,
         params=None,
         park_context=None,
         park_asked_by=("main",),
@@ -152,71 +147,6 @@ async def test_the_runs_open_questions_are_its_pending_parks_but_the_named_one(w
     assert await InteractionStore("other:").pending_run_members(wired.fake, RUN_DELIVERY, excluding="q1") == []
 
 
-# --- the answering message's medium id rides every resume door ------------------------------
-
-
-def _response(iid: str, medium_message_id: str | None) -> InteractionResponse:
-    return InteractionResponse(
-        interaction_id=iid,
-        answer="yes",
-        answered_by="tester",
-        answered_at=datetime.now(UTC),
-        medium_message_id=medium_message_id,
-    )
-
-
-async def test_the_due_record_carries_the_answering_messages_medium_id(wired):
-    await wired.store.add(wired.fake, async_req(wired.store, iid="a1"), idle_ttl=86400, continuation_fingerprint="fp")
-    assert await wired.store.record_answer(
-        wired.fake, _response("a1", "M-2"), "ag", 60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=0
-    )
-    raw = await wired.fake.hgetall(wired.store.continuation_due_key("a1"))
-    assert raw["medium_message_id"] == "M-2"
-    due = await wired.store.claim_continuation_retry(wired.fake, "a1", datetime.now(UTC), 1000, 10000)
-    assert isinstance(due, ContinuationDue)
-    assert due.medium_message_id == "M-2"
-
-
-async def test_a_due_record_of_an_answer_from_no_message_carries_no_medium_id(wired):
-    await wired.store.add(wired.fake, async_req(wired.store, iid="a2"), idle_ttl=86400, continuation_fingerprint="fp")
-    assert await wired.store.record_answer(
-        wired.fake, _response("a2", None), "ag", 60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=0
-    )
-    assert "medium_message_id" not in await wired.fake.hgetall(wired.store.continuation_due_key("a2"))
-    due = await wired.store.claim_continuation_retry(wired.fake, "a2", datetime.now(UTC), 1000, 10000)
-    assert isinstance(due, ContinuationDue)
-    assert due.medium_message_id is None
-
-
-@pytest.fixture
-def driven(monkeypatch) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-
-    async def _drive_and_deliver(store, **kwargs):
-        calls.append(kwargs)
-
-    monkeypatch.setattr(continuation_dispatch_module, "drive_and_deliver", _drive_and_deliver)
-    return calls
-
-
-async def test_a_claimed_answer_hands_its_medium_id_to_the_drive(wired, driven):
-    continuation_dispatch_module.dispatch_continuation(
-        wired.store, async_req(wired.store, iid="d1"), "fp", _response("d1", "M-3")
-    )
-    await drain()
-    assert [c["medium_message_id"] for c in driven] == ["M-3"]
-
-
-async def test_a_redelivery_hands_the_due_records_medium_id_to_the_drive(wired, driven):
-    await wired.store.add(wired.fake, async_req(wired.store, iid="d2"), idle_ttl=86400, continuation_fingerprint="fp")
-    assert await wired.store.record_answer(
-        wired.fake, _response("d2", "M-4"), "ag", 60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=0
-    )
-    assert await reaper_module.redeliver_due_continuations_once() == 1
-    await drain()
-    assert [c["medium_message_id"] for c in driven] == ["M-4"]
-
-
 # --- a receiver-less drive holds the run's signal ----------------------------------------------
 
 
@@ -231,7 +161,7 @@ async def test_a_receiverless_drive_holds_the_signal_over_the_drive_and_the_deli
     run_id = run_completion_id(RUN_DELIVERY)
     assert signal.events == [
         ("hold", run_id, THREAD),
-        ("resumed", run_id, "q1", "M-1", ["q2"]),
+        ("resumed", run_id, "q1", ["q2"]),
         ("drive", "q1"),
         ("deliver", "q1"),
         ("release", run_id),
@@ -319,7 +249,7 @@ async def test_a_receiver_drive_with_no_signal_for_its_run_reads_nothing(wired, 
     assert [e[0] for e in signal.events] == ["drive"]
 
 
-async def test_a_receiver_drive_states_the_answer_to_its_turns_signal_lending_no_medium_id(wired, signal, monkeypatch):
+async def test_a_receiver_drive_states_the_answer_to_its_turns_signal(wired, signal, monkeypatch):
     await _park(wired, "q1")
     await _park(wired, "q2")
     signal.loops.add("turn-1")
@@ -328,4 +258,4 @@ async def test_a_receiver_drive_states_the_answer_to_its_turns_signal_lending_no
     with _turn("turn-1"):
         await _drive(wired, receives_outcome=True)
 
-    assert signal.events == [("resumed", "turn-1", "q1", None, ["q2"]), ("drive", "q1")]
+    assert signal.events == [("resumed", "turn-1", "q1", ["q2"]), ("drive", "q1")]

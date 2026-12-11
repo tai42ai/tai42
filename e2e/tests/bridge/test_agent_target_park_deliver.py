@@ -29,7 +29,7 @@ Legs:
 
 There is deliberately no non-success arm here, unlike the tool mirror. The agents driver fires the
 completion from its clean-terminal branch ALONE — an errored drive is retried rather than
-converted into a failed delivery, because a failure fired under the super-step's stable completion
+converted into a failed delivery, because a failure fired under the step's stable completion
 id would dedupe away the retry's eventual success. There is therefore no agent-direction
 non-success fire to assert.
 

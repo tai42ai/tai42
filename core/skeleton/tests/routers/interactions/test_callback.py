@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import sys
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionResponse
 
+from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
 from tai42_skeleton.operations.interactions import _add_data, _reply_ttl
@@ -35,6 +39,10 @@ from ._harness import (
     _typed_request,
     make_request,
 )
+
+# The callback door reads its steps as its OWN module globals; the submodule is bound at import,
+# beside ``router``, because the package attribute ``callback`` is the route function, not the module.
+callback_module = sys.modules["tai42_skeleton.routers.interactions.callback"]
 
 
 async def test_post_caller_ask_typed_refused_409(wired):
@@ -698,6 +706,142 @@ async def test_callback_text_records_typed_str(wired):
     assert state is not None
     assert state.response is not None
     assert state.response.answer == "yes"  # the TYPED str, not the envelope dict
+
+
+class _ConversationSteps:
+    """A conversations store that appends each write the answer door makes to ``steps``."""
+
+    def __init__(self, steps: list[str], lookup: tuple[str | None, ConversationRecord | None]) -> None:
+        self.steps = steps
+        self.lookup = lookup
+
+    async def ask_send_record(self, interaction_id: str) -> tuple[str | None, ConversationRecord | None]:
+        return self.lookup
+
+    async def record_newest_inbound(self, channel, our_identity, client_address, medium_message_id) -> None:
+        self.steps.append(f"pointer {medium_message_id}")
+
+    async def record_ask_reply(self, interaction_id: str, reply: AskReply):
+        self.steps.append(f"reply {reply.medium_message_id}")
+        send_id, record = self.lookup
+        if send_id is None:
+            return "unknown", None
+        return ("gone" if record is None else "recorded"), send_id
+
+
+def _ask_send(message_id: str = "s-1") -> ConversationRecord:
+    now = datetime.now(UTC).timestamp()
+    return ConversationRecord(
+        message_id=message_id,
+        route_name="line",
+        door="channel",
+        thread_id="th-1",
+        client_address="+15550002222",
+        channel="chat-line",
+        our_identity="+15550001111",
+        origin="send",
+        sent_by="ask",
+        inbound_text="",
+        answer_status="answered",
+        answer="proceed?",
+        delivery_status=DeliveryStatus.DELIVERED,
+        ask=AskSend(interaction_id="t1", answer_format="text", sensitive=False),
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _conversation_steps(wired, lookup=None) -> list[str]:
+    """Wire the answer door to a conversations store that records its writes, beside the claim."""
+    steps: list[str] = []
+    store = _ConversationSteps(steps, lookup if lookup is not None else ("s-1", _ask_send()))
+    wired.monkeypatch.setattr(callback_module, "conversations_settings", lambda: SimpleNamespace(in_memory=False))
+    wired.monkeypatch.setattr(callback_module, "get_conversations_manager", lambda: SimpleNamespace(records=store))
+    claim = InteractionStore.record_answer
+
+    async def _claim(self, *args, **kwargs):
+        steps.append("claim")
+        return await claim(self, *args, **kwargs)
+
+    wired.monkeypatch.setattr(InteractionStore, "record_answer", _claim)
+    return steps
+
+
+async def test_a_replys_medium_id_is_the_conversations_newest_inbound_before_its_claim(wired):
+    steps = _conversation_steps(wired)
+    await _seed_typed(wired, AnswerFormat.TEXT)
+
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "yes", "medium_message_id": "m-2"}')
+    )
+
+    assert resp.status_code == 200
+    assert _json(resp)["data"]["status"] == "answered"
+    assert steps == ["pointer m-2", "claim", "reply m-2"]
+
+
+async def test_a_reply_that_loses_its_claim_is_the_newest_inbound_but_not_the_asks_reply(wired):
+    steps = _conversation_steps(wired)
+    await _seed_typed(wired, AnswerFormat.TEXT)
+
+    async def _lose(self, *args, **kwargs):
+        steps.append("claim")
+        return False
+
+    wired.monkeypatch.setattr(InteractionStore, "record_answer", _lose)
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "yes", "medium_message_id": "m-3"}')
+    )
+
+    assert resp.status_code == 200
+    assert _json(resp)["data"]["status"] == "already_answered"
+    assert steps == ["pointer m-3", "claim"]
+
+
+async def test_a_reply_without_a_medium_id_writes_no_newest_inbound(wired):
+    steps = _conversation_steps(wired)
+    await _seed_typed(wired, AnswerFormat.TEXT)
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "yes"}'))
+
+    assert resp.status_code == 200
+    assert steps == ["claim", "reply None"]
+
+
+async def test_a_newest_inbound_write_fault_raises_before_anything_is_claimed(wired):
+    steps = _conversation_steps(wired)
+    iid = await _seed_typed(wired, AnswerFormat.TEXT)
+
+    async def _broken(*args, **kwargs):
+        raise ConnectionError("conversations store unreachable")
+
+    wired.monkeypatch.setattr(_ConversationSteps, "record_newest_inbound", _broken)
+    with pytest.raises(ConnectionError):
+        await router.callback(
+            make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "yes", "medium_message_id": "m-2"}')
+        )
+
+    assert steps == []
+    state = await wired.store.get_state(wired.fake, iid)
+    assert state is not None
+    assert state.status == "pending"
+    assert await wired.fake.lrange(wired.store.reply_key(iid), 0, -1) == []
+
+
+async def test_a_reply_whose_send_record_is_gone_writes_no_newest_inbound(wired, caplog):
+    steps = _conversation_steps(wired, lookup=("s-1", None))
+    await _seed_typed(wired, AnswerFormat.TEXT)
+
+    with caplog.at_level(logging.WARNING):
+        resp = await router.callback(
+            make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "yes", "medium_message_id": "m-2"}')
+        )
+
+    assert resp.status_code == 200
+    assert _json(resp)["data"]["status"] == "answered"
+    assert steps == ["claim", "reply m-2"]
+    gone = [message for message in caplog.messages if "t1" in message and "s-1" in message and "gone" in message]
+    assert len(gone) == 1
 
 
 async def test_callback_records_answer_params(wired):

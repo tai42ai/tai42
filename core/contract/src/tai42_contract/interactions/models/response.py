@@ -118,7 +118,7 @@ class SuspendedInteraction(BaseModel):
 
     interaction_id: str
     # The park's deadline. For one ask, that ask's deadline; a driver that surfaces a whole
-    # super-step reports the LATEST of its open asks' deadlines — the moment past which nothing
+    # step reports the LATEST of its open asks' deadlines — the moment past which nothing
     # of the step remains open — so a caller that parks on the step, releases it, or sizes any
     # wait for it bounds that wait by this value, the same rule the step's own barrier is sized
     # by. ``None`` when no open ask carries a deadline.
@@ -131,7 +131,7 @@ class SuspendedInteraction(BaseModel):
     # ask: a nested RUN's park surfaced at its tool face, which no caller may adopt.
     resume_owner: str | None = None
     # Every ask this park represents. For a single ask it is ``[interaction_id]`` (filled by
-    # default); a driver that surfaces a whole super-step at one tool face MERGES the
+    # default); a driver that surfaces a whole step at one tool face MERGES the
     # per-ask sentinels' lists here.
     interaction_ids: list[str] = Field(default_factory=list)
     # The subset of ``interaction_ids`` addressed to the CALLER (``to="caller"``). Empty for
@@ -165,9 +165,9 @@ class SuspendedInteraction(BaseModel):
 
 
 class ResumeBuffered(BaseModel):
-    """A resume that did NOT drive its super-step to a terminal: sibling asks are still open.
+    """A resume that did NOT drive its step to a terminal: sibling asks are still open.
 
-    One super-step of a held run can park SEVERAL asks in parallel. Answering one of them
+    One step of a held run can park SEVERAL asks in parallel. Answering one of them
     buffers that answer and leaves the step suspended until the last sibling resolves. A resuming
     driver returns this in place of a terminal to say exactly that: ``remaining_ids`` are the
     still-unanswered asks of the same step. It is NOT terminal — the platform's delivery chokepoint

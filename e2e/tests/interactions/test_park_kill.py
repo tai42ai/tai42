@@ -772,7 +772,7 @@ async def test_a_cancel_of_one_park_takes_the_runs_other_park_down_and_says_noth
     agent_route_park_stack: tuple[TaiStack, str], llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack, token = agent_route_park_stack
-    # One model step asks the person two things at once: the run parks on BOTH asks in one super-step.
+    # One model step asks the person two things at once: the run parks on BOTH asks in one step.
     llm_stub.reset()
     llm_stub.script(
         [

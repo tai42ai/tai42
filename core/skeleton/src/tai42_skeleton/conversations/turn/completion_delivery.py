@@ -374,6 +374,7 @@ async def _mint_completion(
     *,
     route: ConversationRoute,
     completion_id: str,
+    turn_message_id: str | None,
     thread_id: str,
     client_address: str,
     inbound_kind: Literal["message", "event"],
@@ -391,7 +392,9 @@ async def _mint_completion(
     ``conversations_turn_failed`` event for every failure). Every record but a terminal ``silent``
     one goes to the delivery machine.
 
-    The record carries ``target``, the target the parked turn ran, as bound on the completion: it is
+    The record carries ``turn_message_id``, the originating turn's intake record id as bound on the
+    completion (``None`` for a completion bound to no turn), and ``target``, the target the parked turn
+    ran, as bound on the completion: it is
     that target's output delivered late, read as its own line at its next turn. It is not a turn —
     the parked turn is the target's completed turn — so it carries no ``unseen_pending`` and is never
     where a later turn's unseen read stops.
@@ -399,6 +402,7 @@ async def _mint_completion(
     record = _new_record(
         route=route,
         message_id=completion_id,
+        turn_message_id=turn_message_id,
         thread_id=thread_id,
         client_address=client_address,
         caller_principal=_COMPLETION_PRINCIPAL,
@@ -458,7 +462,7 @@ async def deliver_agent_completion(
     Both fail-safe shapes are a resumer/delivery version skew, so each is warned about by
     :func:`_announce_non_success` — that log is their only detection.
 
-    ``completion_id`` is the stable idempotency id of the resolved super-step: the delivery
+    ``completion_id`` is the stable idempotency id of the resolved step: the delivery
     record is keyed by it, so a lease-lapse re-drive that fires the completion a second time
     with the same id finds the record already committed and is a benign no-op — the durable
     record commit is the exactly-once point (as far as the store makes it: the record write is a
@@ -504,9 +508,9 @@ async def deliver_agent_completion(
         return {"message_id": None}
     existing = await cache.get_conversations_manager().records.get_record(completion_id)
     if existing is not None:
-        # A redelivered completion for a super-step whose durable record already committed (a
+        # A redelivered completion for a step whose durable record already committed (a
         # lease-lapse re-drive): the exactly-once point is passed, so this is a benign no-op.
-        # Read BEFORE the address guard, so a re-drive of an already-delivered super-step takes
+        # Read BEFORE the address guard, so a re-drive of an already-delivered step takes
         # this benign path even when the second fire lost its address.
         return {"message_id": completion_id}
     if not thread_id:
@@ -540,6 +544,7 @@ async def deliver_agent_completion(
     return await _mint_completion(
         route=route,
         completion_id=completion_id,
+        turn_message_id=message_id,
         thread_id=thread_id,
         client_address=client_address,
         inbound_kind=inbound_kind,
@@ -700,6 +705,7 @@ async def deliver_tool_completion(
     return await _mint_completion(
         route=route,
         completion_id=completion_id,
+        turn_message_id=message_id,
         thread_id=thread_id,
         client_address=client_address,
         inbound_kind=inbound_kind,

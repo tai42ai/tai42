@@ -1,8 +1,8 @@
 """What an ask tells the working signal of the run asking.
 
 Every question the run then waits on pauses the signal once it is persisted, however it is
-delivered and whoever answers it. The ask that sent it closes it: answered, with the answering
-message's id, when it returns the answer; withdrawn when it raises (a refused delivery, a failed or
+delivered and whoever answers it. The ask that sent it closes it: answered when it returns the
+answer; withdrawn when it raises (a refused delivery, a failed or
 timed-out wait, a failed read of the answer's quote, a cancel).
 """
 
@@ -145,7 +145,7 @@ async def test_a_sync_ask_with_no_channel_pauses_the_signal_until_its_answer(wir
 
     assert [call[0] for call in calls] == ["sent", "answered"]
     interaction_id = calls[0][2]
-    assert calls == [("sent", RUN_ID, interaction_id), ("answered", RUN_ID, interaction_id, None)]
+    assert calls == [("sent", RUN_ID, interaction_id), ("answered", RUN_ID, interaction_id)]
 
 
 async def test_an_async_ask_pauses_the_signal_and_leaves_its_question_standing(wired, calls, driver):
@@ -197,13 +197,13 @@ async def _answer_from_message_when_asked(wired, medium_message_id: str, quoting
     assert await wired.store.record_answer(wired.fake, response, group_id, reply_ttl=60) is True
 
 
-async def test_an_answer_tells_the_signal_with_the_answering_messages_id(wired, calls, in_run):
+async def test_an_answer_tells_the_signal_its_question_is_answered(wired, calls, in_run):
     answerer = asyncio.create_task(_answer_from_message_when_asked(wired, "M-9"))
     await ask("proceed?", timeout=5)
     await answerer
 
     interaction_id = calls[0][2]
-    assert calls == [("sent", RUN_ID, interaction_id), ("answered", RUN_ID, interaction_id, "M-9")]
+    assert calls == [("sent", RUN_ID, interaction_id), ("answered", RUN_ID, interaction_id)]
 
 
 async def test_a_sync_ask_whose_answer_quote_read_fails_withdraws_its_question(wired, calls, in_run, monkeypatch):

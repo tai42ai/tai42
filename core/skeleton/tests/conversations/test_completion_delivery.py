@@ -177,6 +177,21 @@ async def test_completion_delivers_the_resumed_answer_into_the_thread(env, monke
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 
+async def test_a_completion_record_carries_the_turn_it_answers(env, monkeypatch):
+    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+
+    await _fire("bridge:line:+15550002222", "here is your answer", "cmpl-turn", message_id="t-1")
+    await _fire("bridge:line:+15550002222", "here is your answer", "cmpl-free")
+    await _settle()
+
+    record = await _store().get_record("cmpl-turn")
+    free = await _store().get_record("cmpl-free")
+    assert record is not None
+    assert free is not None
+    assert record.turn_message_id == "t-1"
+    assert free.turn_message_id is None
+
+
 async def test_completion_serializes_a_structured_result(env, monkeypatch):
     channel = FakeChannel()
     route = _channel_route()

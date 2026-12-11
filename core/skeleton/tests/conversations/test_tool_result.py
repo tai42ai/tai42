@@ -92,9 +92,9 @@ async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(env, monke
             {
                 "status": "error",
                 "result": {"reply": "half-finished"},
-                "error": "node raised at step two",
-                "error_kind": "node_failure",
-                "missing_results": ["gamma-node-id"],
+                "error": "task raised at step two",
+                "error_kind": "task_failure",
+                "missing_results": ["gamma-call-id"],
                 "session_id": "run-quebec",
             }
         ),
@@ -116,7 +116,7 @@ async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(env, monke
     assert record is not None
     assert record.error is not None
     # The whole payload is recorded opaquely — its fields appear in the detail without being keyed.
-    for fragment in ("node raised at step two", "node_failure", "gamma-node-id", "run-quebec"):
+    for fragment in ("task raised at step two", "task_failure", "gamma-call-id", "run-quebec"):
         assert fragment in record.error
     # The partial payload is never delivered to the participant.
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
@@ -241,7 +241,7 @@ async def test_a_parked_typed_value_ends_the_turn_silently(env, monkeypatch):
 
 
 async def test_a_mapping_failure_logs_the_value_free_result_shape(env, monkeypatch, caplog):
-    # A success terminal whose flagged nodes ride DIRECTLY under `result` (no `result.outputs`
+    # A success terminal whose flagged outputs ride DIRECTLY under `result` (no `result.outputs`
     # level) mapped by a reply_expr reading a stale `.result.outputs.*` path: the guard raises and
     # the turn takes the mapping-failure arm. The diagnostic names the shape mismatch while NEVER
     # logging a participant-content value.

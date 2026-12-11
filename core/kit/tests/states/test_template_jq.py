@@ -203,6 +203,77 @@ async def test_a_pool_fault_is_not_wrapped(monkeypatch: pytest.MonkeyPatch) -> N
         await derive_update_ops(_bound("[]"), None, _Record(None))
 
 
+class _HandedRun:
+    """The real jq run, keeping what each run is handed."""
+
+    def __init__(self) -> None:
+        self.handed: list[tuple[Any, dict[str, Any]]] = []
+
+    async def __call__(self, program: str, data: Any, **kwargs: Any) -> Any:
+        self.handed.append((data, dict(kwargs["variables"])))
+        return await _REAL_RUN_JQ_FIRST(program, data, **kwargs)
+
+
+_REAL_RUN_JQ_FIRST = template_jq_mod.run_jq_first
+
+
+@pytest.fixture
+def handed_run(monkeypatch: pytest.MonkeyPatch) -> _HandedRun:
+    run = _HandedRun()
+    monkeypatch.setattr(template_jq_mod, "run_jq_first", run)
+    return run
+
+
+async def test_a_program_is_handed_only_the_top_level_keys_of_the_subtree_it_reads(handed_run: _HandedRun) -> None:
+    record = _Record({"probe": {"a": {"deep": 1}, "b": "x" * 64, "c": [1, 2]}})
+    program = replace(_bound(".a.deep + $parameters.limit"), parameters={"limit": 3, "other": 4})
+    assert await evaluate_input_program(program, {}, record) == 4
+    assert handed_run.handed == [
+        ({"a": {"deep": 1}}, {"parameters": {"limit": 3}, "declarations": None, "params": None})
+    ]
+
+
+async def test_a_program_calling_a_sibling_is_handed_what_the_sibling_reads_too(handed_run: _HandedRun) -> None:
+    record = _Record({"probe": {"n": 2, "c": 1, "unread": True}})
+    prelude = template_jq_prelude({"twice": ".n * $params.by", "unused": ".unread"})
+    program = _bound("tjq_twice({by: $params.f}) + .c", params=["f"], prelude=prelude)
+    assert await evaluate_input_program(program, {"f": 3}, record) == 7
+    assert handed_run.handed == [
+        ({"n": 2, "c": 1}, {"parameters": None, "declarations": None, "params": {"f": 3}}),
+    ]
+
+
+async def test_an_update_program_is_handed_null_for_a_variable_it_never_names(handed_run: _HandedRun) -> None:
+    record = _Record({"probe": {"n": 1}})
+    ops = await derive_update_ops(_bound('[{op: "set", path: ["n"], value: $input.by}]'), {"by": 2, "x": 0}, record)
+    assert ops == [{"op": "set", "path": ["probe", "n"], "value": 2}]
+    assert handed_run.handed == [({}, {"parameters": None, "declarations": None, "input": {"by": 2}})]
+
+
+async def test_a_program_the_analysis_cannot_read_is_handed_the_subtree_whole(handed_run: _HandedRun) -> None:
+    record = _Record({"probe": {"a": 1, "b": 2}})
+    program = _bound("label $out | .a + $parameters.limit")
+    assert await evaluate_input_program(program, {}, record) == 4
+    assert handed_run.handed == [
+        ({"a": 1, "b": 2}, {"parameters": {"limit": 3}, "declarations": {"allowed": ["a"]}, "params": {}}),
+    ]
+
+
+async def test_a_program_too_costly_to_analyse_runs_over_the_subtree_whole_with_jqs_own_result(
+    handed_run: _HandedRun,
+) -> None:
+    # A short body whose analysed alternatives double at each stage: past the analysis budget, read whole.
+    body = " | ".join(f"(if .k{i} then .k{i} else . end)" for i in range(60))
+    subtree = {"k0": {"k1": {"x": 1}}, "other": 2}
+    record = _Record({"probe": subtree})
+    expected = await _REAL_RUN_JQ_FIRST(body, subtree)
+    assert expected == {"x": 1}
+    assert await evaluate_input_program(_bound(body), {}, record) == expected
+    assert handed_run.handed == [
+        (subtree, {"parameters": {"limit": 3}, "declarations": {"allowed": ["a"]}, "params": {}}),
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # update programs                                                              #
 # --------------------------------------------------------------------------- #

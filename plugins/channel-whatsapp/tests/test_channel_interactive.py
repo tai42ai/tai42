@@ -241,13 +241,13 @@ async def test_send_interactive_list_multi_section_with_descriptions_and_header_
 
 async def test_send_interactive_cta_url_builder_shape(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     fake_httpx.responses.append(_accepted())
-    await send_interactive_cta_url(PHONE_NUMBER_ID, ALLOWED_A, "Pay now", "Open portal", "https://pay.example/42")
+    await send_interactive_cta_url(PHONE_NUMBER_ID, ALLOWED_A, "Review now", "Open portal", "https://portal.example/42")
     interactive = fake_httpx.calls[0]["json"]["interactive"]
     assert interactive["type"] == "cta_url"
-    assert interactive["body"] == {"text": "Pay now"}
+    assert interactive["body"] == {"text": "Review now"}
     assert interactive["action"] == {
         "name": "cta_url",
-        "parameters": {"display_text": "Open portal", "url": "https://pay.example/42"},
+        "parameters": {"display_text": "Open portal", "url": "https://portal.example/42"},
     }
 
 

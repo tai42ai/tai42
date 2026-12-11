@@ -20,7 +20,7 @@ from tai42_agents.claude_code.protocol import ProtocolError, ResultFrame
 # session id for a threaded turn to resume from.
 _SESSION_ID_PATH = ".runner/session_id"
 # Crash-after-terminal idempotence records, one per resumed super-step, keyed by the
-# ``compute_superstep_id`` of the resume's interaction ids. A resume drive writes its record on
+# park index ``step_id`` of the resume's interaction ids. A resume drive writes its record on
 # the clean terminal BEFORE reporting; a redelivered resume reads it and returns the SAME output
 # without re-driving the SDK session. There is no LangGraph snapshot here, so this durable record
 # IS the resume idempotence source (a durable-volume analogue of a checkpoint-snapshot guard).

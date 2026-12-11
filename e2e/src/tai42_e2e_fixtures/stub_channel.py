@@ -18,21 +18,22 @@ short vendor-indicator lifetime the stack's ``E2E_WORKING_SIGNAL_EXPIRY_SECONDS`
 names (registered only when it is set) so the loop refreshes it repeatedly over a
 long turn, and ``stub_working_off`` advertises none so the loop never starts. Both
 record every ``signal_working`` call onto a harness probe list a test reads back,
-mirroring how :mod:`stub_form_channel` records a delivered form.
+mirroring how :mod:`stub_form_channel` records a delivered form. Both also correlate the
+asks they deliver (:mod:`stub_correlation`), so a reply over their medium can answer one.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import time
 from uuid import uuid4
 
-from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
-from tai42_kit.clients import RedisConnectionSettings
+from tai42_contract.channels import ChannelDelivery, ChannelNotification, Correlation, SendOutcome
 
 from tai42_e2e_fixtures.stub_addressing import StubAddressing
+from tai42_e2e_fixtures.stub_correlation import ProbeRedisSettings, record_asked, stub_correlation_store
 
 STUB_CHANNEL_NAME = "stub"
 
@@ -66,30 +67,24 @@ class _StubChannel(StubAddressing):
         raise NotImplementedError
 
 
-class _ProbeRedisSettings(RedisConnectionSettings):
-    """Points the capture client at the harness probe channel via ``E2E_PROBE_REDIS_URL`` — inlined
-    so importing this channel module never pulls in the probe TOOLS package (whose tool
-    registrations are not in this stack's manifest)."""
+def _working_signal_record_key(recipient: str) -> str:
+    """The probe list a ``signal_working`` call is recorded onto, keyed by the recipient.
 
-    model_config = SettingsConfigDict(env_prefix="E2E_PROBE_")
-
-
-def _working_signal_record_key(provider_message_id: str | None) -> str:
-    """The probe list a ``signal_working`` call is recorded onto, keyed by the inbound id.
-
-    Every refresh of one turn's indicator carries the same ``provider_message_id`` (the
-    inbound message the turn answers), so a test reads all of a turn's calls off one list."""
-    return f"e2e:rec:working_signal:{provider_message_id}"
+    A test addresses a fresh participant, so it reads every call shown to that participant off
+    one list."""
+    return f"e2e:rec:working_signal:{recipient}"
 
 
 class _CountingWorkingSignalChannel(StubAddressing):
     """A channel that delivers a bridged answer and COUNTS every working-signal refresh.
 
     ``notify`` accepts the answer (a no-op success reporting one opaque outbound id) so a
-    bridged turn reaches ``provisional`` and the loop's first-send cancel fires; ``deliver`` is
-    the no-op the ask path needs. ``signal_working`` RPUSHes ``{active, recipient,
-    provider_message_id, sender_identity}`` onto the harness probe list so a spec proves the
-    loop refreshed the indicator over the turn and stopped once the answer sent.
+    bridged turn reaches ``provisional`` and the loop's first-send cancel fires; ``deliver``
+    reserves the ask's correlation under its interaction id and RPUSHes ``{interaction_id,
+    recipient}`` onto the recipient's ask list, so a reply over the medium can answer it.
+    ``signal_working`` RPUSHes ``{active, recipient, medium_message_id, sender_identity, pid, at}``
+    (``at`` the call's wall-clock seconds) onto the harness probe list so a spec proves the loop
+    refreshed the indicator over the turn and stopped once the answer sent.
 
     ``working_signal_expiry_seconds`` is an instance attribute (``getattr`` reads it exactly as
     it reads the ``ClassVar`` a real channel declares), so one class serves both the
@@ -100,7 +95,19 @@ class _CountingWorkingSignalChannel(StubAddressing):
         self.working_signal_expiry_seconds = working_signal_expiry_seconds
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-        return self._outcome(delivery, [])
+        outcome = self._outcome(delivery, [])
+        entry = Correlation(
+            callback_url=delivery.callback_url,
+            interaction_id=delivery.interaction_id,
+            ttl_deadline=delivery.timeout_at,
+            on_mismatch=delivery.on_mismatch,
+            wording=delivery.wording,
+        )
+        await stub_correlation_store.reserve(delivery.interaction_id, entry)
+        await record_asked(
+            outcome.address, json.dumps({"interaction_id": delivery.interaction_id, "recipient": outcome.address})
+        )
+        return outcome
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         return self._outcome(notification, [uuid4().hex])
@@ -110,7 +117,7 @@ class _CountingWorkingSignalChannel(StubAddressing):
         *,
         recipient: str,
         sender_identity: str | None = None,
-        provider_message_id: str | None = None,
+        medium_message_id: str | None = None,
         active: bool = True,
     ) -> None:
         from collections.abc import Awaitable
@@ -123,13 +130,14 @@ class _CountingWorkingSignalChannel(StubAddressing):
             {
                 "active": active,
                 "recipient": recipient,
-                "provider_message_id": provider_message_id,
+                "medium_message_id": medium_message_id,
                 "sender_identity": sender_identity,
                 "pid": os.getpid(),
+                "at": time.time(),
             }
         )
-        async with client_ctx(RedisClient, _ProbeRedisSettings()) as client:
-            await cast(Awaitable[int], client.rpush(_working_signal_record_key(provider_message_id), record))
+        async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
+            await cast(Awaitable[int], client.rpush(_working_signal_record_key(recipient), record))
 
 
 tai42_app.channels.register(STUB_CHANNEL_NAME, _StubChannel())

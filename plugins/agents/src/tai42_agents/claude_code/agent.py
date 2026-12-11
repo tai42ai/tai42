@@ -39,7 +39,7 @@ from tai42_contract.monitoring.models import SpanKind, TokenUsage
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
-from tai42_kit.interactions.park_index import superstep_id as park_superstep_id
+from tai42_kit.interactions.park_index import step_id as park_step_id
 from tai42_kit.llm.replay import ModelReplayUnsupportedError
 from tai42_kit.llm.settings import model_replay_settings
 from tai42_kit.monitoring import resolve_trace_context
@@ -286,7 +286,7 @@ class ClaudeCodeAgent(Agent):
         # The super-step id over the resumed interaction ids — identical to the id the park
         # persisted (``persist_park`` computed it over the same interaction-id set), so a
         # redelivery keys the terminal record to the same name the terminal drive wrote.
-        superstep_id = park_superstep_id(flat.keys())
+        superstep_id = park_step_id(flat.keys())
         options_snapshot = snapshot["options_snapshot"]
         events = [
             event

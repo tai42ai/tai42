@@ -14,7 +14,7 @@ from .conftest import FakeStatesPg
 
 _ORIGIN = CompletedOrigin(
     consumer="state_apply",
-    meta={"node": "n1"},
+    meta={"source": "s1"},
     run_id="r1",
     door="conversation",
     actor="alice",

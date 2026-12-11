@@ -53,8 +53,8 @@ class _SignalChannel:
         self.asserted = asyncio.Event()
         self.cleared = asyncio.Event()
 
-    async def signal_working(self, *, recipient, sender_identity=None, provider_message_id=None, active=True) -> None:
-        self.calls.append((active, recipient, provider_message_id))
+    async def signal_working(self, *, recipient, sender_identity=None, medium_message_id=None, active=True) -> None:
+        self.calls.append((active, recipient, medium_message_id))
         (self.asserted if active else self.cleared).set()
 
 
@@ -139,7 +139,7 @@ async def _accept_hi() -> str:
         "+15550002222",
         "hi",
         "PID1",
-        medium_message_id=None,
+        medium_message_id="M-1",
         reply_to_medium_message_id=None,
     )
 
@@ -188,6 +188,8 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkey
     assert frames[0] is True
     assert frames[-1] is False
     assert all(frames[:-1])
+    # Every frame names the message the intake stored as the conversation's newest inbound.
+    assert {medium_message_id for _, _, medium_message_id in signal_channel.calls} == {"M-1"}
     assert agent.calls == [("hi", "bridge:line:+15550002222")]
 
 

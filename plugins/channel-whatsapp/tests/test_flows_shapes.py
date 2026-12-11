@@ -46,7 +46,7 @@ def _control(flow_json: dict, name: str, index: int = 0) -> dict:
 
 def test_a_pattern_on_a_text_input_is_drawn_with_its_description_as_helper_text():
     flow, _ = build_form_flow(
-        _schema({"code": {"type": "string", "pattern": "^[0-9]{4}$", "description": "Four digits"}})
+        _schema({"code": {"type": "string", "pattern": "^[0-9]{4}$", "description": "Four digits"}}, ["code"])
     )
     control = _control(flow, "code")
     assert control["pattern"] == "^[0-9]{4}$"
@@ -61,7 +61,9 @@ def test_a_pattern_without_a_description_draws_the_callers_sentence_else_the_cha
 
 
 def test_a_pattern_on_a_numeric_keyboard_is_drawn():
-    flow, _ = build_form_flow(_schema({"pin": {"type": "string", "pattern": "^[0-9]+$", "inputMode": "numeric"}}))
+    flow, _ = build_form_flow(
+        _schema({"pin": {"type": "string", "pattern": "^[0-9]+$", "inputMode": "numeric"}}, ["pin"])
+    )
     control = _control(flow, "pin")
     assert control["input-type"] == "number"
     assert control["pattern"] == "^[0-9]+$"
@@ -76,11 +78,44 @@ def test_a_pattern_on_an_email_or_phone_keyboard_keeps_the_keyboard_and_is_not_d
 
 
 def test_an_integer_draws_the_whole_number_pattern():
-    flow, _ = build_form_flow(_schema({"n": {"type": "integer"}}))
+    flow, _ = build_form_flow(_schema({"n": {"type": "integer"}}, ["n"]))
     control = _control(flow, "n")
     assert control["input-type"] == "number"
     assert control["pattern"] == "^-?[0-9]+$"
     assert control["helper-text"] == "A whole number, like 42"
+
+
+# Each natively drawn shape with a value it admits and one it refuses.
+_DRAWN_SHAPES = [
+    pytest.param({"type": "integer"}, "42", "4.2", id="integer"),
+    pytest.param({"type": "string", "format": "time"}, "09:30", "9.30", id="time"),
+    pytest.param({"type": "string", "format": "date-time"}, "2030-12-31T09:30:00+01:00", "2030-12-31", id="date-time"),
+    pytest.param({"type": "string", "pattern": "^[0-9]{4}$"}, "1234", "12", id="author-pattern"),
+]
+
+
+def _admits(pattern: str, value: str) -> bool:
+    # Whether a drawn pattern admits ``value``, read both as a whole-value match and as a search.
+    return re.fullmatch(pattern, value) is not None and re.search(pattern, value) is not None
+
+
+@pytest.mark.parametrize(("prop", "admitted", "refused"), _DRAWN_SHAPES)
+def test_an_optional_fields_drawn_pattern_admits_the_empty_value(prop: dict[str, Any], admitted: str, refused: str):
+    # An optional field left empty is not answered, so Meta's pattern check must let the empty value through.
+    control = _control(build_form_flow(_schema({"v": prop}))[0], "v")
+    assert control["required"] is False
+    assert _admits(control["pattern"], "")
+    assert _admits(control["pattern"], admitted)
+    assert not _admits(control["pattern"], refused)
+
+
+@pytest.mark.parametrize(("prop", "admitted", "refused"), _DRAWN_SHAPES)
+def test_a_required_fields_drawn_pattern_refuses_the_empty_value(prop: dict[str, Any], admitted: str, refused: str):
+    control = _control(build_form_flow(_schema({"v": prop}, ["v"]))[0], "v")
+    assert control["required"] is True
+    assert not _admits(control["pattern"], "")
+    assert _admits(control["pattern"], admitted)
+    assert not _admits(control["pattern"], refused)
 
 
 def test_a_number_draws_no_pattern():
@@ -98,7 +133,7 @@ def test_a_number_draws_no_pattern():
     ],
 )
 def test_time_and_date_time_draw_the_platform_regex(fmt: str, pattern: str):
-    control = _control(build_form_flow(_schema({"at": {"type": "string", "format": fmt}}))[0], "at")
+    control = _control(build_form_flow(_schema({"at": {"type": "string", "format": fmt}}, ["at"]))[0], "at")
     assert control["type"] == "TextInput"
     assert control["pattern"] == pattern
     assert pattern == FORMAT_PATTERNS[fmt]
@@ -270,25 +305,25 @@ def test_a_merged_range_on_a_later_screen_carries_its_error_object_forward(endpo
 _PAGES = [
     {"title": "One", "elements": [{"kind": "field", "name": "name"}]},
     {"title": "Two", "elements": [{"kind": "field", "name": "email"}]},
-    {"title": "Three", "elements": [{"kind": "field", "name": "qty"}]},
+    {"title": "Three", "elements": [{"kind": "field", "name": "level"}]},
 ]
 _STEPPED = _schema(
     {
         "name": {"type": "string"},
         "email": {"type": "string", "format": "email"},
-        "qty": {"type": "integer", "minimum": 1},
+        "level": {"type": "integer", "minimum": 1},
     }
 )
 
 
 def test_each_step_declares_and_forwards_the_later_error_bindings():
     flow, _ = build_form_flow(_STEPPED, _PAGES)
-    assert {"name__err", "email__err", "qty__err"} <= set(flow["screens"][0]["data"])
-    assert {"email__err", "qty__err"} <= set(flow["screens"][1]["data"])
+    assert {"name__err", "email__err", "level__err"} <= set(flow["screens"][0]["data"])
+    assert {"email__err", "level__err"} <= set(flow["screens"][1]["data"])
     assert "name__err" not in flow["screens"][1]["data"]
     payload = _footer(flow, 0)["on-click-action"]["payload"]
     assert payload["email__err"] == "${data.email__err}"
-    assert payload["qty__err"] == "${data.qty__err}"
+    assert payload["level__err"] == "${data.level__err}"
 
 
 # -- endpoint-driven: shapes Meta cannot check ----------------------------------
@@ -392,11 +427,11 @@ def test_a_shape_checked_form_routes_every_footer_through_the_endpoint():
     assert last["name"] == "data_exchange"
     assert last["payload"] == {
         "tai42_event": "submitted",
-        "qty": "${form.qty}",
+        "level": "${form.level}",
         "name": "${data.name__val}",
         "email": "${data.email__val}",
-        "qty__init": "${data.qty__init}",
-        "qty__err": "${data.qty__err}",
+        "level__init": "${data.level__init}",
+        "level__err": "${data.level__err}",
         "name__val": "${data.name__val}",
         "email__val": "${data.email__val}",
     }
@@ -405,14 +440,14 @@ def test_a_shape_checked_form_routes_every_footer_through_the_endpoint():
 def test_a_notify_form_carries_each_shaped_fields_sentence_through_the_flow():
     flow, _ = build_form_flow(_STEPPED, _PAGES, askless=True)
     for index in range(3):
-        assert {"email__invalid", "qty__invalid"} <= set(flow["screens"][index]["data"]), index
+        assert {"email__invalid", "level__invalid"} <= set(flow["screens"][index]["data"]), index
         assert "name__invalid" not in flow["screens"][index]["data"]
     step = _footer(flow, 0)["on-click-action"]["payload"]
     assert step["email__invalid"] == "${data.email__invalid}"
-    assert step["qty__invalid"] == "${data.qty__invalid}"
-    assert _footer(flow, 2)["on-click-action"]["payload"]["qty__invalid"] == "${data.qty__invalid}"
-    data = build_flow_data(_STEPPED, {}, {}, _PAGES, field_invalid={"qty": "One or more"}, askless=True)
-    assert data["qty__invalid"] == "One or more"
+    assert step["level__invalid"] == "${data.level__invalid}"
+    assert _footer(flow, 2)["on-click-action"]["payload"]["level__invalid"] == "${data.level__invalid}"
+    data = build_flow_data(_STEPPED, {}, {}, _PAGES, field_invalid={"level": "One or more"}, askless=True)
+    assert data["level__invalid"] == "One or more"
     assert data["email__invalid"] == ""
 
 

@@ -795,7 +795,7 @@ def test_the_page_checks_every_shape_itself_rather_than_the_browsers_submit_vali
 
 
 def test_the_page_script_catches_shapes_and_pins_the_door_refusal():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "function shapeError(" in FORM_SUBMIT_SCRIPT
     assert "new RegExp(" in FORM_SUBMIT_SCRIPT
@@ -807,7 +807,7 @@ def test_the_page_script_catches_shapes_and_pins_the_door_refusal():
 def test_the_page_script_radio_branch_skips_an_absent_value_before_comparing():
     # A reaction clears a field with ``null``; a radio option whose value is the string "null"
     # must not read as picked, so the radio branch checks for an absent value before comparing.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert (
         "el.checked = value !== null && value !== undefined && String(el.value) === String(value);"
@@ -818,7 +818,7 @@ def test_the_page_script_radio_branch_skips_an_absent_value_before_comparing():
 def test_the_door_refusal_is_pinned_once_even_when_its_field_is_on_another_step():
     # The refusal's sentence is pinned under the named field once; showing the step that holds
     # the field keeps the pinned box (``show`` clears no field error), so the field reads it once.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert FORM_SUBMIT_SCRIPT.count("pinFieldError(data.field, reason)") == 1
     show_body = FORM_SUBMIT_SCRIPT.split("function show(i) {", 1)[1].split("\n  function ", 1)[0]
@@ -925,11 +925,36 @@ def test_the_review_readback_lists_each_time_after_its_date():
 
 
 def test_the_page_script_orders_same_day_times_and_reads_written_dates():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "data-range-start-time" in FORM_SUBMIT_SCRIPT
     assert "data-range-instant" in FORM_SUBMIT_SCRIPT
     assert "iso.slice(0, 10)" in FORM_SUBMIT_SCRIPT
+
+
+def test_the_page_script_pairs_a_range_only_while_its_start_row_is_shown():
+    # The server drops a hidden START from the answer, so the page judges a pair (order, span,
+    # same-day time) only while START's row is shown.
+    shown_start = _script_function("shownStart")
+    assert "row.hidden ? null : control" in shown_start
+    assert "var startControl = shownStart(el);" in _script_function("shapeError")
+    assert "var startDate = endDate ? shownStart(endDate) : null;" in _script_function("timeBeforeStart")
+
+
+def test_the_page_script_bounds_each_range_end_picker_by_its_shown_start():
+    # Each range END date input's min is the later of its own min and its shown date START's
+    # value, redrawn whenever a value, a shown row or the shown step changes.
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
+
+    bound = _script_function("boundRangeEnds")
+    assert "var start = shownStart(el);" in bound
+    assert "start.type === 'date'" in bound
+    assert "day > own" in bound
+    assert "form.addEventListener('input', refreshFromValues);" in FORM_SUBMIT_SCRIPT
+    assert "refreshFromValues(); maybeReactField(ev.target);" in FORM_SUBMIT_SCRIPT
+    assert "refreshFromValues();\n    fillReadback(steps[i]);" in FORM_SUBMIT_SCRIPT
+    # Under a START-drawn min but not its own, the END reads the order sentence, not the bound one.
+    assert "v.rangeUnderflow && underOwnMin(el)" in _script_function("shapeError")
 
 
 # === the caller's form and field words on the callback page ==================
@@ -988,7 +1013,7 @@ def test_the_callers_yes_no_words_ride_the_boolean_control():
 
 
 def test_the_review_readback_draws_a_boolean_with_the_callers_words():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "data-true-label" in FORM_SUBMIT_SCRIPT
     assert "data-false-label" in FORM_SUBMIT_SCRIPT
@@ -1024,13 +1049,13 @@ def test_a_required_control_without_the_callers_sentence_carries_no_required_wor
 
 
 def test_the_page_script_shows_the_callers_required_sentence():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "getAttribute('data-required')" in FORM_SUBMIT_SCRIPT
 
 
 def test_rebuilt_radios_keep_the_callers_required_sentence():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     rebuild = FORM_SUBMIT_SCRIPT.split("function rebuildChoices(name, options) {", 1)[1].split("\n  function ", 1)[0]
     radios = rebuild.split("var fieldset = first.closest('fieldset');", 1)[1]
@@ -1039,7 +1064,7 @@ def test_rebuilt_radios_keep_the_callers_required_sentence():
 
 
 def _script_function(name: str) -> str:
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     return FORM_SUBMIT_SCRIPT.split(f"function {name}(", 1)[1].split("\n  function ", 1)[0]
 
@@ -1073,7 +1098,7 @@ def test_a_page_advance_reaction_moves_on_only_when_the_page_it_leaves_still_pas
     # The advance runs once the reaction answers: a failed reaction (null) or one returning
     # per-field errors holds the page, and the page the folded update leaves is checked again
     # with the same check the Next button ran before the reaction.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     advanced = _script_function("advanceAfterReaction")
     assert "if (update === null) { return; }" in advanced
@@ -1086,7 +1111,7 @@ def test_a_page_advance_reaction_moves_on_only_when_the_page_it_leaves_still_pas
 def test_a_submitted_reaction_sends_the_answer_only_when_the_form_it_leaves_still_passes():
     # A clean submitted reaction can withdraw a required pick: the folded form is checked again with
     # the caller-word check every page ran, so the answer leaves only when every page still passes.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     sent = _script_function("sendAfterReaction")
     assert "if (update === null) { return; }" in sent

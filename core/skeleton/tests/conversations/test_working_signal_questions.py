@@ -1,9 +1,14 @@
-"""The working-signal loop pauses while a question the run waits on stands and shows the indicator again after."""
+"""The working-signal loop pauses while a question the run waits on stands and shows the indicator again after.
+
+Every frame names the conversation's newest inbound medium id, read from the store at the frame,
+whatever started or resumed the run.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 
 import pytest
 
@@ -11,11 +16,12 @@ from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import DeliveryStatus
 
 from ._working_signal_support import (
+    LOGGER,
     OTHER_ADDRESS,
     TARGET,
     CountingChannel,
     ManualClock,
-    SendStore,
+    SignalStore,
     actives,
     clears,
     install_app,
@@ -39,7 +45,7 @@ async def env(monkeypatch):
     clock = install_clock(monkeypatch, ManualClock())
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    store = SendStore()
+    store = SignalStore()
     install_store(monkeypatch, store)
     install_run_target(monkeypatch)
     yield clock, channel, store
@@ -54,66 +60,150 @@ def _held():
 
 async def test_a_fresh_run_loop_shows_nothing_until_no_question_it_sent_stands(env):
     clock, channel, store = env
-    store.ask_on("x")
-    store.ask_on("y")
+    store.newest[TARGET] = "mid-1"
     with _held():
         await clock.advance(40.0)
         assert channel.calls == []
 
-        working_signal.resumed(RUN, "x", medium_message_id="MX", pending=["y"])
+        working_signal.resumed(RUN, "x", pending=["y"])
         await clock.advance(40.0)
         assert channel.calls == []
 
-        working_signal.resumed(RUN, "y", medium_message_id="MY", pending=[])
+        working_signal.resumed(RUN, "y", pending=[])
         await settle()
-        assert actives(channel) == [(True, TARGET[2], "MY")]
+        assert actives(channel) == [(True, TARGET[2], "mid-1")]
 
 
-async def test_a_turn_loop_pauses_for_a_standing_sibling_and_keeps_the_intake_id(env):
+async def test_a_turns_frames_carry_the_conversations_newest_inbound_medium_id_not_its_provider_id(env):
+    _, channel, store = env
+    store.newest[TARGET] = "mid-1"
+    working_signal.start_turn(record("turn-1", provider_message_id="ev-1"))
+    await settle()
+
+    assert actives(channel) == [(True, TARGET[2], "mid-1")]
+
+
+async def test_a_turn_loop_pauses_for_a_standing_sibling_and_frames_the_newest_inbound_after(env):
     clock, channel, store = env
-    store.ask_on("y")
+    store.newest[TARGET] = "mid-1"
     rec = record("turn-1")
     working_signal.start_turn(rec)
     await settle()
-    assert actives(channel) == [(True, TARGET[2], "wamid-1")]
+    assert actives(channel) == [(True, TARGET[2], "mid-1")]
 
-    working_signal.resumed(rec.message_id, "x", medium_message_id=None, pending=["y"])
+    working_signal.resumed(rec.message_id, "x", pending=["y"])
     await clock.advance(40.0)
     assert len(clears(channel)) == 1
     assert len(actives(channel)) == 1
 
-    working_signal.resumed(rec.message_id, "y", medium_message_id=None, pending=[])
+    working_signal.resumed(rec.message_id, "y", pending=[])
     await settle()
-    assert actives(channel)[-1] == (True, TARGET[2], "wamid-1")
+    assert actives(channel)[-1] == (True, TARGET[2], "mid-1")
     assert len(actives(channel)) == 2
 
 
-async def test_a_sibling_asked_of_another_user_keeps_the_loop_paused_until_it_is_answered(env):
+async def test_a_run_resumed_by_an_answer_from_no_message_frames_the_conversations_newest_inbound(env):
+    """An answer given elsewhere (a form, an operator, a caller, an expiry) carries no message of the user's."""
+    _, channel, store = env
+    store.newest[TARGET] = "m-1"
+    with _held():
+        working_signal.resumed(RUN, "q", pending=[])
+        await settle()
+
+        assert actives(channel) == [(True, TARGET[2], "m-1")]
+
+
+async def test_a_run_resumed_by_an_answer_over_the_medium_frames_that_answers_id(env):
+    """The answer's own message was recorded as the newest inbound before its drive resumed the run."""
+    _, channel, store = env
+    store.newest[TARGET] = "m-1"
+    with _held():
+        working_signal.question_sent(RUN, "q")
+        await settle()
+        store.newest[TARGET] = "m-2"
+        working_signal.resumed(RUN, "q", pending=[])
+        await settle()
+
+        assert actives(channel) == [(True, TARGET[2], "m-2")]
+
+
+async def test_a_run_resumed_by_another_participants_answer_frames_this_users_newest_inbound(env):
     """The run waits on the other person's answer, so its own user is shown nothing meanwhile."""
     clock, channel, store = env
-    store.ask_on("x")
-    store.ask_on("z", client_address=OTHER_ADDRESS)
+    store.newest[TARGET] = "m-1"
+    store.newest[(TARGET[0], TARGET[1], OTHER_ADDRESS)] = "m-other"
     with _held():
-        working_signal.resumed(RUN, "x", medium_message_id="MX", pending=["z"])
+        working_signal.resumed(RUN, "x", pending=["z"])
         await clock.advance(40.0)
         assert channel.calls == []
 
-        # The other person's message id is never lent; the user's own answer's id still is.
-        working_signal.resumed(RUN, "z", medium_message_id="MZ", pending=[])
+        working_signal.resumed(RUN, "z", pending=[])
         await settle()
-        assert actives(channel) == [(True, TARGET[2], "MX")]
+        assert actives(channel) == [(True, TARGET[2], "m-1")]
+
+
+async def test_a_resumed_run_on_a_conversation_with_no_inbound_frames_none(env):
+    _, channel, _ = env
+    with _held():
+        working_signal.resumed(RUN, "q", pending=[])
+        await settle()
+
+        assert actives(channel) == [(True, TARGET[2], None)]
+
+
+async def test_each_frame_reads_the_newest_inbound_afresh(env):
+    clock, channel, store = env
+    store.newest[TARGET] = "m-1"
+    with _held():
+        working_signal.resumed(RUN, "q", pending=[])
+        await settle()
+        store.newest[TARGET] = "m-2"
+        await clock.advance(20.0)
+
+        assert [frame[2] for frame in actives(channel)] == ["m-1", "m-2"]
+
+
+async def test_a_clear_frame_carries_the_newest_inbound_like_an_assert(env):
+    _, channel, store = env
+    store.newest[TARGET] = "m-1"
+    rec = record("turn-1")
+    working_signal.start_turn(rec)
+    await settle()
+    store.newest[TARGET] = "m-2"
+
+    working_signal.question_sent(rec.message_id, "q")
+    await settle()
+
+    assert clears(channel) == [(False, TARGET[2], "m-2")]
+
+
+async def test_a_failed_read_of_the_newest_inbound_is_logged_and_ends_the_loop(env, caplog):
+    clock, channel, store = env
+    working_signal.start_turn(record("turn-1"))
+    await settle()
+    assert len(actives(channel)) == 1
+    store.fail_newest_reads = True
+
+    with caplog.at_level(logging.ERROR, logger=LOGGER):
+        await clock.advance(20.0)
+
+    assert not working_signal.has_loop("turn-1")
+    assert len(actives(channel)) == 1
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert errors
+    assert all("turn-1" in r.getMessage() for r in errors)
 
 
 async def test_the_ceiling_ends_a_stretch_never_the_loop(env):
     clock, channel, _ = env
     with _held():
-        working_signal.resumed(RUN, "x", medium_message_id=None, pending=[])
+        working_signal.resumed(RUN, "x", pending=[])
         await clock.advance(200.0)
         assert len(actives(channel)) == 3
         assert len(clears(channel)) == 1
         assert working_signal.has_loop(RUN)
 
-        working_signal.resumed(RUN, "y", medium_message_id=None, pending=[])
+        working_signal.resumed(RUN, "y", pending=[])
         await clock.advance(200.0)
         assert len(actives(channel)) == 6
         assert len(clears(channel)) == 2
@@ -125,9 +215,9 @@ async def test_the_ceiling_ends_a_stretch_never_the_loop(env):
 async def test_a_resume_mid_stretch_does_not_restart_the_ceiling(env):
     clock, channel, _ = env
     with _held():
-        working_signal.resumed(RUN, "x", medium_message_id=None, pending=[])
+        working_signal.resumed(RUN, "x", pending=[])
         await clock.advance(30.0)
-        working_signal.resumed(RUN, "x", medium_message_id=None, pending=[])
+        working_signal.resumed(RUN, "x", pending=[])
         await clock.advance(200.0)
         assert len(actives(channel)) == 3
         assert len(clears(channel)) == 1
@@ -144,13 +234,14 @@ async def test_a_question_to_the_user_pauses_and_its_answer_resumes(env):
     assert len(clears(channel)) == 1
     assert len(actives(channel)) == 1
 
-    working_signal.question_answered(rec.message_id, "q", None)
+    working_signal.question_answered(rec.message_id, "q")
     await settle()
     assert len(actives(channel)) == 2
 
 
-async def test_a_withdrawn_question_resumes_with_the_same_inbound_id(env):
-    clock, channel, _ = env
+async def test_a_withdrawn_question_resumes_framing_the_same_newest_inbound(env):
+    clock, channel, store = env
+    store.newest[TARGET] = "mid-1"
     rec = record("turn-1")
     working_signal.start_turn(rec)
     await settle()
@@ -161,7 +252,7 @@ async def test_a_withdrawn_question_resumes_with_the_same_inbound_id(env):
     await settle()
 
     assert len(clears(channel)) == 1
-    assert actives(channel)[-1] == (True, TARGET[2], "wamid-1")
+    assert actives(channel)[-1] == (True, TARGET[2], "mid-1")
     # The resume opened a fresh stretch: three asserts fit it, then one clear.
     await clock.advance(200.0)
     assert len(actives(channel)) == 4
@@ -182,7 +273,8 @@ async def test_withdrawing_an_unknown_question_changes_nothing(env):
 async def test_a_question_to_another_user_pauses_the_loop_until_its_answer(env):
     """The run waits on another person's answer, so its own user's indicator is cleared and not refreshed."""
     clock, channel, store = env
-    store.ask_on("q", client_address=OTHER_ADDRESS)
+    store.newest[TARGET] = "mid-1"
+    store.newest[(TARGET[0], TARGET[1], OTHER_ADDRESS)] = "m-other"
     rec = record("turn-1")
     working_signal.start_turn(rec)
     await settle()
@@ -193,10 +285,9 @@ async def test_a_question_to_another_user_pauses_the_loop_until_its_answer(env):
     assert len(clears(channel)) == 1
     assert len(actives(channel)) == 1
 
-    # The answer shows the indicator again; the other person's message id is never lent to it.
-    working_signal.question_answered(rec.message_id, "q", "M-OTHER")
+    working_signal.question_answered(rec.message_id, "q")
     await settle()
-    assert actives(channel)[-1] == (True, TARGET[2], "wamid-1")
+    assert actives(channel)[-1] == (True, TARGET[2], "mid-1")
     assert len(actives(channel)) == 2
 
 
@@ -211,27 +302,12 @@ async def test_an_answer_after_the_record_left_flight_shows_nothing_and_ends_the
     assert len(clears(channel)) == 1
 
     store.records[rec.message_id] = record(rec.message_id, status=DeliveryStatus.DELIVERED)
-    working_signal.question_answered(rec.message_id, "q", None)
+    working_signal.question_answered(rec.message_id, "q")
     await settle()
 
     assert not working_signal.has_loop(rec.message_id)
     assert len(actives(channel)) == 1
     assert len(clears(channel)) == 1
-
-
-async def test_an_answer_lends_its_message_id_to_the_next_assert(env):
-    _, channel, store = env
-    store.ask_on("q")
-    with _held():
-        working_signal.resumed(RUN, "x", medium_message_id=None, pending=[])
-        await settle()
-        assert actives(channel) == [(True, TARGET[2], None)]
-
-        working_signal.question_sent(RUN, "q")
-        await settle()
-        working_signal.question_answered(RUN, "q", "M")
-        await settle()
-        assert actives(channel)[-1] == (True, TARGET[2], "M")
 
 
 async def test_calls_before_the_user_is_known_are_applied_in_order(env, monkeypatch):
@@ -240,7 +316,7 @@ async def test_calls_before_the_user_is_known_are_applied_in_order(env, monkeypa
     install_run_target(monkeypatch, gate=gate)
     with _held():
         await settle()
-        working_signal.resumed(RUN, "x", medium_message_id=None, pending=[])
+        working_signal.resumed(RUN, "x", pending=[])
         working_signal.question_sent(RUN, "q")
         gate.set()
         await settle()
@@ -253,7 +329,7 @@ async def test_a_question_withdrawn_before_its_loop_knows_its_user_leaves_the_lo
     install_run_target(monkeypatch, gate=gate)
     with _held():
         await settle()
-        working_signal.resumed(RUN, "x", medium_message_id=None, pending=[])
+        working_signal.resumed(RUN, "x", pending=[])
         working_signal.question_sent(RUN, "q")
         working_signal.question_withdrawn(RUN, "q")
         gate.set()

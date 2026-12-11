@@ -217,7 +217,7 @@ def test_signal_working_is_optional_and_does_not_tighten_the_check():
             *,
             recipient: str,
             sender_identity: str | None = None,
-            provider_message_id: str | None = None,
+            medium_message_id: str | None = None,
             active: bool = True,
         ) -> None:
             return None

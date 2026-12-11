@@ -14,6 +14,7 @@ import pytest
 
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import platform_events
 from tai42_skeleton.interactions import settings as interactions_settings
 from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import loud
@@ -136,6 +137,6 @@ async def test_an_event_emit_that_raises_is_logged(
     monkeypatch.setattr(interactions_settings, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(notifications_sink, "record_notification", _record)
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: _Hooks(fail=True))
-    with caplog.at_level(logging.WARNING, logger=loud.__name__):
+    with caplog.at_level(logging.WARNING, logger=platform_events.__name__):
         await loud.report_failed(_failed_row(), error_kind=None)
     assert "failed to emit 'states_outbox_save_failed' for pending save 11" in caplog.text

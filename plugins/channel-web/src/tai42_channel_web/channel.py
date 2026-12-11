@@ -601,14 +601,14 @@ class WebChannel:
         *,
         recipient: str,
         sender_identity: str | None = None,
-        provider_message_id: str | None = None,
+        medium_message_id: str | None = None,
         active: bool = True,
     ) -> None:
         """Write one ``chat.working`` frame (start on ``active=True``, stop on ``False``) to the pair's page.
 
         The pair resolves exactly as ``notify`` resolves it. The frame goes to the pair's live
         working stream, never the transcript; it carries this channel's frame lifetime, after
-        which the page drops a frame no later one replaced. ``provider_message_id`` is unused:
+        which the page drops a frame no later one replaced. ``medium_message_id`` is unused:
         the page's indicator belongs to the conversation, not to one inbound message.
         """
         target = self.resolve_address(recipient, sender_identity)

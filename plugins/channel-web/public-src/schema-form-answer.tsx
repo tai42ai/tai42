@@ -19,6 +19,7 @@ import {
   isFieldVisible,
   pageElementRuns,
   SchemaForm,
+  schemaWithRangeFloors,
   Spinner,
 } from '@tai42/studio-sdk';
 import type { ReactElement, RefObject } from 'react';
@@ -46,7 +47,9 @@ export function MalformedNotice({ message }: { readonly message: string }): Reac
 /** One field of the current step: nothing when a `visibleWhen` predicate hides it, a
  * per-send option control when a choice list is supplied, a loud notice for a field the
  * schema does not declare, else the schema's own single-field control (which the SDK
- * renders as multi-select / radio / native date / conditional as the property declares). */
+ * renders as multi-select / radio / native date / conditional as the property declares).
+ * The control is narrowed from the schema with each range END bounded by its START's
+ * current date, so an END's picker starts at its START. */
 function FormField({
   field,
   schema,
@@ -92,7 +95,7 @@ function FormField({
   }
   return (
     <SchemaForm
-      schema={singleFieldSchema(schema, field)}
+      schema={singleFieldSchema(schemaWithRangeFloors(schema, value), field)}
       value={value}
       onChange={onChange}
       errors={errors}

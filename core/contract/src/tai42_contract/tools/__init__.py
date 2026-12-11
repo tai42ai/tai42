@@ -65,7 +65,7 @@ class ReferenceHolder(BaseModel):
     ``kind`` is the holder's kind (``"hook"``, ``"preset version"``; a plugin declares its own),
     ``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant
     map names), ``name`` the holder's own name, ``locator`` the fields that place the reference
-    inside the holder (a version, a node id), and ``summary`` the line a person reads. A caller
+    inside the holder (a version, an element id), and ``summary`` the line a person reads. A caller
     whose role may not read ``tag`` reads the holders of one kind as a single count holder:
     ``kind`` and ``tag`` as above, ``name`` the tag, ``locator`` only ``count``, and a ``summary``
     that names no holder.
@@ -493,7 +493,7 @@ class AppTools(Protocol):
     def register_detach_referee(self, provider: StateTemplateDetachReferee) -> None:
         """Register a :data:`StateTemplateDetachReferee` consulted before a state-template detach.
 
-        A holder of door bindings that name templates (e.g. per-node state bindings, or the
+        A holder of door bindings that name templates (e.g. a plugin's own state bindings, or the
         platform's own preset/route/hook/schedule bindings) calls this through the
         ``tai42_app`` handle when its module loads. Every registered referee is asked for the
         ``(state, template)`` on a detach and on the detach preview; it answers holders and

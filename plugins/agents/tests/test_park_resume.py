@@ -35,7 +35,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.monitoring import RUN_ATTRIBUTION_TRACE_NAME
 from tai42_contract.template import TemplatedText
-from tai42_kit.interactions.park_index import DriveInProgressError, superstep_id
+from tai42_kit.interactions.park_index import DriveInProgressError, step_id
 from tai42_kit.monitoring import encode_payload
 from tai42_kit.monitoring.testing import span_to_observation
 
@@ -121,7 +121,7 @@ def fake_park_redis(monkeypatch: pytest.MonkeyPatch) -> aioredis.FakeRedis:
 
 
 async def _write_park(entry_ids: list[str], interrupt_id: str = "int1", thread_id: str = "t") -> str:
-    step = superstep_id(entry_ids)
+    step = step_id(entry_ids)
     entries = {
         interaction_id: {
             "agent_name": "langchain_deep_agent",
@@ -140,7 +140,7 @@ async def _write_park(entry_ids: list[str], interrupt_id: str = "int1", thread_i
     }
     await agents_park_index().persist(
         thread_id=thread_id,
-        superstep=step,
+        step=step,
         entries=entries,
         expected=dict.fromkeys(entry_ids),
         entry_ttl=dict.fromkeys(entry_ids, 100),
@@ -527,7 +527,7 @@ def test_agent_resume_rejects_a_no_longer_pending_interrupt(
         entry["interrupt_id"] = "bogus-interrupt-id"
         await agents_park_index().persist(
             thread_id=entry["thread_id"],
-            superstep=entry["superstep_id"],
+            step=entry["superstep_id"],
             entries={"i1": entry},
             expected={"i1": None},
             entry_ttl={"i1": 100},
@@ -702,7 +702,7 @@ def test_two_parallel_subagent_parks_resume_iA_first(
             entry = await agents_park_index().read_entry(interaction_id)
             assert entry is not None
             assert _is_resolved(entry)
-        assert await agents_park_index().read_barrier(thread_id, superstep_id(["iA", "iB"])) is None
+        assert await agents_park_index().read_barrier(thread_id, step_id(["iA", "iB"])) is None
 
     asyncio.run(go())
 
@@ -726,7 +726,7 @@ def test_two_parallel_subagent_parks_resume_iB_first(
             entry = await agents_park_index().read_entry(interaction_id)
             assert entry is not None
             assert _is_resolved(entry)
-        assert await agents_park_index().read_barrier(thread_id, superstep_id(["iA", "iB"])) is None
+        assert await agents_park_index().read_barrier(thread_id, step_id(["iA", "iB"])) is None
 
     asyncio.run(go())
 

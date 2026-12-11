@@ -611,3 +611,71 @@ test('the callback form page leaves two date-time ends to the door and pins its 
     result: { answer: { start: '2026-05-03T10:00:00Z', end: '2026-05-03T11:00:00Z' }, reply_to: null, params: null },
   });
 });
+
+test('the callback form page sends an end whose start was filled and then hidden', async ({ page, request }) => {
+  const { ticket, answered } = await openCallbackForm(page, request, 'formhiddenstart', {
+    schema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['one', 'two'], title: 'Kind' },
+        start: { type: 'string', format: 'date', title: 'From', visibleWhen: { field: 'kind', equals: 'one' } },
+        end: { type: 'string', format: 'date', title: 'To', rangeStart: 'start' },
+      },
+    },
+  });
+  await gotoCallbackPage(page, ticket);
+
+  // A start typed while shown, then hidden, is no longer half of the range: an end before it goes.
+  await page.locator('input[data-field="kind"][value="one"]').check();
+  await page.locator('[data-field="start"]').fill('2026-12-12');
+  await page.locator('input[data-field="kind"][value="two"]').check();
+  await page.locator('[data-field="end"]').fill('2026-12-10');
+  await page.getByRole('button', { name: 'Submit' }).click();
+  expect(await askResult(answered)).toEqual({
+    kind: 'result',
+    result: { answer: { kind: 'two', end: '2026-12-10' }, reply_to: null, params: null },
+  });
+});
+
+test('the callback form page bounds the end picker by the shown start date', async ({ page, request }) => {
+  const { ticket, answered } = await openCallbackForm(page, request, 'formendbound', {
+    schema: {
+      type: 'object',
+      required: ['start', 'end'] as string[],
+      properties: {
+        start: { type: 'string', format: 'date', title: 'From' },
+        end: { type: 'string', format: 'date', title: 'To', rangeStart: 'start', minDate: '2026-12-01' },
+      },
+    },
+    pages: [
+      { title: 'First', elements: [{ kind: 'field', name: 'start' }] },
+      { title: 'Second', elements: [{ kind: 'field', name: 'end' }] },
+    ],
+  });
+  await gotoCallbackPage(page, ticket);
+  const answers = countAnswers(page, ticket);
+  const end = page.locator('[data-field="end"]');
+
+  // The end's own minDate holds until a later start raises it; an earlier start leaves it.
+  await expect(end).toHaveAttribute('min', '2026-12-01');
+  await page.locator('[data-field="start"]').fill('2026-11-20');
+  await expect(end).toHaveAttribute('min', '2026-12-01');
+  await page.locator('[data-field="start"]').fill('2026-12-12');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(end).toHaveAttribute('min', '2026-12-12');
+
+  // Under the start but not under its own minDate, the end reads the order sentence.
+  await end.fill('2026-12-05');
+  await page.getByRole('button', { name: 'Submit' }).click();
+  await expect(page.locator('[data-field-row="end"] .field-error')).toHaveText(
+    'The end date must be on or after the start date',
+  );
+  expect(answers).toEqual([]);
+
+  await end.fill('2026-12-12');
+  await page.getByRole('button', { name: 'Submit' }).click();
+  expect(await askResult(answered)).toEqual({
+    kind: 'result',
+    result: { answer: { start: '2026-12-12', end: '2026-12-12' }, reply_to: null, params: null },
+  });
+});

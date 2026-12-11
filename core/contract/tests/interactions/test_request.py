@@ -450,7 +450,7 @@ def test_suspended_interaction_carries_the_caller_subset():
 
 
 def test_suspended_interaction_merged_step_lists_survive():
-    # A driver surfacing a whole super-step at one tool face merges the per-ask lists.
+    # A driver surfacing a whole step at one tool face merges the per-ask lists.
     s = SuspendedInteraction(
         interaction_id="i1",
         interaction_ids=["i1", "i2", "i3"],

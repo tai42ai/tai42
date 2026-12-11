@@ -90,11 +90,11 @@ async def _create(name: str, base_tool: str = "echo", **over: Any) -> None:
     )
 
 
-_NODE_HOLDER = ReferenceHolder(kind="fixture holder", tag="tools", name="n1", summary="node 'n1' binding references it")
+_ITEM_HOLDER = ReferenceHolder(kind="fixture holder", tag="tools", name="n1", summary="item 'n1' binding references it")
 
 
 async def _blocks(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    return {name: [_NODE_HOLDER] for name in names}
+    return {name: [_ITEM_HOLDER] for name in names}
 
 
 async def _allows(_names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
@@ -144,7 +144,7 @@ def test_a_vetoing_referee_blocks_the_delete_and_names_the_holder(pg) -> None:
             instance.app._delete_referee_registry.reset()
             await _create("p")
             instance.app.tools.register_delete_referee(_blocks)
-            with pytest.raises(ConflictError, match="node 'n1' binding references it"):
+            with pytest.raises(ConflictError, match="item 'n1' binding references it"):
                 await preset_ops.delete_preset("p")
             # Nothing was torn down — the preset is still registered.
             assert instance.app.preset_manager.is_registered("p")
@@ -188,10 +188,10 @@ def test_the_refusal_lists_each_holder_and_carries_them(pg) -> None:
                 await preset_ops.delete_preset("p")
             assert caught.value.message == (
                 "preset 'p' cannot be deleted — held by:\n"
-                "- node 'n1' binding references it\n"
+                "- item 'n1' binding references it\n"
                 "remove those references first"
             )
-            assert caught.value.extra == {"holders": [_NODE_HOLDER.model_dump()]}
+            assert caught.value.extra == {"holders": [_ITEM_HOLDER.model_dump()]}
 
     asyncio.run(run())
 

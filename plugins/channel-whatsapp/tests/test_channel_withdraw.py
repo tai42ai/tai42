@@ -29,7 +29,7 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 _WABA_ID = "WABA-100"
 _FORM_SCHEMA = {
     "type": "object",
-    "properties": {"note": {"type": "string"}, "qty": {"type": "integer"}},
+    "properties": {"note": {"type": "string"}, "level": {"type": "integer"}},
     "required": ["note"],
 }
 _PAIR_KEY = f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"

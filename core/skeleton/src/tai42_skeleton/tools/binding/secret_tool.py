@@ -90,7 +90,7 @@ class _SecretRevealingTool(FunctionTool):
             if isinstance(raw_value, (SuspendedInteraction, ResumeBuffered)):
                 # An async ask through a preset parks the caller and returns a
                 # ``SuspendedInteraction`` sentinel; a resume through a preset that leaves sibling
-                # asks of the same super-step still open returns a ``ResumeBuffered``. FastMCP's
+                # asks of the same step still open returns a ``ResumeBuffered``. FastMCP's
                 # serialization would FLATTEN either pydantic model into ``structured_content`` (a
                 # plain dict), so the dispatch's type-based park recognition fails and the run
                 # proceeds as if the value were a terminal result — a silent lost-park. Stow it RAW

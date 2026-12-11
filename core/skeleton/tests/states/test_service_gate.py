@@ -382,7 +382,7 @@ async def test_write_provenance_completed_per_door(
             _subject(),
             ops,
             op_id=None,
-            origin=WriteOrigin(consumer="consumer-x", meta={"node": "node1"}, run_id="run2"),
+            origin=WriteOrigin(consumer="consumer-x", meta={"source": "source1"}, run_id="run2"),
         )
     # the completed origin the ledger records: the door's context stamps door/actor/turn_id,
     # the consumer's own fields (consumer/meta/run_id) survive every door.
@@ -391,10 +391,10 @@ async def test_write_provenance_completed_per_door(
     assert origin.actor == exp_actor
     assert origin.turn_id == exp_turn
     assert origin.inbound_id == exp_inbound
-    assert (origin.consumer, origin.meta, origin.run_id) == ("consumer-x", {"node": "node1"}, "run2")
+    assert (origin.consumer, origin.meta, origin.run_id) == ("consumer-x", {"source": "source1"}, "run2")
     # a traced attach stamps ``_trace`` end to end carrying the SAME door's fields
     stamp = ops[0]["value"]["_trace"]
-    assert stamp["meta"] == {"node": "node1"}
+    assert stamp["meta"] == {"source": "source1"}
     assert stamp["run"] == "run2"
     assert stamp["turn"] == exp_turn
     assert stamp["inbound"] == exp_inbound

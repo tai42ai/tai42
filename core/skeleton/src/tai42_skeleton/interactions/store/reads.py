@@ -238,7 +238,7 @@ class _StoreReads(_StoreKeys):
         then the continuation-due record (``"running"``, an entry whose state hash aged out). Returns
         ``None`` when nothing live names this id. The ``delivery``/``run_delivery_id``/``subjects``
         are the run's, and ``chain_keys`` the chained calls the interaction is nested under,
-        self-contained so the kill's durable record, the nodes it fires and its terminal delivery
+        self-contained so the kill's durable record, the keys it fires and its terminal delivery
         survive the prune. ``continuation_tool`` is the state hash request's continuation tool or
         the continuation-due record's ``tool``. The state hash also yields the ask's delivery
         ``channel``, ``recipient`` and ``sender_identity`` off its stored request (a hash without one is a torn record

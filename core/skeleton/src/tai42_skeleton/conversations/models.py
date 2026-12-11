@@ -275,8 +275,11 @@ class ConversationRecord(BaseModel):
     origin: Literal["client", "operator", "send"]
     # The path a ``send`` record's message took; ``None`` on every other origin.
     sent_by: SentBy | None = None
-    # The ``message_id`` of the turn a send ran inside, set only when the send went to that
-    # turn's own participant; ``None`` on a send outside a turn and on every other origin.
+    # The ``message_id`` of the turn this record's message answers when the record is not that
+    # turn's own intake record: a park completion's originating turn (``None`` when the completion
+    # was bound to no turn), or the turn a send ran inside when the send went to that turn's own
+    # participant. ``None`` on a client record (its own ``message_id`` is the turn's), an operator
+    # hand-send and a send outside a turn.
     turn_message_id: str | None = None
 
     # ``True`` only for an operator's hand-injected message — the one ``operator`` record that is
@@ -517,20 +520,20 @@ class ConversationRecord(BaseModel):
     def _origin_matches_fields(self) -> ConversationRecord:
         """A ``client`` record answers a non-blank inbound; an ``operator`` or ``send`` record carries none.
 
-        Only a ``send`` record carries ``sent_by``, ``turn_message_id`` and the ask fields. An
+        Only a ``send`` record carries ``sent_by`` and the ask fields; ``turn_message_id`` rides a
+        ``send`` record and a completion (an ``operator`` record with ``operator_send`` false). An
         ``operator`` record carries no inbound (``""``, no ``inbound_event``): a hand send is always
         an ``answered`` message, and a completion record carries its turn's ``inbound_kind`` and an
         ``answered`` or ``error`` outcome. A ``client`` event record is a structured turn with no
         human text: it carries its ``inbound_event`` and an empty ``inbound_text``. A ``message``
         record never carries an ``inbound_event``.
         """
-        if self.origin != "send" and (
-            self.sent_by is not None
-            or self.turn_message_id is not None
-            or self.ask is not None
-            or self.ask_reply is not None
+        if self.origin != "send" and (self.sent_by is not None or self.ask is not None or self.ask_reply is not None):
+            raise ValueError("only a send record carries sent_by, ask or ask_reply")
+        if self.turn_message_id is not None and not (
+            self.origin == "send" or (self.origin == "operator" and not self.operator_send)
         ):
-            raise ValueError("only a send record carries sent_by, turn_message_id, ask or ask_reply")
+            raise ValueError("only a send record or a completion carries turn_message_id")
         if self.origin == "send":
             self._check_send_fields()
         elif self.origin == "operator":
@@ -669,10 +672,10 @@ class ConversationRecord(BaseModel):
         ``inbound_form``, ``inbound_form_tag``, ``inbound_attachments``, ``inbound_location``,
         ``inbound_reply_to``, ``inbound_kind``, ``inbound_event`` and ``submitted_by`` are published:
         they are the message (and the structured submission / tag / media / location / quoted
-        message / event) this caller sent. A send record publishes its ``sent_by`` and
-        ``turn_message_id``, whether its ask was ``sensitive`` and the reply's ``answer`` (``None``
-        on a sensitive ask) and ``reply_to``; its ``sends`` are delivery bookkeeping and stay
-        withheld.
+        message / event) this caller sent. ``turn_message_id`` is published on the records that
+        carry it, a send record and a completion. A send record publishes its ``sent_by``, whether
+        its ask was ``sensitive`` and the reply's ``answer`` (``None`` on a sensitive ask) and
+        ``reply_to``; its ``sends`` are delivery bookkeeping and stay withheld.
         """
         return self.model_dump(
             mode="json",

@@ -33,8 +33,8 @@ from tai42_kit.interactions.form_vocabulary import drawing_order, element_drawin
 from tai42_skeleton.interactions.form_schema import channel_form_fields, paired_time
 
 from .form_controls import FormRenderError, date_range_group, render_field
+from .form_script import FORM_SUBMIT_SCRIPT
 from .form_shape_attrs import attr_value, field_words
-from .pages import FORM_SUBMIT_SCRIPT
 
 
 def _page_times(start: str, end: str, names: list[str], properties: dict[str, Any]) -> dict[str, str]:

@@ -20,7 +20,7 @@ from ._working_signal_support import (
     GatedChannel,
     InstantClock,
     ManualClock,
-    SendStore,
+    SignalStore,
     actives,
     clears,
     install_app,
@@ -42,8 +42,12 @@ def _limits(monkeypatch, *, ceiling: float, margin: float = 5.0) -> None:
     monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS", str(margin))
 
 
+NEWEST_INBOUND = "m-newest"
+
+
 class _RecordReader:
-    """A store whose run record reads come from ``reader``."""
+    """A store whose run record reads come from ``reader``; every conversation's newest inbound is
+    ``NEWEST_INBOUND``."""
 
     def __init__(self, reader) -> None:
         self._reader = reader
@@ -51,8 +55,8 @@ class _RecordReader:
     async def get_record(self, message_id: str):
         return await self._reader(message_id)
 
-    async def ask_send_message_id(self, interaction_id: str) -> str | None:
-        return None
+    async def newest_inbound_message_id(self, channel: str, our_identity: str | None, client_address: str) -> str:
+        return NEWEST_INBOUND
 
 
 def _install_reader(monkeypatch, reader) -> None:
@@ -92,9 +96,9 @@ async def test_refreshes_until_the_send_then_clears_once(monkeypatch):
 
     assert len(actives(channel)) >= 2
     assert len(clears(channel)) == 1
-    # The assert carries the record's user address and inbound message id.
+    # The assert carries the record's user address and the conversation's newest inbound message.
     assert actives(channel)[0][1] == rec.client_address
-    assert actives(channel)[0][2] == rec.provider_message_id
+    assert actives(channel)[0][2] == NEWEST_INBOUND
     assert rec.message_id not in working_signal._SIGNALS
 
 
@@ -224,8 +228,8 @@ class _FlakyChannel(CountingChannel):
         super().__init__()
         self._outcomes = iter(outcomes)
 
-    async def signal_working(self, *, recipient, sender_identity=None, provider_message_id=None, active=True) -> None:
-        self.calls.append((active, recipient, provider_message_id))
+    async def signal_working(self, *, recipient, sender_identity=None, medium_message_id=None, active=True) -> None:
+        self.calls.append((active, recipient, medium_message_id))
         if active and not next(self._outcomes, True):
             raise ChannelDeliveryError("vendor rejected the working signal")
 
@@ -252,7 +256,7 @@ async def test_a_record_out_of_flight_ends_the_loop_and_a_missing_record_does_no
     _limits(monkeypatch, ceiling=1000.0)
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    store = SendStore()
+    store = SignalStore()
     install_store(monkeypatch, store)
     rec = record()
 
@@ -274,7 +278,7 @@ async def test_a_turn_whose_record_left_flight_before_its_first_assert_shows_not
     _limits(monkeypatch, ceiling=1000.0)
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    store = SendStore()
+    store = SignalStore()
     install_store(monkeypatch, store)
     rec = record()
     store.records[rec.message_id] = record(rec.message_id, status=DeliveryStatus.DELIVERED)
@@ -290,7 +294,7 @@ async def test_a_turn_whose_record_left_flight_before_its_first_assert_shows_not
 async def test_stop_cancels_a_running_loop_and_the_clear_fires(monkeypatch):
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    install_store(monkeypatch, SendStore())
+    install_store(monkeypatch, SignalStore())
     reached_sleep = asyncio.Event()
     release = asyncio.Event()
 
@@ -320,7 +324,7 @@ async def test_a_stop_during_the_first_assert_still_clears_once(monkeypatch):
     install_clock(monkeypatch, ManualClock())
     channel = GatedChannel()
     install_app(monkeypatch, channel)
-    install_store(monkeypatch, SendStore())
+    install_store(monkeypatch, SignalStore())
     rec = record()
 
     working_signal.start_turn(rec)
@@ -346,7 +350,7 @@ async def test_the_ceiling_clears_once_and_leaves_the_loop_dormant(monkeypatch):
     _limits(monkeypatch, ceiling=60.0)
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    install_store(monkeypatch, SendStore())
+    install_store(monkeypatch, SignalStore())
     rec = record()
 
     working_signal.start_turn(rec)
@@ -372,10 +376,10 @@ class _SlowCountingChannel(CountingChannel):
         self._latency = latency
         self.started_at: list[float] = []
 
-    async def signal_working(self, *, recipient, sender_identity=None, provider_message_id=None, active=True) -> None:
+    async def signal_working(self, *, recipient, sender_identity=None, medium_message_id=None, active=True) -> None:
         self.started_at.append(self._clock.t)
         await super().signal_working(
-            recipient=recipient, sender_identity=sender_identity, provider_message_id=provider_message_id, active=active
+            recipient=recipient, sender_identity=sender_identity, medium_message_id=medium_message_id, active=active
         )
         self._clock.t += self._latency
 
@@ -448,9 +452,9 @@ class _StallingChannel(_SlowCountingChannel):
         super().__init__(clock, latency=0.0)
         self._stall = stall
 
-    async def signal_working(self, *, recipient, sender_identity=None, provider_message_id=None, active=True) -> None:
+    async def signal_working(self, *, recipient, sender_identity=None, medium_message_id=None, active=True) -> None:
         await super().signal_working(
-            recipient=recipient, sender_identity=sender_identity, provider_message_id=provider_message_id, active=active
+            recipient=recipient, sender_identity=sender_identity, medium_message_id=medium_message_id, active=active
         )
         if len(self.started_at) == 1:
             self._clock.t += self._stall

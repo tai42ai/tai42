@@ -222,20 +222,20 @@ def test_boolean_maps_to_optin_with_init_value():
 
 @pytest.mark.parametrize("json_type", ["integer", "number"])
 def test_integer_and_number_map_to_number_text_input(json_type: str):
-    schema = {"type": "object", "properties": {"qty": {"type": json_type}}, "required": ["qty"]}
+    schema = {"type": "object", "properties": {"level": {"type": json_type}}, "required": ["level"]}
 
     field = _controls(build_form_flow(schema)[0])[0]
     # An integer also draws the whole-number shape as a native pattern, whose helper text Meta requires.
     whole = {"pattern": "^-?[0-9]+$", "helper-text": "A whole number, like 42"} if json_type == "integer" else {}
     assert field == {
         "type": "TextInput",
-        "name": "qty",
-        "label": "qty",
+        "name": "level",
+        "label": "level",
         "required": True,
         "input-type": "number",
-        "init-value": "${data.qty__init}",
+        "init-value": "${data.level__init}",
         **whole,
-        "error-message": "${data.qty__err}",
+        "error-message": "${data.level__err}",
     }
 
 
@@ -1124,7 +1124,7 @@ def test_field_second_line_over_meta_caps_is_refused_naming_the_property():
 
 
 def test_component_names_keeps_an_already_safe_key_verbatim():
-    assert component_names({"note": {}, "qty_2": {}, "_x": {}}) == {"note": "note", "qty_2": "qty_2", "_x": "_x"}
+    assert component_names({"note": {}, "level_2": {}, "_x": {}}) == {"note": "note", "level_2": "level_2", "_x": "_x"}
 
 
 def test_component_names_replaces_every_forbidden_character_with_underscore():
@@ -1171,12 +1171,12 @@ def test_payload_labels_uses_the_title_else_the_property_key():
 def test_payload_labels_allows_spaces_punctuation_and_unicode():
     labels = payload_labels(
         {
-            "quantity": {"type": "integer", "title": "Quantity"},
+            "level": {"type": "integer", "title": "Level"},
             "email": {"type": "string", "title": "E-mail"},
             "uni": {"type": "string", "title": "Ünïcödé"},
         }
     )
-    assert labels == {"quantity": "Quantity", "email": "E-mail", "uni": "Ünïcödé"}
+    assert labels == {"level": "Level", "email": "E-mail", "uni": "Ünïcödé"}
 
 
 def test_payload_labels_disambiguates_colliding_labels_in_schema_order():
@@ -1207,7 +1207,7 @@ def test_terminal_completion_payload_is_keyed_by_labels_with_component_reference
         "type": "object",
         "properties": {
             "start": {"type": "string", "title": "Start date"},
-            "a.b=/c/4:d": {"type": "integer", "title": "Quantity"},
+            "a.b=/c/4:d": {"type": "integer", "title": "Level"},
         },
         "required": [],
     }
@@ -1220,7 +1220,7 @@ def test_terminal_completion_payload_is_keyed_by_labels_with_component_reference
     names = component_names(schema["properties"])
     assert action["payload"] == {
         "Start date": f"${{form.{names['start']}}}",
-        "Quantity": f"${{form.{names['a.b=/c/4:d']}}}",
+        "Level": f"${{form.{names['a.b=/c/4:d']}}}",
     }
     # Every wire name/data key/reference and the navigate-payload keys stay identifier-safe.
     _assert_only_identifier_safe_wire_names(flow_json)
@@ -1822,7 +1822,7 @@ def test_display_slot_reads_dynamic_data_and_declares_its_key():
 def test_send_data_starts_each_slot_as_its_blocks_own_content():
     # A slot's start value is its block's own ``text`` (heading/body) or ``src`` (image), "" when it
     # carries none.
-    schema = {"type": "object", "properties": {"amount": {"type": "string"}}}
+    schema = {"type": "object", "properties": {"ratio": {"type": "string"}}}
     pages = [
         {
             "title": "Form",
@@ -1830,7 +1830,7 @@ def test_send_data_starts_each_slot_as_its_blocks_own_content():
                 {"kind": "heading", "slot": "head", "text": "Total: 0"},
                 {"kind": "image", "slot": "pic", "src": "aW1hZ2U=", "alt": "Chart"},
                 {"kind": "body", "slot": "bare"},
-                {"kind": "field", "name": "amount"},
+                {"kind": "field", "name": "ratio"},
             ],
             "kind": "input",
         }
@@ -1843,10 +1843,10 @@ def test_send_data_starts_each_slot_as_its_blocks_own_content():
 
 _STATIC_SLOT_SCHEMA = {
     "type": "object",
-    "properties": {"amount": {"type": "string"}, "color": {"type": "string"}, "size": {"type": "string"}},
+    "properties": {"ratio": {"type": "string"}, "color": {"type": "string"}, "size": {"type": "string"}},
 }
 _STATIC_SLOT_PAGES = [
-    {"title": "One", "elements": [{"kind": "field", "name": "amount"}], "kind": "input"},
+    {"title": "One", "elements": [{"kind": "field", "name": "ratio"}], "kind": "input"},
     {
         "title": "Two",
         "elements": [{"kind": "body", "slot": "mid"}, {"kind": "field", "name": "color"}],
@@ -1886,10 +1886,10 @@ def test_static_form_forwards_a_later_pages_slot_start_value_from_the_entry_data
 def test_slot_start_value_is_send_data_never_part_of_the_published_flow():
     # The published Flow declares a slot as a string read from ``${data.<key>}`` whether or not its
     # block carries content of its own; the start value rides the per-send data only.
-    schema = {"type": "object", "properties": {"amount": {"type": "string"}}}
+    schema = {"type": "object", "properties": {"ratio": {"type": "string"}}}
 
     def pages(block: dict) -> list[dict]:
-        return [{"title": "Form", "elements": [block, {"kind": "field", "name": "amount"}], "kind": "input"}]
+        return [{"title": "Form", "elements": [block, {"kind": "field", "name": "ratio"}], "kind": "input"}]
 
     with_text, _ = build_form_flow(schema, pages({"kind": "body", "slot": "total", "text": "Total: 0"}))
     without_text, _ = build_form_flow(schema, pages({"kind": "body", "slot": "total"}))
@@ -1901,10 +1901,10 @@ def test_slot_start_value_is_send_data_never_part_of_the_published_flow():
 def test_form_flow_key_ignores_a_slotted_blocks_own_content_and_folds_a_static_blocks():
     # A slotted block's own content is send data, so forms that differ only in it share one
     # published Flow; a static block's content is Flow JSON, so it keys a different one.
-    schema = {"type": "object", "properties": {"amount": {"type": "string"}}}
+    schema = {"type": "object", "properties": {"ratio": {"type": "string"}}}
 
     def pages(*blocks: dict) -> list[dict]:
-        return [{"title": "Form", "elements": [*blocks, {"kind": "field", "name": "amount"}], "kind": "input"}]
+        return [{"title": "Form", "elements": [*blocks, {"kind": "field", "name": "ratio"}], "kind": "input"}]
 
     _, total_zero = build_form_flow(schema, pages({"kind": "body", "slot": "total", "text": "Total: 0"}))
     _, total_twelve = build_form_flow(schema, pages({"kind": "body", "slot": "total", "text": "Total: 12"}))
@@ -2871,3 +2871,46 @@ def test_an_endpoint_form_property_named_like_a_line_or_required_carrier_is_refu
     schema = {**_LINED_SCHEMA, "properties": {**_LINED_SCHEMA["properties"], carrier: {"type": "string"}}}
     with pytest.raises(ChannelInputError, match=carrier):
         build_form_flow(schema, _LINED_PAGES)
+
+
+# --- a two-picker range START on the END's screen fires the exchange that floors the END picker -------
+
+_TWO_PICKER_PAGES = [
+    {
+        "title": "Dates",
+        "elements": [{"kind": "field", "name": "start"}, {"kind": "field", "name": "end"}],
+        "kind": "input",
+    },
+    {"title": "Review", "elements": [], "kind": "review"},
+]
+
+
+def test_a_same_screen_range_start_carries_the_field_changed_exchange_without_a_reaction():
+    flow_json, _ = build_form_flow(_range_schema(), _TWO_PICKER_PAGES)
+    action = _field_by_name(flow_json, "start")["on-select-action"]
+    assert action["name"] == "data_exchange"
+    assert action["payload"]["tai42_event"] == "field_changed"
+    assert action["payload"]["tai42_field"] == "start"
+    assert action["payload"]["end__floor"] == "${data.end__floor}"
+    assert "on-select-action" not in _field_by_name(flow_json, "end")
+
+
+def test_an_ask_less_form_keeps_the_range_starts_exchange():
+    flow_json, _ = build_form_flow(_range_schema(), _TWO_PICKER_PAGES, askless=True)
+    assert _field_by_name(flow_json, "start")["on-select-action"]["payload"]["tai42_field"] == "start"
+
+
+def test_a_caller_reaction_on_the_range_start_shares_its_one_exchange():
+    reactions = {"field_changed": ["start"], "page_advanced": [], "submitted": False, "choices": []}
+    reacting, _ = build_form_flow(_range_schema(), _TWO_PICKER_PAGES, reactions=reactions)
+    plain, _ = build_form_flow(_range_schema(), _TWO_PICKER_PAGES)
+    assert _field_by_name(reacting, "start")["on-select-action"] == _field_by_name(plain, "start")["on-select-action"]
+
+
+def test_a_range_start_on_an_earlier_screen_carries_no_exchange_of_its_own():
+    pages = [
+        {"title": "One", "elements": [{"kind": "field", "name": "start"}], "kind": "input"},
+        {"title": "Two", "elements": [{"kind": "field", "name": "end"}], "kind": "input"},
+    ]
+    flow_json, _ = build_form_flow(_range_schema(), pages)
+    assert "on-select-action" not in _field_by_name(flow_json, "start")

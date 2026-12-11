@@ -16,12 +16,12 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelNotification
 from tai42_contract.conversations import InboundRejectionReason
 
-from tai42_skeleton.channels.inbound_events import emit_event
 from tai42_skeleton.channels.participant_notice import send_participant_notice
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.turn import ConversationRouteResolutionError, _resolve_channel_route
 from tai42_skeleton.conversations.turn.outcome import reply_text
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ async def _emit_inbound_rejected(*, channel_id: str, recipient: str, kind: str, 
         "kind": kind,
         "reason": reason.value,
     }
-    await emit_event(
+    await emit_platform_event(
         INBOUND_REJECTED_EVENT_TOPIC,
         payload,
         failure_desc=f"for the rejected inbound on channel {channel_id!r}",

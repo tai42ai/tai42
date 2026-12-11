@@ -60,7 +60,7 @@ def record(
 
 
 class CountingChannel:
-    """Records each ``signal_working`` frame as ``(active, recipient, provider_message_id)``."""
+    """Records each ``signal_working`` frame as ``(active, recipient, medium_message_id)``."""
 
     working_signal_expiry_seconds = 25.0
 
@@ -68,8 +68,8 @@ class CountingChannel:
         self.calls: list[tuple[bool, str, str | None]] = []
         self._fail = fail
 
-    async def signal_working(self, *, recipient, sender_identity=None, provider_message_id=None, active=True) -> None:
-        self.calls.append((active, recipient, provider_message_id))
+    async def signal_working(self, *, recipient, sender_identity=None, medium_message_id=None, active=True) -> None:
+        self.calls.append((active, recipient, medium_message_id))
         if self._fail:
             raise ChannelDeliveryError("vendor rejected the working signal")
 
@@ -83,8 +83,8 @@ class GatedChannel(CountingChannel):
         self.gate = asyncio.Event()
         self.finished: list[bool] = []
 
-    async def signal_working(self, *, recipient, sender_identity=None, provider_message_id=None, active=True) -> None:
-        self.calls.append((active, recipient, provider_message_id))
+    async def signal_working(self, *, recipient, sender_identity=None, medium_message_id=None, active=True) -> None:
+        self.calls.append((active, recipient, medium_message_id))
         if active and not self.gate.is_set():
             self.entered.set()
             await self.gate.wait()
@@ -179,28 +179,27 @@ async def settle() -> None:
         await REAL_SLEEP(0)
 
 
-class SendStore:
-    """The conversations records a loop reads: the run's own record and each ask's send record."""
+class SignalStore:
+    """The conversations store reads a loop makes: the run's own record and each conversation's newest inbound."""
 
     def __init__(self) -> None:
         self.records: dict[str, ConversationRecord] = {}
-        self.ask_sends: dict[str, str] = {}
-        self.fail_ask_reads = False
+        self.newest: dict[tuple[str, str | None, str], str] = {}
+        self.fail_newest_reads = False
         self.record_reads: list[str] = []
-
-    def ask_on(self, interaction_id: str, client_address: str = USER_ADDRESS) -> None:
-        message_id = f"send-{interaction_id}"
-        self.ask_sends[interaction_id] = message_id
-        self.records[message_id] = record(message_id, client_address=client_address, provider_message_id=None)
-
-    async def ask_send_message_id(self, interaction_id: str) -> str | None:
-        if self.fail_ask_reads:
-            raise RuntimeError("store is unreachable")
-        return self.ask_sends.get(interaction_id)
+        self.newest_reads = 0
 
     async def get_record(self, message_id: str) -> ConversationRecord | None:
         self.record_reads.append(message_id)
         return self.records.get(message_id)
+
+    async def newest_inbound_message_id(
+        self, channel: str, our_identity: str | None, client_address: str
+    ) -> str | None:
+        self.newest_reads += 1
+        if self.fail_newest_reads:
+            raise RuntimeError("store is unreachable")
+        return self.newest.get((channel, our_identity, client_address))
 
 
 def install_store(monkeypatch, store) -> None:

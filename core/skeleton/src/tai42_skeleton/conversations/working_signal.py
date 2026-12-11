@@ -14,21 +14,23 @@ One loop runs per run id, in one detached task:
 
 The loop pauses while a question the run waits on stands, whoever answers it and however it was
 delivered (:func:`question_sent`, cleared by :func:`question_answered`, :func:`question_withdrawn`
-or :func:`resumed`), and never ends for it. Only an answer from the loop's own user lends the
-answering message's id to the indicator.
+or :func:`resumed`), and never ends for it. The indicator refers to the conversation's newest
+inbound message, read from the conversation store at each frame.
 One stretch of showing the indicator runs at most the conversations ceiling; at the ceiling the
 indicator is cleared and the loop waits, dormant, for the next stretch. Every public call is a
 synchronous enqueue the loop task applies in arrival order once it knows its user, and never
 raises to its caller: the indicator is a cosmetic, so a fault is logged and the run is
 unaffected. The loop ends on its own when its record leaves the in-flight delivery states (read
 before a stretch's first assert and at every refresh; a cross-process send), when a read it
-needs fails, and after three asserts in a row fail. Every channel's indicator lapses on its own
-within its advertised lifetime, so a clear that never lands leaves it shown no longer than that.
+needs fails (the newest inbound's read among them), and after three asserts in a row fail. Every
+channel's indicator lapses on its own within its advertised lifetime, so a clear that never lands
+leaves it shown no longer than that.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import time
@@ -70,7 +72,6 @@ class _Release:
 @dataclass(frozen=True)
 class _Resumed:
     interaction_id: str
-    medium_message_id: str | None
     pending: tuple[str, ...]
 
 
@@ -81,10 +82,9 @@ class _QuestionSent:
 
 @dataclass(frozen=True)
 class _QuestionClosed:
-    """A question no longer stands: answered (with the answering message's id, if any) or withdrawn."""
+    """A question no longer stands: answered or withdrawn."""
 
     interaction_id: str
-    medium_message_id: str | None
 
 
 _Event = _Release | _Resumed | _QuestionSent | _QuestionClosed
@@ -135,7 +135,6 @@ class _RunSignal:
         self.thread_id = thread_id
         self.holds = holds
         self.target: _Target | None = None
-        self.inbound_message_id: str | None = None
         # The run's standing questions, whoever each went to.
         self.standing: set[str] = set()
         # ``None`` while dormant or paused; else the end of the running stretch.
@@ -181,7 +180,6 @@ class _RunSignal:
         """Know the turn's user at once and open its first stretch as its target starts running."""
         assert record.channel is not None  # noqa: S101 (start_turn starts no loop without a channel)
         self.target = (record.channel, record.our_identity, record.client_address)
-        self.inbound_message_id = record.provider_message_id
         self._configure(channel, expiry)
         self._open_stretch()
 
@@ -233,7 +231,9 @@ class _RunSignal:
             # a new loop instead of joining this one.
             if _SIGNALS.get(self.run_id) is self:
                 del _SIGNALS[self.run_id]
-            await self._clear()
+            # A failed read of the newest inbound was logged where it failed.
+            with contextlib.suppress(_LoopEndError):
+                await self._clear()
 
     async def _serve(self) -> None:
         await self._drain()
@@ -306,43 +306,17 @@ class _RunSignal:
                 if event.interaction_id not in self.standing:
                     continue
                 self.standing.discard(event.interaction_id)
-                await self._adopt_answer(event.interaction_id, event.medium_message_id)
                 if not self.standing and self.stretch_deadline is None:
                     self._open_stretch()
 
     async def _apply_resumed(self, event: _Resumed) -> None:
         self.standing.discard(event.interaction_id)
         self.standing.update(event.pending)
-        await self._adopt_answer(event.interaction_id, event.medium_message_id)
         if self.standing:
             await self._pause()
             return
         if self.stretch_deadline is None:
             self._open_stretch()
-
-    async def _adopt_answer(self, interaction_id: str, medium_message_id: str | None) -> None:
-        """Make the answering message the one the indicator refers to, when the loop's user sent it."""
-        if medium_message_id is not None and await self._asked_on_target(interaction_id):
-            self.inbound_message_id = medium_message_id
-
-    async def _asked_on_target(self, interaction_id: str) -> bool:
-        """Whether the ask ``interaction_id`` went to this loop's user, read off its send record."""
-        try:
-            records = cache.get_conversations_manager().records
-            message_id = await records.ask_send_message_id(interaction_id)
-            record = None if message_id is None else await records.get_record(message_id)
-        except Exception:
-            logger.error(
-                "conversations: reading the send record of ask %s for the working signal of %s failed; "
-                "stopping the signal",
-                interaction_id,
-                self.run_id,
-                exc_info=True,
-            )
-            raise _LoopEndError from None
-        if record is None:
-            return False
-        return (record.channel, record.our_identity, record.client_address) == self.target
 
     def _open_stretch(self) -> None:
         now = _now()
@@ -376,6 +350,30 @@ class _RunSignal:
         if record is not None and record.delivery_status not in _IN_FLIGHT_STATUSES:
             raise _LoopEndError
 
+    async def _frame(self, *, active: bool) -> None:
+        """Send one indicator frame naming the newest message the loop's user sent on its conversation.
+
+        A failed read of that message ends the loop; a vendor fault propagates to the caller.
+        """
+        assert self.target is not None  # noqa: S101 (frames are sent only once the user is known)
+        try:
+            medium_message_id = await cache.get_conversations_manager().records.newest_inbound_message_id(*self.target)
+        except Exception:
+            logger.error(
+                "conversations: reading the newest inbound of thread %s for the working signal of %s failed; "
+                "stopping the signal",
+                self.thread_id,
+                self.run_id,
+                exc_info=True,
+            )
+            raise _LoopEndError from None
+        await self._channel.signal_working(
+            recipient=self.target[2],
+            sender_identity=self.target[1],
+            medium_message_id=medium_message_id,
+            active=active,
+        )
+
     async def _assert(self) -> None:
         """Assert the indicator once; three failures in a row end the loop.
 
@@ -387,12 +385,10 @@ class _RunSignal:
         shown_before = self.active_sent
         self.active_sent = True
         try:
-            await self._channel.signal_working(
-                recipient=self.target[2],
-                sender_identity=self.target[1],
-                provider_message_id=self.inbound_message_id,
-                active=True,
-            )
+            await self._frame(active=True)
+        except _LoopEndError:
+            self.active_sent = shown_before
+            raise
         except Exception:
             logger.warning(
                 "conversations: refreshing the working signal for %s on channel %s failed",
@@ -410,18 +406,16 @@ class _RunSignal:
     async def _clear(self) -> None:
         """Clear the indicator once, only when an assert started since the last clear began.
 
-        A vendor fault on the clear is logged, never raised.
+        A vendor fault on the clear is logged, never raised; a failed read of the newest inbound
+        ends the loop like an assert's.
         """
         if not self.active_sent or self.target is None:
             return
         self.active_sent = False
         try:
-            await self._channel.signal_working(
-                recipient=self.target[2],
-                sender_identity=self.target[1],
-                provider_message_id=self.inbound_message_id,
-                active=False,
-            )
+            await self._frame(active=False)
+        except _LoopEndError:
+            raise
         except Exception:
             logger.warning(
                 "conversations: clearing the working signal for %s on channel %s failed",
@@ -499,16 +493,15 @@ def _held(signal: _RunSignal) -> Iterator[None]:
         signal.release()
 
 
-def resumed(run_id: str, interaction_id: str, *, medium_message_id: str | None, pending: Sequence[str]) -> None:
+def resumed(run_id: str, interaction_id: str, *, pending: Sequence[str]) -> None:
     """A drive claimed ``interaction_id``'s answer; ``pending`` are the run's questions still open.
 
     Any of ``pending`` keeps it paused, whoever it went to; with none standing a new stretch opens,
-    showing the indicator again. The answering message's ``medium_message_id`` becomes the id the
-    indicator refers to when the answered question went to the loop's user.
+    showing the indicator again.
     """
     signal = _SIGNALS.get(run_id)
     if signal is not None:
-        signal.post(_Resumed(interaction_id, medium_message_id, tuple(pending)))
+        signal.post(_Resumed(interaction_id, tuple(pending)))
 
 
 def question_sent(run_id: str | None, interaction_id: str) -> None:
@@ -518,11 +511,11 @@ def question_sent(run_id: str | None, interaction_id: str) -> None:
         signal.post(_QuestionSent(interaction_id))
 
 
-def question_answered(run_id: str | None, interaction_id: str, medium_message_id: str | None) -> None:
-    """The question ``interaction_id`` was answered by the message ``medium_message_id``."""
+def question_answered(run_id: str | None, interaction_id: str) -> None:
+    """The question ``interaction_id`` was answered."""
     signal = None if run_id is None else _SIGNALS.get(run_id)
     if signal is not None:
-        signal.post(_QuestionClosed(interaction_id, medium_message_id))
+        signal.post(_QuestionClosed(interaction_id))
 
 
 def question_withdrawn(run_id: str | None, interaction_id: str) -> None:
@@ -533,7 +526,7 @@ def question_withdrawn(run_id: str | None, interaction_id: str) -> None:
     """
     signal = None if run_id is None else _SIGNALS.get(run_id)
     if signal is not None:
-        signal.post(_QuestionClosed(interaction_id, None))
+        signal.post(_QuestionClosed(interaction_id))
 
 
 def stop(run_id: str) -> None:

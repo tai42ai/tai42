@@ -1,4 +1,4 @@
-"""Async-park probe tools: the consumer-driver parks, the shared multi-park super-step
+"""Async-park probe tools: the consumer-driver parks, the shared multi-park step
 barrier, the agent async-park leg, and a pausing tool that ends on a resume-buffered partial.
 Each registers at import via ``@tai42_app.tools.tool`` and exposes an ``e2e_record`` Redis
 observable or its return value."""
@@ -160,8 +160,8 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any) -> dict:
     return {"branch": branch}
 
 
-# The N-park super-step barrier the multi-suspend leg drives. Three async parks are
-# minted in ONE driver call (one logical super-step); each fires the shared
+# The N-park step barrier the multi-suspend leg drives. Three async parks are
+# minted in ONE driver call (one logical step); each fires the shared
 # ``e2e_async_multipark_resume`` continuation on whichever worker resolves it. The
 # continuation receives only ``{interaction_id, ask_result}`` (consumer-agnostic), so the driver
 # routes each park's interaction id to its barrier slot on the probe channel.
@@ -184,7 +184,7 @@ async def e2e_async_multipark_driver(
     slow_seconds: float = 0.0,
     on_expiry: str = "kill",
 ) -> dict:
-    """Drive N concurrent async ``ask`` parks in ONE super-step (one driver call).
+    """Drive N concurrent async ``ask`` parks in ONE step (one driver call).
 
     For each slot it binds ``e2e_async_multipark_resume`` as the resume continuation plus
     the synthetic park identity (``_ASYNC_PARK_IDENTITY``) and calls
@@ -242,7 +242,7 @@ async def e2e_async_multipark_driver(
 
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any) -> dict:
-    """The shared resume continuation for the multi-park super-step barrier.
+    """The shared resume continuation for the multi-park step barrier.
 
     Recovers its ``{super_step_id, slot, n}`` from the interaction-id route, then applies
     its result to the barrier hash with HSETNX — idempotent, so an at-least-once redelivery

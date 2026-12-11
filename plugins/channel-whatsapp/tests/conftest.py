@@ -916,8 +916,8 @@ _FORM_SCHEMA = {
     "type": "object",
     "properties": {
         "note": {"type": "string"},
-        "qty": {"type": "integer"},
-        "amount": {"type": "number"},
+        "level": {"type": "integer"},
+        "ratio": {"type": "number"},
         "agree": {"type": "boolean"},
     },
     "required": ["note"],

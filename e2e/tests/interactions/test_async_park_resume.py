@@ -28,7 +28,7 @@ The continuation RPUSHes ``{"branch", "value", "pid", "identity"}`` onto
 harness probe channel.
 
 The multi-park "barrier" exercised below is a PROBE STAND-IN playing the consumer
-role — the engine's real super-step barrier is a separate component. This leg proves
+role — a consumer's real step barrier is a separate component. This leg proves
 the platform park/resume seam under scrambled cross-worker resolution, not that
 barrier."""
 
@@ -77,13 +77,13 @@ async def _park(stack: TaiStack, question: str, expiry_seconds: float, on_expiry
 
 
 async def _multipark_completion(stack: TaiStack, super_step_id: str) -> dict | None:
-    """The single super-step completion record for ``super_step_id``, or ``None`` until it
+    """The single step completion record for ``super_step_id``, or ``None`` until it
     lands. Fails loudly if the barrier ever mints more than one — exactly-once minting under
     scrambled resolution AND a concurrent redelivery is the whole point of this leg."""
     records = stack.records(f"multipark:{super_step_id}")
     if not records:
         return None
-    assert len(records) == 1, f"the super-step minted more than one completion: {records}"
+    assert len(records) == 1, f"the step minted more than one completion: {records}"
     return json.loads(records[0])
 
 
@@ -91,9 +91,9 @@ async def _multipark_completion(stack: TaiStack, super_step_id: str) -> dict | N
     "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1", "setting:INTERACTIONS_REDELIVERY_DELAY_SECONDS=1"
 )
 async def test_async_multipark_super_step_resolves_once(async_park_stack: TaiStack, uniq: Callable[[str], str]) -> None:
-    # The barrier here is a PROBE STAND-IN for the consumer role; the engine's real
-    # super-step barrier is a separate component. This asserts the park/resume seam, not it.
-    # Three concurrent async parks minted in ONE super-step (one driver call), resolved in
+    # The barrier here is a PROBE STAND-IN for the consumer role; a consumer's real
+    # step barrier is a separate component. This asserts the park/resume seam, not it.
+    # Three concurrent async parks minted in ONE step (one driver call), resolved in
     # scrambled order across real workers: slot 2 answered on B, slot 1 answered on A, slot 0
     # left to B's expiry reaper. Slot 1's continuation is held in flight past the 1s redelivery
     # delay so a redelivery LAPS the original fire — a concurrent redelivery during a live
@@ -129,7 +129,7 @@ async def test_async_multipark_super_step_resolves_once(async_park_stack: TaiSta
     completion = await wait_for_async(
         lambda: _multipark_completion(async_park_stack, super_step_id),
         deadline=25.0,
-        message="the multi-park super-step never minted its single completion",
+        message="the multi-park step never minted its single completion",
     )
     results = completion["results"]
     # Exactly one completion, carrying all three slot results — each slot applied once.

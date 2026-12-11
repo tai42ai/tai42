@@ -111,10 +111,23 @@ def test_send_only_states_are_refused_on_other_origins(status):
         )
 
 
-def test_turn_message_id_is_only_on_sends():
+def _operator(**overrides) -> ConversationRecord:
+    return _send(
+        origin="operator",
+        sent_by=None,
+        caller_principal="op-1",
+        delivery_status=DeliveryStatus.PENDING_DELIVERY,
+        **overrides,
+    )
+
+
+def test_turn_message_id_rides_a_send_or_a_completion():
     assert _send(turn_message_id="m-turn").turn_message_id == "m-turn"
+    assert _operator(operator_send=False, turn_message_id="m-turn").turn_message_id == "m-turn"
     with pytest.raises(ValueError, match="turn_message_id"):
         _client(delivery_status=DeliveryStatus.PENDING_DELIVERY, turn_message_id="m-turn")
+    with pytest.raises(ValueError, match="turn_message_id"):
+        _operator(operator_send=True, turn_message_id="m-turn")
 
 
 def test_ask_fields_ride_only_an_ask_send():

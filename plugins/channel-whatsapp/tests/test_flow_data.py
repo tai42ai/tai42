@@ -32,6 +32,8 @@ from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, cache_end
 from tai42_channel_whatsapp.flow_crypto import request_plaintext_max_bytes
 from tai42_channel_whatsapp.flow_form_sidecar import cache_flow_form
 from tai42_channel_whatsapp.flows import build_form_flow, form_date_bounds
+from tai42_channel_whatsapp.flows_components import payload_labels
+from tai42_channel_whatsapp.flows_dates import schema_without_date_bound_values
 from tai42_channel_whatsapp.flows_endpoint import ENDPOINT_BODY_MAX_BYTES, echoed_screen_data_max_bytes
 from tai42_channel_whatsapp.flows_resolve import pages_without_picture_content
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
@@ -75,7 +77,7 @@ _SCHEMA = {
     "type": "object",
     "properties": {
         "tier": {"type": "string", "enum": ["g", "s"]},
-        "qty": {"type": "integer"},
+        "level": {"type": "integer"},
         "total": {"type": "string"},
     },
     "required": ["tier"],
@@ -204,7 +206,7 @@ async def test_field_changed_routes_to_react_and_applies_the_update(
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g", "qty": "5"},
+        "data": {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g", "level": "5"},
     }
     request, aes_key, iv = _request(payload)
     response = await flow_handler(request)
@@ -213,7 +215,7 @@ async def test_field_changed_routes_to_react_and_applies_the_update(
     assert call["interaction_id"] == _TOKEN
     assert call["event"] == FieldChangedEvent(field="tier")
     # The number field was coerced; the markers were stripped from the partial values.
-    assert call["partial_values"] == {"tier": "g", "qty": 5}
+    assert call["partial_values"] == {"tier": "g", "level": 5}
     out = _decrypt_response(response, aes_key, iv)
     assert out["screen"] == "SCREEN_A"
     assert out["data"]["tier__ds"] == [{"id": "g", "title": "Gold"}]
@@ -227,8 +229,8 @@ async def test_a_field_changed_answer_is_the_screens_whole_data_with_the_update_
     screen_data = {
         "tier__init": "",
         "tier__ds": [{"id": "g", "title": "g"}, {"id": "s", "title": "s"}],
-        "qty__init": "",
-        "qty__err": "",
+        "level__init": "",
+        "level__err": "",
         "total__init": "preset",
         "total__err": "",
     }
@@ -240,7 +242,7 @@ async def test_a_field_changed_answer_is_the_screens_whole_data_with_the_update_
             "tai42_event": "field_changed",
             "tai42_field": "tier",
             "tier": "g",
-            "qty": "5",
+            "level": "5",
             "total": "typed",
             **screen_data,
         },
@@ -253,7 +255,7 @@ async def test_a_field_changed_answer_is_the_screens_whole_data_with_the_update_
             **screen_data,
             "tier__init": "g",
             "tier__ds": [{"id": "g", "title": "Gold"}],
-            "qty__init": "5",
+            "level__init": "5",
             "total__init": "typed",
         },
     }
@@ -264,7 +266,7 @@ async def test_a_failed_reaction_keeps_the_screens_whole_data(
 ):
     await _seed(fake_redis)
     stub_app.interactions.react_error = RuntimeError("handler blew up")
-    screen_data = {"tier__init": "", "tier__ds": [{"id": "g", "title": "g"}], "qty__init": "", "total__init": ""}
+    screen_data = {"tier__init": "", "tier__ds": [{"id": "g", "title": "g"}], "level__init": "", "total__init": ""}
     payload = {
         "action": "data_exchange",
         "flow_token": _TOKEN,
@@ -294,7 +296,7 @@ async def test_reaction_option_second_line_rides_the_data_source(
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g", "qty": "5"},
+        "data": {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g", "level": "5"},
     }
     request, aes_key, iv = _request(payload)
     response = await flow_handler(request)
@@ -315,7 +317,7 @@ async def test_reaction_option_second_line_folds_onto_a_chip_title(
         "type": "object",
         "properties": {
             "tier": {"type": "string", "enum": ["g", "s", "b"], "control": "chips"},
-            "qty": {"type": "integer"},
+            "level": {"type": "integer"},
         },
     }
     await cache_endpoint_form(_TOKEN, _reacting_form(schema, None), datetime.now(UTC) + timedelta(minutes=5))
@@ -326,7 +328,7 @@ async def test_reaction_option_second_line_folds_onto_a_chip_title(
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {"tai42_event": "field_changed", "tai42_field": "qty", "qty": "5"},
+        "data": {"tai42_event": "field_changed", "tai42_field": "level", "level": "5"},
     }
     request, aes_key, iv = _request(payload)
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
@@ -346,7 +348,7 @@ async def test_reaction_option_description_over_cap_surfaces_the_vendor_error(
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g", "qty": "5"},
+        "data": {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g", "level": "5"},
     }
     request, aes_key, iv = _request(payload)
     response = await flow_handler(request)
@@ -452,7 +454,7 @@ async def test_page_advance_moves_to_the_next_screen_with_collected_values(
     pages = [
         {
             "title": "First",
-            "elements": [{"kind": "field", "name": "tier"}, {"kind": "field", "name": "qty"}],
+            "elements": [{"kind": "field", "name": "tier"}, {"kind": "field", "name": "level"}],
             "kind": "input",
         },
         {"title": "Second", "elements": [{"kind": "field", "name": "total"}], "kind": "input"},
@@ -464,14 +466,14 @@ async def test_page_advance_moves_to_the_next_screen_with_collected_values(
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {"tai42_event": "page_advanced", "tai42_page": "First", "tier": "g", "qty": "5"},
+        "data": {"tai42_event": "page_advanced", "tai42_page": "First", "tier": "g", "level": "5"},
     }
     request, aes_key, iv = _request(payload)
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SCREEN_B"
     # The collected values ride forward as their __val carriers.
     assert out["data"]["tier__val"] == "g"
-    assert out["data"]["qty__val"] == "5"
+    assert out["data"]["level__val"] == "5"
 
 
 async def test_page_advance_answers_the_next_screens_display_slots(
@@ -485,7 +487,7 @@ async def test_page_advance_answers_the_next_screens_display_slots(
             "elements": [
                 {"kind": "body", "slot": "a"},
                 {"kind": "field", "name": "tier"},
-                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "level"},
             ],
             "kind": "input",
         },
@@ -502,7 +504,7 @@ async def test_page_advance_answers_the_next_screens_display_slots(
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {**entry_data, "tai42_event": "page_advanced", "tai42_page": "First", "tier": "g", "qty": "5"},
+        "data": {**entry_data, "tai42_event": "page_advanced", "tai42_page": "First", "tier": "g", "level": "5"},
     }
     request, aes_key, iv = _request(payload)
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
@@ -516,7 +518,7 @@ _START_PAGES = [
         "elements": [
             {"kind": "body", "slot": "a", "text": "A: 0"},
             {"kind": "field", "name": "tier"},
-            {"kind": "field", "name": "qty"},
+            {"kind": "field", "name": "level"},
         ],
         "kind": "input",
     },
@@ -545,7 +547,7 @@ async def test_page_advance_carries_the_next_slots_start_value_under_the_update(
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {**entry_data, "tai42_event": "page_advanced", "tai42_page": "First", "tier": "g", "qty": "5"},
+        "data": {**entry_data, "tai42_event": "page_advanced", "tai42_page": "First", "tier": "g", "level": "5"},
     }
     request, aes_key, iv = _request(payload)
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
@@ -630,7 +632,7 @@ def _first_page_picture_pages(src: str) -> list[dict[str, Any]]:
             ],
             "kind": "input",
         },
-        {"title": "Second", "elements": [{"kind": "field", "name": "qty"}], "kind": "input"},
+        {"title": "Second", "elements": [{"kind": "field", "name": "level"}], "kind": "input"},
     ]
 
 
@@ -740,7 +742,7 @@ async def test_display_slot_update_fills_the_slot_data_key(
             "elements": [
                 {"kind": "body", "slot": "summary"},
                 {"kind": "field", "name": "tier"},
-                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "level"},
                 {"kind": "field", "name": "total"},
             ],
             "kind": "input",
@@ -796,7 +798,7 @@ async def test_display_slot_update_writes_text_the_slot_data_declares(
                 {"kind": "body", "slot": "summary"},
                 {"kind": "image", "slot": "preview", "alt": "Preview"},
                 {"kind": "field", "name": "tier"},
-                {"kind": "field", "name": "qty"},
+                {"kind": "field", "name": "level"},
                 {"kind": "field", "name": "total"},
             ],
             "kind": "input",
@@ -836,7 +838,7 @@ async def test_field_changed_values_update_sets_the_field_init(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     await _seed(fake_redis)
-    stub_app.interactions.react_result = {"values": {"qty": 7}, "options": {"tier": [{"value": "g"}]}}
+    stub_app.interactions.react_result = {"values": {"level": 7}, "options": {"tier": [{"value": "g"}]}}
     payload = {
         "action": "data_exchange",
         "flow_token": _TOKEN,
@@ -845,7 +847,7 @@ async def test_field_changed_values_update_sets_the_field_init(
     }
     request, aes_key, iv = _request(payload)
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
-    assert out["data"]["qty__init"] == "7"
+    assert out["data"]["level__init"] == "7"
     # An option with no label falls back to its value for the title.
     assert out["data"]["tier__ds"] == [{"id": "g", "title": "g"}]
 
@@ -962,7 +964,7 @@ async def test_page_advance_applies_reaction_options_and_defaults_unfilled_val(
         {"title": "First", "elements": [{"kind": "field", "name": "tier"}], "kind": "input"},
         {
             "title": "Second",
-            "elements": [{"kind": "field", "name": "qty"}, {"kind": "field", "name": "total"}],
+            "elements": [{"kind": "field", "name": "level"}, {"kind": "field", "name": "total"}],
             "kind": "input",
         },
     ]
@@ -1284,21 +1286,21 @@ async def test_reaction_error_message_uses_the_field_title_not_the_key(
 ):
     schema = {
         "type": "object",
-        "properties": {"qty": {"type": "integer", "title": "Quantity"}},
-        "required": ["qty"],
+        "properties": {"level": {"type": "integer", "title": "Level"}},
+        "required": ["level"],
     }
     await cache_endpoint_form(_TOKEN, _reacting_form(schema, None), datetime.now(UTC) + timedelta(minutes=5))
-    stub_app.interactions.react_result = {"errors": {"qty": "must be at least 1"}}
+    stub_app.interactions.react_result = {"errors": {"level": "must be at least 1"}}
     payload = {
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {"tai42_event": "submitted", "qty": "0"},
+        "data": {"tai42_event": "submitted", "level": "0"},
     }
     request, aes_key, iv = _request(payload)
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     # The recipient reads the human label the field renders, not the raw schema key.
-    assert out["data"]["error_message"] == "Quantity: must be at least 1"
+    assert out["data"]["error_message"] == "Level: must be at least 1"
 
 
 async def test_reaction_error_message_falls_back_to_the_key_without_a_title(
@@ -1306,21 +1308,21 @@ async def test_reaction_error_message_falls_back_to_the_key_without_a_title(
 ):
     schema = {
         "type": "object",
-        "properties": {"qty": {"type": "integer"}},
-        "required": ["qty"],
+        "properties": {"level": {"type": "integer"}},
+        "required": ["level"],
     }
     await cache_endpoint_form(_TOKEN, _reacting_form(schema, None), datetime.now(UTC) + timedelta(minutes=5))
-    stub_app.interactions.react_result = {"errors": {"qty": "must be at least 1"}}
+    stub_app.interactions.react_result = {"errors": {"level": "must be at least 1"}}
     payload = {
         "action": "data_exchange",
         "flow_token": _TOKEN,
         "screen": "SCREEN_A",
-        "data": {"tai42_event": "submitted", "qty": "0"},
+        "data": {"tai42_event": "submitted", "level": "0"},
     }
     request, aes_key, iv = _request(payload)
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     # No title: the field renders under its key, and so does its error.
-    assert out["data"]["error_message"] == "qty: must be at least 1"
+    assert out["data"]["error_message"] == "level: must be at least 1"
 
 
 async def test_page_advance_forwards_a_merged_range_val_carrier(
@@ -1464,7 +1466,7 @@ _SHAPE_SCHEMA = {
     "properties": {
         "name": {"type": "string", "title": "Name"},
         "email": {"type": "string", "format": "email", "title": "Email address"},
-        "qty": {"type": "integer", "minimum": 1, "title": "Quantity"},
+        "level": {"type": "integer", "minimum": 1, "title": "Level"},
         "note": {"type": "string", "pattern": "^[a-z]+$"},
     },
     "required": ["name", "email"],
@@ -1476,8 +1478,8 @@ _SHAPE_PAGES = [
         "kind": "input",
     },
     {
-        "title": "Amounts",
-        "elements": [{"kind": "field", "name": "qty"}, {"kind": "field", "name": "note"}],
+        "title": "Ratios",
+        "elements": [{"kind": "field", "name": "level"}, {"kind": "field", "name": "note"}],
         "kind": "input",
     },
 ]
@@ -1510,8 +1512,8 @@ _CONTACT_DATA = {
     "name__err": "",
     "email__init": "",
     "email__err": "",
-    "qty__init": "",
-    "qty__err": "",
+    "level__init": "",
+    "level__err": "",
     "note__init": "",
     "note__err": "",
 }
@@ -1523,9 +1525,9 @@ _SHAPE_ADVANCE = {
     **_CONTACT_DATA,
 }
 # The second screen's whole data, as its footer carries it to the endpoint.
-_AMOUNTS_DATA = {
-    "qty__init": "",
-    "qty__err": "",
+_RATIOS_DATA = {
+    "level__init": "",
+    "level__err": "",
     "note__init": "",
     "note__err": "",
     "name__val": "alice",
@@ -1578,14 +1580,14 @@ async def test_a_clean_step_advances_to_a_next_screen_built_from_the_payload(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     await _seed_shaped()
-    data = {**_SHAPE_ADVANCE, "email": "alice@example.org", "qty__init": "3", "email__err": "Use name@example.com"}
+    data = {**_SHAPE_ADVANCE, "email": "alice@example.org", "level__init": "3", "email__err": "Use name@example.com"}
     request, aes_key, iv = _request(_shape_exchange(data))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out == {
         "screen": "SCREEN_B",
         "data": {
-            "qty__init": "3",
-            "qty__err": "",
+            "level__init": "3",
+            "level__err": "",
             "note__init": "",
             "note__err": "",
             "name__val": "alice",
@@ -1600,14 +1602,14 @@ async def test_a_submit_with_a_bad_minimum_refuses_on_the_screen(
 ):
     await _seed_shaped()
     stub = stub_app.interactions
-    stub.shape_errors = [_shape_error("qty", FormShapeKind.MINIMUM, "Enter a number of at least 1", minimum=1)]
+    stub.shape_errors = [_shape_error("level", FormShapeKind.MINIMUM, "Enter a number of at least 1", minimum=1)]
     data = {
         "tai42_event": "submitted",
-        "qty": "0",
+        "level": "0",
         "note": "ok",
         "name": "alice",
         "email": "alice@example.org",
-        **_AMOUNTS_DATA,
+        **_RATIOS_DATA,
         "note__err": "Not in the expected form",
     }
     request, aes_key, iv = _request(_shape_exchange(data, screen="SCREEN_B"))
@@ -1617,25 +1619,25 @@ async def test_a_submit_with_a_bad_minimum_refuses_on_the_screen(
     assert out == {
         "screen": "SCREEN_B",
         "data": {
-            **_AMOUNTS_DATA,
-            "qty__init": "0",
+            **_RATIOS_DATA,
+            "level__init": "0",
             "note__init": "ok",
-            "qty__err": channel_word(FormShapeKind.MINIMUM, {"minimum": 1}),
+            "level__err": channel_word(FormShapeKind.MINIMUM, {"minimum": 1}),
             "note__err": "",
-            "error_message": "Quantity: Enter a number of at least 1",
+            "error_message": "Level: Enter a number of at least 1",
         },
     }
     call = stub.shape_calls[-1]
     assert call["partial"] is False
     assert call["fields"] is None
-    assert call["values"] == {"qty": 0, "note": "ok", "name": "alice", "email": "alice@example.org"}
+    assert call["values"] == {"level": 0, "note": "ok", "name": "alice", "email": "alice@example.org"}
 
 
 async def test_a_clean_submit_completes_without_any_reaction(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     await _seed_shaped()
-    data = {"tai42_event": "submitted", "qty": "2", "note": "", "name": "alice", "email": "alice@example.org"}
+    data = {"tai42_event": "submitted", "level": "2", "note": "", "name": "alice", "email": "alice@example.org"}
     request, aes_key, iv = _request(_shape_exchange(data, screen="SCREEN_B"))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SUCCESS"
@@ -1644,9 +1646,13 @@ async def test_a_clean_submit_completes_without_any_reaction(
         "flow_token": _SHAPE_TOKEN,
         "Name": "alice",
         "Email address": "alice@example.org",
-        "Quantity": 2,
+        "Level": 2,
     }
-    assert stub_app.interactions.shape_calls[-1]["values"] == {"qty": 2, "name": "alice", "email": "alice@example.org"}
+    assert stub_app.interactions.shape_calls[-1]["values"] == {
+        "level": 2,
+        "name": "alice",
+        "email": "alice@example.org",
+    }
     assert stub_app.interactions.react_calls == []
 
 
@@ -1654,21 +1660,21 @@ async def test_a_clean_submit_a_reaction_refuses_clears_the_screens_field_senten
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
     await _seed_shaped(reactions={"submitted": True})
-    stub_app.interactions.react_result = {"errors": {"qty": "sold out"}}
+    stub_app.interactions.react_result = {"errors": {"level": "too high"}}
     data = {
         "tai42_event": "submitted",
-        "qty": "2",
+        "level": "2",
         "note": "ok",
         "name": "alice",
         "email": "alice@example.org",
-        **_AMOUNTS_DATA,
-        "qty__err": "Enter a number",
+        **_RATIOS_DATA,
+        "level__err": "Enter a number",
     }
     request, aes_key, iv = _request(_shape_exchange(data, screen="SCREEN_B"))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out == {
         "screen": "SCREEN_B",
-        "data": {**_AMOUNTS_DATA, "qty__init": "2", "note__init": "ok", "error_message": "Quantity: sold out"},
+        "data": {**_RATIOS_DATA, "level__init": "2", "note__init": "ok", "error_message": "Level: too high"},
     }
 
 
@@ -1686,7 +1692,7 @@ async def test_a_declared_reaction_runs_only_after_a_clean_shape_check(
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SCREEN_B"
     assert stub.react_calls[-1]["event"] == PageAdvancedEvent(page="Contact")
-    data = {"tai42_event": "submitted", "qty": "2", "name": "alice", "email": "alice@example.org"}
+    data = {"tai42_event": "submitted", "level": "2", "name": "alice", "email": "alice@example.org"}
     request, aes_key, iv = _request(_shape_exchange(data, screen="SCREEN_B"))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SUCCESS"
@@ -1696,7 +1702,7 @@ async def test_a_declared_reaction_runs_only_after_a_clean_shape_check(
 async def test_an_undeclared_page_advance_is_a_shape_check_only_advance(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
-    await _seed_shaped(reactions={"page_advanced": ["Amounts"]})
+    await _seed_shaped(reactions={"page_advanced": ["Ratios"]})
     request, aes_key, iv = _request(_shape_exchange({**_SHAPE_ADVANCE, "email": "alice@example.org"}))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SCREEN_B"
@@ -1723,18 +1729,18 @@ async def test_a_notify_form_resolves_its_sidecar_and_reads_its_sentences_from_t
 ):
     monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", "waba-1")
     reset_all_settings()
-    names = {"Name": "name", "Email address": "email", "Quantity": "qty", "note": "note"}
+    names = {"Name": "name", "Email address": "email", "Level": "level", "note": "note"}
     await cache_flow_form(
         "waba-1", "hash1", _SHAPE_SCHEMA, names, _SHAPE_PAGES, [], form_date_bounds(_SHAPE_SCHEMA, _SHAPE_PAGES)
     )
     token = "tai42-nf:hash1:nonce1"
     stub_app.interactions.shape_errors = [_shape_error("email", FormShapeKind.FORMAT, "Enter a valid email address")]
-    data = {**_SHAPE_ADVANCE, "email__invalid": "Use your work address", "qty__invalid": ""}
+    data = {**_SHAPE_ADVANCE, "email__invalid": "Use your work address", "level__invalid": ""}
     request, aes_key, iv = _request(_shape_exchange(data, token=token))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["data"]["email__err"] == "Use your work address"
     stub_app.interactions.shape_errors = []
-    data = {"tai42_event": "submitted", "qty": "2", "name": "alice", "email": "a@b.co", "qty__invalid": ""}
+    data = {"tai42_event": "submitted", "level": "2", "name": "alice", "email": "a@b.co", "level__invalid": ""}
     request, aes_key, iv = _request(_shape_exchange(data, screen="SCREEN_B", token=token))
     out = _decrypt_response(await flow_handler(request), aes_key, iv)
     assert out["screen"] == "SUCCESS"
@@ -2363,7 +2369,7 @@ async def test_an_ask_less_shape_refusal_shows_the_carried_error_line(
 ):
     monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", "waba-1")
     reset_all_settings()
-    names = {"Name": "name", "Email address": "email", "Quantity": "qty", "note": "note"}
+    names = {"Name": "name", "Email address": "email", "Level": "level", "note": "note"}
     await cache_flow_form(
         "waba-1", "hash1", _SHAPE_SCHEMA, names, _SHAPE_PAGES, [], form_date_bounds(_SHAPE_SCHEMA, _SHAPE_PAGES)
     )
@@ -2475,7 +2481,7 @@ async def test_an_ask_less_failure_draws_the_carried_update_failed(
 ):
     monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", "waba-1")
     reset_all_settings()
-    names = {"Name": "name", "Email address": "email", "Quantity": "qty", "note": "note"}
+    names = {"Name": "name", "Email address": "email", "Level": "level", "note": "note"}
     await cache_flow_form(
         "waba-1", "hash1", _SHAPE_SCHEMA, names, _SHAPE_PAGES, [], form_date_bounds(_SHAPE_SCHEMA, _SHAPE_PAGES)
     )
@@ -2517,7 +2523,7 @@ async def test_an_ask_less_missing_value_shows_the_carried_required_sentence(
 ):
     monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", "waba-1")
     reset_all_settings()
-    names = {"Name": "name", "Email address": "email", "Quantity": "qty", "note": "note"}
+    names = {"Name": "name", "Email address": "email", "Level": "level", "note": "note"}
     await cache_flow_form(
         "waba-1", "hash1", _SHAPE_SCHEMA, names, _SHAPE_PAGES, [], form_date_bounds(_SHAPE_SCHEMA, _SHAPE_PAGES)
     )
@@ -2556,7 +2562,7 @@ def _picture_slot_pages(*slots: str) -> list[dict[str, Any]]:
     return [
         {
             "title": "Form",
-            "elements": [*display, *({"kind": "field", "name": name} for name in ("tier", "qty", "total"))],
+            "elements": [*display, *({"kind": "field", "name": name} for name in ("tier", "level", "total"))],
             "kind": "input",
         }
     ]
@@ -3124,3 +3130,247 @@ async def test_an_asks_date_time_check_reads_its_own_per_send_schema(
     assert set(out["data"]) <= set(build_form_flow(_AT_SCHEMA, _AT_PAGES)[0]["screens"][1]["data"])
     # No control binds a date-time field's carriers and the ask's check reads its own schema, so none rides.
     assert not set(_AT_CARRIED) & set(out["data"])
+
+
+# --- a two-picker range: the END picker's lower bound follows the START after each exchange ----------
+
+_FLOOR_TOKEN = "int-floor-1"
+_FLOOR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "mode": {"type": "string", "enum": ["one", "two"], "title": "Mode"},
+        "start": {"type": "string", "format": "date", "title": "From"},
+        "end": {"type": "string", "format": "date", "rangeStart": "start", "minDate": "2026-04-01", "title": "To"},
+    },
+    "required": ["start", "end"],
+}
+# A review page keeps the pair two pickers on one screen.
+_FLOOR_PAGES = [
+    {
+        "title": "Dates",
+        "elements": [
+            {"kind": "field", "name": "mode"},
+            {"kind": "field", "name": "start"},
+            {"kind": "field", "name": "end"},
+        ],
+        "kind": "input",
+    },
+    {"title": "Check", "elements": [], "kind": "review"},
+]
+# The pair split over two screens: the START collected first, the END drawn next.
+_FLOOR_SPLIT_PAGES = [
+    {
+        "title": "From",
+        "elements": [{"kind": "field", "name": "mode"}, {"kind": "field", "name": "start"}],
+        "kind": "input",
+    },
+    {"title": "To", "elements": [{"kind": "field", "name": "end"}], "kind": "input"},
+]
+
+
+def _floor_schema(**start: Any) -> dict[str, Any]:
+    properties = dict(_FLOOR_SCHEMA["properties"])
+    properties["start"] = {**properties["start"], **start}
+    return {**_FLOOR_SCHEMA, "properties": properties}
+
+
+async def _seed_floor(
+    schema: dict[str, Any] | None = None,
+    pages: list[dict[str, Any]] | None = None,
+    reactions: dict[str, Any] | None = None,
+) -> None:
+    form = EndpointForm(
+        schema=schema or _FLOOR_SCHEMA,
+        pages=pages or _FLOOR_PAGES,
+        reactions=reactions,
+        option_fields=[],
+        invalid={},
+        required={},
+        lines={},
+    )
+    await cache_endpoint_form(_FLOOR_TOKEN, form, datetime.now(UTC) + timedelta(minutes=5))
+
+
+def _floor_screen_data(schema: dict[str, Any] | None = None, pages: list[dict[str, Any]] | None = None) -> dict:
+    # The entry screen's whole data as the send started it, which every action of the screen echoes.
+    return build_flow_data(schema or _FLOOR_SCHEMA, {}, {}, pages or _FLOOR_PAGES)
+
+
+def _start_picked(start: str, mode: str = "one", **extra: Any) -> dict[str, Any]:
+    return {
+        "tai42_event": "field_changed",
+        "tai42_field": "start",
+        "mode": mode,
+        "start": start,
+        "end": "",
+        **_floor_screen_data(),
+        **extra,
+    }
+
+
+async def test_a_start_pick_without_a_reaction_floors_the_end_picker_on_the_same_screen(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _seed_floor()
+    request, aes_key, iv = _request(_shape_exchange(_start_picked("2026-05-04"), token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["screen"] == "SCREEN_A"
+    assert "error_message" not in out["data"]
+    assert out["data"]["end__floor"] == "2026-05-04"
+    assert out["data"]["start__init"] == "2026-05-04"
+    # The form declares no reaction: the exchange runs none.
+    assert stub_app.interactions.react_calls == []
+    assert set(out["data"]) <= set(build_form_flow(_FLOOR_SCHEMA, _FLOOR_PAGES)[0]["screens"][0]["data"])
+
+
+async def test_a_start_before_the_ends_own_min_date_leaves_the_own_min_date_as_the_floor(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _seed_floor()
+    request, aes_key, iv = _request(_shape_exchange(_start_picked("2026-03-02"), token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["data"]["end__floor"] == "2026-04-01"
+
+
+async def test_a_hidden_start_gives_the_end_picker_no_floor(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    schema = _floor_schema(visibleWhen={"field": "mode", "equals": "two"})
+    await _seed_floor(schema)
+    data = {**_start_picked("2026-05-04", mode="one"), **_floor_screen_data(schema)}
+    request, aes_key, iv = _request(_shape_exchange(data, token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["data"]["end__floor"] == "2026-04-01"
+
+
+async def test_an_exchange_from_a_field_that_neither_reacts_nor_floors_is_the_vendor_error(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _seed_floor()
+    data = {**_start_picked("2026-05-04"), "tai42_field": "end"}
+    request, aes_key, iv = _request(_shape_exchange(data, token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["data"]["error_message"]
+    # The vendor-error answer floors the END picker from the START the screen shows.
+    assert out["data"]["end__floor"] == "2026-05-04"
+
+
+async def test_a_start_a_reaction_sets_floors_the_end_picker(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _seed_floor(reactions={"field_changed": ["mode"], "page_advanced": [], "submitted": False, "choices": []})
+    stub_app.interactions.react_result = {"values": {"start": "2026-05-06"}}
+    data = {**_start_picked(""), "tai42_field": "mode", "mode": "two"}
+    request, aes_key, iv = _request(_shape_exchange(data, token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["data"]["start__init"] == "2026-05-06"
+    assert out["data"]["end__floor"] == "2026-05-06"
+
+
+async def test_a_caller_reaction_on_the_start_runs_and_the_floor_still_follows(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _seed_floor(reactions={"field_changed": ["start"], "page_advanced": [], "submitted": False, "choices": []})
+    request, aes_key, iv = _request(_shape_exchange(_start_picked("2026-05-04"), token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert stub_app.interactions.react_calls[-1]["event"] == FieldChangedEvent(field="start")
+    assert out["data"]["end__floor"] == "2026-05-04"
+
+
+@pytest.mark.parametrize(
+    "react_error", [FormReactionHandlerError("the lookup timed out"), RuntimeError("handler blew up")]
+)
+async def test_a_failed_caller_reaction_on_the_start_still_floors_the_end_picker_from_the_start_shown(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, react_error: BaseException
+):
+    await _seed_floor(reactions={"field_changed": ["start"], "page_advanced": [], "submitted": False, "choices": []})
+    stub_app.interactions.react_error = react_error
+    # The previous exchange floored the END at an earlier pick; the person now picks an earlier START.
+    data = _start_picked("2026-05-02", end__floor="2026-05-10")
+    request, aes_key, iv = _request(_shape_exchange(data, token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["data"]["error_message"]
+    assert out["data"]["start__init"] == "2026-05-02"
+    assert out["data"]["end__floor"] == "2026-05-02"
+
+
+async def test_a_refused_step_keeps_the_order_sentence_and_refreshes_the_floor(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _seed_floor()
+    order = _shape_error("end", FormShapeKind.RANGE_ORDER, "The end comes before the start", rangeStart="start")
+    stub_app.interactions.shape_errors = [order]
+    data = {
+        **_floor_screen_data(),
+        "tai42_event": "page_advanced",
+        "tai42_page": "Dates",
+        "mode": "one",
+        "start": "2026-05-04",
+        "end": "2026-04-20",
+    }
+    request, aes_key, iv = _request(_shape_exchange(data, token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["screen"] == "SCREEN_A"
+    assert out["data"]["end__floor"] == "2026-05-04"
+    assert out["data"]["end__init"] == "2026-04-20"
+    assert out["data"]["end__err"] == channel_word(FormShapeKind.RANGE_ORDER, order.params)
+    # The check reads the declared bound, never the drawn floor.
+    assert _checked_property(stub_app, "end")["minDate"] == "2026-04-01"
+
+
+async def test_an_advance_floors_the_next_screens_end_picker_from_the_collected_start(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
+):
+    await _seed_floor(pages=_FLOOR_SPLIT_PAGES)
+    data = {
+        **_floor_screen_data(pages=_FLOOR_SPLIT_PAGES),
+        "tai42_event": "page_advanced",
+        "tai42_page": "From",
+        "mode": "one",
+        "start": "2026-05-04",
+    }
+    request, aes_key, iv = _request(_shape_exchange(data, token=_FLOOR_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["screen"] == "SCREEN_B"
+    assert out["data"]["end__floor"] == "2026-05-04"
+    # An ask's END binds its floor; its declared minDate rides nothing.
+    assert "end__min" not in out["data"]
+    assert set(out["data"]) <= set(build_form_flow(_FLOOR_SCHEMA, _FLOOR_SPLIT_PAGES)[0]["screens"][1]["data"])
+
+
+async def test_an_ask_less_start_pick_floors_the_end_picker_and_keeps_the_read_back_bound(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, monkeypatch
+):
+    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", "waba-1")
+    reset_all_settings()
+    names = {label: key for key, label in payload_labels(_FLOOR_SCHEMA["properties"]).items()}
+    declared = form_date_bounds(_FLOOR_SCHEMA, _FLOOR_PAGES)
+    stripped = schema_without_date_bound_values(_FLOOR_SCHEMA)
+    await cache_flow_form("waba-1", "hash1", stripped, names, _FLOOR_PAGES, [], declared)
+    screen_data = build_flow_data(_FLOOR_SCHEMA, {}, {}, _FLOOR_PAGES, askless=True)
+    assert screen_data["end__min"] == "2026-04-01"
+    data = {**_start_picked("2026-05-04"), **screen_data}
+    request, aes_key, iv = _request(_shape_exchange(data, token=_NOTIFY_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert "error_message" not in out["data"]
+    assert out["data"]["end__floor"] == "2026-05-04"
+    assert out["data"]["end__min"] == "2026-04-01"
+
+
+async def test_an_ask_less_request_lacking_a_bound_carrier_keeps_the_echoed_floor(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, monkeypatch
+):
+    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", "waba-1")
+    reset_all_settings()
+    names = {label: key for key, label in payload_labels(_FLOOR_SCHEMA["properties"]).items()}
+    declared = form_date_bounds(_FLOOR_SCHEMA, _FLOOR_PAGES)
+    stripped = schema_without_date_bound_values(_FLOOR_SCHEMA)
+    await cache_flow_form("waba-1", "hash1", stripped, names, _FLOOR_PAGES, [], declared)
+    screen_data = build_flow_data(_FLOOR_SCHEMA, {}, {}, _FLOOR_PAGES, askless=True)
+    data = {**_start_picked("2026-05-04"), **screen_data, "end__floor": "2026-05-10"}
+    del data["end__min"]
+    request, aes_key, iv = _request(_shape_exchange(data, token=_NOTIFY_TOKEN))
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert out["data"]["error_message"]
+    # Without the form's bounds no floor can be drawn: the answer keeps the floor the request echoed.
+    assert out["data"]["end__floor"] == "2026-05-10"

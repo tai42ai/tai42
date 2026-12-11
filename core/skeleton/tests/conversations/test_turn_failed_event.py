@@ -61,10 +61,10 @@ class _RecordingHooksManager:
 
 class _FailingHooksManager:
     def __init__(self) -> None:
-        self.calls = 0
+        self.topics: list[str] = []
 
     async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.calls += 1
+        self.topics.append(topic)
         raise RuntimeError("hooks backend unreachable")
 
 
@@ -242,4 +242,4 @@ async def test_a_hooks_manager_fault_leaves_the_failed_turn_stored_as_it_was(env
     assert record.answer_status == "error"
     assert record.error == failed_outcome_detail(_OUTCOME)
     assert [n.message for n in channel.sends] == [_ROUTE_TEXT]
-    assert hooks.calls == 1
+    assert hooks.topics.count(TURN_FAILED_EVENT_TOPIC) == 1

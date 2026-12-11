@@ -1,4 +1,7 @@
-"""The builtin subject-state tools: ``state_read`` / ``state_replace`` / ``state_merge`` / ``state_apply``.
+"""The builtin subject-state tools: read, replace, merge, apply ops, and apply a named program.
+
+The five tools are ``state_read``, ``state_replace``, ``state_merge``, ``state_apply`` and
+``state_apply_program``.
 
 LLM-facing shims over the door-agnostic ``tai42_app.states`` facet that let an agent read and write
 the calling subject's document.
@@ -22,13 +25,14 @@ record.
 
 Write provenance follows the platform's chokepoint discipline: each tool
 supplies ONLY what it knows — its own name as ``consumer``, the run's session as
-``run_id``, and (for ``state_apply``) the ``op_id`` — in a
+``run_id``, the ``op_id`` (for ``state_apply`` and ``state_apply_program``) and the applied
+program's name (for ``state_apply_program``) — in a
 :class:`~tai42_contract.states.WriteOrigin`. The ``door``, ``actor`` and
 ``turn_id`` are stamped by the facet from the ambient context, never here, so the
 audit ledger cannot be forged by the tool.
 
 Like every builtin the module is opt-in: a deployment names it in a manifest
-``tools[].module`` entry to register the four tools.
+``tools[].module`` entry to register the five tools.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ from tai42_contract.tools import current_tool_invocation
 
 from tai42_skeleton.tools.attribution import get_run_attribution
 
-# The four tools return a record view / apply result as a JSON object, or ``None``
+# The five tools return a record view / apply result as a JSON object, or ``None``
 # (a ``state_read`` miss). A permissive wrap schema surfaces EVERY shape — a dict or
 # a null — in ``result.data``: the server wraps it as ``{"result": <value>}`` and the
 # client unwraps it back (a dict stays a dict, a null stays a null), mirroring the
@@ -53,18 +57,19 @@ _RESULT_SCHEMA: dict[str, Any] = {
 }
 
 
-def _origin(op_id: str | None = None) -> WriteOrigin:
+def _origin(op_id: str | None = None, meta: dict[str, Any] | None = None) -> WriteOrigin:
     """The consumer-only :class:`WriteOrigin` a state tool supplies.
 
     Carries the invoked tool's name as ``consumer``, the ambient run's ``session_id`` as ``run_id``
-    when a run is attributed, and the caller's ``op_id``. ``door``/``actor``/``turn_id`` are absent
-    — the facet stamps them from the ambient context, never the tool.
+    when a run is attributed, the caller's ``op_id`` and the tool's own ``meta``.
+    ``door``/``actor``/``turn_id`` are absent — the facet stamps them from the ambient context,
+    never the tool.
     """
     invocation = current_tool_invocation()
     attribution = get_run_attribution()
     return WriteOrigin(
         consumer=invocation.tool_name if invocation is not None else None,
-        meta=None,
+        meta=meta,
         run_id=attribution.session_id if attribution is not None else None,
         op_id=op_id,
     )
@@ -178,4 +183,48 @@ async def state_apply(
     """
     resolved = await tai42_app.states.resolve_subject(state, subject)
     result = await tai42_app.states.apply(state, resolved, ops, op_id=op_id, origin=_origin(op_id))
+    return result.model_dump(mode="json")
+
+
+@tai42_app.tools.tool(output_schema=_RESULT_SCHEMA, tags={"states"})
+async def state_apply_program(
+    state: str,
+    program: str,
+    input: Any = None,  # noqa: A002 - the program's ``$input``, named as the HTTP door's body names it
+    subject: dict[str, Any] | None = None,
+    op_id: str | None = None,
+) -> Any:
+    """Apply a named ``update``-purpose template_jq program to the calling subject's document for a state.
+
+    The tool twin of ``POST …/template-jq/{program}``: the program's jq runs over the record and
+    returns the op batch applied through the same chokepoint as ``state_apply``.
+
+    Args:
+        state: The declared state's name.
+        program: The program's name, or ``<template>.<name>`` when the name is declared by more
+            than one of the state's templates.
+        input: The program's ``$input``. When the program declares ``params`` it must be an
+            object carrying exactly those keys; a program that declares none accepts any value.
+        subject: The subject to address; see ``state_read``.
+        op_id: An optional idempotency key — a replayed ``op_id`` returns
+            ``applied=false`` without re-writing.
+
+    Returns:
+        The apply result — ``{name, applied, data, seq, skipped}`` — with the resulting
+        document when it applied and the guard-skipped ops otherwise.
+
+    Raises:
+        StateNotFoundError: No state is declared under ``state``, or no attached template
+            declares ``program``.
+        ValueValidationError: ``program`` is ambiguous unqualified or has the ``input``
+            purpose; ``input`` misses a declared key or carries an undeclared one; the program
+            fails to evaluate, returns no op batch, or the document fails the schema after it.
+        RegimeViolationError: An op's shape violates an attached path's regime.
+        SubjectRefusedError: No subject is in scope, or the subject is refused.
+        StatesNotConfiguredError: The states component's database is unbound.
+    """
+    resolved = await tai42_app.states.resolve_subject(state, subject)
+    result = await tai42_app.states.apply_template_jq(
+        state, resolved, program, input, op_id=op_id, origin=_origin(op_id, meta={"template_jq": program})
+    )
     return result.model_dump(mode="json")

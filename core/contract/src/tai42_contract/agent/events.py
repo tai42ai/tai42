@@ -130,9 +130,9 @@ class StructuredOutputUnresolvedFinal(StreamEvent):
 class RecursionLimitFinal(StreamEvent):
     """The run hit the graph's step (``recursion_limit``) ceiling before it finished. Terminal, non-fatal.
 
-    A runaway loop that exhausts the super-step budget ends with this typed,
+    A runaway loop that exhausts the step budget ends with this typed,
     readable outcome instead of a generic failure, so a caller or route can branch
-    on it. ``limit`` is the super-step ceiling that was hit; ``steps`` is what is
+    on it. ``limit`` is the step ceiling that was hit; ``steps`` is what is
     known of the step count when the graph reports it, else ``None``.
     """
 
@@ -170,7 +170,7 @@ class SuspendedFinal(StreamEvent):
     def to_suspended_interaction(self) -> SuspendedInteraction:
         """The park as the shared typed sentinel the platform's ``visit`` recognises by type.
 
-        It carries the whole super-step's two id lists, so ``visit`` normalises it per ask, and the
+        It carries the whole step's two id lists, so ``visit`` normalises it per ask, and the
         step's deadline. It carries NO ``resume_owner``: the parked run recorded its own resume
         state against those interactions and is the only thing the platform resumes for them, so no
         caller may adopt the park as its own.

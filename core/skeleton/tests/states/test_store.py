@@ -30,7 +30,7 @@ from tai42_skeleton.states.store.trace import (
 )
 from tai42_skeleton.states.templates.trace import inject_trace
 
-_STAMP = {"meta": {"node": "n1"}, "run": "r1", "turn": "t1", "inbound": "i1", "at": "2026-09-06T00:00:00+00:00"}
+_STAMP = {"meta": {"source": "s1"}, "run": "r1", "turn": "t1", "inbound": "i1", "at": "2026-09-06T00:00:00+00:00"}
 
 
 def _attachments() -> list[dict]:
@@ -123,7 +123,7 @@ def test_stamp_trace_noop_without_traced_paths() -> None:
     "origin",
     [
         CompletedOrigin(
-            consumer="probe", meta={"node": "n1"}, run_id="r1", door="conversation", turn_id="t1", inbound_id="i1"
+            consumer="probe", meta={"source": "s1"}, run_id="r1", door="conversation", turn_id="t1", inbound_id="i1"
         ),
         CompletedOrigin(consumer="probe", door="api"),
     ],

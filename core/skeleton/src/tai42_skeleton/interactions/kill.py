@@ -19,12 +19,12 @@ Per kill, in order:
   returns. A raise here propagates to the door;
 * the revoke of every OTHER park of the run, read off the run index (``run_members``), the same
   way — so every park of the run is revoked before any driver is told;
-* the completion of each revoked park's kill-due record: every node of it — the park id and each
+* the completion of each revoked park's kill-due record: every key of it — the park id and each
   chained-call key of its lineage — fired once through the kit kill seam (``fire_park_killed``),
-  where each driver ends the super-step that node belongs to and resumes and notifies nobody;
+  where each driver ends the step that key belongs to and resumes and notifies nobody;
   then the run's single terminal delivered through the platform ladder (``_deliver_terminal``),
   keyed by the run's ``completion_id`` so it lands once; then the record cleared. A completion
-  that cannot finish (a driver not ready, a node nobody owns yet, any fault) is logged and keeps
+  that cannot finish (a driver not ready, a key nobody owns yet, any fault) is logged and keeps
   its record for the reaper's redelivery; the door is not failed.
 
 The run's taken-down mark makes the facet refuse every resume face of the run and the park seam
@@ -166,24 +166,24 @@ async def _revoke(
 
 
 async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired: set[str]) -> None:
-    """Fire every node of ``due`` not yet in ``fired``, deliver the run's terminal, clear the record.
+    """Fire every key of ``due`` not yet in ``fired``, deliver the run's terminal, clear the record.
 
-    The nodes are the park id (fired with its ``continuation_tool``, so the driver that binds it
+    The keys are the park id (fired with its ``continuation_tool``, so the driver that binds it
     must own it) and each chained-call key of its lineage, nearest ancestor first (fired with no
-    tool: some parking driver must own it). A node joins ``fired`` only once every handler
-    returned, so a pass never fires a node twice and a raise leaves it to the redelivery. The
+    tool: some parking driver must own it). A key joins ``fired`` only once every handler
+    returned, so a pass never fires a key twice and a raise leaves it to the redelivery. The
     terminal is keyed by the run's ``completion_id``, so it lands once across every record of the
     run. A raise propagates and the record stands.
     """
-    for node in (due.interaction_id, *reversed(due.chain_keys)):
-        if node in fired:
+    for key in (due.interaction_id, *reversed(due.chain_keys)):
+        if key in fired:
             continue
         await fire_park_killed(
-            node,
+            key,
             due.reason,
-            continuation_tool=due.continuation_tool if node == due.interaction_id else None,
+            continuation_tool=due.continuation_tool if key == due.interaction_id else None,
         )
-        fired.add(node)
+        fired.add(key)
     await _deliver_terminal(
         store,
         interaction_id=due.interaction_id,
@@ -201,7 +201,7 @@ async def _finish_kill(r: Redis, store: InteractionStore, due: KillDue, walked: 
 
     Every park of the run not in ``walked`` (read off the run index) is revoked first, so no
     driver is told before the platform holds nothing of the run open. Each record is then
-    completed (:func:`_complete_kill`) with one shared ``fired`` set, so a node common to several
+    completed (:func:`_complete_kill`) with one shared ``fired`` set, so a key common to several
     parks is fired once per pass. Nothing here fails the caller: a completion that is not ready or
     raises is logged and keeps its own record, and a raise while revoking keeps ``due``'s record —
     the reaper redelivers each and the redelivery re-reads the run index.
@@ -272,7 +272,7 @@ async def kill_park(
     When this returns, the named park is revoked and its channel delivery withdrawn (a raise there
     propagates). Every other park of its run (``walked`` — the ids this walk already reached,
     shared across it — excepted) is revoked with :data:`KILL_ACT_ON_ANY`, and every revoked park's
-    nodes are fired and its terminal delivered; what cannot finish now keeps its kill-due record
+    keys are fired and its terminal delivered; what cannot finish now keeps its kill-due record
     for the reaper and never fails the door.
 
     ``terminal`` is the door's: :data:`~tai42_contract.interactions.PARK_COMPLETION_WITHDRAWN` for

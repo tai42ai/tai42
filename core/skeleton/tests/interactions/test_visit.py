@@ -326,7 +326,7 @@ async def test_asks_outcome_sentinel_derives_the_owner_when_the_run_reported_non
 
 
 async def test_asks_outcome_sentinel_raises_on_differing_resume_owners(store, fake_redis):
-    # One super-step has one resume owner; differing owners across its open ids is a corrupt step.
+    # One step has one resume owner; differing owners across its open ids is a corrupt step.
     await _seed_caller(store, fake_redis, "c1")
     await _seed_user(store, fake_redis, "u2", continuation_tool="other_tool")
 
