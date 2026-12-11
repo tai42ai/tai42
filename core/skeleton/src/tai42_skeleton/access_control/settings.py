@@ -4,7 +4,7 @@ import re
 from re import Pattern
 from typing import Any, ClassVar
 
-from pydantic import Field, SecretStr
+from pydantic import Field, PrivateAttr, SecretStr
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.access_control.identity import ReadinessTarget
 from tai42_kit.access_control.registry import get_identity_provider_factory
@@ -36,14 +36,32 @@ class AccessControlRedisSettings(RedisConnectionSettings):
     model_config = SettingsConfigDict(env_prefix="ACCESS_CONTROL_")
     env_prefix_owned: ClassVar[bool] = True
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
-    # Bound the connect phase too, so a black-holed redis fails the auth path fast
-    # instead of hanging on connect (``socket_timeout`` already bounds each read).
-    # Must be positive.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = 5
-    retry_on_timeout: bool = True
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the access-control store; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set "
+            "the auth gate has no store."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the access-control Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when unset."
+        ),
+    )
+    socket_connect_timeout: float | None = Field(
+        default=5, gt=0, description="Seconds a connect to the access-control Redis may take before the request fails."
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        description="Seconds one access-control Redis command may wait for its reply before the request fails.",
+    )
+    retry_on_timeout: bool = Field(
+        default=True,
+        description=(
+            "Whether an access-control Redis command that times out is retried; with no retry attempts set, once."
+        ),
+    )
 
 
 class AccessControlSettings(TaiBaseSettings):
@@ -52,36 +70,33 @@ class AccessControlSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="ACCESS_CONTROL_")
     env_prefix_owned: ClassVar[bool] = True
 
-    enable: bool = True
+    enable: bool = Field(
+        default=True, description="Whether requests are authenticated and authorized; false leaves every route open."
+    )
 
-    # The ordered token-resolution chain: the verifier tries each named provider in
-    # turn and the first to recognize a credential wins (a provider error propagates,
-    # never falls through). ``None`` (the default) is DERIVED: the chain is every
-    # registered identity provider (see :meth:`resolved_auth_providers`), so a
-    # deployment that registers any identity provider boots without naming one — the
-    # platform never hard-codes an implementation name here. An explicit JSON list
-    # (``ACCESS_CONTROL_AUTH_PROVIDERS='["a","b"]'``) overrides, fixing both the set
-    # and the order; an explicitly EMPTY list with the gate enabled is a
-    # misconfiguration rejected in ``model_post_init``, and a DERIVED-empty chain (the
-    # gate enabled with no identity provider registered) fails the boot probe loudly.
-    auth_providers: list[str] | None = None
-
-    # Runtime slot, NOT configuration: the application installs its
-    # ``AccountsAdminServices`` implementation here (at ``AuthAdapter`` construction)
-    # before any accounts-provider factory receives this settings object, so a plugin
-    # reaches it only as ``settings.admin`` (the contract's ``AccountsProviderSettings``
-    # Protocol) without importing the application. ``exclude=True`` keeps it out of the
-    # serialized model, and env parsing never populates it.
-    admin: Any = Field(default=None, exclude=True)
+    auth_providers: list[str] | None = Field(
+        default=None,
+        description=(
+            'Identity providers tried in order to recognize a credential, as a JSON list, for example ["a","b"]; '
+            "the first that recognizes it wins. Unset uses every registered provider, sorted by name; an empty list "
+            "is refused while access control is enabled."
+        ),
+    )
 
     # Infra: the redis connection is composed from the kit (a field, not a base),
     # so the feature config declares no connection fields of its own.
     redis: AccessControlRedisSettings = Field(default_factory=AccessControlRedisSettings)
 
-    cache_size: int = 5000
-    cache_ttl_seconds: int = 60
+    cache_size: int = Field(
+        default=5000, description="Most users whose policies and role grants are cached in each worker."
+    )
+    cache_ttl_seconds: int = Field(
+        default=60, description="Seconds a cached policy or role grant is kept before it is read again."
+    )
 
-    context_prefix: str = "ac:context:"
+    context_prefix: str = Field(
+        default="ac:context:", description="Redis key prefix of each user's live policy-condition data."
+    )
 
     # Setup-door gate keys on the AC Redis. The setup token itself and its dev-open
     # opt-out live on the separate ``SetupSettings`` (env ``TAI_SETUP_TOKEN`` /
@@ -89,46 +104,70 @@ class AccessControlSettings(TaiBaseSettings):
     # auto-token is fixed once at startup via SET NX on ``setup_token_key`` (shared across
     # workers, logged once by the winner) so ``POST /api/setup`` can initialize a fresh
     # deployment while access control is enabled and no principal exists yet.
-    setup_token_key: str = "ac:setup:token"  # noqa: S105 constant identifier, not a secret value
+    setup_token_key: str = Field(
+        default="ac:setup:token", description="Redis key holding the generated setup token shared by all workers."
+    )
 
     # The mint mutex: the existence-check-and-owner-mint runs under this single AC-Redis
     # lock, so two concurrent setups can never both initialize. The TTL is a crash-safety
     # ceiling (a dead holder's lock auto-expires), never the normal release path (the door
     # deletes its own lock on completion).
-    setup_lock_key: str = "ac:setup:lock"
-    setup_lock_ttl_seconds: int = 10
+    setup_lock_key: str = Field(
+        default="ac:setup:lock", description="Redis key of the lock that lets only one setup initialize the deployment."
+    )
+    setup_lock_ttl_seconds: int = Field(
+        default=10, description="Seconds the setup lock lives at most, so a crashed setup does not hold it forever."
+    )
 
     # Per-IP brute-force backoff on wrong-token attempts (failures-only, same posture as
     # the redeem/login throttles): a run of wrong tokens from one IP escalates a capped
     # backoff lock; while locked, attempts are refused WITHOUT comparing the token, and a
     # correct token clears the counter. Redis-backed so it holds across workers.
-    setup_throttle_fail_prefix: str = "ac:setup:fail:"
-    setup_throttle_lock_prefix: str = "ac:setup:throttle:"
-    setup_throttle_threshold: int = 5
-    setup_throttle_cap_seconds: int = 900
+    setup_throttle_fail_prefix: str = Field(
+        default="ac:setup:fail:", description="Redis key prefix of the per-address count of wrong setup tokens."
+    )
+    setup_throttle_lock_prefix: str = Field(
+        default="ac:setup:throttle:",
+        description="Redis key prefix of the per-address lock after too many wrong setup tokens.",
+    )
+    setup_throttle_threshold: int = Field(
+        default=5,
+        description="Wrong setup tokens in a row from one address before it is locked out with growing waits.",
+    )
+    setup_throttle_cap_seconds: int = Field(
+        default=900, description="Longest lockout in seconds after wrong setup tokens."
+    )
 
     # The claim-link store prefix: a one-time claim record lives at
     # ``ac:claim:<sha256(token)>`` as a TTL-bound Redis STRING holding the raw key it
     # hands out. That record is the single at-rest home of a raw key in the system —
     # findable only by hash (never by the raw token), single-use, and TTL-erased — so
     # the prefix is a settings field like every other ``ac:`` family, never a literal.
-    claim_prefix: str = "ac:claim:"
+    claim_prefix: str = Field(
+        default="ac:claim:",
+        description="Redis key prefix of one-time claim links, each stored under the hash of its token.",
+    )
 
-    # Claim-link lifetimes. A claim record carries raw key material, so a longer-lived
-    # record is a standing hazard: creation defaults to ``claim_link_ttl_seconds`` and
-    # accepts an optional per-link ttl capped at ``claim_link_max_ttl_seconds`` (the
-    # over-cap request is a loud 400, never a silent clamp). Both must be positive and
-    # the default must not exceed the ceiling — enforced in ``model_post_init``.
-    claim_link_ttl_seconds: int = 600
-    claim_link_max_ttl_seconds: int = 3600
+    claim_link_ttl_seconds: int = Field(
+        default=600,
+        description="Seconds a claim link lives when its creator sets no lifetime; must not exceed the maximum.",
+    )
+    claim_link_max_ttl_seconds: int = Field(
+        default=3600, description="Longest lifetime in seconds a claim link may be given; a longer request is refused."
+    )
 
     # A monotonically-bumped counter that gates the policy cache: every read of a
     # user's policy mixes the current value of this key into its cache key, so a
     # management edit that increments it forces a cross-worker cache miss on the
     # next read. Cheap single-key GET on the auth path; INCR on an edit.
-    policy_version_key: str = "ac:policy_version"
+    policy_version_key: str = Field(
+        default="ac:policy_version",
+        description="Redis key of the counter that invalidates every worker's policy cache when a policy changes.",
+    )
 
-    public_resource_id: str = "public"
+    public_resource_id: str = Field(
+        default="public", description="Resource id that marks a route as public, open without a credential."
+    )
 
     # Url prefixes that are never public: the access-control management surface must not
     # be usable to de-authenticate itself. Enforced on BOTH sides — ``pin_route_public``
@@ -141,73 +180,92 @@ class AccessControlSettings(TaiBaseSettings):
     # pins public — an authed registered route the operator chooses to open (e.g.
     # ``/metrics``), or a path a mounted app serves that the registry does not describe —
     # live outside this set; extend it to reserve further prefixes.
-    reserved_public_pin_prefixes: tuple[str, ...] = ("/api/auth",)
-
-    # An operator's own pre-auth surface (a login or static page the deployment serves
-    # outside the registered routes): url prefixes that are ALWAYS public. Resolution
-    # answers the public resource id for a path under one of these prefixes WITHOUT
-    # consulting the route table (the mirror image of ``reserved_public_pin_prefixes``:
-    # reserved = never public regardless of the table, always-public = public
-    # regardless of the table), and a credential presented on it is never verified. A
-    # registered route declares the same reach itself (``pre_auth=True``), so the platform
-    # sets none here. NEVER mount a post-auth route under one of these prefixes — a route
-    # that resolves public at runtime yet declares itself authed is rejected loudly at boot.
-    always_public_path_prefixes: tuple[str, ...] = ()
-
-    # The master switch for the SPA-shell public fallback tier. When on, a GET that
-    # reaches the last routing tier (no route matched), is not under a control-plane prefix,
-    # and is not in the DERIVED reserved set nor ``reserved_operational_supplement``,
-    # resolves to the public resource id so a deep-link refresh of an inner Studio route
-    # reaches the dataless index.html shell. A headless/API-only deployment turns it off.
-    spa_shell_public: bool = True
-
-    # A SMALL explicit supplement to the DERIVED reserved set: operational paths that the
-    # route registry does NOT surface as concrete non-``/api`` GET routes yet must stay
-    # gated (never served the SPA shell). The derived set (the registered non-``/api`` GET
-    # route paths) is primary and can never go stale; this exists only for paths outside
-    # it. ``/openapi.json`` is the conventional OpenAPI document URL — this app emits its
-    # spec offline via the CLI, so ``/openapi.json`` is not a live registered route, and
-    # reserving it keeps the fallback from serving the shell for that conventional path.
-    # Every entry is validated absolute + canonical + non-``/api``-overlapping below.
-    reserved_operational_supplement: tuple[str, ...] = ("/openapi.json",)
-
-    # The explicit, code-reviewed allowlist of ``authed=False`` non-``/api`` routes, ANY
-    # method, that are ALLOWED to be public by DECLARATION. Deny-by-default: an
-    # ``authed=False`` non-``/api`` route NOT listed here FAILS boot (a boot-log flag is not
-    # a control; a reviewer must consciously add a path here before boot accepts it as a
-    # publicly declared non-API door — a public GET page or a public POST ingress alike).
-    # Matched at REGISTRY level against each route's REGISTERED path, so a TEMPLATED public
-    # route is acknowledged by its template STRING (an ordinary key). The app's intentional
-    # public-by-declaration routes are so acknowledged by default: the operational probes
-    # (``/health``, ``/ready``), the webhook ingress door (``/universal_webhook/{topic}``),
-    # the trigger-link door (``/trigger/{token}``), the OAuth client-identity document
-    # (``/oauth/client-metadata.json``), the MCP protected-resource metadata documents MCP
-    # clients read before they sign in
-    # (``/.well-known/oauth-protected-resource/{endpoint_path:path}``), and the SPA
-    # history-fallback catch-all (``/{spa_path:path}``) that IS the public shell. A NEW such route halts boot until a
-    # reviewer acknowledges it. Entries must be absolute and canonical; the boot audit refuses
-    # one under a control-plane prefix (an acknowledged PUBLIC control-plane route is a
-    # contradiction).
-    acknowledged_public_routes: tuple[str, ...] = (
-        "/health",
-        "/ready",
-        "/universal_webhook/{topic}",
-        "/trigger/{token}",
-        "/oauth/client-metadata.json",
-        "/.well-known/oauth-protected-resource/{endpoint_path:path}",
-        "/{spa_path:path}",
+    reserved_public_pin_prefixes: tuple[str, ...] = Field(
+        default=("/api/auth",),
+        description=(
+            "URL prefixes that can never be made public, so access-control management always needs a credential."
+        ),
     )
 
-    # Public-regardless-of-table route PATTERNS: the pattern analog of
-    # ``always_public_path_prefixes`` for an operator's public surface no fixed prefix can
-    # reach. A registered ``authed=False`` route is public through its declaration, so the
-    # platform sets none here. A non-reserved full-match resolves public ALONE (any
-    # table-derived id for that path dropped); a match under a reserved prefix grants nothing.
-    always_public_route_patterns: tuple[str, ...] = ()
+    always_public_path_prefixes: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "URL prefixes always public, whatever the route table says, for pages served outside the registered routes "
+            "(a login page); a credential on them is never checked. Must not overlap the reserved prefixes."
+        ),
+    )
 
-    path_patterns: dict[str, str] = {}  # noqa: RUF012
-    compiled_patterns: list[tuple[Pattern, str]] = []  # noqa: RUF012
-    compiled_always_public_route_patterns: list[Pattern] = []  # noqa: RUF012
+    spa_shell_public: bool = Field(
+        default=True,
+        description=(
+            "Whether an unmatched GET outside the API and reserved paths serves the public web app shell, so a deep "
+            "link in the studio loads; turn off for an API-only deployment."
+        ),
+    )
+
+    reserved_operational_supplement: tuple[str, ...] = Field(
+        default=("/openapi.json",),
+        description=(
+            "Extra paths that must stay protected and never serve the web app shell, beyond the registered routes; "
+            "absolute canonical paths."
+        ),
+    )
+
+    acknowledged_public_routes: tuple[str, ...] = Field(
+        default=(
+            "/health",
+            "/ready",
+            "/universal_webhook/{topic}",
+            "/trigger/{token}",
+            "/oauth/client-metadata.json",
+            "/.well-known/oauth-protected-resource/{endpoint_path:path}",
+            "/{spa_path:path}",
+        ),
+        description=(
+            "Routes outside /api allowed to be public by their own declaration; a new public route not listed "
+            "here stops startup until it is added. Absolute canonical paths, templated routes by their template."
+        ),
+    )
+
+    always_public_route_patterns: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "Regular expressions of paths always public, whatever the route table says, where no fixed prefix fits; a "
+            "match under a reserved prefix grants nothing."
+        ),
+    )
+
+    path_patterns: dict[str, str] = Field(
+        default={},
+        description=(
+            "Extra path rules as a JSON object mapping a regular expression to a route template: a path that "
+            "fully matches takes the template's access rules. Templates must be canonical paths."
+        ),
+    )
+    # Runtime state, never configuration: the application's AccountsAdminServices, injected
+    # at startup, and the path rules compiled once at load.
+    _admin: Any = PrivateAttr(default=None)
+    _compiled_patterns: list[tuple[Pattern, str]] = PrivateAttr(default_factory=list)
+    _compiled_always_public_route_patterns: list[Pattern] = PrivateAttr(default_factory=list)
+
+    @property
+    def admin(self) -> Any:
+        """The application's AccountsAdminServices handed to accounts-provider factories, or ``None``."""
+        return self._admin
+
+    @admin.setter
+    def admin(self, services: Any) -> None:
+        self._admin = services
+
+    @property
+    def compiled_patterns(self) -> list[tuple[Pattern, str]]:
+        """The path rules compiled at load, as (regex, route template) pairs."""
+        return self._compiled_patterns
+
+    @property
+    def compiled_always_public_route_patterns(self) -> list[Pattern]:
+        """The always-public route patterns compiled at load."""
+        return self._compiled_always_public_route_patterns
 
     def model_post_init(self, __context):
         """Validate cross-field invariants and compile the path patterns after model init."""
@@ -322,7 +380,7 @@ class AccessControlSettings(TaiBaseSettings):
                     "— supply the canonical form"
                 )
         if self.path_patterns:
-            self.compiled_patterns = [
+            self._compiled_patterns = [
                 (re.compile(pattern), template) for pattern, template in self.path_patterns.items()
             ]
 
@@ -346,7 +404,7 @@ class AccessControlSettings(TaiBaseSettings):
                             f"(under {reserved!r}) — a public pattern cannot target the never-public control plane"
                         )
             compiled_always_public.append(compiled)
-        self.compiled_always_public_route_patterns = compiled_always_public
+        self._compiled_always_public_route_patterns = compiled_always_public
 
 
 @settings_cache
@@ -367,8 +425,19 @@ class SetupSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_SETUP_")
 
-    token: SecretStr | None = None
-    open: bool = False
+    token: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Token the setup endpoint requires to initialize a deployment; empty uses a token generated at "
+            "startup and logged once."
+        ),
+    )
+    open: bool = Field(
+        default=False,
+        description=(
+            "Whether the setup endpoint initializes a deployment without any token; for local development only."
+        ),
+    )
 
 
 @settings_cache

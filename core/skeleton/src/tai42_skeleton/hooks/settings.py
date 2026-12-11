@@ -22,11 +22,14 @@ class HooksRedisSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="HOOKS_")
 
-    # A black-holed Redis fails the hooks-registry op loudly within 5s instead of
-    # hanging the request/loop task: the connect phase and each command read are
-    # both bounded. Must be positive.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = Field(default=5, gt=0)
+    socket_connect_timeout: float | None = Field(
+        default=5, gt=0, description="Seconds a connect to the hooks Redis may take before the operation fails."
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds one hooks Redis command may wait for its reply before the operation fails.",
+    )
 
 
 class HooksSettings(TaiBaseSettings):
@@ -54,12 +57,8 @@ class HooksSettings(TaiBaseSettings):
     # so the feature config declares no connection fields of its own.
     redis: HooksRedisSettings = Field(default_factory=HooksRedisSettings)
 
-    # Bound on the hook-run attempts this process runs at once: the hook-run runtime holds ONE
-    # per-process count of slots, read against this value at each admission, so a burst of
-    # events and a config apply alike never push the in-flight work past it. Must be
-    # positive — there is no unbounded mode.
-    max_workers: int = Field(default=10, gt=0)
-    prefix: str = "hooks"
+    max_workers: int = Field(default=10, gt=0, description="Most hook runs this process executes at once.")
+    prefix: str = Field(default="hooks", description="Prefix of every Redis key the hooks registry writes.")
 
     # Hook runs: a run that fails before its hook acts is retried up to ``run_max_attempts``
     # attempts in all, waiting ``run_retry_base_seconds * 2 ** (attempts - 1)`` capped at
@@ -69,12 +68,38 @@ class HooksSettings(TaiBaseSettings):
     # ``run_shutdown_grace_seconds`` before it cancels them, and the cancelled ones as much
     # again to settle their jobs. Twice this grace is part of the drain a leaving worker
     # announces to a fleet restart.
-    run_max_attempts: int = Field(default=5, ge=1)
-    run_retry_base_seconds: float = Field(default=10.0, gt=0)
-    run_retry_cap_seconds: float = Field(default=600.0, gt=0)
-    run_lease_seconds: float = Field(default=60.0, gt=0)
-    run_sweep_seconds: float = Field(default=5.0, gt=0)
-    run_shutdown_grace_seconds: float = Field(default=20.0, ge=0)
+    run_max_attempts: int = Field(
+        default=5, ge=1, description="Attempts in all a hook run gets when it fails before its hook acts."
+    )
+    run_retry_base_seconds: float = Field(
+        default=10.0,
+        gt=0,
+        description=(
+            "Seconds before the first retry of a failed hook run; each later retry waits twice as long, up to the cap."
+        ),
+    )
+    run_retry_cap_seconds: float = Field(
+        default=600.0, gt=0, description="Longest wait in seconds between retries of a failed hook run."
+    )
+    run_lease_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        description=(
+            "Seconds a running hook-run attempt holds its claim; it is renewed while the attempt runs, and a lapsed "
+            "claim lets another worker take the run."
+        ),
+    )
+    run_sweep_seconds: float = Field(
+        default=5.0, gt=0, description="Seconds between sweeps that pick up due and lapsed hook runs."
+    )
+    run_shutdown_grace_seconds: float = Field(
+        default=20.0,
+        ge=0,
+        description=(
+            "Seconds shutdown lets hook runs in flight finish before it cancels them; the cancelled ones get as long "
+            "again to settle."
+        ),
+    )
 
     @model_validator(mode="after")
     def _run_retry_pair(self) -> "HooksSettings":

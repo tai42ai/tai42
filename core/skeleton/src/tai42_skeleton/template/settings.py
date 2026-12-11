@@ -16,12 +16,11 @@ class FileLoadingSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="FILE_LOADING_", frozen=True)
 
-    # Hard cap (bytes) on the untrusted document bytes a loader decodes/parses
-    # (HTML/EPUB via BeautifulSoup, PDF/XLSX/CSV/... via the path loaders). A
-    # storage-id source bypasses ``fetch_url``'s own download cap, so this is the
-    # bound before dispatch. Oversized -> loud raise, never a partial parse. Must
-    # be positive.
-    max_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
+    max_bytes: int = Field(
+        default=25 * 1024 * 1024,
+        gt=0,
+        description="Largest document in bytes a file loader reads; a larger one is refused.",
+    )
 
 
 class TemplateCacheSettings(TaiBaseSettings):
@@ -31,18 +30,25 @@ class TemplateCacheSettings(TaiBaseSettings):
         env_prefix="TEMPLATE_CACHE_",
     )
 
-    # Seconds a compiled template, and a template id storage answered "not found" for, is
-    # kept; the only freshness bound for a template created or edited directly in the
-    # storage backend, outside the platform's write paths (those evict at once).
-    ttl: int | None = 60 * 5
-    # How many compiled templates (and as many remembered-absent ids) each worker keeps; set
-    # it at or above the number of stored templates the deployment renders.
-    max_size: int | None = 1024
+    ttl: int | None = Field(
+        default=60 * 5,
+        description=(
+            "Seconds a compiled template is cached, and how long a template edited directly in storage may stay stale; "
+            "none, null or undefined caches with no expiry, and 0 stops caching stored templates."
+        ),
+    )
+    max_size: int | None = Field(
+        default=1024,
+        description=(
+            "Most compiled templates each worker caches; set it at or above the number of templates the deployment "
+            "renders. none, null or undefined sets no limit, and 0 turns the cache off."
+        ),
+    )
 
     @field_validator("ttl", "max_size", mode="before")
     @classmethod
     def parse_empty_or_none(cls, v: Any) -> Any:
-        """Read an empty or ``none``/``null``/``undefined`` string as ``None`` (cache disabled)."""
+        """Read an empty or ``none``/``null``/``undefined`` string as ``None`` (no expiry, no size limit)."""
         if v == "":
             return None
 

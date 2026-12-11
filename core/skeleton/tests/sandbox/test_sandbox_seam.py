@@ -57,13 +57,11 @@ def test_register_binds_the_resolved_policy(monkeypatch: pytest.MonkeyPatch) -> 
     assert holder.sandbox._policy == resolved  # pyright: ignore[reportPrivateUsage]
 
 
-def test_require_raises_naming_the_setting_and_field() -> None:
+def test_require_raises_naming_the_manifest_field() -> None:
     holder = SandboxHolder()
     with pytest.raises(SandboxUnavailableError) as excinfo:
         holder.require()
-    message = str(excinfo.value)
-    assert "TAI_MCP_SANDBOX" in message
-    assert "sandbox_module" in message
+    assert "sandbox_module" in str(excinfo.value)
 
 
 def test_require_returns_the_registered_provider() -> None:

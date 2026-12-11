@@ -20,18 +20,23 @@ class MCPDispatchSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_MCP_")
 
-    # Wall-clock budget for one downstream MCP tool call. Bounds a downstream that
-    # accepts the request then stalls; a long-running tool needs the operator to
-    # raise this, never an unbounded wait. Must be positive.
-    call_timeout_seconds: float = Field(default=300, gt=0)
+    call_timeout_seconds: float = Field(
+        default=300,
+        gt=0,
+        description=(
+            "Seconds one call to a tool on a connected MCP server may take before it fails; raise it for long-running "
+            "tools."
+        ),
+    )
 
-    # Max JSON-schema nesting depth the converter accepts when adapting an
-    # advertised MCP tool's input/output schema. A hostile/buggy server can
-    # advertise a deeply-nested schema that blows the recursion; the converter
-    # raises past this bound and the single tool is skipped (see
-    # ``ToolBinding.mcp_tools``), never taking down the binding pass. Must be
-    # positive.
-    schema_max_depth: int = Field(default=50, gt=0)
+    schema_max_depth: int = Field(
+        default=50,
+        gt=0,
+        description=(
+            "Deepest nesting accepted in a connected MCP tool's input or output schema; a tool with a deeper schema is "
+            "skipped."
+        ),
+    )
 
 
 @settings_cache

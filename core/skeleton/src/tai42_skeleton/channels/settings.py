@@ -18,29 +18,29 @@ class ChannelsSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="CHANNELS_")
     env_prefix_owned: ClassVar[bool] = True
 
-    # Bound on the internal notifications sink feed (the list ``notify_user`` with
-    # no channel writes). The feed is a newest-first ring buffer: each write LTRIMs
-    # it to this many entries, keeping the newest N and evicting older ones by
-    # design, so the feed key cannot grow without limit. A deliberate, documented
-    # retention cap — not a silent truncation. Must be positive.
-    notifications_feed_max: int = Field(default=1000, gt=0)
+    notifications_feed_max: int = Field(
+        default=1000,
+        gt=0,
+        description="Most entries kept in a notifications feed; the oldest are dropped as new ones arrive.",
+    )
 
-    # Idle TTL (seconds) on a PER-AUDIENCE notifications feed key, refreshed on each
-    # push (30d, mirroring the answer-record retention neighbor). A per-identity feed
-    # is minted one-per-distinct-audience and read non-destructively, so without an
-    # expiry its key would accumulate forever; this bounds an idle identity's key.
-    # The shared feed key is deliberately NOT expired here — a TTL there could drop
-    # the operator inbox after a quiet period. Must be positive.
-    notifications_feed_ttl_seconds: int = Field(default=30 * 86400, gt=0)
+    notifications_feed_ttl_seconds: int = Field(
+        default=30 * 86400,
+        gt=0,
+        description=(
+            "Seconds an idle per-recipient notifications feed is kept after its last entry; the shared feed never "
+            "expires."
+        ),
+    )
 
-    # TTL (seconds) on a send-receipt index entry: the
-    # ``provider_message_id -> {trace_id, span_id}`` map a ``notify_user`` channel send
-    # writes so a later out-of-band delivery receipt can be posted back onto the
-    # originating trace (the send-outcome monitoring layer's tier 2). Sized to the
-    # receipt-relevance window — long enough for a delayed carrier receipt to still
-    # correlate to its run, bounded (24h) so the index cannot accumulate. Must be
-    # positive — a non-positive TTL would delete the entry on write.
-    send_receipt_index_ttl_seconds: int = Field(default=86400, gt=0)
+    send_receipt_index_ttl_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description=(
+            "Seconds a sent message stays linked to its run, so a delivery receipt arriving later is recorded on that "
+            "run."
+        ),
+    )
 
 
 @settings_cache
