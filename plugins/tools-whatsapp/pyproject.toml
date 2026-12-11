@@ -27,10 +27,10 @@ dependencies = [
     # The pure interface contract these tools register through — the tai42_app
     # handle and the tool facet.
     # The contract floor is rewritten by scripts/range_sync.py at release.
-    "tai42-contract>=33.0,<34",
+    "tai42-contract>=34.0,<35",
     # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
     # curl client the Graph REST module wires to.
-    "tai42-kit[curl]>=27.0,<28",
+    "tai42-kit[curl]>=28.0,<29",
     # Imported directly in the settings class: field/secret modelling.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

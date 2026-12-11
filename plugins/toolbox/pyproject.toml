@@ -26,10 +26,10 @@ dependencies = [
     # The pure interface contract these tools and tool extensions register through
     # — the tai42_app handle, ExtensionKind, and the tool/extension facets.
     # The contract floor is rewritten by scripts/range_sync.py at release.
-    "tai42-contract>=33.0,<34",
+    "tai42-contract>=34.0,<35",
     # Leaf helpers: settings machinery, the curl client, the jq compiler, and the
     # llm/embedding factories the extra-gated modules wire to.
-    "tai42-kit>=27.0,<28",
+    "tai42-kit>=28.0,<29",
     # Composed callables for the transformer extensions (batch, chain) present a
     # real, concrete signature via makefun.create_function.
     "makefun>=1.15",
