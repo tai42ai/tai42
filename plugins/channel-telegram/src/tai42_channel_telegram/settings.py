@@ -25,28 +25,47 @@ class TelegramSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_TELEGRAM_")
 
-    # The bot credential (from BotFather). SecretStr keeps it out of any repr/log;
-    # the plaintext is read only when composing the Bot API URL (the token is the auth).
-    bot_token: SecretStr | None = None
-    # Operator whitelist of chats a caller-supplied recipient may name — a numeric
-    # chat id (string) or ``@username``. The env value is comma-separated or a JSON
-    # list (NoDecode -> the validator below). Gates only caller-supplied values.
-    allowed_recipients: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # The chat delivered to when the caller names none; trusted, not allowlist-checked.
-    default_recipient: str | None = None
-    # The setWebhook secret_token, echoed in X-Telegram-Bot-Api-Secret-Token; the
-    # inbound door compares it constant-time and fails CLOSED when unset.
-    webhook_secret: SecretStr | None = None
-    # Bot API origin. Overridable so a stub can stand in (e2e); production never changes it.
-    api_base_url: str = "https://api.telegram.org"
-    # Wall-clock budget for one outbound HTTP call. Must be positive.
-    http_timeout_seconds: float = Field(default=30, gt=0)
-    # How long the tappable-option side record for a NOTIFY survives so a later tap
-    # still resolves its option text into a bridged visitor message (a notify carries
-    # no deadline of its own). A select ask uses its remaining answer budget instead.
-    option_tap_ttl_seconds: int = Field(default=86_400, gt=0)
-    # How long a refused media's notice marker stays remembered (replay guard; 48h default).
-    dedupe_ttl: int = Field(default=172_800, gt=0)
+    bot_token: SecretStr | None = Field(
+        default=None, description="Telegram bot token from BotFather, used to call the Bot API."
+    )
+    allowed_recipients: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description=(
+            "Chats a caller may ask to send to, as numeric chat ids or @usernames; any other is refused. "
+            "Comma-separated or a JSON list."
+        ),
+    )
+    default_recipient: str | None = Field(
+        default=None,
+        description="Chat a message goes to when the caller names none; not checked against the allowed list.",
+    )
+    webhook_secret: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Secret token given to setWebhook; an incoming update without it is refused. Unset refuses every incoming "
+            "update."
+        ),
+    )
+    api_base_url: str = Field(
+        default="https://api.telegram.org",
+        description="Origin of the Telegram Bot API; change it only to point at a test stand-in.",
+    )
+    http_timeout_seconds: float = Field(
+        default=30, gt=0, description="Longest one call to Telegram may take, in seconds."
+    )
+    option_tap_ttl_seconds: int = Field(
+        default=86_400,
+        gt=0,
+        description=(
+            "Seconds the options of a notification stay tappable; a question with options uses its own answer deadline "
+            "instead."
+        ),
+    )
+    dedupe_ttl: int = Field(
+        default=172_800,
+        gt=0,
+        description="Seconds a refused media message is remembered so a repeated delivery of it is not answered twice.",
+    )
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod

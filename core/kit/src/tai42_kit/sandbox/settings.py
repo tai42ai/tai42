@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from pydantic import Field
+
 from tai42_kit.settings import TaiBaseSettings
 
 
@@ -21,5 +23,12 @@ class SandboxDispatchSettings(TaiBaseSettings):
     # concrete per-provider subclasses still register.
     registry_exclude: ClassVar[bool] = True
 
-    reap_interval_seconds: int = 300
-    exec_default_timeout_seconds: int = 300
+    reap_interval_seconds: int = Field(
+        default=300, description="Seconds between sweeps that remove sandbox sessions past their idle lifetime."
+    )
+    exec_default_timeout_seconds: int = Field(
+        default=300,
+        description=(
+            "Default longest run, in seconds, of one short command in a sandbox session when the caller sets none."
+        ),
+    )

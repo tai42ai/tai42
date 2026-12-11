@@ -1025,13 +1025,77 @@ def test_literal_str_key_dict_duplicate_key_is_non_literal():
         "Field('positional', description='x')",  # a positional argument is real surface
     ],
 )
-def test_literal_to_doc_field_rejects_non_forgivable(expr: str):
+def test_wrapped_in_doc_field_rejects_non_forgivable(expr: str):
     import ast
 
     old = ast.parse("None", mode="eval").body
     new = ast.parse(expr, mode="eval").body
     assert isinstance(new, ast.Call)
-    assert api_gate_values._is_literal_to_doc_field(old, new) is False
+    assert api_gate_values._is_wrapped_in_doc_field(old, new) is False
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        "Field(description='d')",
+        "Field(description='d', json_schema_extra={'title': 't'})",
+    ],
+)
+def test_describing_a_required_field_is_not_breaking(new: str):
+    # ``old`` None is an attribute that was only annotated: a required field with no default.
+    assert api_gate_values._is_doc_only_call_change(None, new) is True
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("timedelta(days=1)", "Field(default=timedelta(days=1), description='d')"),
+        ("frozenset({'a', 'b'})", "pydantic.Field(default=frozenset({'a', 'b'}), title='t')"),
+    ],
+)
+def test_wrapping_a_call_default_into_a_doc_field_is_not_breaking(old: str, new: str):
+    assert api_gate_values._is_doc_only_call_change(old, new) is True
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # A default added to a required field changes what a consumer must pass.
+        (None, "Field(default='x', description='d')"),
+        (None, "Field(default=None, description='d')"),
+        (None, "Field(default_factory=list, description='d')"),
+        # The required marker is not a form the gate knows: a positional argument stays surface.
+        (None, "Field(..., description='d')"),
+        # A non-doc keyword added while describing a required field.
+        (None, "Field(description='d', alias='y')"),
+        # A changed call default, or a non-doc keyword added by the wrap.
+        ("timedelta(days=1)", "Field(default=timedelta(days=2), description='d')"),
+        ("timedelta(days=1)", "Field(default=timedelta(days=1), gt=0)"),
+        ("frozenset({'a'})", "Field(default=frozenset({'a', 'b'}), description='d')"),
+        # A Field that loses its default: the field becomes required.
+        ("Field(default=1, description='d')", None),
+    ],
+)
+def test_doc_field_wrap_that_changes_surface_stays_breaking(old: str | None, new: str | None):
+    assert api_gate_values._is_doc_only_call_change(old, new) is False
+
+
+def test_value_change_findings_forgive_only_doc_field_wraps(tmp_path: Path):
+    head = "from datetime import timedelta\nfrom pydantic import Field\n__all__ = ['S']\nclass S:\n"
+    old, new = _load_pair(
+        tmp_path,
+        "wrappkg",
+        {"wrappkg/__init__.py": head + "    host: str\n    ttl = timedelta(days=1)\n    port: int\n"},
+        {
+            "wrappkg/__init__.py": head + "    host: str = Field(description='Host.')\n"
+            "    ttl = Field(default=timedelta(days=1), description='Age.')\n"
+            "    port: int = Field(default=1, description='Port.')\n"
+        },
+    )
+    findings = api_gate_values.value_change_findings(old, new)
+    assert [line.split(": ", 1)[1] for line in findings] == [
+        "S.port: Attribute value was changed: None -> Field(default=1, description='Port.')"
+    ]
 
 
 def test_doc_only_call_change_literal_to_non_call_stays_breaking():

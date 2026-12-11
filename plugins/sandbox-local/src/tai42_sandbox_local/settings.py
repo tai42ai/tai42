@@ -38,15 +38,18 @@ class SandboxLocalSettings(SandboxDispatchSettings):
     model_config = SettingsConfigDict(env_prefix="SANDBOX_LOCAL_")
     env_prefix_owned: ClassVar[bool] = True
 
-    # The host workspace root every provisioned workspace lives under. RECYCLE-class:
-    # it binds the on-disk location of durable workspaces, so a change strands them
-    # and only converges through a process recycle.
-    root: str = Field(default="/var/lib/tai-sandbox-local", json_schema_extra={"reload": "recycle"})
+    root: str = Field(
+        default="/var/lib/tai-sandbox-local",
+        json_schema_extra={"reload": "recycle"},
+        description=(
+            "Host directory every workspace is created under. Changing it leaves the existing workspaces behind."
+        ),
+    )
 
-    # The PATH seeded into the clean subprocess env (never the host os.environ), so a
-    # host subprocess can resolve its binary. A spec.env / per-exec env PATH overrides
-    # it. HOT: it binds no provisioned state.
-    base_path: str = "/usr/local/bin:/usr/bin:/bin"
+    base_path: str = Field(
+        default="/usr/local/bin:/usr/bin:/bin",
+        description="PATH given to commands run in a workspace; a session's or command's own PATH overrides it.",
+    )
 
 
 @settings_cache

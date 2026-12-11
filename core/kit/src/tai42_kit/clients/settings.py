@@ -45,18 +45,31 @@ class RedisConnectionOptions(TaiBaseSettings):
     # the unprefixed base is not a bogus group.
     registry_exclude: ClassVar[bool] = True
 
-    # Resilience — opt-in. Defaults match redis-py's no-timeout/no-retry behavior,
-    # so a feature that sets none of these connects exactly as a bare from_url.
-    socket_timeout: float | None = None
-    # Connect-phase read/socket timeout — unset means redis-py's own default; a
-    # set value must be positive. Bounds the initial connect, unlike socket_timeout
-    # which also applies to blocking commands.
-    socket_connect_timeout: float | None = Field(default=None, gt=0)
-    retry_on_timeout: bool = False
-    # Re-tries after a first connection/timeout failure (total tries = 1 + n), with the
-    # kit's exponential backoff; each retried failure logs a WARNING. 0 = off. A refused
-    # password is raised at once, never retried.
-    retry_attempts: int = 0
+    # Resilience is opt-in: with none of these set, a connection behaves as redis-py's own
+    # no-timeout, no-retry default.
+    socket_timeout: float | None = Field(
+        default=None,
+        description=(
+            "Seconds a Redis command, blocking commands included, may wait on the socket before it fails; "
+            "empty waits without limit."
+        ),
+    )
+    socket_connect_timeout: float | None = Field(
+        default=None,
+        gt=0,
+        description="Seconds the initial Redis connect may take before it fails; empty uses the client's default.",
+    )
+    retry_on_timeout: bool = Field(
+        default=False,
+        description="Whether a Redis command that times out is retried; with no retry attempts set, once.",
+    )
+    retry_attempts: int = Field(
+        default=0,
+        description=(
+            "Retries after a first Redis connection or timeout failure, with exponential backoff and a warning "
+            "per retry; 0 turns retries off. A refused password fails at once."
+        ),
+    )
 
     def connection_options(self) -> dict[str, Any]:
         """The behaviour knobs that are set, in the kwarg form ``redis_connection_options`` takes."""
@@ -93,8 +106,20 @@ class RedisConnectionSettingsBase(ClientSettings, RedisConnectionOptions):
         "redis_max_connections": "redis_max_connections",
     }
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = None
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis connection URL, for example redis://host:6379/0; unset falls back to TAI_DEFAULT_REDIS_URL, and "
+            "with neither set Redis is not configured."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=None,
+        description=(
+            "Most open connections in the Redis connection pool; unset falls back to "
+            "TAI_DEFAULT_REDIS_MAX_CONNECTIONS, and with neither set there is no limit."
+        ),
+    )
 
     def client_kwargs(self) -> dict[str, Any]:
         """Connection kwargs for the pooled client — JSON-serializable only.
@@ -127,7 +152,10 @@ class RedisConnectionSettings(RedisConnectionSettingsBase):
 
     registry_exclude: ClassVar[bool] = True
 
-    decode_responses: bool = True
+    decode_responses: bool = Field(
+        default=True,
+        description="Whether Redis replies are decoded to text; false returns raw bytes.",
+    )
 
     def client_kwargs(self) -> dict[str, Any]:
         """The base connection kwargs plus this store's ``decode_responses``."""
@@ -145,12 +173,14 @@ class PostgresConnectionOptions(TaiBaseSettings):
     # the unprefixed base is not a bogus group.
     registry_exclude: ClassVar[bool] = True
 
-    # Re-attempts of connection establishment after its first failure (total tries = 1 + n),
-    # with the kit's exponential backoff (16 ms doubling, capped at 512 ms) and a WARNING per
-    # retried failure. Only establishing a connection is retried; a statement is never
-    # re-run. A pool build then waits at most (n + 1) x pg_connect_timeout plus the delays.
-    # 0 = a single attempt.
-    pg_retry_attempts: int = Field(default=0, ge=0)
+    pg_retry_attempts: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Retries of a failed Postgres connection attempt, with exponential backoff and a warning per retry; "
+            "a statement is never re-run. 0 makes a single attempt."
+        ),
+    )
 
 
 class PostgresConnectionSettings(ClientSettings, PostgresConnectionOptions):
@@ -161,29 +191,31 @@ class PostgresConnectionSettings(ClientSettings, PostgresConnectionOptions):
     # a bogus group.
     registry_exclude: ClassVar[bool] = True
 
-    # No hidden localhost default: an unset host means the database is OFF, not a
-    # silent connection to localhost. None reaching DSN construction raises a named
-    # error.
-    pg_host: str | None = None
-    pg_port: int = 5432
-    pg_db: str = "postgres"
-    pg_user: str = "postgres"
-    # No baked-in credential — supply via env (PG_PASSWORD under the database
-    # prefix). None by default so a missing password raises a named error at DSN
-    # construction rather than shipping a real secret or silently connecting
-    # passwordless. SecretStr keeps it out of repr/logs/tracebacks; the plaintext
-    # is read only when composing the DSN handed to the driver.
-    pg_password: SecretStr | None = None
-    pg_min_connections: int = 2
-    pg_max_connections: int = 10
-    # libpq connect_timeout (seconds), applied across the whole connection
-    # establishment (including the TLS handshake). Bounds both the pre-hand-out
-    # connection proof and each new pool connection. Must be positive.
-    pg_connect_timeout: int = Field(default=10, gt=0)
-    # Server-side statement_timeout applied to every session of this pool. Bounds a
-    # mid-statement stall; a legitimately longer statement needs the operator to
-    # raise this. Must be positive.
-    pg_statement_timeout_seconds: float = Field(default=60, gt=0)
+    # An unset host or password raises a named error at DSN construction, never a silent
+    # localhost or passwordless connection.
+    pg_host: str | None = Field(
+        default=None,
+        description="Postgres server host name or address; empty means this database is not configured.",
+    )
+    pg_port: int = Field(default=5432, description="Postgres server port.")
+    pg_db: str = Field(default="postgres", description="Name of the Postgres database to connect to.")
+    pg_user: str = Field(default="postgres", description="Postgres user to connect as.")
+    pg_password: SecretStr | None = Field(
+        default=None,
+        description="Password of the Postgres user; required once the host is set.",
+    )
+    pg_min_connections: int = Field(default=2, description="Connections the Postgres pool keeps open at least.")
+    pg_max_connections: int = Field(default=10, description="Most connections the Postgres pool opens.")
+    pg_connect_timeout: int = Field(
+        default=10,
+        gt=0,
+        description="Seconds one Postgres connection may take to establish, TLS handshake included.",
+    )
+    pg_statement_timeout_seconds: float = Field(
+        default=60,
+        gt=0,
+        description="Seconds one SQL statement may run on the server before Postgres cancels it.",
+    )
 
     @property
     def pg_dsn(self) -> str:
@@ -249,16 +281,23 @@ class MCPClientSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="MCP_CLIENT_")
 
-    # Budget for establishing + initializing one downstream MCP client
-    # connection. Held inside the pooled creation lock, so it also bounds how
-    # long a connect-stall can queue same-config callers. Must be positive.
-    connect_timeout_seconds: float = Field(default=30, gt=0)
-    # Wall-clock budget for one downstream MCP tool call made through a
-    # kit-bound LangChain tool. Must be positive.
-    call_timeout_seconds: float = Field(default=300, gt=0)
-    # Seconds an idle connection to a remote MCP server is kept for reuse by every
-    # kit-built MCP HTTP client. Must be positive.
-    keepalive_expiry_seconds: float = Field(default=30, gt=0)
+    # The connect budget is held inside the pooled creation lock, so it also bounds how long a
+    # connect stall can queue same-config callers.
+    connect_timeout_seconds: float = Field(
+        default=30,
+        gt=0,
+        description="Seconds allowed to connect to and initialize one remote MCP server.",
+    )
+    call_timeout_seconds: float = Field(
+        default=300,
+        gt=0,
+        description="Seconds one tool call on a remote MCP server may take before it fails.",
+    )
+    keepalive_expiry_seconds: float = Field(
+        default=30,
+        gt=0,
+        description="Seconds an idle connection to a remote MCP server is kept open for reuse.",
+    )
 
 
 @settings_cache

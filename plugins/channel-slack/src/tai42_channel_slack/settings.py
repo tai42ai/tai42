@@ -26,26 +26,38 @@ class SlackSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_SLACK_")
 
-    # The bot token (``xoxb-…``, scope ``chat:write``). SecretStr keeps it out of
-    # any repr/log; the plaintext is read only when building the Authorization header.
-    bot_token: SecretStr | None = None
-    # The Events API signing secret keying the ``v0`` HMAC-SHA256 scheme.
-    signing_secret: SecretStr | None = None
-    # The app's own bot user id (``U…``): the bridge's ``our_identity`` and the
-    # self-message filter. Required only when a bridge route targets slack.
-    bot_user_id: str | None = None
-    # Operator whitelist of conversation ids (``C…``/``D…``) a caller-requested
-    # recipient may name; unlisted is refused (fail closed). NoDecode hands the raw
-    # env string to the validator (comma-separated or JSON list).
-    allowed_recipients: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # The id a question without a caller-requested recipient goes to; trusted, not
-    # allowlist-checked. Unset plus no requested recipient raises at delivery time.
-    default_recipient: str | None = None
-    # Slack Web API origin. Overridable so a stub can stand in (e2e); production
-    # never changes it.
-    api_base_url: str = "https://slack.com/api"
-    # Wall-clock budget for one outbound HTTP call. Must be positive.
-    http_timeout_seconds: float = Field(default=30, gt=0)
+    bot_token: SecretStr | None = Field(
+        default=None, description="Slack bot token (xoxb-…) with the chat:write scope, used to send messages."
+    )
+    signing_secret: SecretStr | None = Field(
+        default=None, description="Slack signing secret that verifies incoming Events API requests."
+    )
+    bot_user_id: str | None = Field(
+        default=None,
+        description=(
+            "The Slack app's own bot user id (U…), used to ignore its own messages. Required only when a bridge route "
+            "targets Slack."
+        ),
+    )
+    allowed_recipients: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description=(
+            "Conversation ids (C… or D…) a caller may ask to send to; any other is refused. Comma-separated or a JSON "
+            "list."
+        ),
+    )
+    default_recipient: str | None = Field(
+        default=None,
+        description=(
+            "Conversation id a question goes to when the caller names none; not checked against the allowed list. "
+            "Unset with no recipient named fails the delivery."
+        ),
+    )
+    api_base_url: str = Field(
+        default="https://slack.com/api",
+        description="Origin of the Slack Web API; change it only to point at a test stand-in.",
+    )
+    http_timeout_seconds: float = Field(default=30, gt=0, description="Longest one call to Slack may take, in seconds.")
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -28,12 +28,30 @@ class LangfuseSettings(TaiBaseSettings):
     # (a Langfuse SDK export or debug setting, a typo) refuses boot and every env write.
     env_prefix_owned: ClassVar[bool] = True
 
-    public_key: str = ""
-    # SecretStr so the secret never surfaces in a repr, log, traceback, or model_dump.
-    secret_key: SecretStr | None = None
-    host: str = ""
-    timeout_seconds: int = 30
-    tracing_environment: str = "tai"
+    public_key: str = Field(
+        default="",
+        description=(
+            "Langfuse project public key. Required with secret_key and host when Langfuse monitoring is selected."
+        ),
+    )
+    secret_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Langfuse project secret key. Required with public_key and host when Langfuse monitoring is selected."
+        ),
+    )
+    host: str = Field(
+        default="",
+        description="Base URL of the Langfuse server. Required with the keys when Langfuse monitoring is selected.",
+    )
+    timeout_seconds: int = Field(default=30, description="Longest one call to Langfuse may take, in seconds.")
+    tracing_environment: str = Field(
+        default="tai",
+        description=(
+            "Name every trace this deployment writes is stamped with; reads see only traces with this name, so "
+            "deployments sharing one project stay apart."
+        ),
+    )
 
     def to_project_config(self) -> LangfuseProject:
         """The env group as the plugin's ``LangfuseProject``; raises if incomplete."""

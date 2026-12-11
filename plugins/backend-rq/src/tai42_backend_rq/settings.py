@@ -32,7 +32,13 @@ class RqRedisSettings(RedisConnectionSettingsBase):
 
     model_config = SettingsConfigDict(env_prefix="RQ_")
 
-    redis_url: str | None = "redis://localhost:6379/0"
+    redis_url: str | None = Field(
+        default="redis://localhost:6379/0",
+        description=(
+            "Redis URL of the RQ task queue; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the "
+            "default applies."
+        ),
+    )
 
 
 class RqSettings(BackendDispatchSettings, TaiBaseSettings):
@@ -42,15 +48,15 @@ class RqSettings(BackendDispatchSettings, TaiBaseSettings):
 
     # The Redis connection every side uses, composed from the kit (a field, not a base).
     redis: RqRedisSettings = Field(default_factory=RqRedisSettings)
-    # Key prefix RQ uses for all of its Redis structures.
-    rq_prefix: str = "rq:"
-    # The RQ queue the host enqueues to, ``beat`` schedules on, and a worker
-    # started without a label serves; a labelled queue is ``<queue_name>.<label>``.
-    # RQ's own default is ``default``; co-tenant deployments on one logical DB set
-    # distinct values, none another's value followed by ``.<label>``, so each
-    # worker consumes only its own jobs (the queue key is
-    # ``<rq_prefix>queue:<queue_name>``).
-    queue_name: str = "default"
+    rq_prefix: str = Field(default="rq:", description="Prefix of every Redis key RQ writes.")
+    queue_name: str = Field(
+        default="default",
+        description=(
+            "RQ queue the host sends tasks to, schedules run on and a worker started without a label serves; a "
+            "labelled queue is <queue_name>.<label>, stored at <rq_prefix>queue:<queue_name>. Deployments sharing one "
+            "Redis database set distinct values, none another's value followed by .<label>."
+        ),
+    )
 
     @property
     def rq_scheduler_zset(self) -> str:

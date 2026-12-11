@@ -43,13 +43,21 @@ class TwilioSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_TWILIO_")
 
-    account_sid: str | None = None
-    auth_token: SecretStr | None = None
-    # Twilio REST origin; the 2010-04-01 version prefix is part of the base, so a
-    # relative ``next_page_uri`` resolves against it. Overridable so a stub can
-    # stand in; production never changes it.
-    api_base_url: str = "https://api.twilio.com/2010-04-01"
-    http_timeout_seconds: float = Field(default=30.0, gt=0)
+    account_sid: str | None = Field(
+        default=None,
+        description="Twilio account SID the Twilio tools call the API with; shared with the Twilio channel.",
+    )
+    auth_token: SecretStr | None = Field(
+        default=None,
+        description="Twilio auth token the Twilio tools call the API with; shared with the Twilio channel.",
+    )
+    api_base_url: str = Field(
+        default="https://api.twilio.com/2010-04-01",
+        description="Origin of the Twilio REST API, version included; change it only to point at a test stand-in.",
+    )
+    http_timeout_seconds: float = Field(
+        default=30.0, gt=0, description="Longest one call to Twilio may take, in seconds."
+    )
 
 
 @settings_cache

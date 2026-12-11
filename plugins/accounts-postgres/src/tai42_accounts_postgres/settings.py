@@ -50,11 +50,34 @@ class AccountsRedisConnectionSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_ACCOUNTS_")
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = 5
-    retry_on_timeout: bool = True
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the sign-in throttle; unset falls back to TAI_DEFAULT_REDIS_URL. Sign-in needs one of "
+            "them: without Redis every password sign-in fails, and the readiness check probes it."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the login throttle Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when unset."
+        ),
+    )
+    socket_connect_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds a connect to the login throttle Redis may take before the operation fails.",
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        description="Seconds one login throttle Redis command may wait for its reply before the operation fails.",
+    )
+    retry_on_timeout: bool = Field(
+        default=True,
+        description=(
+            "Whether a login throttle Redis command that times out is retried; with no retry attempts set, once."
+        ),
+    )
 
 
 class AccountsSettings(TaiBaseSettings):
@@ -66,30 +89,53 @@ class AccountsSettings(TaiBaseSettings):
     # a base), so this config declares no connection fields of its own.
     redis: AccountsRedisConnectionSettings = Field(default_factory=AccountsRedisConnectionSettings)
 
-    # Idle expiry is the sliding window; absolute expiry is the hard cap from mint.
-    session_idle_seconds: int = 86400
-    session_absolute_seconds: int = 2592000
+    session_idle_seconds: int = Field(
+        default=86400, description="Seconds a login session stays valid without use; each use restarts the window."
+    )
+    session_absolute_seconds: int = Field(
+        default=2592000, description="Longest a login session lives in seconds from sign-in, however often it is used."
+    )
 
-    # An unconsumed invite is valid this long from mint.
-    invite_ttl_seconds: int = 259200
+    invite_ttl_seconds: int = Field(
+        default=259200, description="Seconds an unused invite stays valid after it is created."
+    )
 
-    # Login rate limiting (failures-only). Per-account: past ``threshold`` consecutive
-    # failures, capped exponential backoff; a success resets. Per-IP: a fixed-window
-    # failure count catching distributed stuffing.
-    login_backoff_threshold: int = 5
-    login_backoff_cap_seconds: int = 900
-    login_ip_max_attempts: int = 30
-    login_ip_window_seconds: int = 900
+    login_backoff_threshold: int = Field(
+        default=5,
+        description=(
+            "Failed sign-ins in a row to one account before each further attempt must wait, with a growing wait; a "
+            "successful sign-in resets the count."
+        ),
+    )
+    login_backoff_cap_seconds: int = Field(
+        default=900, description="Longest wait in seconds imposed on an account after failed sign-ins."
+    )
+    login_ip_max_attempts: int = Field(
+        default=30, description="Failed sign-ins one address may make within the window before it is refused."
+    )
+    login_ip_window_seconds: int = Field(
+        default=900, description="Length in seconds of the window the failed sign-ins of one address are counted in."
+    )
 
-    # Cap on concurrent off-loop argon2 verifies; over-cap requests shed with a 503.
-    login_hash_concurrency: int = Field(default_factory=_default_hash_concurrency)
-    login_hash_wait_seconds: float = 2.0
+    login_hash_concurrency: int = Field(
+        default_factory=_default_hash_concurrency,
+        description=(
+            "Most password checks run at once; a sign-in past it waits, then is refused with 503. Unset uses a small "
+            "multiple of the CPU count."
+        ),
+    )
+    login_hash_wait_seconds: float = Field(
+        default=2.0, description="Seconds a sign-in waits for a free password-check slot before it is refused with 503."
+    )
 
-    # Per-deployment namespace prefixed onto every plugin Redis key so a shared Redis
-    # cannot cross-read. Unset, ``key_prefix`` derives it from the bound database's
-    # name; never a hardcoded literal. Deployments sharing both one Redis and one
-    # database must set distinct values.
-    redis_key_prefix: str | None = None
+    redis_key_prefix: str | None = Field(
+        default=None,
+        description=(
+            "Prefix of every Redis key the accounts plugin writes, so deployments sharing one Redis stay apart; unset "
+            "derives it from the database name. Deployments sharing both a Redis and a database must set distinct "
+            "values."
+        ),
+    )
 
     @property
     def key_prefix(self) -> str:

@@ -59,50 +59,75 @@ class ClaudeCodeSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_AGENTS_CLAUDE_")
 
-    # --- model auth (exactly one; see the after-validator) -----------------------------
-    # The metered ``ANTHROPIC_API_KEY`` path.
-    api_key: SecretStr | None = None
-    # The subscription ``CLAUDE_CODE_OAUTH_TOKEN`` path (from ``claude setup-token``).
-    oauth_token: SecretStr | None = None
+    api_key: SecretStr | None = Field(
+        default=None,
+        description="Anthropic API key the coding agent uses (billed per use). Set this or oauth_token, not both.",
+    )
+    oauth_token: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Claude subscription token the coding agent uses, made with `claude setup-token`. Set this or api_key, not "
+            "both."
+        ),
+    )
 
-    # The exact runnable claude session image — a digest reference, never a bare tag.
-    session_image: str
+    session_image: str = Field(
+        description="Container image coding sessions run, pinned by digest (image@sha256:...); a bare tag is refused."
+    )
 
-    # The operator's session-cred list injected into the CLEAN session env / bearer files.
-    creds: list[SessionCredSpec] = Field(default_factory=list)
+    creds: list[SessionCredSpec] = Field(
+        default_factory=list,
+        description=(
+            "Credentials put into each coding session as environment variables or bearer files: fixed values, or a "
+            "caller's connection resolved per run. JSON list."
+        ),
+    )
 
-    # A Claude Code hooks configuration fragment materialized VERBATIM into the
-    # adapter-authored ``.claude/settings.json``. EXECUTABLE CONFIGURATION (shell commands run
-    # inside sessions) — operator-scoped ONLY, never a caller/``ToolInput`` field.
-    hook_settings: dict | None = None
+    hook_settings: dict | None = Field(
+        default=None,
+        description=(
+            "Claude Code hooks configuration written as-is into each session's .claude/settings.json. Its shell "
+            "commands run inside the session."
+        ),
+    )
 
-    # Model pin; ``None`` = the SDK default (production deployments should pin).
-    model: str | None = None
+    model: str | None = Field(
+        default=None, description="Model the coding agent uses; unset uses the SDK's default. Pin it in production."
+    )
 
-    # Turn/budget ceilings passed to the runner.
-    max_turns: int = Field(default=100, gt=0)
-    max_budget_usd: float | None = None
+    max_turns: int = Field(default=100, gt=0, description="Most model turns one coding run may take.")
+    max_budget_usd: float | None = Field(
+        default=None, description="Most a coding run may spend, in US dollars; unset sets no limit."
+    )
 
-    # The wall-clock ceiling for ONE runner drive and the ``timeout_seconds`` the adapter
-    # passes to ``exec_start``. DISTINCT from the kit ``exec_default_timeout_seconds`` (the
-    # 300s SHORT-helper default): a coding turn routinely runs minutes. Should be set >= the
-    # platform turn budget; if the budget outlives it the drive exec times out first — the turn
-    # still ends LOUDLY (``SandboxExecTimeoutError``), never silent.
-    run_timeout_seconds: int = Field(default=3600, gt=0)
+    run_timeout_seconds: int = Field(
+        default=3600,
+        gt=0,
+        description=(
+            "Longest one coding run may take, in seconds; past it the run fails with a timeout. Set it at or above the "
+            "platform turn budget."
+        ),
+    )
 
-    # The workspace/session idle-reap deadline (``SandboxSessionSpec.ttl_seconds``).
-    session_ttl_seconds: int = Field(default=86400, gt=0)
+    session_ttl_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description="Seconds an idle coding session and its workspace are kept before they are removed.",
+    )
 
-    # A SETTING that NARROWS the platform egress posture (default OPEN). ``None`` inherits the
-    # platform posture; a set value must be at or TIGHTER than it (enforced at the KIT
-    # session-create chokepoint, never here — a looser value is a loud error there).
-    network: SandboxNetwork | None = None
+    network: SandboxNetwork | None = Field(
+        default=None,
+        description=(
+            "Network access of coding sessions: none, internal or egress. Unset uses the platform setting; a value may "
+            "only be stricter than it."
+        ),
+    )
 
-    # Re-dispatch a recycled DETACHED run at-least-once (re-executes FROM SCRATCH). RECYCLE
-    # class: the meta is captured once at registration, so a HOT change would leave it stale. At
-    # registration this value is sourced from the lightweight ``_CrashResumeMeta`` (same env var),
-    # so declaring the meta never triggers this model's creds/image validation at plugin import.
-    crash_resume: bool = Field(default=False, json_schema_extra={"reload": "recycle"})
+    crash_resume: bool = Field(
+        default=False,
+        json_schema_extra={"reload": "recycle"},
+        description="Whether a coding run cut off by a worker restart is started again from the beginning.",
+    )
 
     @model_validator(mode="after")
     def _validate_auth_and_image(self) -> ClaudeCodeSettings:

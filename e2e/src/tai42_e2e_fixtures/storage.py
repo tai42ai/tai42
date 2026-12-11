@@ -31,6 +31,7 @@ import shutil
 from pathlib import Path
 from typing import BinaryIO
 
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import ObjectStat, Storage, StoredObject, assert_not_root, directory_prefix
@@ -48,7 +49,9 @@ _HEADER = b"E2E-FIXTURE-STORAGE-V1\n"
 class FixtureStorageSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="E2E_FIXTURE_STORAGE_")
 
-    root_path: str = "./e2e-fixture-storage"
+    root_path: str = Field(
+        default="./e2e-fixture-storage", description="Directory the test storage backend keeps its files under."
+    )
 
 
 @settings_cache

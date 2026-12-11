@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -13,9 +14,16 @@ class LocalStorageSettings(TaiBaseSettings):
         env_prefix="STORAGE_LOCAL_",
     )
 
-    # The storage root; unset (or empty) leaves the backend unconfigured and every call that reaches the store refuses.
-    root_path: str | None = None
-    create_dirs: bool = True
+    root_path: str | None = Field(
+        default=None,
+        description=(
+            "Directory files are stored under; unset or empty leaves local storage unconfigured, and every storage "
+            "call fails."
+        ),
+    )
+    create_dirs: bool = Field(
+        default=True, description="Whether missing parent directories are created when a file is written."
+    )
 
 
 @settings_cache
