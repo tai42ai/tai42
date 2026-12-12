@@ -6281,7 +6281,7 @@ dev = [
 
 [[package]]
 name = "tai42-skeleton"
-version = "53.0.0"
+version = "53.0.1"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
