@@ -12,6 +12,8 @@ from tai42_contract.app import tai42_app
 
 import tai42_skeleton.routers.manifest as router
 from tai42_skeleton.app import instance
+from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.registry import operation_registry
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_listing import no_mcp_listing
@@ -622,7 +624,15 @@ async def test_remove_agents_entry_route_unknown_404(fake):
 
 async def test_update_api_tools_route_add_and_remove(fake):
     fake.cm._manifest = {"mcp": [], "tools": [], "api_tools": {"include": [], "exclude": ["op_x"]}}
-    resp = await router.update_api_tools(json_body_stand_in({"include_add": ["op_a"], "exclude_remove": ["op_x"]}))
+    with operation_registry.registrations_kept():
+        # The write gate checks a curated name against the registered operation faces.
+        for name in ("op_a", "op_x"):
+
+            @operation(name=name, summary="s", tags=["t"], registry=operation_registry)
+            async def _op() -> dict[str, Any]:
+                return {}
+
+        resp = await router.update_api_tools(json_body_stand_in({"include_add": ["op_a"], "exclude_remove": ["op_x"]}))
     assert resp.status_code == 200
     assert fake.cm.written["api_tools"]["include"] == ["op_a"]
     assert fake.cm.written["api_tools"]["exclude"] == []
