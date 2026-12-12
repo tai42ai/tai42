@@ -321,7 +321,7 @@ async def test_apply_driven_from_a_job_loop_builds_on_the_serving_loop_under_the
 
 
 class _LoopNotingChecks(FakeLiveSurfaceChecks):
-    """Combo checks that note the loop each served-tools read runs on."""
+    """Live-surface checks that note the loop each served-tools read runs on."""
 
     def __init__(self, *, served: dict[str, Any]) -> None:
         super().__init__(served=served)

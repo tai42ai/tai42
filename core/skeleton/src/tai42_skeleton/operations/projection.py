@@ -179,12 +179,8 @@ def _selected_operations(
 ) -> tuple[list[OperationMetadata], list[str]]:
     """The operations to project plus the tier-1 faces skipped, given ``config``.
 
-    ``include`` and ``exclude`` name faces. Raises loudly if either names no operation's
-    face — a manifest that curates a nonexistent op fails boot rather than silently doing
-    nothing; the write gate runs the same rule before a manifest persists.
+    ``include`` and ``exclude`` name faces; the caller has checked both against the staged faces.
     """
-    refuse_curation_naming_no_face(config, registry.face_names_staged())
-
     include = set(config.include)
     exclude = set(config.exclude)
     selected: list[OperationMetadata] = []
@@ -231,10 +227,12 @@ def _selected_operations(
 def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationRegistry | None = None) -> list[str]:
     """Register every surviving operation as an MCP tool under its face name; return the projected names.
 
-    ``config`` is the manifest's ``api_tools`` block. With ``enabled=False`` the
-    surface is empty. Each projected tool is bound ``force=True`` (so ``api_tools``
-    is the only gate), carries a ``destructiveHint`` annotation for a destructive
-    op, and is logged.
+    ``config`` is the manifest's ``api_tools`` block. Its ``include`` and ``exclude`` are
+    checked against the staged faces whatever ``enabled`` says — a manifest that curates a
+    nonexistent op fails boot rather than silently doing nothing; the write gate runs the
+    same rule before a manifest persists. With ``enabled=False`` nothing is projected.
+    Each projected tool is bound ``force=True`` (so ``api_tools`` is the only gate),
+    carries a ``destructiveHint`` annotation for a destructive op, and is logged.
     """
     reg = registry if registry is not None else operation_registry
 
@@ -250,6 +248,8 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
                 op.name,
                 reason,
             )
+
+    refuse_curation_naming_no_face(config, reg.face_names_staged())
 
     if not config.enabled:
         logger.info("operations projection: api_tools.enabled is false — no operations projected")

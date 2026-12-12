@@ -32,7 +32,11 @@ def test_a_curation_naming_committed_faces_passes() -> None:
 
 @pytest.mark.parametrize(
     ("curation", "config"),
-    [("include", ApiToolsConfig(include=["ghost"])), ("exclude", ApiToolsConfig(exclude=["ghost"]))],
+    [
+        ("include", ApiToolsConfig(include=["ghost"])),
+        ("exclude", ApiToolsConfig(exclude=["ghost"])),
+        ("include", ApiToolsConfig(enabled=False, include=["ghost"])),
+    ],
 )
 def test_a_curation_naming_no_face_is_refused(curation: str, config: ApiToolsConfig) -> None:
     async def body() -> None:

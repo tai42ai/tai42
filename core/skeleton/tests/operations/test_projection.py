@@ -72,6 +72,18 @@ def test_exclude_of_unknown_op_raises_loudly():
         _project(reg, ApiToolsConfig(exclude=["ghost"]))
 
 
+def test_disabled_include_of_unknown_op_raises_loudly():
+    reg = _reg_with(("alpha", {}))
+    with pytest.raises(ValueError, match=r"^api_tools\.include names no operation face: \['ghost'\]"):
+        _project(reg, ApiToolsConfig(enabled=False, include=["ghost"]))
+
+
+def test_disabled_exclude_of_unknown_op_raises_loudly():
+    reg = _reg_with(("alpha", {}))
+    with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['ghost'\]"):
+        _project(reg, ApiToolsConfig(enabled=False, exclude=["ghost"]))
+
+
 def test_the_curation_rule_refuses_an_include_naming_no_face():
     expected = "api_tools.include names no operation face: ['ghost']; the operations' faces are ['alpha', 'beta']"
     with pytest.raises(ValueError, match=rf"^{re.escape(expected)}$"):

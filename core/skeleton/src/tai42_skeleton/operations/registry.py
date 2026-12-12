@@ -150,10 +150,6 @@ class OperationRegistry:
         committed = self._generation.committed().by_name
         return [committed[name] for name in sorted(committed)]
 
-    def names(self) -> frozenset[str]:
-        """The names of every committed operation."""
-        return frozenset(self._generation.committed().by_name)
-
     def face_names(self) -> frozenset[str]:
         """The tool face names of every committed operation — the faces the live server serves."""
         return frozenset(self._generation.committed().by_face)

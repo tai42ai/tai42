@@ -65,7 +65,7 @@ def test_duplicate_operation_name_raises():
             return None
 
 
-def test_registry_all_is_sorted_and_names_is_frozenset():
+def test_registry_all_is_sorted_by_name():
     reg = OperationRegistry()
 
     @operation(name="b", summary="s", tags=["x"], registry=reg)
@@ -77,7 +77,6 @@ def test_registry_all_is_sorted_and_names_is_frozenset():
         return None
 
     assert [m.name for m in reg.all()] == ["a", "b"]
-    assert reg.names() == frozenset({"a", "b"})
 
 
 def test_registry_clear_empties_it():
@@ -88,7 +87,7 @@ def test_registry_clear_empties_it():
         return None
 
     reg.clear()
-    assert reg.names() == frozenset()
+    assert reg.all() == []
 
 
 def test_registry_registrations_kept_gives_back_the_operations_of_entry():
@@ -105,7 +104,7 @@ def test_registry_registrations_kept_gives_back_the_operations_of_entry():
         async def dropped() -> None:
             return None
 
-    assert reg.names() == frozenset({"kept"})
+    assert [m.name for m in reg.all()] == ["kept"]
 
 
 def test_operation_metadata_of_non_operation_raises():
@@ -129,10 +128,8 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
 
     # Prime the snapshot: the first call re-imports the leaves; every later call replays.
     reregister_operations()
-    surface = operation_registry.names()
-    assert surface, "the skeleton leaf operations must register"
-
     records = {metadata.name: metadata for metadata in operation_registry.all()}
+    assert records, "the skeleton leaf operations must register"
     leaf_module_ids = {name: id(sys.modules[name]) for name in operation_leaf_modules() if name in sys.modules}
     assert leaf_module_ids, "the leaf modules must be imported to compare identity"
 
@@ -147,7 +144,7 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
 
     # The full surface is back, each entry the SAME OperationMetadata object as before —
     # so the record the router decorates on re-import is the record now in the registry.
-    assert operation_registry.names() == surface
+    assert {metadata.name for metadata in operation_registry.all()} == records.keys()
     for metadata in operation_registry.all():
         assert metadata is records[metadata.name]
 
