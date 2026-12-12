@@ -9,7 +9,7 @@ description: >-
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/agents
-contract: '>=35.0,<36'
+contract: '>=35.1,<36'
 categories:
   - agents
 tags:
