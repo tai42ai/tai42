@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.backend import CrontabCadence, ScheduleOwnership
 from tai42_contract.backend.scheduling import ScheduleRecord
@@ -486,10 +487,10 @@ async def test_the_setting_referee_reads_a_setting_the_hosting_layer_set(monkeyp
         ]
 
 
-async def test_the_setting_referee_propagates_a_malformed_value_naming_the_setting(
+async def test_the_setting_referee_propagates_the_parse_s_error_over_a_malformed_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with prompted_settings_registered():
         serve_stored_settings(monkeypatch, {PROMPT_ENV: json.dumps({"id": "jq/gate", "content": ".a"})})
-        with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a templated text: "):
+        with pytest.raises(ValidationError):
             await template_delete_referees._settings_referee(GATE)

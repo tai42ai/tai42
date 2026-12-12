@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
@@ -64,6 +65,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
+    from tai42_skeleton.template.stored_refs import TemplatedSetting
 
 #: The name a settings write's hold of the stored files its env names is released under.
 STORED_FILES_HOLD: Final = "the stored files' records hold"
@@ -145,6 +147,18 @@ def _extension_combos(manifest: Manifest) -> Iterator[tuple[str, str, list[Exten
     for tool, combos in manifest.api_tools.extensions.items():
         for index, combo in enumerate(combos):
             yield f"api_tools.extensions[{tool}][{index}]", tool, combo
+
+
+def _setting_refs(setting: TemplatedSetting) -> list[TemplateRef]:
+    """The stored ids ``setting`` names.
+
+    A value that is no templated text raises ``ValueError`` naming the setting and each refusal, quoting no value.
+    """
+    try:
+        return setting_template_refs(setting)
+    except ValidationError as exc:
+        refusals = refusals_text(TemplatedText, exc)
+        raise ValueError(f"setting {setting.env_var} is not a templated text: {refusals}") from exc
 
 
 @dataclass(frozen=True, eq=False)
@@ -400,8 +414,8 @@ class _ValidationMixin(_ConfigServiceBase):
             before = current.get(setting.env_var)
             if before is not None and before.raw == setting.raw:
                 continue
-            named_before = {ref.id for ref in setting_template_refs(before)} if before is not None else set()
-            new_refs = [ref for ref in setting_template_refs(setting) if ref.id not in named_before]
+            named_before = {ref.id for ref in _setting_refs(before)} if before is not None else set()
+            new_refs = [ref for ref in _setting_refs(setting) if ref.id not in named_before]
             if new_refs:
                 named.append((f"setting {setting.env_var}", new_refs))
         await span.hold(STORED_FILES_HOLD, hold_files_shared_with_everyone(named, ValueError))

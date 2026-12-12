@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from pydantic import ValidationError
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.hooks import HookRegister
 from tai42_contract.interactions import ParkableDoorMixin
@@ -21,7 +20,6 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_kit.settings import registered_settings, settings_field_env_value
 
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.template.stored_names import stored_ids_named
 
 
@@ -109,14 +107,9 @@ def templated_settings(env: Mapping[str, str]) -> list[TemplatedSetting]:
 def setting_template_refs(setting: TemplatedSetting) -> list[TemplateRef]:
     """The stored ids ``setting``'s value names at its site.
 
-    A value that is no templated text raises ``ValueError`` naming the setting.
+    A value that is no templated text raises the parse's ``ValidationError``.
     """
-    try:
-        text = TemplatedText.model_validate_json(setting.raw)
-    except ValidationError as exc:
-        refusals = refusals_text(TemplatedText, exc)
-        raise ValueError(f"setting {setting.env_var} is not a templated text: {refusals}") from exc
-    return _ref(text, setting.site)
+    return _ref(TemplatedText.model_validate_json(setting.raw), setting.site)
 
 
 def settings_template_refs(env: Mapping[str, str]) -> list[tuple[str, list[TemplateRef]]]:

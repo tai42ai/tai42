@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
+from pydantic import ValidationError
 from tai42_contract.conversations import ApiConversationRoute
 from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.interactions import ParkableDoorMixin
@@ -136,8 +137,8 @@ def test_the_settings_reader_answers_nothing_for_an_unset_or_inline_setting() ->
 
 
 @pytest.mark.usefixtures("_prompted")
-def test_the_settings_reader_raises_over_a_malformed_value_naming_the_setting() -> None:
-    with pytest.raises(ValueError, match=f"(?s)^setting {PROMPT_ENV} is not a templated text: .*'content' or 'id'"):
+def test_the_settings_reader_raises_the_parse_s_error_over_a_malformed_value() -> None:
+    with pytest.raises(ValidationError, match="takes 'content' or 'id', not both"):
         settings_template_refs({PROMPT_ENV: '{"id": "x/a", "content": ".a"}'})
 
 
