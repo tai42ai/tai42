@@ -363,11 +363,11 @@ def _register_platform_registry_entries(app: TaiMCP) -> None:
     The public seams of those registries are for plugins; the platform's own holders, listers
     and owned kinds register here.
     """
-    # Platform-internal tool referees (schedules/hooks/routes/extensions/parks/states/settings)
-    # are re-armed every epoch: the referee collections are reset on each start(), and these
-    # in-house holders re-register here (the public register_rename_referee and
-    # register_delete_referee seams are for plugins). Consulted only by the rename and delete
-    # gates and their previews, after boot, so ordering among the handlers is free.
+    # Platform-internal rename referees (schedules/hooks/routes/parks/states) are re-armed every
+    # epoch: the referee collection is reset on each start(), and these in-house holders
+    # re-register here (the public register_rename_referee seam is for plugins). Consulted only
+    # by the rename gate, its preview and the unpick check of a config write, after boot, so
+    # ordering among the handlers is free.
     from tai42_skeleton.app.template_detach_referees import register_platform_detach_referees
     from tai42_skeleton.app.tool_rename_referees import register_platform_tool_referees
 

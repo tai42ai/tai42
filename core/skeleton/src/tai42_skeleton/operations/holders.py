@@ -1,7 +1,10 @@
 """One holder gather per action, shared by the action's gate and its preview.
 
 A gate refuses on exactly the holders its preview door reports, because both read the same
-gather. Every gather only reads: a referee answers holders and changes nothing. The refusal and
+gather. Every gather only reads: a referee answers holders and changes nothing. A gather judges
+one configuration (:class:`JudgedConfig`): the holders it carries itself — the stored presets
+composing a tool, the settings calling it, the tool-extensions map extending it — are the
+gather's own legs over it; every other holder store answers through its referee. The refusal and
 the preview render the caller's view: a holder the caller may not read — under a feature tag the
 caller's role may not read, or a record of an owned kind outside the caller's reach — is shown as
 a count, never by name.
@@ -9,18 +12,21 @@ a count, never by name.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from tai42_contract.tools import ReferenceHolder, ToolDeleteReferee, ToolRenameReferee
 
 from tai42_skeleton.access_control.feature_reach import readable_feature_tags
 from tai42_skeleton.app import instance
+from tai42_skeleton.operations import reference_graph
 from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import StoredPresets, routes_bound_to
 from tai42_skeleton.ownership import records_in_reach
 from tai42_skeleton.template.referee_answers import checked_holders, is_holder_list, referee_name
+from tai42_skeleton.template.stored_refs import StoredRefSetting
 from tai42_skeleton.tools import holder_kinds
 
 _ByNameReferee = ToolRenameReferee | ToolDeleteReferee
@@ -57,23 +63,89 @@ async def _asked_once(
     return [_checked_by_name(referee, await referee(asked), asked) for referee in referees]
 
 
+@dataclass(frozen=True)
+class JudgedConfig:
+    """The configuration a holder check judges: the stored presets, the settings env and the tool-extensions map.
+
+    A rename, a delete and their previews judge the live one (:meth:`live`); the unpick check of a
+    config write judges the write's candidate. The settings are walked at the first ask and kept for
+    the rest of the check; a settings value the platform cannot read raises.
+    """
+
+    presets: StoredPresets
+    env: Mapping[str, str]
+    tool_extensions: Mapping[str, Sequence[Any]]
+    _settings_walk: list[list[tuple[StoredRefSetting, list[RegistryReference]]]] = field(
+        default_factory=list, init=False, repr=False, compare=False
+    )
+
+    @classmethod
+    async def live(cls, op_name: str) -> JudgedConfig:
+        """The stored presets, the deployment's settings judged for ``op_name`` and the live manifest's map."""
+        from tai42_skeleton.config.service import ConfigService
+
+        presets = await StoredPresets.read()
+        env = await ConfigService.from_app().read_deployment_settings(op_name)
+        return cls(presets=presets, env=env, tool_extensions=instance.app.admin.live_manifest_typed.tool_extensions)
+
+    async def _setting_references(self) -> list[tuple[StoredRefSetting, list[RegistryReference]]]:
+        if not self._settings_walk:
+            self._settings_walk.append(await reference_graph.settings_references(self.env))
+        return self._settings_walk[0]
+
+    async def setting_holders(self, names: Collection[str]) -> dict[str, list[ReferenceHolder]]:
+        """One setting holder per distinct ``(setting, held name, site)`` whose value calls a tool in ``names``."""
+        held: set[tuple[str, str, str]] = set()
+        holders: dict[str, list[ReferenceHolder]] = {}
+        for setting, refs in await self._setting_references():
+            for ref in refs:
+                if ref.registry != "tool" or ref.name not in names:
+                    continue
+                if ref.site is None:
+                    raise RuntimeError(f"setting {setting.env_var} names tool {ref.name!r} at no site")
+                if (setting.env_var, ref.name, ref.site) in held:
+                    continue
+                held.add((setting.env_var, ref.name, ref.site))
+                holders.setdefault(ref.name, []).append(
+                    holder_kinds.SETTING.holder(
+                        name=setting.env_var,
+                        locator={"site": ref.site},
+                        summary=f"setting {setting.env_var!r} names {ref.name!r} at {ref.site}",
+                    )
+                )
+        return holders
+
+    def tool_extension_holders(self, names: Collection[str]) -> dict[str, list[ReferenceHolder]]:
+        """One tool-extensions holder per name in ``names`` whose map entry is non-empty."""
+        return {
+            name: [holder_kinds.TOOL_EXTENSIONS.holder(name=name, summary=f"tool-extensions map entry for {name!r}")]
+            for name in sorted(names)
+            if self.tool_extensions.get(name)
+        }
+
+
 async def rename_holders_by_tool(
-    tools: Mapping[str, Sequence[str]], stored: StoredPresets
+    tools: Mapping[str, Sequence[str]], config: JudgedConfig
 ) -> dict[str, list[ReferenceHolder]]:
-    """Every live holder a rename of each tool in ``tools`` would strand, keyed by that tool.
+    """Every live holder a rename of each tool in ``tools`` would strand in ``config``, keyed by that tool.
 
     ``tools`` maps each tool to the extension branches bound off it. A tool's holders are the
-    OTHER presets in ``stored`` whose active body composes the tool or one of its branches, then
-    every rename referee's answer for the tool and each of its branches, in that order. Every
-    rename referee is asked once, for every tool and branch together.
+    OTHER presets in ``config`` whose active body composes the tool or one of its branches, then
+    the settings calling the tool or a branch, then its tool-extensions entries, then every rename
+    referee's answer for the tool and each of its branches, in that order. The settings and the
+    tool-extensions legs and every rename referee are asked once, for every tool and branch together.
     """
     names = list(dict.fromkeys(name for tool, branches in tools.items() for name in (tool, *branches)))
-    answers = await _asked_once(instance.app.tools.rename_referees(), names)
+    answers = [
+        await config.setting_holders(names),
+        config.tool_extension_holders(names),
+        *await _asked_once(instance.app.tools.rename_referees(), names),
+    ]
     by_tool: dict[str, list[ReferenceHolder]] = {}
     for tool, branches in tools.items():
         holders = [
             holder_kinds.PRESET.holder(name=composer, summary=f"preset {composer!r}")
-            for composer in await stored.composers_of(tool)
+            for composer in await config.presets.composers_of(tool)
         ]
         for answer in answers:
             for name in (tool, *branches):
@@ -82,21 +154,23 @@ async def rename_holders_by_tool(
     return by_tool
 
 
-async def rename_holders(name: str, branches: Sequence[str], stored: StoredPresets) -> list[ReferenceHolder]:
+async def rename_holders(name: str, branches: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
     """Every live holder a rename of ``name`` and its ``branches`` would strand (:func:`rename_holders_by_tool`)."""
-    return (await rename_holders_by_tool({name: branches}, stored))[name]
+    return (await rename_holders_by_tool({name: branches}, config))[name]
 
 
-async def delete_holders(name: str, branches: Sequence[str]) -> list[ReferenceHolder]:
-    """Every live holder a delete of ``name`` would strand.
+async def delete_holders(name: str, branches: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
+    """Every live holder a delete of ``name`` would strand in ``config``.
 
-    Every delete veto's answer for each of ``[name, *branches]`` (each veto asked once, for all
-    of them together), then one holder per conversation route bound to one of those names,
-    sorted by route; a route bound to a branch names the branch.
+    The settings calling one of ``[name, *branches]``, then every delete veto's answer, each in
+    those names' order (the settings leg and each veto asked once, for all of them together); then
+    one holder per conversation route bound to one of those names, sorted by route; a route bound
+    to a branch names the branch.
     """
     names = list(dict.fromkeys([name, *branches]))
     holders: list[ReferenceHolder] = []
-    for answer in await _asked_once(instance.app.tools.delete_referees(), names):
+    answers = [await config.setting_holders(names), *await _asked_once(instance.app.tools.delete_referees(), names)]
+    for answer in answers:
         for tool_name in names:
             holders.extend(answer.get(tool_name, []))
     routes = await routes_bound_to({name, *branches})

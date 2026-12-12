@@ -20,14 +20,13 @@ from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import bound_branches, holders_refusal, rename_holders
+from tai42_skeleton.operations.holders import JudgedConfig, bound_branches, holders_refusal, rename_holders
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import _enforce_registration_tier
 from tai42_skeleton.operations.presets.models import PresetRename
 from tai42_skeleton.operations.presets.ownership import preset_owner_write
 from tai42_skeleton.operations.presets.read import require_preset
-from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.operations.response_models.presets import PresetRenameResult
 from tai42_skeleton.presets.manager import preset_name_refusal
 
@@ -243,7 +242,7 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # any live holder of the name or one of its branches, listing every holder so the
     # operator updates them first, before any rename cascade runs. A referee raising fails
     # the rename loudly.
-    holders = await rename_holders(name, branches, await StoredPresets.read())
+    holders = await rename_holders(name, branches, await JudgedConfig.live("rename_preset"))
     if holders:
         raise await holders_refusal(f"preset {name!r} cannot be renamed", holders, "update those references first")
 

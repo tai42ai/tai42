@@ -15,13 +15,19 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import bound_branches, delete_holders, holders_preview, rename_holders
+from tai42_skeleton.operations.holders import (
+    JudgedConfig,
+    bound_branches,
+    delete_holders,
+    holders_preview,
+    rename_holders,
+)
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.presets.models import PresetRefereesQuery
 from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach, reached_bodies
 from tai42_skeleton.operations.presets.views import _store_record_view
-from tai42_skeleton.operations.reference_graph import StoredPresets, _reference_maps
+from tai42_skeleton.operations.reference_graph import _reference_maps
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.presets import PresetDetailView, PresetRecordList
 from tai42_skeleton.operations.response_models.shared import DocumentVersionList
@@ -200,7 +206,7 @@ async def preset_referees(name: str, action: Literal["rename", "delete"]) -> dic
     await require_preset(name, OwnershipAct.READ)
     branches = bound_branches(name)
     if action == "rename":
-        holders = await rename_holders(name, branches, await StoredPresets.read())
+        holders = await rename_holders(name, branches, await JudgedConfig.live("preset_referees"))
     else:
-        holders = await delete_holders(name, branches)
+        holders = await delete_holders(name, branches, await JudgedConfig.live("preset_referees"))
     return await holders_preview(action, holders)

@@ -4,9 +4,8 @@ Covers the ``ToolRenameRefereeRegistry`` body behind
 ``app.tools.register_rename_referee`` (register / duplicate-raise / snapshot / reset),
 the facet round-trip, and each platform-internal referee answering the rename gate on a
 LIVE reference: a schedule firing the name, a hook targeting it, a conversation route
-pointing at it, a tool-extensions map entry carrying it, a parked interaction whose
-resume continuation is it, and a setting whose value calls it (asked on a delete too).
-The parks referee walks the FULL ``pending:expiry`` index — a target park seeded BEYOND
+pointing at it, a parked interaction whose resume continuation is it, and state records
+or a pending save under it. The parks referee walks the FULL ``pending:expiry`` index — a target park seeded BEYOND
 the ``list_pending`` cap is still found, proving the referee never inherits that audit's
 500-member ceiling.
 
@@ -16,7 +15,6 @@ rename gate must never swallow — asserted at the seam.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -30,13 +28,9 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app import instance, tool_rename_referees
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.store.reads import _PENDING_LIST_DEFAULT_LIMIT
-from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
 
-from .._fakes.stored_settings import serve_stored_settings
-from .._fakes.templated_setting import HANDLER_ENV, prompted_settings_registered
 from .._interactions_store import configure_interactions_store
-from .._process_app import run_in_app_context
 
 # -- registry ----------------------------------------------------------------
 
@@ -296,27 +290,6 @@ async def test_conversation_route_referee_blocks_on_tool_target(monkeypatch) -> 
             owned_kind="routes",
         )
     ]
-
-
-# -- platform referee: tool extensions ---------------------------------------
-
-
-def _fake_app_with_extensions(tool_extensions: dict[str, object]):
-    return SimpleNamespace(admin=SimpleNamespace(live_manifest_typed=SimpleNamespace(tool_extensions=tool_extensions)))
-
-
-async def test_tool_extensions_referee_blocks_on_map_entry(monkeypatch) -> None:
-    monkeypatch.setattr(instance, "_app", _fake_app_with_extensions({"echo": [["ext-a"]]}))
-    assert await _ask(tool_rename_referees._tool_extensions_referee, "echo") == [
-        ReferenceHolder(
-            kind="tool extensions", tag="extensions", name="echo", summary="tool-extensions map entry for 'echo'"
-        )
-    ]
-
-
-async def test_tool_extensions_referee_empty_when_absent(monkeypatch) -> None:
-    monkeypatch.setattr(instance, "_app", _fake_app_with_extensions({"alerts": [["ext-a"]]}))
-    assert await _ask(tool_rename_referees._tool_extensions_referee, "echo") == []
 
 
 # -- platform referee: parked interactions -----------------------------------
@@ -597,83 +570,15 @@ async def test_states_referee_feature_off_is_empty(monkeypatch) -> None:
     assert await _ask(tool_rename_referees._states_referee, "echo") == []
 
 
-def _registered_referees(monkeypatch) -> tuple[list, list]:
-    """The rename and the delete referees ``register_platform_tool_referees`` arms, in that order."""
-    rename: list = []
-    delete: list = []
-    fake_app = SimpleNamespace(
-        tools=SimpleNamespace(register_rename_referee=rename.append, register_delete_referee=delete.append)
-    )
+def test_the_platform_arms_its_store_referees_on_the_rename_seam(monkeypatch) -> None:
+    registered: list = []
+    fake_app = SimpleNamespace(tools=SimpleNamespace(register_rename_referee=registered.append))
     monkeypatch.setattr(tool_rename_referees, "tai42_app", fake_app)
     tool_rename_referees.register_platform_tool_referees()
-    return rename, delete
-
-
-def test_states_referee_is_registered(monkeypatch) -> None:
-    # The platform arms the states referee alongside the other in-house holders, so a
-    # rename gate consults it by construction.
-    rename, _delete = _registered_referees(monkeypatch)
-    assert tool_rename_referees._states_referee in rename
-
-
-# -- platform referee: settings ----------------------------------------------
-
-
-_CALLS_MANIFEST = {
-    "tools": [
-        {"title": "calls", "module": "tests.tools._template_slot_fixtures", "include": ["render_items", "call_with"]}
-    ],
-}
-
-
-def _setting_holder(tool: str, site: str) -> ReferenceHolder:
-    return holder_kinds.SETTING.holder(
-        name=HANDLER_ENV,
-        locator={"site": site},
-        summary=f"setting {HANDLER_ENV!r} names {tool!r} at {site}",
-    )
-
-
-def _ask_settings(monkeypatch, value: dict, names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    """The settings referee's answer for ``names`` over the handler setting stored as ``value``."""
-    answers: list[dict[str, list[ReferenceHolder]]] = []
-
-    async def body() -> None:
-        answers.append(await tool_rename_referees._settings_referee(names))
-
-    with prompted_settings_registered():
-        serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps(value)})
-        run_in_app_context(_CALLS_MANIFEST, body)
-    return answers[0]
-
-
-def test_settings_referee_holds_the_tool_a_handler_setting_calls(monkeypatch) -> None:
-    value = {"tool": "render_items", "tool_kwargs": {"items": []}}
-    assert _ask_settings(monkeypatch, value, frozenset({"render_items"})) == {
-        "render_items": [_setting_holder("render_items", "handler")]
-    }
-
-
-def test_settings_referee_answers_nothing_for_a_tool_no_setting_names(monkeypatch) -> None:
-    value = {"tool": "render_items", "tool_kwargs": {"items": []}}
-    assert _ask_settings(monkeypatch, value, frozenset({"call_with"})) == {}
-
-
-def test_settings_referee_holds_a_tool_composed_inside_the_setting_s_kwargs_at_the_nested_site(monkeypatch) -> None:
-    value = {"tool": "call_with", "tool_kwargs": {"tool": "render_items", "tool_kwargs": {"items": []}}}
-    assert _ask_settings(monkeypatch, value, frozenset({"render_items"})) == {
-        "render_items": [_setting_holder("render_items", "handler > tool_kwargs")]
-    }
-
-
-async def test_settings_referee_propagates_a_malformed_value_naming_the_setting(monkeypatch) -> None:
-    with prompted_settings_registered():
-        serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps({"tool": 1})})
-        with pytest.raises(ValueError, match=f"^setting {HANDLER_ENV} is not a valid value: "):
-            await tool_rename_referees._settings_referee(frozenset({"render_items"}))
-
-
-def test_settings_referee_is_asked_on_a_rename_and_on_a_delete(monkeypatch) -> None:
-    rename, delete = _registered_referees(monkeypatch)
-    assert tool_rename_referees._settings_referee in rename
-    assert tool_rename_referees._settings_referee in delete
+    assert registered == [
+        tool_rename_referees._schedule_referee,
+        tool_rename_referees._hook_referee,
+        tool_rename_referees._conversation_route_referee,
+        tool_rename_referees._parked_interaction_referee,
+        tool_rename_referees._states_referee,
+    ]

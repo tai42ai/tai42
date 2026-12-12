@@ -1539,7 +1539,8 @@ async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch
     """A route bound to the preset is a ``conversation route`` holder of its delete."""
     import tai42_skeleton.conversations as conv_pkg
     from tai42_skeleton.app import instance
-    from tai42_skeleton.operations.holders import delete_holders
+    from tai42_skeleton.operations.holders import JudgedConfig, delete_holders
+    from tai42_skeleton.operations.reference_graph import StoredPresets
 
     async def _validator(create: ConversationRouteCreate, candidate: object) -> list[str]:
         return []
@@ -1555,7 +1556,9 @@ async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch
     )
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: wired)
 
-    holders = await delete_holders("echo-preset", [])
+    holders = await delete_holders(
+        "echo-preset", [], JudgedConfig(presets=StoredPresets({}), env={}, tool_extensions={})
+    )
     assert [holder.model_dump() for holder in holders] == [
         {
             "kind": "conversation route",
@@ -1567,14 +1570,18 @@ async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch
         }
     ]
     # A preset no route targets has no route holder.
-    assert await delete_holders("other-preset", []) == []
+    assert (
+        await delete_holders("other-preset", [], JudgedConfig(presets=StoredPresets({}), env={}, tool_extensions={}))
+        == []
+    )
 
 
 async def test_a_route_bound_to_a_branch_of_the_preset_is_a_delete_holder_naming_the_branch(wired, monkeypatch):
     """A delete removes the preset's extension branch tools too, so a route bound to a branch holds it."""
     import tai42_skeleton.conversations as conv_pkg
     from tai42_skeleton.app import instance
-    from tai42_skeleton.operations.holders import delete_holders
+    from tai42_skeleton.operations.holders import JudgedConfig, delete_holders
+    from tai42_skeleton.operations.reference_graph import StoredPresets
 
     async def _validator(create: ConversationRouteCreate, candidate: object) -> list[str]:
         return []
@@ -1591,7 +1598,9 @@ async def test_a_route_bound_to_a_branch_of_the_preset_is_a_delete_holder_naming
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: wired)
 
     # ``echo-tool`` stands in for a branch the preset ``echo-preset`` binds.
-    holders = await delete_holders("echo-preset", ["echo-tool"])
+    holders = await delete_holders(
+        "echo-preset", ["echo-tool"], JudgedConfig(presets=StoredPresets({}), env={}, tool_extensions={})
+    )
     assert [holder.summary for holder in holders] == ["conversation route 'r1' targets 'echo-tool'"]
 
 

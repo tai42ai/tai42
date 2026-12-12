@@ -15,7 +15,7 @@ from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import bound_branches, delete_holders, holders_refusal
+from tai42_skeleton.operations.holders import JudgedConfig, bound_branches, delete_holders, holders_refusal
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.ownership import preset_owner_write
@@ -53,7 +53,7 @@ async def delete_preset(name: str) -> dict[str, Any]:
     # The one read of the branch tools the delete removes; the gate, the cascades and the
     # overlay cleanup all walk it.
     removed = [name, *bound_branches(name)]
-    holders = await delete_holders(name, removed[1:])
+    holders = await delete_holders(name, removed[1:], await JudgedConfig.live("delete_preset"))
     if holders:
         raise await holders_refusal(f"preset {name!r} cannot be deleted", holders, "remove those references first")
     # Cleanup runs only once nothing holds the name, and before the record is removed; a

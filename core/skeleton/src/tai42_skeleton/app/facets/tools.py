@@ -178,7 +178,7 @@ class ToolsFacet(_Facet):
         return self._app._delete_referee_registry.register(provider)
 
     def delete_referees(self) -> list[ToolDeleteReferee]:
-        """Every registered delete referee (plugin providers + platform-internal wiring).
+        """Every registered delete referee (plugin providers).
 
         Skeleton-only — the preset delete gate and the delete preview consult it, so it is not on
         the ``AppTools`` protocol's read side (the register-only seam), mirroring :meth:`rename_referees`.

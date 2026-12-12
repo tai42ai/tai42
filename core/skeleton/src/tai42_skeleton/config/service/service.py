@@ -318,7 +318,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         """
         # An invalid mutation is refused before the held-unpick check lists any MCP server.
         validated = await self._validate_manifest_noting_inputs(candidate, ownership)
-        await self._refuse_held_unpicks(preserved, candidate)
+        await self._refuse_held_unpicks(preserved, candidate, ownership)
         # The inputs a re-validation inside the transaction reads: the candidate's when nothing
         # moved, else a fresh snapshot taken by the last await before the transaction.
         inputs = validated if validated.unchanged() else await self._manifest_validation_inputs()
@@ -374,7 +374,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
             ownership = await self.deployment_ownership("apply_replace")
             preserved = self._read_preserved_manifest()
             validated = await self._validate_manifest_noting_inputs(document, ownership)
-            await self._refuse_held_unpicks(preserved, document)
+            await self._refuse_held_unpicks(preserved, document, ownership)
             # Validated again, against a fresh snapshot of its inputs, when the env, the bus
             # setting, the live serving generation or its tool surface changed during the listing.
             if not validated.unchanged():
@@ -384,12 +384,19 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         return await self._reload_and_broadcast(document=persisted, span_release_error=span.release_error)
 
     async def _refuse_held_unpicks(
-        self, before: Mapping[str, Any], after: Mapping[str, Any], *, env: Mapping[str, str] | None = None
+        self,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        ownership: DeploymentOwnership,
+        *,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         """Refuse a write whose MCP selection change would stop picking a tool something still uses.
 
         Both documents are projected to the typed manifest; ``after`` resolves its ``!ENV`` markers
-        against ``env`` when given (the post-change env of a write that changes the env). Raises
+        against ``env`` when given (the post-change env of a write that changes the env). The holders
+        are judged in the write's candidate: ``after`` and the settings of ``env``, or, for a write
+        that keeps the env, the deployment's settings judged by the caller's ``ownership``. Raises
         the 409, 503 or 502 of :func:`refuse_held_unpicks` before anything persists. A write that keeps
         the env and leaves the ``mcp`` section as stored changes no selection and is not projected.
         """
@@ -401,7 +408,8 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         else:
             with _environ(dict(env), stored_env_file=self._stored_env_file()):
                 after_manifest = self._typed_projection(after)
-        await refuse_held_unpicks(before_manifest, after_manifest, self._admin.served_mcp_names)
+        settings_env = env if env is not None else self.effective_env({}, ownership)
+        await refuse_held_unpicks(before_manifest, after_manifest, self._admin.served_mcp_names, settings_env)
 
     def _typed_projection(self, document: Mapping[str, Any]) -> Manifest:
         """The resolved ``Manifest`` of a PRESERVED document, schema-checked, its combos not dry-run."""
@@ -452,7 +460,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validate(validated.process)
         document = self._read_preserved_manifest()
         after = self.effective_env(changes, ownership)
-        await self._refuse_held_unpicks(document, document, env=after)
+        await self._refuse_held_unpicks(document, document, ownership, env=after)
         await self._hold_named_stored_files(span, after, ownership)
         # Validated again when the process env, the stored env or manifest, or the live serving
         # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
@@ -553,7 +561,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validated = await self._env_validation_inputs()
         validate(validated.process)
         after = self.effective_env(changes, ownership)
-        await self._refuse_held_unpicks(preserved, candidate, env=after)
+        await self._refuse_held_unpicks(preserved, candidate, ownership, env=after)
         await self._hold_named_stored_files(span, after, ownership)
         # The candidate is validated again before the env write when the process env, the stored
         # env, or the live serving generation or its tool surface changed while the held-unpick

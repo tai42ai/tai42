@@ -115,7 +115,7 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             # replace may stop picking a tool something still uses.
             document = self._read_preserved_manifest()
             after = self._effective_replace_env(profile_env, ownership)
-            await self._refuse_held_unpicks(document, document, env=after)
+            await self._refuse_held_unpicks(document, document, ownership, env=after)
             await self._hold_named_stored_files(span, after, ownership)
             # Validated again when the process env, the stored env or manifest, or the live serving
             # generation or its tool surface changed while the held-unpick and stored-file checks awaited.

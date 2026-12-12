@@ -74,6 +74,11 @@ class _ConfigServiceBase(ABC):
 
     @abstractmethod
     async def _refuse_held_unpicks(
-        self, before: Mapping[str, Any], after: Mapping[str, Any], *, env: Mapping[str, str] | None = None
+        self,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        ownership: DeploymentOwnership,
+        *,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         """Refuse a write whose MCP selection change would stop picking a tool something still uses."""
