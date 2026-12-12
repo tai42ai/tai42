@@ -46,7 +46,7 @@ def _worker_service(config_dir: str, manager: FileConfigManager) -> Any:
     os.environ["M_SYSTEM"] = "m_c"
     from tai42_contract.app import tai42_app
     from tests._fakes.bus import FakeBus
-    from tests.config.fake_pipeline import ComboChecks, FakeReloadAdmin
+    from tests.config.fake_pipeline import FakeLiveSurfaceChecks, FakeReloadAdmin
 
     from tai42_skeleton.app import instance
     from tai42_skeleton.app.applied_env import apply_env_and_reset_settings
@@ -61,7 +61,9 @@ def _worker_service(config_dir: str, manager: FileConfigManager) -> Any:
         return {}
 
     type(instance.app.presets).list_active_bodies = list_active_bodies  # type: ignore[method-assign]
-    return ConfigService(config_manager=manager, admin=FakeReloadAdmin(), bus=FakeBus(), combo_check=ComboChecks())
+    return ConfigService(
+        config_manager=manager, admin=FakeReloadAdmin(), bus=FakeBus(), live_surface_checks=FakeLiveSurfaceChecks()
+    )
 
 
 def _report(out: Connection, outcome: str) -> None:

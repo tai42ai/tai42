@@ -3,8 +3,8 @@
 A command that runs on the deployment host with no server (``tai plugins uninstall --offline``)
 writes the manifest through the same :class:`~tai42_skeleton.config.service.ConfigService` write
 stage a server runs, wired by :meth:`~tai42_skeleton.config.service.ConfigService.host_side`. It has
-nothing to reload, no tool served and no extension registered, so its admin and its combo check
-say so.
+nothing to reload, no tool served, no extension registered and no operation surface, so its
+admin and its live-surface checks say so.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from fastmcp.tools.base import Tool
-    from tai42_contract.manifest import ExtensionElement, TaiMCPConfig
+    from tai42_contract.manifest import ApiToolsConfig, ExtensionElement, TaiMCPConfig
 
 
 class HostSideAdmin:
@@ -39,11 +39,12 @@ class HostSideAdmin:
         )
 
 
-class HostSideComboCheck:
-    """The combo check of a host-side process.
+class HostSideChecks:
+    """The live-surface checks of a host-side process.
 
-    It serves no tool and registers no extension, so it has no base to hand a check and every
-    combo is left to the bind at the deployment's next start.
+    It serves no tool, registers no extension and serves no operation surface, so it has no base
+    to hand a check, and every combo and the ``api_tools`` curation are left to the deployment's
+    next start.
     """
 
     async def served_bases(self) -> dict[str, Tool]:
@@ -55,4 +56,11 @@ class HostSideComboCheck:
 
         A host-side process registers no extension, so every combo is the case the live check
         leaves to the bind after the reload: a combo naming an unregistered extension.
+        """
+
+    def check_curation(self, config: ApiToolsConfig) -> None:
+        """Leave the ``api_tools`` curation to the deployment's next start.
+
+        A host-side process registers no operation, so it holds no face to check a curated name
+        against; the projection at the next start checks it.
         """

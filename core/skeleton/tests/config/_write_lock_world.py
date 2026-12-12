@@ -20,7 +20,7 @@ from tai42_skeleton.config.service import ConfigService
 from .._fakes.bus import FakeBus
 from .._worker_bus import disable_bus
 from .._writer_exit_edge import admit_change
-from .fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
+from .fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 
 GONE_MARKER = {"X-Race": "!ENV ${M_GONE}"}
 
@@ -96,7 +96,7 @@ class WriteLockWorld:
             config_manager=self.store,
             admin=admin or FakeReloadAdmin(),
             bus=cast("Any", bus),
-            combo_check=ComboChecks(),
+            live_surface_checks=FakeLiveSurfaceChecks(),
         )
 
     def build(self, *, entered: asyncio.Event | None = None, release: asyncio.Event | None = None) -> Any:

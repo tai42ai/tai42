@@ -57,7 +57,14 @@ from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus, UnreachableBus
 from .._writer_exit_edge import admit_change
 from ..connectors.credential_path import job_loop, owner_loop
-from .fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin, ForkChildBus, MovedBus, _orchestrate_spy
+from .fake_pipeline import (
+    FakeConfigStore,
+    FakeLiveSurfaceChecks,
+    FakeReloadAdmin,
+    ForkChildBus,
+    MovedBus,
+    _orchestrate_spy,
+)
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -72,7 +79,7 @@ def _service(
     bus: FakeBus | None = None,
     *,
     orchestrate: Callable[..., Awaitable[RecycleReport]] = orchestrate_recycle,
-    combo_check: ComboChecks | None = None,
+    live_surface_checks: FakeLiveSurfaceChecks | None = None,
 ) -> ConfigService:
     """The config service over ``store``, its change admitted by the stand-in edge (:func:`admit_change`)."""
     bus = bus or FakeBus()
@@ -81,7 +88,7 @@ def _service(
         config_manager=store,
         admin=FakeReloadAdmin(),
         bus=cast("Any", bus),
-        combo_check=combo_check or ComboChecks(),
+        live_surface_checks=live_surface_checks or FakeLiveSurfaceChecks(),
         orchestrate=orchestrate,
     )
 
@@ -313,7 +320,7 @@ async def test_apply_driven_from_a_job_loop_builds_on_the_serving_loop_under_the
     assert store.env == {"MY_APP_FLAG": "new"}
 
 
-class _LoopNotingChecks(ComboChecks):
+class _LoopNotingChecks(FakeLiveSurfaceChecks):
     """Combo checks that note the loop each served-tools read runs on."""
 
     def __init__(self, *, served: dict[str, Any]) -> None:
@@ -353,7 +360,7 @@ async def test_a_tool_surface_change_before_the_build_retakes_the_bases_on_the_s
     with owner_loop() as serving, job_loop() as job:
         monkeypatch.setattr(instance, "_app", SimpleNamespace(serving_loop=lambda: serving))
         await job.run_awaited(
-            _service(store, combo_check=checks).apply_replace_env(
+            _service(store, live_surface_checks=checks).apply_replace_env(
                 {"MY_APP_FLAG": "new"}, save_previous=save_previous, build_and_swap=build
             )
         )

@@ -25,6 +25,7 @@ from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, Recyc
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope, writer_exit_scope
 from tai42_skeleton.config.deployment_env import fleet_deployment_ownership
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
+from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, versioning_gate
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView
@@ -35,7 +36,7 @@ from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app
 from .._fakes.mcp_surface import clean_server
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.write_span import ExclusiveWriteStore
-from ..config.fake_pipeline import ComboChecks
+from ..config.fake_pipeline import FakeLiveSurfaceChecks
 
 
 class _FakeManager:
@@ -68,7 +69,12 @@ def _wire(monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView) -> No
         profile_ops.ConfigService,
         "from_app",
         classmethod(
-            lambda cls: ConfigService(config_manager=_FakeManager(), admin=None, bus=bus, combo_check=ComboChecks())  # type: ignore[arg-type]
+            lambda cls: ConfigService(
+                config_manager=_FakeManager(),  # type: ignore[arg-type]
+                admin=None,  # type: ignore[arg-type]
+                bus=bus,
+                live_surface_checks=FakeLiveSurfaceChecks(),
+            )
         ),
     )
 
@@ -142,7 +148,12 @@ async def test_put_refuses_a_dangling_env_marker(monkeypatch: pytest.MonkeyPatch
         profile_ops.ConfigService,
         "from_app",
         classmethod(
-            lambda cls: ConfigService(config_manager=_Manager(), admin=None, bus=FakeBus(), combo_check=ComboChecks())  # type: ignore[arg-type]
+            lambda cls: ConfigService(
+                config_manager=_Manager(),  # type: ignore[arg-type]
+                admin=None,  # type: ignore[arg-type]
+                bus=FakeBus(),
+                live_surface_checks=FakeLiveSurfaceChecks(),
+            )
         ),
     )
     with pytest.raises(BadRequestError, match="NEEDED"):
@@ -600,7 +611,7 @@ class _MarkedManager(ExclusiveWriteStore):
 
 
 def _live_check_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Serve the booted check app's combo check through a service over a one-worker fleet.
+    """Serve the booted check app's live-surface checks through a service over a one-worker fleet.
 
     The booted app joins the bus its boot builds; the service judges ownership over its own.
     """
@@ -613,7 +624,7 @@ def _live_check_service(monkeypatch: pytest.MonkeyPatch) -> None:
                 config_manager=_MarkedManager(),  # type: ignore[arg-type]
                 admin=None,  # type: ignore[arg-type]
                 bus=FakeBus(),  # type: ignore[arg-type]
-                combo_check=instance.app.extensions,
+                live_surface_checks=ServingSideChecks(instance.app),
             )
         ),
     )
@@ -657,7 +668,12 @@ async def _sibling_read_then_outage(monkeypatch: pytest.MonkeyPatch, key: str) -
         profile_ops.ConfigService,
         "from_app",
         classmethod(
-            lambda cls: ConfigService(config_manager=_FakeManager(), admin=None, bus=bus, combo_check=ComboChecks())  # type: ignore[arg-type]
+            lambda cls: ConfigService(
+                config_manager=_FakeManager(),  # type: ignore[arg-type]
+                admin=None,  # type: ignore[arg-type]
+                bus=bus,
+                live_surface_checks=FakeLiveSurfaceChecks(),
+            )
         ),
     )
 

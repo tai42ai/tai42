@@ -117,7 +117,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from tai42_skeleton.app.bus import WorkerBus
-    from tai42_skeleton.config.service.results import _ComboCheck, _FleetPublisher, _ManifestStore, _ReloadAdmin
+    from tai42_skeleton.config.service.results import _FleetPublisher, _LiveSurfaceChecks, _ManifestStore, _ReloadAdmin
     from tai42_skeleton.config.service.validation import _ManifestValidationInputs
 
 logger = logging.getLogger(__name__)
@@ -165,21 +165,22 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         admin: _ReloadAdmin,
         bus: _FleetPublisher,
         *,
-        combo_check: _ComboCheck,
+        live_surface_checks: _LiveSurfaceChecks,
         orchestrate: Callable[..., Awaitable[RecycleReport]] = orchestrate_recycle,
     ) -> None:
-        """Bind the config manager, the admin reload seam, the worker bus, the combo check and the recycle roll.
+        """Bind the config manager, the admin reload seam, the worker bus, the live-surface checks and the recycle roll.
 
-        ``combo_check`` lists the live serving generation's served tools, read once as a validation
-        input, and dry-run binds one extension combo of a tool over its served base, raising on a
-        refusal; the gate runs it on every combo of a candidate manifest. ``orchestrate`` is the fleet recycle
+        ``live_surface_checks`` lists the live serving generation's served tools, read once as a
+        validation input, dry-run binds one extension combo of a tool over its served base, and
+        checks the ``api_tools`` curation against the live operation faces, raising on a refusal;
+        the gate runs them on every candidate manifest. ``orchestrate`` is the fleet recycle
         roll a reload's recycle decision runs; it defaults to the running primitive
         and is injectable so the roll is exercised in isolation.
         """
         self._config_manager = config_manager
         self._admin = admin
         self._bus = bus
-        self._combo_check = combo_check
+        self._live_surface_checks = live_surface_checks
         self._orchestrate = orchestrate
 
     def _write_exclusion(self) -> AbstractAsyncContextManager[WriteSpan]:
@@ -216,18 +217,19 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         """Wire the pipeline from the running app.
 
         Pulls the active config manager, the admin reload seam, this process's worker bus and the
-        live extension combo check.
+        live-surface checks.
         """
         from tai42_contract.app import tai42_app
 
         from tai42_skeleton.app import instance
+        from tai42_skeleton.config.service.serving_side import ServingSideChecks
 
         return cls(
             config_manager=tai42_app.config.config_manager,
             # The bound app's admin facet is the skeleton's, which also lists a server's served names.
             admin=cast("_ReloadAdmin", tai42_app.admin),
             bus=instance.app.bus,
-            combo_check=instance.app.extensions,
+            live_surface_checks=ServingSideChecks(instance.app),
         )
 
     @classmethod
@@ -237,19 +239,19 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         A host-side process serves nothing: it runs the pipeline's write stage
         (:meth:`persist_change`) and the deployment converges on the change at its next start.
         It writes through the deployment's config manager, and reads the bus the boot read built
-        for the deployment-ownership census only. Its admin and combo check are the host-side
+        for the deployment-ownership census only. Its admin and live-surface checks are the host-side
         ones (:mod:`~tai42_skeleton.config.service.host_side`). Raises when the boot read did not
         run, as the process app's bus does.
         """
         from tai42_skeleton.app import instance
-        from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideComboCheck
+        from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideChecks
 
         app = instance.app
         return cls(
             config_manager=app.config.config_manager,
             admin=HostSideAdmin(),
             bus=app.bus,
-            combo_check=HostSideComboCheck(),
+            live_surface_checks=HostSideChecks(),
         )
 
     def read_manifest_document(self) -> dict[str, Any]:

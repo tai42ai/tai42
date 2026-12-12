@@ -30,7 +30,7 @@ from tai42_skeleton.connectors.service.managed_entries import managed_entries
 from tai42_skeleton.manifest import Manifest
 
 from ..._fakes.bus import FakeBus
-from ...config.fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
+from ...config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ...connectors.credential_path import CredentialPath
 
 BUDGET = 1.5  # every probe budget these tests run with (boot, targeted and reload)
@@ -129,7 +129,7 @@ class AppHarness:
             config_manager=cast("Any", FakeConfigStore(env={})),
             admin=cast("Any", FakeReloadAdmin()),
             bus=cast("Any", FakeBus()),
-            combo_check=ComboChecks(),
+            live_surface_checks=FakeLiveSurfaceChecks(),
         )
         await service.apply_replace_env({}, save_previous=_previous)
 

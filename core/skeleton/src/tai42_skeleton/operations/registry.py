@@ -154,6 +154,10 @@ class OperationRegistry:
         """The names of every committed operation."""
         return frozenset(self._generation.committed().by_name)
 
+    def face_names(self) -> frozenset[str]:
+        """The tool face names of every committed operation — the faces the live server serves."""
+        return frozenset(self._generation.committed().by_face)
+
     def all_staged(self) -> list[OperationMetadata]:
         """Every operation in the STAGED generation if a build is staging, else the committed one.
 

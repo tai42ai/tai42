@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +17,7 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError
-from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
+from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations, refuse_curation_naming_no_face
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._operation_faces import faced_operation
@@ -69,6 +70,27 @@ def test_exclude_of_unknown_op_raises_loudly():
     reg = _reg_with(("alpha", {}))
     with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['ghost'\]"):
         _project(reg, ApiToolsConfig(exclude=["ghost"]))
+
+
+def test_the_curation_rule_refuses_an_include_naming_no_face():
+    expected = "api_tools.include names no operation face: ['ghost']; the operations' faces are ['alpha', 'beta']"
+    with pytest.raises(ValueError, match=rf"^{re.escape(expected)}$"):
+        refuse_curation_naming_no_face(ApiToolsConfig(include=["ghost", "alpha"]), frozenset({"beta", "alpha"}))
+
+
+def test_the_curation_rule_refuses_an_exclude_naming_no_face():
+    expected = "api_tools.exclude names no operation face: ['ghost']; the operations' faces are ['alpha']"
+    with pytest.raises(ValueError, match=rf"^{re.escape(expected)}$"):
+        refuse_curation_naming_no_face(ApiToolsConfig(exclude=["ghost"]), frozenset({"alpha"}))
+
+
+def test_the_curation_rule_names_the_include_first_when_both_name_no_face():
+    with pytest.raises(ValueError, match=r"^api_tools\.include names no operation face: \['ghost_in'\]"):
+        refuse_curation_naming_no_face(ApiToolsConfig(include=["ghost_in"], exclude=["ghost_ex"]), frozenset({"alpha"}))
+
+
+def test_the_curation_rule_passes_a_curation_naming_known_faces():
+    refuse_curation_naming_no_face(ApiToolsConfig(include=["alpha"], exclude=["beta"]), frozenset({"alpha", "beta"}))
 
 
 def test_tier1_meta_executor_never_projected_even_when_included():

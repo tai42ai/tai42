@@ -38,6 +38,8 @@ from tai42_skeleton.operations.registry import OperationRegistry, operation_regi
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from tai42_contract.manifest import ApiToolsConfig
 
     from tai42_skeleton.operations.registry import OperationMetadata
@@ -157,16 +159,12 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
     return projected
 
 
-def _selected_operations(
-    registry: OperationRegistry, config: ApiToolsConfig
-) -> tuple[list[OperationMetadata], list[str]]:
-    """The operations to project plus the tier-1 faces skipped, given ``config``.
+def refuse_curation_naming_no_face(config: ApiToolsConfig, faces: Collection[str]) -> None:
+    """Raise ``ValueError`` when ``config.include`` or ``config.exclude`` holds a name that is none of ``faces``.
 
-    ``include`` and ``exclude`` name faces. Raises loudly if either names no operation's
-    face — a manifest that curates a nonexistent op fails boot rather than silently doing
-    nothing.
+    ``include`` is judged first.
     """
-    known = registry.face_names_staged()
+    known = frozenset(faces)
     for curation, names in (("include", config.include), ("exclude", config.exclude)):
         unknown = sorted(set(names) - known)
         if unknown:
@@ -174,6 +172,18 @@ def _selected_operations(
                 f"api_tools.{curation} names no operation face: {unknown!r}; "
                 f"the operations' faces are {sorted(known)!r}"
             )
+
+
+def _selected_operations(
+    registry: OperationRegistry, config: ApiToolsConfig
+) -> tuple[list[OperationMetadata], list[str]]:
+    """The operations to project plus the tier-1 faces skipped, given ``config``.
+
+    ``include`` and ``exclude`` name faces. Raises loudly if either names no operation's
+    face — a manifest that curates a nonexistent op fails boot rather than silently doing
+    nothing; the write gate runs the same rule before a manifest persists.
+    """
+    refuse_curation_naming_no_face(config, registry.face_names_staged())
 
     include = set(config.include)
     exclude = set(config.exclude)

@@ -24,6 +24,7 @@ from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import OrphanEnvWriteError
+from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._deployment_env import recapture_deployment_env
@@ -32,8 +33,8 @@ from .._fakes.combo_check_app import booted_check_app
 from .._fakes.mcp_surface import clean_server
 from .._worker_bus import disable_bus, enable_bus
 from .fake_pipeline import (
-    ComboChecks,
     FakeConfigStore,
+    FakeLiveSurfaceChecks,
     FakeReloadAdmin,
     ForkChildBus,
     MovedBus,
@@ -956,7 +957,7 @@ def _attach_marked(document: dict[str, Any]) -> None:
 async def test_apply_env_change_refuses_a_marker_turning_a_setting_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest=copy.deepcopy(_MARKED_COMBO), env={"EXT_L": "ok"})
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: extension 'refusing'"):
         await service.apply_env_change({"EXT_L": "x"})
@@ -970,7 +971,7 @@ async def test_apply_env_change_refuses_a_marker_turning_a_setting_refused(monke
 async def test_apply_env_and_change_refuses_a_combo_the_check_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={}, env={})
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: extension 'refusing'"):
         await service.apply_env_and_change(_prepare({"EXT_L": "x"}, _attach_marked))
@@ -984,7 +985,7 @@ async def test_apply_env_and_change_refuses_a_combo_the_check_refuses(monkeypatc
 async def test_apply_replace_env_refuses_a_combo_the_check_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest=copy.deepcopy(_MARKED_COMBO), env={"EXT_L": "ok"})
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
     snapshots: list[dict[str, str]] = []
 
     async def save_previous(stored: dict[str, str]) -> None:
@@ -1008,7 +1009,7 @@ async def test_the_live_check_refuses_an_env_change_its_factory_refuses(monkeypa
     enable_bus(monkeypatch)
     async with booted_check_app():
         store = FakeConfigStore(manifest=copy.deepcopy(_MARKED_COMBO), env={"EXT_L": "ok"})
-        service, admin, _bus = _service(store, combo_check=instance.app.extensions)
+        service, admin, _bus = _service(store, live_surface_checks=ServingSideChecks(instance.app))
 
         with pytest.raises(ValueError, match="bad label") as caught:
             await service.apply_env_change({"EXT_L": "x"})

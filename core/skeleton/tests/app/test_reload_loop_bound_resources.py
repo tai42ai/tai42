@@ -28,7 +28,7 @@ from tai42_skeleton.config.service import ConfigService
 
 from .._fakes.bus import FakeBus
 from .._writer_exit_edge import admit_change
-from ..config.fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
+from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ..connectors.credential_path import bind_as_serving, job_loop, owner_loop
 from .lifecycle._doubles import _EnvConfig, _Mixin
 
@@ -81,7 +81,7 @@ async def test_an_apply_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
         config_manager=store,
         admin=FakeReloadAdmin(),
         bus=cast("Any", bus),
-        combo_check=ComboChecks(),
+        live_surface_checks=FakeLiveSurfaceChecks(),
         orchestrate=orchestrate_recycle,
     )
     built_on: list[asyncio.AbstractEventLoop] = []

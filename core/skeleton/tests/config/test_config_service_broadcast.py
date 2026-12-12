@@ -35,6 +35,7 @@ from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.recycle_policy import RecycleReason
+from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._fakes.bus import FakeBus
@@ -66,7 +67,7 @@ async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_reload_refusa
     async with booted_check_app():
         store = FakeConfigStore(manifest=dict(CHECK_DOCUMENT))
         admin = FakeReloadAdmin(raise_reload=RuntimeError("Tools 'fresh' not found in server."))
-        service, _admin, _bus = _service(store, admin=admin, combo_check=instance.app.extensions)
+        service, _admin, _bus = _service(store, admin=admin, live_surface_checks=ServingSideChecks(instance.app))
         factory_calls().clear()
         combo = [{"name": "labelled", "config": {"label": "ok"}}]
 

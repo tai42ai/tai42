@@ -2,7 +2,7 @@
 pipeline oracles — an in-memory config store (the transactional seams), a fake reload admin
 and the failure a reload raises when its epoch build is discarded,
 a recording worker bus, a bus whose siblings report a moved env (and a forked job child's),
-a recording extension combo check, the service wiring helper, and the oauth / none connector
+recording live-surface checks, the service wiring helper, and the oauth / none connector
 descriptors the stickiness tests drive."""
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from tai42_skeleton.app.recycle import RECYCLED, FreshLife, RecycleError, Recycl
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.operations.projection import refuse_curation_naming_no_face
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 
 from .._fakes.bus import FakeBus, GracefulExit, _row
@@ -36,25 +37,28 @@ from .._writer_exit_edge import admit_change
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
-    from tai42_contract.manifest import ExtensionElement
+    from tai42_contract.manifest import ApiToolsConfig, ExtensionElement
     from tai42_kit.settings import EnvReader
 
     from tai42_skeleton.config.file_manager import FileConfigManager
-    from tai42_skeleton.config.service.results import _ComboCheck
+    from tai42_skeleton.config.service.results import _LiveSurfaceChecks
 
 
-class ComboChecks:
-    """A recording ``combo_check``: serves ``served`` and keeps every ``(tool, combo, base)`` it is handed.
+class FakeLiveSurfaceChecks:
+    """Recording ``live_surface_checks``: serves ``served`` and keeps every ``(tool, combo, base)`` it is handed.
 
     ``served`` is what :meth:`served_bases` lists, read through the attribute on every call so a
     test can change it mid-write. With ``refuse`` set, a combo carrying that value anywhere in an
     element's settings is refused with :class:`ExtensionComboRefusedError` naming the extension
-    and the tool.
+    and the tool. ``faces`` are the operation faces an ``api_tools`` curation is checked against.
     """
 
-    def __init__(self, *, refuse: object = None, served: Mapping[str, Any] | None = None) -> None:
+    def __init__(
+        self, *, refuse: object = None, served: Mapping[str, Any] | None = None, faces: frozenset[str] = frozenset()
+    ) -> None:
         self.refuse = refuse
         self.served: Mapping[str, Any] = dict(served or {})
+        self.faces = faces
         self.calls: list[tuple[str, list[ExtensionElement], Any]] = []
 
     async def served_bases(self) -> Mapping[str, Any]:
@@ -67,6 +71,9 @@ class ComboChecks:
         for element in combo:
             if isinstance(element, dict) and self.refuse in element["config"].values():
                 raise ExtensionComboRefusedError(f"extension '{element['name']}' on tool '{tool}' cannot bind: refused")
+
+    def check_curation(self, config: ApiToolsConfig) -> None:
+        refuse_curation_naming_no_face(config, self.faces)
 
 
 class FakeConfigStore:
@@ -331,7 +338,7 @@ def _service(
     admin: Any = None,
     bus: Any = None,
     orchestrate: Callable[..., Awaitable[RecycleReport]] = orchestrate_recycle,
-    combo_check: _ComboCheck | None = None,
+    live_surface_checks: _LiveSurfaceChecks | None = None,
 ) -> tuple[ConfigService, Any, Any]:
     """The config service over ``store``.
 
@@ -344,7 +351,7 @@ def _service(
         config_manager=store,
         admin=admin,
         bus=cast("Any", bus),
-        combo_check=combo_check or ComboChecks(),
+        live_surface_checks=live_surface_checks or FakeLiveSurfaceChecks(),
         orchestrate=orchestrate,
     )
     return service, admin, bus

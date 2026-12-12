@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
-    from tai42_skeleton.config.service.results import _ComboCheck, _FleetPublisher, _ManifestStore, _ReloadAdmin
+    from tai42_skeleton.config.service.results import _FleetPublisher, _LiveSurfaceChecks, _ManifestStore, _ReloadAdmin
 
 
 class _ConfigServiceBase(ABC):
@@ -31,7 +31,7 @@ class _ConfigServiceBase(ABC):
     _config_manager: _ManifestStore
     _admin: _ReloadAdmin
     _bus: _FleetPublisher
-    _combo_check: _ComboCheck
+    _live_surface_checks: _LiveSurfaceChecks
 
     @abstractmethod
     def _resolve(self, document: Mapping[str, Any]) -> dict[str, Any]:

@@ -32,7 +32,7 @@ from .._fakes.mcp_listing import no_mcp_listing
 from .._fakes.projected_tools import ProjectedToolsRecorder, projected_operation_tools
 from .._fakes.write_span import ExclusiveWriteStore
 from .._writer_exit_edge import admit_change
-from ..config.fake_pipeline import ComboChecks
+from ..config.fake_pipeline import FakeLiveSurfaceChecks
 
 
 class _Admin:
@@ -394,7 +394,7 @@ def _recording_orchestrate(monkeypatch: pytest.MonkeyPatch, admin: _Admin, bus: 
         config_manager=None,  # type: ignore[arg-type]  — a reload reads no store
         admin=admin,  # type: ignore[arg-type]
         bus=bus,  # type: ignore[arg-type]
-        combo_check=ComboChecks(),
+        live_surface_checks=FakeLiveSurfaceChecks(),
         orchestrate=orchestrate,
     )
     monkeypatch.setattr(config_ops.ConfigService, "from_app", classmethod(lambda cls: service))

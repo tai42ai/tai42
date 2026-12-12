@@ -32,8 +32,8 @@ from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from .._fakes.bus import FakeBus, UnreachableBus
 from .._worker_bus import enable_bus
 from .fake_pipeline import (
-    ComboChecks,
     FakeConfigStore,
+    FakeLiveSurfaceChecks,
     FakeReloadAdmin,
     _orchestrate_spy,
     _service,
@@ -452,7 +452,11 @@ def _counted_reload(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, FakeReloadAdm
     bus = _CensusCountingBus()
     admin = FakeReloadAdmin(result=dict(_CLEAN))
     service = ConfigService(
-        config_manager=FakeConfigStore(), admin=admin, bus=cast("Any", bus), combo_check=ComboChecks(), orchestrate=orch
+        config_manager=FakeConfigStore(),
+        admin=admin,
+        bus=cast("Any", bus),
+        live_surface_checks=FakeLiveSurfaceChecks(),
+        orchestrate=orch,
     )
     return service, admin, bus, seen
 

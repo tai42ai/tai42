@@ -1,6 +1,6 @@
 """The manifest-write pipeline of a host-side process: a process with no serving surface.
 
-``HostSideAdmin`` and ``HostSideComboCheck`` are its collaborators; ``ConfigService.host_side()``
+``HostSideAdmin`` and ``HostSideChecks`` are its collaborators; ``ConfigService.host_side()``
 wires them, after the boot read, with the deployment's config manager and the bus the read built.
 Its write stage persists a manifest change under the config store's exclusive write span; nothing
 in the process reloads it.
@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import pytest
 import yaml
+from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import load_manifest
 
@@ -22,7 +23,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service import ConfigService
-from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideComboCheck
+from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideChecks
 
 pytestmark = pytest.mark.usefixtures("process_env_restored")
 
@@ -37,12 +38,16 @@ async def test_the_host_side_admin_refuses_to_list_served_mcp_servers() -> None:
         await HostSideAdmin().served_mcp_names(cast("Any", {}))
 
 
-def test_the_host_side_combo_check_leaves_every_combo_to_the_next_start_bind() -> None:
-    assert HostSideComboCheck().check_combo("t", [{"extension": "no.registry.knows.this"}], base=None) is None
+def test_the_host_side_checks_leave_every_combo_to_the_next_start_bind() -> None:
+    assert HostSideChecks().check_combo("t", [{"extension": "no.registry.knows.this"}], base=None) is None
 
 
-async def test_the_host_side_combo_check_serves_no_tool() -> None:
-    assert await HostSideComboCheck().served_bases() == {}
+async def test_the_host_side_checks_serve_no_tool() -> None:
+    assert await HostSideChecks().served_bases() == {}
+
+
+def test_the_host_side_checks_leave_the_curation_to_the_next_start() -> None:
+    assert HostSideChecks().check_curation(ApiToolsConfig(include=["ghost"], exclude=["phantom"])) is None
 
 
 class _SpanRecordingManager(FileConfigManager):

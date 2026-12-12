@@ -1,6 +1,6 @@
 """The manifest-mutation pipeline's structural seams and result DTOs.
 
-The config-manager / reload / fleet-publish / combo-check Protocols the pipeline drives, and the
+The config-manager / reload / fleet-publish / live-surface-check Protocols the pipeline drives, and the
 structured outcomes it returns.
 """
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from fastmcp.tools.base import Tool
     from tai42_contract.app.responses import AwaitingWorker
-    from tai42_contract.manifest import ExtensionElement, TaiMCPConfig
+    from tai42_contract.manifest import ApiToolsConfig, ExtensionElement, TaiMCPConfig
     from tai42_kit.settings import EnvReader
 
     from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerRow
@@ -65,18 +65,22 @@ class _ReloadAdmin(Protocol):
     async def served_mcp_names(self, config: TaiMCPConfig) -> list[str]: ...
 
 
-class _ComboCheck(Protocol):
-    """The dry-run combo check the validation runs on every extension combo of a candidate manifest.
+class _LiveSurfaceChecks(Protocol):
+    """The live surface the validation checks a candidate manifest against.
 
     ``served_bases`` is the live serving generation's served tools by name, read once as a
-    validation input; ``check_combo`` dry-run binds one combo over the ``base`` taken from it
-    (``None`` for a tool the generation does not serve) and raises
-    :class:`~tai42_skeleton.tools.binding.errors.ExtensionComboRefusedError` on a refusal.
+    validation input; ``check_combo`` dry-run binds one extension combo over the ``base`` taken
+    from it (``None`` for a tool the generation does not serve) and raises
+    :class:`~tai42_skeleton.tools.binding.errors.ExtensionComboRefusedError` on a refusal;
+    ``check_curation`` checks the ``api_tools`` curation against the live operation faces and
+    raises ``ValueError`` on a name no face carries.
     """
 
     async def served_bases(self) -> Mapping[str, Tool]: ...
 
     def check_combo(self, tool: str, combo: Sequence[ExtensionElement], *, base: Tool | None) -> None: ...
+
+    def check_curation(self, config: ApiToolsConfig) -> None: ...
 
 
 class _FleetPublisher(Protocol):

@@ -60,8 +60,8 @@ from tai42_skeleton.config.service import ConfigService
 from .._deployment_env import recapture_deployment_env
 from .._worker_bus import enable_bus
 from .fake_pipeline import (
-    ComboChecks,
     FakeConfigStore,
+    FakeLiveSurfaceChecks,
     FakeReloadAdmin,
     RecordingBus,
 )
@@ -73,7 +73,9 @@ if TYPE_CHECKING:
 def _service(store: FakeConfigStore) -> tuple[ConfigService, FakeReloadAdmin, RecordingBus]:
     admin = FakeReloadAdmin()
     bus = RecordingBus()
-    service = ConfigService(config_manager=store, admin=admin, bus=cast("Any", bus), combo_check=ComboChecks())
+    service = ConfigService(
+        config_manager=store, admin=admin, bus=cast("Any", bus), live_surface_checks=FakeLiveSurfaceChecks()
+    )
     return service, admin, bus
 
 

@@ -47,7 +47,7 @@ from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.operations import versioning_gate
 
 from .._fakes.bus import FakeBus
-from ..config.fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
+from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ._served_app import (
     ADMIN_KEY,
     IGNORE_UNCLOSED_SSE_READER,
@@ -175,7 +175,7 @@ def _install_pipeline(
             admin=FakeReloadAdmin(),
             bus=cast("Any", bus),
             orchestrate=orchestrate_recycle if outage else _stopping_roll,
-            combo_check=ComboChecks(),
+            live_surface_checks=FakeLiveSurfaceChecks(),
         )
         pipeline.applied = applied
         return pipeline

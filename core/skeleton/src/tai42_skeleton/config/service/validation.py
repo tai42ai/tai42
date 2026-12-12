@@ -225,7 +225,7 @@ class _ValidationMixin(_ConfigServiceBase):
         bus_enabled = bus_settings().enabled
         epoch = current_epoch_or_none()
         surface = tool_surface_generation()
-        served = await self._combo_check.served_bases()
+        served = await self._live_surface_checks.served_bases()
         return _ManifestValidationInputs(
             env=env,
             bus_enabled=bus_enabled,
@@ -475,20 +475,23 @@ class _ValidationMixin(_ConfigServiceBase):
 
         The ``!ENV`` markers are materialized for validation only, then the projection is validated
         against the ``Manifest`` schema, its ``tools`` rows against the specs of the packages
-        ``inputs`` holds installed, and every extension combo of ``tools``, ``mcp`` and
-        ``api_tools`` is dry-run bound, in document order, with its settings resolved, over the
-        tool the served tools of ``inputs`` hold under the combo's tool name (none when they hold
-        no such tool). Raises on an invalid document; a ``tools`` row of an item that declares a
-        connector and names none raises ``ValueError`` naming each such row; a refused combo
-        raises ``ValueError`` naming its path; a document that breaks the ``Manifest`` schema raises
-        ``ManifestSchemaError`` naming each declared field path beside its rule, never a resolved value.
+        ``inputs`` holds installed, the ``api_tools`` curation against the live operation faces, and
+        every extension combo of ``tools``, ``mcp`` and ``api_tools`` is dry-run bound, in document
+        order, with its settings resolved, over the tool the served tools of ``inputs`` hold under
+        the combo's tool name (none when they hold no such tool). Raises on an invalid document; a
+        ``tools`` row of an item that declares a connector and names none raises ``ValueError``
+        naming each such row; a curation naming no operation face raises ``ValueError`` naming the
+        names and the faces; a refused combo raises ``ValueError`` naming its path; a document that
+        breaks the ``Manifest`` schema raises ``ManifestSchemaError`` naming each declared field
+        path beside its rule, never a resolved value.
         """
         manifest = validated_manifest(self._resolve(document))
         specs = [spec for spec, _package_root in manifest_plugin_specs(manifest, inputs.installed).values()]
         refuse_tools_rows_missing_their_connector(manifest, specs)
+        self._live_surface_checks.check_curation(manifest.api_tools)
         for path, tool, combo in _extension_combos(manifest):
             try:
-                self._combo_check.check_combo(tool, combo, base=inputs.served.get(tool))
+                self._live_surface_checks.check_combo(tool, combo, base=inputs.served.get(tool))
             except ExtensionComboRefusedError as exc:
                 raise ValueError(f"{path}: {exc}") from exc
         return manifest

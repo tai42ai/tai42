@@ -25,7 +25,7 @@ from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
 from .._fakes.bus import FakeBus
 from .._worker_bus import disable_bus
-from .fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
+from .fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 
 _LABELLED = {"name": "labelled", "config": {"label": "y"}}
 
@@ -49,7 +49,7 @@ def _manifest() -> dict[str, Any]:
 class _World:
     """A store, a service over it, and a hook run while the held-unpick check awaits."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, combo_check: Any = None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, live_surface_checks: Any = None) -> None:
         disable_bus(monkeypatch)
         monkeypatch.setenv("M_PICK", "m_a")
         monkeypatch.setenv("M_SYSTEM", "m_c")
@@ -59,7 +59,7 @@ class _World:
             config_manager=self.store,
             admin=FakeReloadAdmin(),
             bus=cast("Any", FakeBus()),
-            combo_check=combo_check or ComboChecks(),
+            live_surface_checks=live_surface_checks or FakeLiveSurfaceChecks(),
         )
         self.during: Any = None
         self.on_save_previous: Any = None
@@ -179,13 +179,13 @@ async def test_a_serving_generation_swapped_during_the_check_rechecks_the_combos
     swapped = epoch_module.Epoch(number=0, core=instance.app._build_serving_core())
     checks: list[bool] = []
 
-    class _SwapRefusingChecks(ComboChecks):
+    class _SwapRefusingChecks(FakeLiveSurfaceChecks):
         def check_combo(self, tool: str, combo: Any, *, base: Any) -> None:
             checks.append(epoch_module.current_epoch_or_none() is swapped)
             if checks[-1]:
                 raise ExtensionComboRefusedError(f"extension 'labelled' on tool '{tool}' cannot bind: refused")
 
-    world = _World(monkeypatch, combo_check=_SwapRefusingChecks())
+    world = _World(monkeypatch, live_surface_checks=_SwapRefusingChecks())
     world.during = lambda: monkeypatch.setattr(epoch_module, "_current", swapped)
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: .* cannot bind: refused$"):
@@ -199,8 +199,8 @@ async def test_a_serving_generation_swapped_during_the_check_rechecks_the_combos
 async def test_an_env_write_nothing_changed_under_checks_each_combo_once(
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
-    checks = ComboChecks()
-    world = _World(monkeypatch, combo_check=checks)
+    checks = FakeLiveSurfaceChecks()
+    world = _World(monkeypatch, live_surface_checks=checks)
 
     await world.write(door, {"M_PICK": "m_b", "M_GONE": ""})
 
@@ -212,8 +212,8 @@ async def test_a_tool_surface_change_during_the_check_retakes_the_bases_and_rech
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
     before, after = object(), object()
-    checks = ComboChecks(served={"echo": before})
-    world = _World(monkeypatch, combo_check=checks)
+    checks = FakeLiveSurfaceChecks(served={"echo": before})
+    world = _World(monkeypatch, live_surface_checks=checks)
 
     def rebind() -> None:
         bump_tool_surface_generation()

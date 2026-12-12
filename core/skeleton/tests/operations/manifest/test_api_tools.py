@@ -1,8 +1,9 @@
 """Op-level oracles for ``update_api_tools`` (the api_tools include/exclude list edit).
 
 The edit merges add/remove over the stored lists order-stably; an add already present is
-a 400, a remove absent a 404, and an include/exclude overlap the pipeline rejects is a
-400 from inside the transaction. ``update_api_tools`` is authority-changing (tier-2).
+a 400, a remove absent a 404, and an include/exclude overlap or a name no operation face
+carries, both of which the pipeline rejects, is a 400 from inside the transaction.
+``update_api_tools`` is authority-changing (tier-2).
 """
 
 from __future__ import annotations
@@ -30,30 +31,32 @@ async def test_update_api_tools_all_four_empty_400(monkeypatch: pytest.MonkeyPat
 
 
 async def test_update_api_tools_add_and_remove_both_lists(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _MutateStore(manifest={"api_tools": {"include": ["keep_in"], "exclude": ["drop_ex"]}})
+    store = _MutateStore(manifest={"api_tools": {"include": ["list_agents"], "exclude": ["list_doors"]}})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.update_api_tools(include_add=["new_in"], exclude_add=["new_ex"], exclude_remove=["drop_ex"])
+    await manifest_ops.update_api_tools(
+        include_add=["list_channels"], exclude_add=["list_hooks"], exclude_remove=["list_doors"]
+    )
 
-    assert store.manifest["api_tools"]["include"] == ["keep_in", "new_in"]
-    assert store.manifest["api_tools"]["exclude"] == ["new_ex"]
+    assert store.manifest["api_tools"]["include"] == ["list_agents", "list_channels"]
+    assert store.manifest["api_tools"]["exclude"] == ["list_hooks"]
 
 
 async def test_update_api_tools_creates_mapping_when_absent(monkeypatch: pytest.MonkeyPatch) -> None:
     store = _MutateStore(manifest={})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.update_api_tools(include_add=["op_a"])
+    await manifest_ops.update_api_tools(include_add=["list_members"])
 
-    assert store.manifest["api_tools"]["include"] == ["op_a"]
+    assert store.manifest["api_tools"]["include"] == ["list_members"]
 
 
 async def test_update_api_tools_add_already_present_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _MutateStore(manifest={"api_tools": {"include": ["op_a"]}})
+    store = _MutateStore(manifest={"api_tools": {"include": ["list_members"]}})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    with pytest.raises(BadRequestError, match="op_a"):
-        await manifest_ops.update_api_tools(include_add=["op_a"])
+    with pytest.raises(BadRequestError, match="list_members"):
+        await manifest_ops.update_api_tools(include_add=["list_members"])
 
     assert store.persisted == []
 
@@ -61,17 +64,17 @@ async def test_update_api_tools_add_already_present_400(monkeypatch: pytest.Monk
 async def test_update_api_tools_duplicate_name_within_add_400(monkeypatch: pytest.MonkeyPatch) -> None:
     # A name repeated WITHIN one add list is a malformed request: refuse it loudly rather than
     # append it twice (the include/exclude list would then carry the name duplicated).
-    store = _MutateStore(manifest={"api_tools": {"include": ["keep_in"]}})
+    store = _MutateStore(manifest={"api_tools": {"include": ["list_agents"]}})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    with pytest.raises(BadRequestError, match="dup_op"):
-        await manifest_ops.update_api_tools(include_add=["dup_op", "dup_op"])
+    with pytest.raises(BadRequestError, match="list_extensions"):
+        await manifest_ops.update_api_tools(include_add=["list_extensions", "list_extensions"])
 
     assert store.persisted == []
 
 
 async def test_update_api_tools_remove_absent_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _MutateStore(manifest={"api_tools": {"include": ["op_a"]}})
+    store = _MutateStore(manifest={"api_tools": {"include": ["list_members"]}})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(NotFoundError, match="op_ghost"):
@@ -84,13 +87,33 @@ async def test_update_api_tools_overlap_after_edit_pipeline_400(monkeypatch: pyt
     # Adding a name to ``include`` that already sits in ``exclude`` produces an
     # include/exclude overlap the pipeline's ApiToolsConfig validator rejects — a 400
     # from inside the transaction, nothing persisted.
-    store = _MutateStore(manifest={"api_tools": {"include": [], "exclude": ["op_x"]}})
+    store = _MutateStore(manifest={"api_tools": {"include": [], "exclude": ["list_hook_runs"]}})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(BadRequestError, match="invalid api_tools config"):
-        await manifest_ops.update_api_tools(include_add=["op_x"])
+        await manifest_ops.update_api_tools(include_add=["list_hook_runs"])
 
     assert store.persisted == []
+
+
+@pytest.mark.parametrize("curation", ["include", "exclude"])
+async def test_update_api_tools_naming_no_face_400_before_anything_persists(
+    monkeypatch: pytest.MonkeyPatch, curation: str
+) -> None:
+    store = _MutateStore(manifest={})
+    admin = _ReloadAdmin()
+    bus = _install_mutate_pipeline(monkeypatch, store=store, admin=admin)
+
+    with pytest.raises(BadRequestError) as caught:
+        await manifest_ops.update_api_tools(**{f"{curation}_add": ["ghost"]})
+
+    assert str(caught.value).startswith(
+        f"invalid api_tools config: api_tools.{curation} names no operation face: ['ghost']; "
+        "the operations' faces are ["
+    )
+    assert store.persisted == []
+    assert admin.calls == 0
+    assert bus.publish_calls == []
 
 
 def test_update_api_tools_is_authority_changing_tier2() -> None:
