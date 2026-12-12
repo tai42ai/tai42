@@ -29,6 +29,7 @@ from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import api_keys as api_keys_ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.access_control_gate import set_caller_resolution_gate
@@ -82,7 +83,7 @@ def probe_op():
     async def _wipe(**_):
         return {}
 
-    meta = registry.get("wipe")
+    meta = operation_metadata_of(_wipe)
     meta.route_template = _ROUTE
     meta.http_method = "POST"
     return meta

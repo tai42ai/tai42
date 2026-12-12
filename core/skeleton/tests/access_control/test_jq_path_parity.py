@@ -25,6 +25,7 @@ from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz import check
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from ..authz.conftest import _recorded_routes
@@ -89,7 +90,7 @@ async def _tool_edge_admits(settings: AccessControlSettings, thing: str) -> bool
     async def inspect_thing(**_: Any) -> dict:
         return {}
 
-    meta = reg.get("inspect_thing")
+    meta = operation_metadata_of(inspect_thing)
     meta.route_template = _TEMPLATE
     meta.http_method = "POST"
     identity = CallerIdentity(user_id="u1", claims={}, effective_scopes=("*",))

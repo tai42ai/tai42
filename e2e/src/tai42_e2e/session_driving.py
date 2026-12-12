@@ -1,7 +1,8 @@
-"""What the e2e sets drive a session with: a person's client, a template of the fake kind, the log's reads, its row in
-the sessions index and a turn's row in the runs index, the log, the commands written for it and its state as the stack's
-store holds them, the fake engine's refused turn, the loss and the graceful stop of the worker holding a session, the
-sandbox probe's acts on its compute, and an api conversation route that delivers to a session and its messages."""
+"""What the e2e sets drive a session with: a person's client, a template of the fake kind, a session whose turns call
+the tool each input names and the call one makes, the log's reads, its row in the sessions index and a turn's row in
+the runs index, the log, the commands written for it and its state as the stack's store holds them, the fake engine's
+refused turn, the loss and the graceful stop of the worker holding a session, the sandbox probe's acts on its compute,
+and an api conversation route that delivers to a session and its messages."""
 
 from __future__ import annotations
 
@@ -50,6 +51,9 @@ ACCOUNT_PASSWORD = "session-owner-password-1"
 #: The fake kind's script that makes a turn answer the names of the credentials it was handed, each with its way.
 REPORT_CREDENTIALS = {"report_credentials": True}
 
+#: The fake kind's script that makes each turn call the tool its input names, with the arguments it names.
+INPUT_CALLS = {"input_calls": True}
+
 
 def person_key(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
     """An editor-role account no accounts provider claims, and a seeded key of its own."""
@@ -78,6 +82,11 @@ async def template(api: ApiClient, uniq: Callable[[str], str], **fields: Any) ->
     body = {"name": name, "kind": FAKE_KIND, "instructions": "Answer in one line.", **fields}
     await api.post("/api/agents", json=body)
     return name
+
+
+async def calling_session(api: ApiClient, uniq: Callable[[str], str], tools: Any) -> str:
+    """A session whose turns call the tool each input names, its template's ``tools`` those given; its id."""
+    return await opened(api, await template(api, uniq, tools=tools, kind_settings=INPUT_CALLS))
 
 
 def switch_image(uniq: Callable[[str], str], switch: str) -> str:
@@ -212,6 +221,12 @@ async def input_reply(api: ApiClient, session_id: str, text: str, *, deadline: f
     turns = (await event_names(api, session_id)).count("turn.started")
     await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
     return await turn_reply(api, session_id, count=turns + 1, deadline=deadline)
+
+
+async def turn_tool_call(api: ApiClient, session_id: str, tool: str, /, **arguments: Any) -> dict[str, Any]:
+    """The bridge call of ``tool`` with ``arguments`` the calling session's next turn makes, as its engine reports
+    it."""
+    return json.loads(await input_reply(api, session_id, json.dumps({"tool": tool, "arguments": arguments})))
 
 
 async def listed_row(api: ApiClient, session_id: str) -> dict[str, Any]:
@@ -449,6 +464,7 @@ __all__ = [
     "ACCOUNT_PASSWORD",
     "APP_STOP_LINE",
     "FIRST_REPLICA",
+    "INPUT_CALLS",
     "REPORT_CREDENTIALS",
     "SESSION_DEADLINE",
     "STOP_GRACE",
@@ -459,6 +475,7 @@ __all__ = [
     "api_route_body",
     "attach_acknowledged",
     "begin_the_worker_s_stop",
+    "calling_session",
     "close",
     "credentials_handed",
     "engine_acts",
@@ -498,6 +515,7 @@ __all__ = [
     "turn_reply",
     "turn_row",
     "turn_row_connections",
+    "turn_tool_call",
     "wait_for_the_app_s_stop",
     "wakes_written",
     "worker_log_since",

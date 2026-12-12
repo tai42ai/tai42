@@ -42,6 +42,7 @@ from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_ope
 from tai42_skeleton.operations.registry import operation_registry
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._operation_faces import faced_operation
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
@@ -83,7 +84,7 @@ def _restore_global_app_surface():
     app._manifest = None
     surface_before = {(m.path, m.methods) for m in load_all_routes()}  # offline full import
     routes_before = dict(route_registry._routes)
-    routing_before = {m.name: (m.route_template, m.http_method, m.path_params) for m in operation_registry.all()}
+    routing_before = [(m, m.route_template, m.http_method, m.path_params) for m in operation_registry.all()]
     try:
         with operation_registry.registrations_kept():
             yield
@@ -91,8 +92,7 @@ def _restore_global_app_surface():
         app._manifest = manifest_before
         route_registry._routes.clear()
         route_registry._routes.update(routes_before)
-        for name, (template, method, path_params) in routing_before.items():
-            metadata = operation_registry.get(name)
+        for metadata, template, method, path_params in routing_before:
             metadata.route_template, metadata.http_method, metadata.path_params = template, method, path_params
         # The restored table must read back the complete offline surface — a partial
         # restore would leave the started/curated boot state leaking to the next reader.
@@ -286,8 +286,8 @@ def test_stored_entry_reads_project_as_reads_and_get_template_returns_its_schema
     from .._fakes.recording_storage import RecordingStorage
     from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 
-    read_op = operation_registry.get("read_resource")
-    stat_op = operation_registry.get("stat_resource")
+    read_op = faced_operation(operation_registry, "read_resource")
+    stat_op = faced_operation(operation_registry, "stat_resource")
     assert (is_tier1(read_op), is_tier2(read_op)) == (is_tier1(stat_op), is_tier2(stat_op)) == (False, False)
     store = RecordingStorage({"greet.txt": (b"Hello {{ name }}", "text/plain")})
 
@@ -432,7 +432,7 @@ def test_get_me_is_caller_context_tier1_never_projectable(caplog):
     async def run():
         async with app.app_context(_manifest()):
             reg = operation_registry
-            get_me_op = reg.get("get_me")
+            get_me_op = faced_operation(reg, "get_me")
             # Classified tier-1 (never projectable), NOT tier-2 (includable).
             assert is_tier1(get_me_op)
             assert not (is_tier2(get_me_op) and not is_tier1(get_me_op))

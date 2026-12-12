@@ -33,6 +33,7 @@ from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 from tai42_skeleton.authz import check, synthesize_path
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity, resolve_caller_identity
 from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.access_control_gate import set_access_control
@@ -44,7 +45,7 @@ def _op(reg, route="/api/things/wipe", method="POST"):
     async def wipe(**_):
         return {}
 
-    meta = reg.get("wipe")
+    meta = operation_metadata_of(wipe)
     meta.route_template = route
     meta.http_method = method
     return meta
@@ -342,7 +343,7 @@ def _fenced_op(reg):
     async def fence_probe(**_):
         return {}
 
-    meta = reg.get("fence_probe")
+    meta = operation_metadata_of(fence_probe)
     meta.route_template = FENCED_TEMPLATE_ROUTE
     meta.http_method = "POST"
     return meta
@@ -715,10 +716,10 @@ def test_owned_key_attenuation_parity_http_mcp(ac_env, bound_app):
     async def _read(**_):
         return {}
 
-    op_write = reg.get("write_thing")
+    op_write = operation_metadata_of(_write)
     op_write.route_template = "/api/things/write"
     op_write.http_method = "POST"
-    op_read = reg.get("read_thing")
+    op_read = operation_metadata_of(_read)
     op_read.route_template = "/api/things/read"
     op_read.http_method = "POST"
 
@@ -789,10 +790,10 @@ def test_owned_key_owner_condition_parity_http_mcp(ac_env, bound_app):
     async def _read(**_):
         return {}
 
-    op_write = reg.get("write_thing")
+    op_write = operation_metadata_of(_write)
     op_write.route_template = "/api/things/write"
     op_write.http_method = "POST"
-    op_read = reg.get("read_thing")
+    op_read = operation_metadata_of(_read)
     op_read.route_template = "/api/things/read"
     op_read.http_method = "POST"
 

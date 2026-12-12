@@ -44,6 +44,7 @@ from tai42_skeleton.authz.execution import (
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations._authority import resolve_caller
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.access_control_gate import set_access_control
@@ -180,7 +181,7 @@ async def _tool_edge(principal: str) -> bool:
     async def read_things(**_: Any) -> dict:
         return {}
 
-    meta = reg.get("read_things")
+    meta = operation_metadata_of(read_things)
     meta.route_template = "/api/things/read"
     meta.http_method = "POST"
     identity = CallerIdentity(user_id=principal, claims=_verified_claims(principal), effective_scopes=("*",))

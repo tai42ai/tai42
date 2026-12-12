@@ -141,17 +141,6 @@ class OperationRegistry:
         target.by_name[metadata.name] = metadata
         target.by_face[metadata.face_name] = metadata
 
-    def get(self, name: str) -> OperationMetadata:
-        """Return the committed operation registered under ``name``, raising ``KeyError`` when absent."""
-        try:
-            return self._generation.committed().by_name[name]
-        except KeyError:
-            raise KeyError(f"Operation {name!r} is not registered.") from None
-
-    def has(self, name: str) -> bool:
-        """Whether an operation is registered under ``name`` in the committed generation."""
-        return name in self._generation.committed().by_name
-
     def face(self, name: str) -> OperationMetadata | None:
         """The committed operation whose tool face is named ``name``, else ``None``."""
         return self._generation.committed().by_face.get(name)
@@ -177,7 +166,7 @@ class OperationRegistry:
     def face_names_staged(self) -> frozenset[str]:
         """The tool face names in the STAGED generation if a build is staging, else committed.
 
-        The build's own view (the projection's include validation).
+        The build's own view (the projection's check of the curated names).
         """
         return frozenset(self._generation.write_target().by_face)
 

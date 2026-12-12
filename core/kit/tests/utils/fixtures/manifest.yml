@@ -102,8 +102,8 @@ extensions_modules: []      # modules registering tool extensions
 #   api_tools:
 #     enabled: true               # project operations as MCP tools (default true)
 #     expose_destructive: true    # include destructive ops (default true)
-#     include: []                 # op names to add (e.g. a tier-2 op like update_manifest)
-#     exclude: []                 # op names to drop from the projected surface
+#     include: []                 # operation faces to add (e.g. a tier-2 op like update_manifest)
+#     exclude: []                 # operation faces to drop from the projected surface
 tools:
   - title: my_tools
     module: myapp.tools

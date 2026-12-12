@@ -14,6 +14,8 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError, resolve_dispatch
 from tai42_skeleton.operations import OperationRegistry, operation
 
+from .._operation_faces import faced_operation
+
 
 class _FakeToolRegistry:
     """Models ``_extend_tools`` via ``base_of``: a branch maps to its base."""
@@ -155,7 +157,7 @@ def test_a_record_held_mid_rebuild_refuses_rather_than_resolving_without_its_rou
     # The replay restores records BEFORE the routers re-attach their route templates, so a
     # record held mid-rebuild has no template to synthesize a resource path from.
     reg = _reg_with_op("wipe")
-    assert reg.get("wipe").route_template is None
+    assert faced_operation(reg, "wipe").route_template is None
 
     with reg.rebuilding(), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
         resolve_dispatch("wipe", {}, tool_registry=None, preset_manager=None, registry=reg)

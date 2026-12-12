@@ -464,14 +464,14 @@ async def test_agents_entries_add_remove_converges(
 async def test_api_tools_lists_update_converges(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
-    """Add a name to the ``api_tools`` exclude list through ``POST /api/api-tools``: every serve
-    member applies it (the fan-out report) and the api_tools block carries it, a duplicate add
-    is a loud 400 that delivers no op and an absent remove a loud 404, then removing it,
-    applied by every serve member, clears the block again."""
+    """Add an operation's face to the ``api_tools`` exclude list through ``POST /api/api-tools``:
+    every serve member applies it (the fan-out report) and the api_tools block carries it, a
+    duplicate add is a loud 400 that delivers no op and an absent remove a loud 404, then removing
+    it, applied by every serve member, clears the block again."""
     stack = fresh_stack(build_fleet_stack)
     api = stack.api()
 
-    name = uniq("c8_op")
+    name = "list_system_kinds"
     members = serve_members(stack)
     add_started = call_start()
     result = await api.post("/api/api-tools", json={"exclude_add": [name]})

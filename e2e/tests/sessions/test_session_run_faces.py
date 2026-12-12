@@ -6,7 +6,6 @@ session's own reach.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
@@ -16,12 +15,13 @@ from tai42_e2e.keys import mint_owned
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     account,
+    calling_session,
     close,
     event,
-    input_reply,
     opened,
     person,
     template,
+    turn_tool_call,
 )
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_now
@@ -29,20 +29,6 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.names import FAKE_KIND
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
-
-#: The script that makes each turn call the tool its input names, with the arguments it names.
-_INPUT_CALLS = {"input_calls": True}
-
-
-async def _calling(api: Any, uniq: Callable[[str], str], tools: Any) -> str:
-    """A session whose turns call the tool each input names, its template's ``tools`` those given; its id."""
-    return await opened(api, await template(api, uniq, tools=tools, kind_settings=_INPUT_CALLS))
-
-
-async def _called(api: Any, calling: str, tool: str, /, **arguments: Any) -> dict[str, Any]:
-    """The bridge call of ``tool`` with ``arguments`` the session ``calling``'s next turn makes, as its engine reports
-    it."""
-    return json.loads(await input_reply(api, calling, json.dumps({"tool": tool, "arguments": arguments})))
 
 
 async def _version(api: Any, agent: str, tools: Any) -> None:
@@ -77,24 +63,26 @@ async def test_a_session_s_turn_opens_a_sibling_drives_it_and_closes_it_through_
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    calling = await _calling(api, uniq, ["open_session", "session_input", "session_wait", "close_session"])
+    calling = await calling_session(api, uniq, ["open_session", "session_input", "session_wait", "close_session"])
     sibling_agent = await template(api, uniq)
 
-    opening = await _called(api, calling, "open_session", agent=sibling_agent)
+    opening = await turn_tool_call(api, calling, "open_session", agent=sibling_agent)
     assert opening["ok"] is True, opening
     sibling = opening["result"]
     owner = (await api.get(f"/api/sessions/{calling}"))["owner"]
     assert sibling["owner"] == owner
     await event(api, sibling["id"], "session.opened")
 
-    sent = await _called(api, calling, "session_input", session_id=sibling["id"], text="hi")
+    sent = await turn_tool_call(api, calling, "session_input", session_id=sibling["id"], text="hi")
     assert sent["ok"] is True, sent
     assert set(sent["result"]) == {"input_id", "turn"}
-    ended = await _called(api, calling, "session_wait", session_id=sibling["id"], input_id=sent["result"]["input_id"])
+    ended = await turn_tool_call(
+        api, calling, "session_wait", session_id=sibling["id"], input_id=sent["result"]["input_id"]
+    )
     assert ended["ok"] is True, ended
     assert ended["result"]["message"] == "echo: hi"
 
-    closed = await _called(api, calling, "close_session", session_id=sibling["id"], force=True)
+    closed = await turn_tool_call(api, calling, "close_session", session_id=sibling["id"], force=True)
     assert closed["ok"] is True, closed
     await close(api, calling)
 
@@ -103,12 +91,12 @@ async def test_a_session_s_turn_opens_siblings_counted_in_its_person_s_limit_ref
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    calling = await _calling(api, uniq, ["open_session"])
+    calling = await calling_session(api, uniq, ["open_session"])
     sibling_agent = await template(api, uniq)
     opened_ids = [calling]
     refused: dict[str, Any] | None = None
     for _ in range(10):
-        opening = await _called(api, calling, "open_session", agent=sibling_agent)
+        opening = await turn_tool_call(api, calling, "open_session", agent=sibling_agent)
         if not opening["ok"]:
             refused = opening
             break
@@ -141,18 +129,18 @@ async def test_a_session_s_turn_opens_a_template_within_its_reach_and_is_refused
 ) -> None:
     api = person(sessions_stack, uniq)
     reach = ["open_session", "session_wait"]
-    calling = await _calling(api, uniq, reach)
+    calling = await calling_session(api, uniq, reach)
     beyond_name = await template(api, uniq, tools=["open_session", "close_session"])
     beyond_all = await template(api, uniq, tools="all-readable")
     for agent, refusal in (
         (beyond_name, f"agent {beyond_name} reaches tool close_session, which is not in the calling session's reach"),
         (beyond_all, f"agent {beyond_all} reaches all-readable, wider than the calling session's reach"),
     ):
-        called = await _called(api, calling, "open_session", agent=agent)
+        called = await turn_tool_call(api, calling, "open_session", agent=agent)
         assert (called["ok"], called["error"]) == (False, refusal)
     siblings = []
     for tools in (reach, ["open_session"], ["session_wa*"]):
-        called = await _called(api, calling, "open_session", agent=await template(api, uniq, tools=tools))
+        called = await turn_tool_call(api, calling, "open_session", agent=await template(api, uniq, tools=tools))
         assert called["ok"] is True, called
         siblings.append(called["result"]["id"])
     for session_id in (*siblings, calling):
@@ -164,17 +152,17 @@ async def test_a_session_s_turn_forks_a_sibling_within_its_reach_and_is_refused_
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    calling = await _calling(api, uniq, ["fork_session", "open_session"])
+    calling = await calling_session(api, uniq, ["fork_session", "open_session"])
     within = await opened(api, await template(api, uniq, tools=["open_session"]))
     beyond_agent = await template(api, uniq, tools=["fork_session", "close_session"])
     beyond = await opened(api, beyond_agent)
 
-    refused = await _called(api, calling, "fork_session", session_id=beyond)
+    refused = await turn_tool_call(api, calling, "fork_session", session_id=beyond)
     assert (refused["ok"], refused["error"]) == (
         False,
         f"agent {beyond_agent} reaches tool close_session, which is not in the calling session's reach",
     )
-    forked = await _called(api, calling, "fork_session", session_id=within)
+    forked = await turn_tool_call(api, calling, "fork_session", session_id=within)
     assert forked["ok"] is True, forked
     assert forked["result"]["forked_from"]["session"] == within
     await event(api, forked["result"]["id"], "session.opened")
@@ -186,18 +174,18 @@ async def test_a_session_s_turn_moves_a_sibling_to_a_version_within_its_reach_an
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    calling = await _calling(api, uniq, ["move_session_version"])
+    calling = await calling_session(api, uniq, ["move_session_version"])
     agent = await template(api, uniq, tools=["move_session_version"])
     await _version(api, agent, "all-readable")
     await _version(api, agent, [])
     sibling = await opened(api, agent, agent_version=1)
 
-    refused = await _called(api, calling, "move_session_version", session_id=sibling, version=2)
+    refused = await turn_tool_call(api, calling, "move_session_version", session_id=sibling, version=2)
     assert (refused["ok"], refused["error"]) == (
         False,
         f"agent {agent} reaches all-readable, wider than the calling session's reach",
     )
-    moved = await _called(api, calling, "move_session_version", session_id=sibling, version=3)
+    moved = await turn_tool_call(api, calling, "move_session_version", session_id=sibling, version=3)
     assert moved["ok"] is True, moved
 
     async def at_version_3() -> bool:

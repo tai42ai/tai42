@@ -14,10 +14,12 @@ from tai42_contract.manifest import ApiToolsConfig
 
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._operation_faces import faced_operation
 
 
 def _reg_with(*ops) -> OperationRegistry:
@@ -63,12 +65,18 @@ def test_include_of_unknown_op_raises_loudly():
         _project(reg, ApiToolsConfig(include=["ghost"]))
 
 
+def test_exclude_of_unknown_op_raises_loudly():
+    reg = _reg_with(("alpha", {}))
+    with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['ghost'\]"):
+        _project(reg, ApiToolsConfig(exclude=["ghost"]))
+
+
 def test_tier1_meta_executor_never_projected_even_when_included():
     reg = _reg_with(("run_tool", {}), ("alpha", {"meta_executor": True}))
     _, names = _project(reg, ApiToolsConfig(include=["run_tool", "alpha"]))
     assert names == []
-    assert is_tier1(reg.get("run_tool"))
-    assert is_tier1(reg.get("alpha"))
+    assert is_tier1(faced_operation(reg, "run_tool"))
+    assert is_tier1(faced_operation(reg, "alpha"))
 
 
 def test_tier2_default_excluded_but_includable():
@@ -86,8 +94,9 @@ def test_tier2_by_auth_route_prefix():
     async def mint_key():
         return {}
 
-    reg.get("mint_key").route_template = "/api/auth/keys"
-    assert is_tier2(reg.get("mint_key"))
+    meta = operation_metadata_of(mint_key)
+    meta.route_template = "/api/auth/keys"
+    assert is_tier2(meta)
     _, names = _project(reg, ApiToolsConfig())
     assert names == []
 
@@ -217,9 +226,9 @@ def test_an_exclude_naming_the_declared_face_drops_that_face():
     assert names == []
 
 
-def test_an_exclude_naming_the_operation_behind_a_declared_face_drops_nothing():
-    _, names = _project(_reg_with_a_face(), ApiToolsConfig(exclude=["send_message"]))
-    assert names == ["send"]
+def test_an_exclude_names_a_face_and_an_operation_name_behind_one_is_no_face():
+    with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['send_message'\]"):
+        _project(_reg_with_a_face(), ApiToolsConfig(exclude=["send_message"]))
 
 
 def test_an_include_names_a_face_and_an_operation_name_behind_one_is_no_face():

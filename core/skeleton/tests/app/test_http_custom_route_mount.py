@@ -380,7 +380,7 @@ def test_any_authenticated_on_a_declared_public_plugin_route_is_a_registration_e
 
 def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface) -> None:
     from tai42_skeleton.operations import register_operation_route
-    from tai42_skeleton.operations.decorator import operation
+    from tai42_skeleton.operations.decorator import operation, operation_metadata_of
     from tai42_skeleton.operations.registry import OperationRegistry
 
     ops = OperationRegistry()
@@ -400,7 +400,7 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
     holder = type("_App", (), {"_http_surface": surface})()
     register_operation_route(
         holder,
-        ops.get("exchange_entry"),
+        operation_metadata_of(exchange_entry),
         path="/api/entry/exchange",
         method="POST",
         authed=False,
@@ -409,7 +409,7 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
     )
     register_operation_route(
         holder,
-        ops.get("describe_caller"),
+        operation_metadata_of(describe_caller),
         path="/api/whoami",
         method="GET",
         action="read",
@@ -418,7 +418,7 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
     )
     register_operation_route(
         holder,
-        ops.get("rotate_own"),
+        operation_metadata_of(rotate_own),
         path="/api/auth/own/rotate",
         method="POST",
         action="write",
@@ -439,7 +439,7 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
 
 def test_operation_route_refuses_pre_auth_while_authenticated(surface: HttpSurface) -> None:
     from tai42_skeleton.operations import register_operation_route
-    from tai42_skeleton.operations.decorator import operation
+    from tai42_skeleton.operations.decorator import operation, operation_metadata_of
     from tai42_skeleton.operations.registry import OperationRegistry
 
     ops = OperationRegistry()
@@ -452,7 +452,7 @@ def test_operation_route_refuses_pre_auth_while_authenticated(surface: HttpSurfa
     with pytest.raises(ValueError, match=r"^route '/api/entry/exchange' declares pre_auth=True but is authenticated$"):
         register_operation_route(
             holder,
-            ops.get("exchange_entry"),
+            operation_metadata_of(exchange_entry),
             path="/api/entry/exchange",
             method="POST",
             pre_auth=True,

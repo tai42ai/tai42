@@ -12,6 +12,7 @@ import tai42_skeleton.authz.caller as caller_mod
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.access_control_gate import set_access_control
@@ -59,8 +60,9 @@ def _op_registry() -> OperationRegistry:
     async def wipe(**_):
         return {"ok": True}
 
-    reg.get("wipe").route_template = "/api/things/wipe"
-    reg.get("wipe").http_method = "POST"
+    meta = operation_metadata_of(wipe)
+    meta.route_template = "/api/things/wipe"
+    meta.http_method = "POST"
     return reg
 
 

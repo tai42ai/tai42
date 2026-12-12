@@ -16,6 +16,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership, TemplateTools
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.interactions.session_ask import session_asker
@@ -24,6 +25,7 @@ from tai42_skeleton.operations.sessions import close_session, fork_session, move
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 
+from .._fakes.calling_session import CallingTurn
 from .conftest import SessionWorld
 
 pytestmark = pytest.mark.integration
@@ -31,20 +33,8 @@ pytestmark = pytest.mark.integration
 _TOOLS = ("child_reach_a", "child_reach_b", "child_reach_c")
 
 
-class _Turn:
-    """The asker a session's turn deposits for its bridge's dispatch."""
-
-    owner = "deployment"
-
-    def __init__(self, session_id: str) -> None:
-        self.session_id = session_id
-
-    async def ask(self, *_: Any, **__: Any) -> Any:
-        raise AssertionError("the acts ask nothing")
-
-
 class _Sessions:
-    """The world's acts on templates of its own and the sessions they open, each closed at the end."""
+    """The world's acts on templates of its own and the sessions they open, each closed and deleted at the end."""
 
     def __init__(self, world: SessionWorld) -> None:
         self.world = world
@@ -85,7 +75,8 @@ class _Sessions:
 
 @pytest.fixture
 async def sessions(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Sessions]:
-    """The probe tools registered, the open-sessions limit room for the acts, and every session opened closed."""
+    """The probe tools registered, the open-sessions limit room for the acts, and every session opened closed and its
+    row deleted."""
     monkeypatch.setenv("TAI_SESSIONS_MAX_OPEN_PER_PERSON", "50")
     reset_all_settings()
     for name in _TOOLS:
@@ -103,6 +94,7 @@ async def sessions(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> Asyn
         for session_id in acting.opened:
             await close_session(session_id, force=True)
             await world.until_event(session_id, "session.closed")
+        await execute_store_sql("DELETE FROM sessions WHERE id = ANY(%s)", (acting.opened,))
         for name in _TOOLS:
             tai42_app.tools.remove_tool(name)
 
@@ -112,7 +104,7 @@ async def test_a_turn_opens_a_template_within_its_reach_and_is_refused_one_beyon
     within = [await sessions.template(tools) for tools in (["child_reach_a"], ["child_reach_b*"], [])]
     beyond_name = await sessions.template(["child_reach_a", "child_reach_c"])
     beyond_all = await sessions.template("all-readable")
-    with session_asker(_Turn(calling)):
+    with session_asker(CallingTurn(calling, owner="deployment")):
         for agent in within:
             await sessions.open(agent)
         for agent, refusal in (
@@ -130,7 +122,7 @@ async def test_a_turn_opens_a_template_within_its_reach_and_is_refused_one_beyon
 async def test_the_open_reads_the_version_it_opens(sessions: _Sessions) -> None:
     calling = await sessions.caller(["child_reach_a"])
     agent = await sessions.template(["child_reach_a"], ["child_reach_c"])
-    with session_asker(_Turn(calling)):
+    with session_asker(CallingTurn(calling, owner="deployment")):
         await sessions.open(agent, agent_version=1)
         with pytest.raises(BadRequestError) as refused:
             await open_session(agent=agent)
@@ -142,7 +134,7 @@ async def test_the_open_reads_the_version_it_opens(sessions: _Sessions) -> None:
 async def test_all_readable_is_opened_under_an_all_readable_turn(sessions: _Sessions) -> None:
     calling = await sessions.caller("all-readable")
     agent = await sessions.template("all-readable")
-    with session_asker(_Turn(calling)):
+    with session_asker(CallingTurn(calling, owner="deployment")):
         await sessions.open(agent)
 
 
@@ -153,7 +145,7 @@ async def test_the_fork_reads_the_source_session_s_template_at_its_agent_version
     await agent_template_store().save_version(moved_on, sessions._body(["child_reach_c"]))
     beyond = await sessions.template(["child_reach_c"])
     wide_sibling = await sessions.open(beyond)
-    with session_asker(_Turn(calling)):
+    with session_asker(CallingTurn(calling, owner="deployment")):
         forked = await sessions.fork(sibling)
         with pytest.raises(BadRequestError) as refused:
             await fork_session(wide_sibling)
@@ -169,7 +161,7 @@ async def test_the_move_reads_the_version_moved_to(sessions: _Sessions) -> None:
     calling = await sessions.caller(["child_reach_a", "child_reach_b"])
     agent = await sessions.template(["child_reach_a"], "all-readable", ["child_reach_b"])
     sibling = await sessions.open(agent, agent_version=1)
-    with session_asker(_Turn(calling)):
+    with session_asker(CallingTurn(calling, owner="deployment")):
         with pytest.raises(BadRequestError) as refused:
             await move_session_version(sibling, version=2)
         assert str(refused.value) == f"agent {agent} reaches all-readable, wider than the calling session's reach"

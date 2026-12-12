@@ -162,17 +162,18 @@ def _selected_operations(
 ) -> tuple[list[OperationMetadata], list[str]]:
     """The operations to project plus the tier-1 faces skipped, given ``config``.
 
-    ``include`` and ``exclude`` name faces. Raises loudly if ``include`` names no
-    operation's face — a manifest that curates a nonexistent op fails boot rather than
-    silently doing nothing.
+    ``include`` and ``exclude`` name faces. Raises loudly if either names no operation's
+    face — a manifest that curates a nonexistent op fails boot rather than silently doing
+    nothing.
     """
     known = registry.face_names_staged()
-    unknown_includes = sorted(set(config.include) - known)
-    if unknown_includes:
-        raise ValueError(
-            f"api_tools.include names no operation face: {unknown_includes!r}; "
-            f"the operations' faces are {sorted(known)!r}"
-        )
+    for curation, names in (("include", config.include), ("exclude", config.exclude)):
+        unknown = sorted(set(names) - known)
+        if unknown:
+            raise ValueError(
+                f"api_tools.{curation} names no operation face: {unknown!r}; "
+                f"the operations' faces are {sorted(known)!r}"
+            )
 
     include = set(config.include)
     exclude = set(config.exclude)

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.route_registry import load_api_routes
 from tai42_skeleton.authz.resolver import resolve_dispatch
@@ -19,6 +20,7 @@ from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
 from .._fakes.mcp_surface import clean_server
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
+from .._operation_faces import faced_operation
 from ..app._fixtures.reload import reload_with
 
 pytestmark = [pytest.mark.usefixtures("door_context"), pytest.mark.usefixtures(clean_server.__name__)]
@@ -102,7 +104,7 @@ def test_disabled_api_tools_projects_empty_surface():
                 assert (tools[name].meta or {}).get("tai42/hidden") is True
             # The registry IS populated (the boot repopulate ran); the empty PROJECTION
             # surface is the ``enabled=False`` gate, not the absence of operations.
-            assert operation_registry.has("list_system_kinds")
+            assert operation_registry.face("list_system_kinds") is not None
 
     asyncio.run(run())
 
@@ -155,14 +157,14 @@ def test_disabled_api_tools_still_fires_the_completion_continuation_via_run_tool
     asyncio.run(run())
 
 
-def _skeleton_manifest() -> Manifest:
+def _skeleton_manifest(**api_tools: Any) -> Manifest:
     """A manifest whose ONLY tool source is the operation projection: no builtin
-    tool/agent/mcp modules named, ``api_tools`` enabled, and the real skeleton
-    system-kinds router mounted so the projected op carries its route template."""
+    tool/agent/mcp modules named, ``api_tools`` enabled and curated by ``api_tools``, and the
+    real skeleton system-kinds router mounted so the projected op carries its route template."""
     return Manifest.model_validate(
         {
             "routers_modules": ["tai42_skeleton.routers.system_kinds"],
-            "api_tools": {"enabled": True},
+            "api_tools": {"enabled": True, **api_tools},
             # "none" keeps the surface to just the system-kinds router under test.
             "default_routers": "none",
         }
@@ -190,7 +192,7 @@ def test_skeleton_operation_projects_at_boot():
             # registered record the projection read — proving the repopulate ran
             # before the routers, so the record the projection and authz hold is the
             # one the route decorates.
-            md = operation_registry.get("list_system_kinds")
+            md = faced_operation(operation_registry, "list_system_kinds")
             assert md.route_template == "/api/system/kinds"
             assert md.http_method == "GET"
 
@@ -225,9 +227,23 @@ def test_skeleton_projection_survives_reload():
             assert "list_system_kinds" in tools
             # The route template survived the reload on the re-registered record, so
             # the tool-edge authorization can still synthesize the concrete path.
-            assert operation_registry.get("list_system_kinds").route_template == "/api/system/kinds"
+            assert faced_operation(operation_registry, "list_system_kinds").route_template == "/api/system/kinds"
             # The MCP tool edge is not dropped by a reload cycle.
             assert any(isinstance(m, McpToolEdgeMiddleware) for m in app._fast_mcp.middleware)
+
+    asyncio.run(run())
+
+
+def test_a_reload_whose_api_tools_exclude_names_no_face_is_refused_and_the_live_epoch_keeps_serving():
+    async def run():
+        async with app.app_context(_skeleton_manifest()):
+            live = epoch_module.current_epoch()
+
+            with pytest.raises(ValueError, match=r"^api_tools\.exclude names no operation face: \['ghost'\]"):
+                await reload_with(app, _skeleton_manifest(exclude=["ghost"]))
+
+            assert epoch_module.current_epoch() is live
+            assert "list_system_kinds" in await app.tools.get_tools()
 
     asyncio.run(run())
 

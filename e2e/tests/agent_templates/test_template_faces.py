@@ -6,7 +6,6 @@ the deployment's ``api_tools`` curation excludes is no tool: no template names i
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
@@ -14,31 +13,26 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_EXCLUDED_FACE
-from tai42_e2e.session_driving import close, input_reply, opened, person, person_key, template, turn_reply
+from tai42_e2e.session_driving import (
+    calling_session,
+    close,
+    opened,
+    person,
+    person_key,
+    template,
+    turn_reply,
+    turn_tool_call,
+)
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_now
 from tai42_e2e_kinds.names import FAKE_KIND
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
-#: The script that makes each turn call the tool its input names, with the arguments it names.
-_INPUT_CALLS = {"input_calls": True}
-
 
 def _body(name: str, tools: Any) -> dict[str, Any]:
     """A template body of the fake kind named ``name``, its ``tools`` those given."""
     return {"name": name, "kind": FAKE_KIND, "instructions": "Answer in one line.", "tools": tools}
-
-
-async def _calling(api: Any, uniq: Callable[[str], str], tools: Any) -> str:
-    """A session whose turns call the tool each input names, its template's ``tools`` those given; its id."""
-    return await opened(api, await template(api, uniq, tools=tools, kind_settings=_INPUT_CALLS))
-
-
-async def _called(api: Any, calling: str, tool: str, /, **arguments: Any) -> dict[str, Any]:
-    """The bridge call of ``tool`` with ``arguments`` the session ``calling``'s next turn makes, as its engine reports
-    it."""
-    return json.loads(await input_reply(api, calling, json.dumps({"tool": tool, "arguments": arguments})))
 
 
 def _name(uniq: Callable[[str], str]) -> str:
@@ -52,10 +46,10 @@ async def test_a_session_s_turn_creates_versions_and_shares_a_template_its_owner
     api = owner.api(sessions_stack.base_url())
     other = person_key(sessions_stack, uniq)
     other_api = other.api(sessions_stack.base_url())
-    calling = await _calling(api, uniq, ["create_agent", "save_agent_version", "share_agent", "get_agent"])
+    calling = await calling_session(api, uniq, ["create_agent", "save_agent_version", "share_agent", "get_agent"])
     name = _name(uniq)
 
-    created = await _called(api, calling, "create_agent", **_body(name, ["get_agent"]))
+    created = await turn_tool_call(api, calling, "create_agent", **_body(name, ["get_agent"]))
     assert created["ok"] is True, created
     assert (await api.get(f"/api/agents/{name}"))["owner"] == owner.owner_id
     assert await refusal_of(other_api, "GET", f"/api/agents/{name}") == (
@@ -63,11 +57,11 @@ async def test_a_session_s_turn_creates_versions_and_shares_a_template_its_owner
         f"agent {name} is not yours or does not exist",
     )
 
-    versioned = await _called(api, calling, "save_agent_version", **_body(name, ["get_agent", "share_agent"]))
+    versioned = await turn_tool_call(api, calling, "save_agent_version", **_body(name, ["get_agent", "share_agent"]))
     assert versioned["ok"] is True, versioned
     assert (await api.get(f"/api/agents/{name}"))["version"] == 2
 
-    shared = await _called(api, calling, "share_agent", name=name, share_with=[other.owner_id])
+    shared = await turn_tool_call(api, calling, "share_agent", name=name, share_with=[other.owner_id])
     assert shared["ok"] is True, shared
     assert (await other_api.get(f"/api/agents/{name}"))["name"] == name
     await close(api, calling)
@@ -77,7 +71,7 @@ async def test_the_templates_limit_is_met_from_a_session_s_turn_with_the_route_s
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    calling = await _calling(api, uniq, ["create_agent"])
+    calling = await calling_session(api, uniq, ["create_agent"])
     route_refusal: tuple[int, str] | None = None
     for _ in range(40):
         answer = await api.request_raw("POST", "/api/agents", json=_body(_name(uniq), []))
@@ -87,7 +81,7 @@ async def test_the_templates_limit_is_met_from_a_session_s_turn_with_the_route_s
     assert route_refusal is not None, "the person's templates limit was never met"
     assert route_refusal[0] == 429
 
-    refused = await _called(api, calling, "create_agent", **_body(_name(uniq), []))
+    refused = await turn_tool_call(api, calling, "create_agent", **_body(_name(uniq), []))
     assert (refused["ok"], refused["error"]) == (False, route_refusal[1])
     await close(api, calling)
 
@@ -96,13 +90,13 @@ async def test_a_template_beyond_the_calling_session_s_reach_is_refused_and_crea
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    calling = await _calling(api, uniq, ["create_agent"])
+    calling = await calling_session(api, uniq, ["create_agent"])
     for tools, refusal in (
         (["create_agent", "get_agent"], "tool get_agent is not in the calling session's reach"),
         ("all-readable", "all-readable is wider than the calling session's reach"),
     ):
         name = _name(uniq)
-        refused = await _called(api, calling, "create_agent", **_body(name, tools))
+        refused = await turn_tool_call(api, calling, "create_agent", **_body(name, tools))
         assert (refused["ok"], refused["error"]) == (False, refusal)
         created = await run_now(api, "create_agent", **_body(name, tools))
         assert created["name"] == name

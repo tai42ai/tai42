@@ -22,8 +22,7 @@ def test_decorator_defaults_name_to_function_and_records_metadata():
     assert meta.summary == "Do a thing"
     assert meta.tags == ("x",)
     assert meta.func is do_thing
-    assert reg.get("do_thing") is meta
-    assert reg.has("do_thing")
+    assert reg.face("do_thing") is meta
 
 
 def test_decorator_carries_all_declared_metadata():
@@ -43,7 +42,8 @@ def test_decorator_carries_all_declared_metadata():
     async def fn() -> None:
         return None
 
-    meta = reg.get("renamed")
+    meta = operation_metadata_of(fn)
+    assert reg.face("renamed") is meta
     assert meta.destructive is True
     assert meta.reload_gated is True
     assert meta.meta_executor is True
@@ -78,12 +78,6 @@ def test_registry_all_is_sorted_and_names_is_frozenset():
 
     assert [m.name for m in reg.all()] == ["a", "b"]
     assert reg.names() == frozenset({"a", "b"})
-
-
-def test_registry_get_unknown_raises_keyerror():
-    reg = OperationRegistry()
-    with pytest.raises(KeyError, match="not registered"):
-        reg.get("nope")
 
 
 def test_registry_clear_empties_it():
@@ -138,7 +132,7 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
     surface = operation_registry.names()
     assert surface, "the skeleton leaf operations must register"
 
-    records = {name: operation_registry.get(name) for name in surface}
+    records = {metadata.name: metadata for metadata in operation_registry.all()}
     leaf_module_ids = {name: id(sys.modules[name]) for name in operation_leaf_modules() if name in sys.modules}
     assert leaf_module_ids, "the leaf modules must be imported to compare identity"
 
@@ -154,8 +148,8 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
     # The full surface is back, each entry the SAME OperationMetadata object as before —
     # so the record the router decorates on re-import is the record now in the registry.
     assert operation_registry.names() == surface
-    for name, record in records.items():
-        assert operation_registry.get(name) is record
+    for metadata in operation_registry.all():
+        assert metadata is records[metadata.name]
 
 
 def test_an_operation_declaring_a_tool_name_is_found_by_that_face_and_not_by_its_own_name():
@@ -165,7 +159,7 @@ def test_an_operation_declaring_a_tool_name_is_found_by_that_face_and_not_by_its
     async def do_thing() -> None:
         return None
 
-    meta = reg.get("do_thing")
+    meta = operation_metadata_of(do_thing)
     assert (meta.tool_name, meta.face_name) == ("thing_face", "thing_face")
     assert reg.face("thing_face") is meta
     assert reg.face("do_thing") is None
@@ -178,7 +172,7 @@ def test_an_operation_declaring_no_tool_name_faces_under_its_own_name():
     async def do_thing() -> None:
         return None
 
-    meta = reg.get("do_thing")
+    meta = operation_metadata_of(do_thing)
     assert (meta.tool_name, meta.face_name) == (None, "do_thing")
     assert reg.face("do_thing") is meta
 
