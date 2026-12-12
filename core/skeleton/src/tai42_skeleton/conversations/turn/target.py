@@ -15,6 +15,8 @@ Builds the completed record the transition persists. The target kinds fork here:
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.conversations import (
@@ -47,6 +49,16 @@ if TYPE_CHECKING:
     from tai42_skeleton.conversations.turn.overlap import Batch
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
+
+
+@contextmanager
+def _target_running(route: ConversationRoute, intake: ConversationRecord, person: Person | None) -> Iterator[None]:
+    """The target's run scope: the turn's attribution and state context deposited, the working-on-it loop started."""
+    attribution = _conversation_attribution(route, intake, person)
+    context = _conversation_state_context(route, intake, person, actor=attribution.user_id)
+    working_signal.start_turn(intake)
+    with run_attribution(attribution), state_context(context):
+        yield
 
 
 async def _target_outcome(
@@ -84,13 +96,13 @@ async def _target_outcome(
     (contextvars propagate into the engine's fan-out), can learn which turn it serves and read
     the pending seam with the turn's lead ``message_id``.
 
-    The pair's reply window is read HERE, once per target turn
+    A ``tool`` target's turn alone reads the pair's reply window
     (:func:`read_turn_reply_window` over the record's channel, our identity and client address),
-    and rides the payload's ``turn`` block. A failed read runs no target: it is logged and the
-    turn takes the recorded client-safe ``error`` outcome.
+    once, into the payload's ``turn`` block; a failed read runs no tool: it is logged and the turn
+    takes the recorded client-safe ``error`` outcome. A session's input carries nothing of the window.
 
-    The working-on-it loop starts HERE, once a target will run: a queued turn and a turn in a
-    manual-mode thread show no indicator.
+    The working-on-it loop starts once a target will run: a queued turn, a turn in a manual-mode
+    thread and a failed window read show no indicator.
     """
     turn_token = set_conversation_turn(
         ConversationTurnRef(message_id=batch.lead.message_id, route_name=route.route_name)
@@ -98,6 +110,9 @@ async def _target_outcome(
     try:
         if await effective_mode(route, intake.thread_id) == "manual":
             return _SilentOutcome()
+        if route.target_kind != "tool":
+            with _target_running(route, intake, person):
+                return await session_turn._run_session_turn(route, text, record=intake, attachments=attachments)
         try:
             window = await read_turn_reply_window(door_channel(intake.door), intake.our_identity, intake.client_address)
         except Exception as exc:
@@ -109,27 +124,22 @@ async def _target_outcome(
                 type(exc).__name__,
             )
             return _tool_error(f"reply window read failed ({type(exc).__name__})")
-        attribution = _conversation_attribution(route, intake, person)
-        context = _conversation_state_context(route, intake, person, actor=attribution.user_id)
-        working_signal.start_turn(intake)
-        with run_attribution(attribution), state_context(context):
-            if route.target_kind == "tool":
-                return await tool_turn._run_tool_turn(
-                    route,
-                    text,
-                    intake.thread_id,
-                    intake.client_address,
-                    person,
-                    params,
-                    form,
-                    form_tag,
-                    attachments,
-                    location,
-                    record=intake,
-                    batch=batch,
-                    reply_window=window,
-                )
-            return await session_turn._run_session_turn(route, text, record=intake, attachments=attachments)
+        with _target_running(route, intake, person):
+            return await tool_turn._run_tool_turn(
+                route,
+                text,
+                intake.thread_id,
+                intake.client_address,
+                person,
+                params,
+                form,
+                form_tag,
+                attachments,
+                location,
+                record=intake,
+                batch=batch,
+                reply_window=window,
+            )
     finally:
         reset_conversation_turn(turn_token)
 

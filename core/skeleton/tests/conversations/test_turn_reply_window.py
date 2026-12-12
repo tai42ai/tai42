@@ -1,4 +1,7 @@
-"""The ``turn.reply_window`` block: read once per turn from the channel, fresh again on a late reply."""
+"""The ``turn.reply_window`` block: read once per tool turn from the channel, fresh again on a late reply.
+
+A session target's turn reads none.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
+from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
@@ -25,6 +29,7 @@ from .conftest import (
     FakeChannel,
     FakeManager,
     _accepting_callback,
+    _channel_route,
     _connected,
     _FakeApp,
     _settle,
@@ -219,6 +224,30 @@ async def test_a_failed_read_is_a_recorded_error_outcome(conversations_env, monk
     errors = _reply_window_errors(caplog)
     assert len(errors) == 1
     assert errors[0].exc_info is not None
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+async def test_a_session_target_turn_reads_no_window(conversations_env, monkeypatch, target_kind):
+    channel = WindowChannel(ConnectionError("vendor store down"))
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind=target_kind)), channel)
+    delivered: list[str] = []
+
+    async def _deliver(route, text, *, record, attachments):
+        delivered.append(text)
+        return outcome_module._SilentOutcome()
+
+    monkeypatch.setattr(session_turn_module, "_run_session_turn", _deliver)
+
+    message_id = await turn_module.accept(
+        "twilio", OUR_IDENTITY, CLIENT, CLIENT, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
+    )
+    await _settle()
+
+    assert delivered == ["hi"]
+    assert channel.reads == []
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.error is None
 
 
 # --- On the late reply --------------------------------------------------------------
