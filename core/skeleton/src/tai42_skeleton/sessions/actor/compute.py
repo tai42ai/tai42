@@ -21,6 +21,7 @@ from tai42_kit.sessions.live_cache import drop_handle, keep_handle, live_handle
 
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts
+from tai42_skeleton.sessions.way_hosts import WayHostsUnreadError, session_way_hosts
 
 #: What a session's compute is: its ledger row's ``state``, or ``none`` with no row.
 ComputeState = Literal["creating", "running", "asleep", "none"]
@@ -77,8 +78,9 @@ async def running_handle(held: HeldSession) -> bool:
 async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
     """Prepare the kind's environment and create the sandbox session over the session's disks; return its id.
 
-    The prepare's refusal raises ``prepare_refused``, the engine hosts' invalid declaration and the
-    create's refusal ``create_refused``, every other failure — the kind's environment among them — ``failure_code``.
+    The prepare's refusal raises ``prepare_refused``; the engine hosts' invalid declaration, a sign-in
+    credential unread for its way hosts and the create's refusal ``create_refused``; every other failure — the
+    kind's environment among them — ``failure_code``.
     """
     held.require_hold()
     sandbox = tai42_app.sandboxes.require_sandbox()
@@ -94,14 +96,18 @@ async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
         raise StepFailedError(failure_code, str(exc)) from exc
     try:
         engine_hosts = read_engine_hosts(held.kind)
-    except KindDeclarationError as exc:
+        way_hosts = await session_way_hosts(held.kind, held.record.owner)
+    except (KindDeclarationError, WayHostsUnreadError) as exc:
         raise StepFailedError("create_refused", str(exc)) from exc
+    except Exception as exc:
+        raise StepFailedError(failure_code, str(exc) or type(exc).__name__) from exc
     spec = SandboxSessionSpec(
         prepared_environment=prepared,
         workspace_key=held.session_id,
         durability="persistent",
         network=held.record.network,
         engine_hosts=engine_hosts,
+        way_hosts=way_hosts,
         home_path=environment.home_path,
         ttl_seconds=None,
     )

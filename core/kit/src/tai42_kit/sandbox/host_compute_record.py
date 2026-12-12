@@ -142,12 +142,19 @@ async def write_compute_record(
         _write_record(directory, directory_fd, payload)
 
 
-async def make_compute_directory(parent: Path, spec: SandboxSessionSpec, *, end_holder: EndHolder) -> MadeCompute:
+async def make_compute_directory(
+    parent: Path,
+    spec: SandboxSessionSpec,
+    *,
+    end_holder: EndHolder,
+    fields: Mapping[str, JsonValue] | None = None,
+) -> MadeCompute:
     """Make a fresh compute directory ``<parent>/<key>.<suffix>`` for ``spec`` with its record, this process its holder.
 
-    The parent is resolved first. An ephemeral spec's workspace is a fresh directory inside it. A
-    record that cannot be written removes the directory, which no reader knows yet; a workspace that
-    cannot be made removes the directory through :func:`remove_compute_directory`.
+    ``fields`` are the provider's fields of the record. The parent is resolved first. An ephemeral spec's
+    workspace is a fresh directory inside it. A record that cannot be written removes the directory, which no
+    reader knows yet; a workspace that cannot be made removes the directory through
+    :func:`remove_compute_directory`.
     """
     key = workspace_key_of(spec)
     session_id = spec.labels.get(LABEL_SESSION)
@@ -167,6 +174,7 @@ async def make_compute_directory(parent: Path, spec: SandboxSessionSpec, *, end_
             session_id=session_id,
             durability=spec.durability,
             holder=ComputeHolder.of_process(os.getpid()),
+            fields=fields,
         )
     except SandboxError as failed:
         try:

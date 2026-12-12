@@ -169,6 +169,10 @@ class SandboxSessionSpec(BaseModel):
     # hosts. ``[]`` for a kind declaring none.
     engine_hosts: list[str] = Field(default_factory=list)
 
+    # The host names the way of the session's one sign-in credential expands to, reached by this
+    # session alone whatever its tier. ``[]`` where no credential or no way host applies.
+    way_hosts: list[str] = Field(default_factory=list)
+
     # The isolation level the session must run at. ``None`` INHERITS the operator
     # policy's isolation floor at the kit create seam; a set value REQUESTS
     # at-least-that level, validated against the floor there. The provider maps the

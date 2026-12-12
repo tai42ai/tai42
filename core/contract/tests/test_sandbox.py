@@ -145,6 +145,11 @@ def test_engine_hosts_default_to_none_declared_and_carry_the_kind_s_hosts():
     assert _spec(engine_hosts=["engine.internal"]).engine_hosts == ["engine.internal"]
 
 
+def test_way_hosts_default_to_none_and_carry_the_session_s_own_hosts():
+    assert _spec().way_hosts == []
+    assert _spec(way_hosts=["api.eu.example.test"]).way_hosts == ["api.eu.example.test"]
+
+
 @pytest.mark.parametrize("key", ["ws-01", "A_b-9", "x" * 64])
 def test_workspace_key_accepts_valid_charset(key: str):
     assert _spec(workspace_key=key).workspace_key == key

@@ -1,0 +1,70 @@
+spec_version: 1
+namespace: tai42
+name: e2e-refusedwayhosts
+package: tai-e2e-refusedwayhosts
+version: 0.0.0
+description: "Installable fixture plugin of connector ways whose hosts the install refuses."
+license: Apache-2.0
+contract: ">=0.3,<0.4"
+categories: [dev]
+provides:
+  - kind: agent-kind
+    name: e2e-secret-hosts-kind
+    module: tai_e2e_refusedwayhosts.secret_hosts
+    description: "A kind whose sign-in way's host template names its secret field."
+    connector:
+      id: e2e_secret_hosts
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: token, label: "Key", target: header, secret: true}
+          hosts: ["api.{token}.e2e.test"]
+  - kind: agent-kind
+    name: e2e-unknown-hosts-kind
+    module: tai_e2e_refusedwayhosts.unknown_hosts
+    description: "A kind whose sign-in way's host template names a key the way lacks."
+    connector:
+      id: e2e_unknown_hosts
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: token, label: "Key", target: header, secret: true}
+          hosts: ["api.{zone}.e2e.test"]
+  - kind: agent-kind
+    name: e2e-secret-by-value-kind
+    module: tai_e2e_refusedwayhosts.secret_by_value
+    description: "A kind whose sign-in way's by-value host reads its secret field."
+    connector:
+      id: e2e_secret_by_value
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: token, label: "Key", target: header, secret: true}
+              - {key: region, label: "Region", target: header}
+          hosts:
+            - field: region
+              hosts: {eu: "eu.{token}.e2e.test"}
+              otherwise: "any.e2e.test"
+  - kind: tool
+    name: e2e-tool-hosts
+    module: tai_e2e_refusedwayhosts.tool_hosts
+    description: "A tool whose connector's way declares hosts."
+    connector:
+      id: e2e_tool_hosts
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: region, label: "Region", target: header}
+          hosts: ["api.{region}.e2e.test"]

@@ -32,7 +32,7 @@ async def test_bring_compute_up_creates_the_session_on_the_suite_s_provider(
         hold=Hold("t-1"),
         kind=cast(Any, ScriptedKind("scripted")),
         template=AgentTemplate(name="assistant", version=1, kind="scripted", instructions="be brief"),
-        record=cast(Any, SimpleNamespace(network="egress", sandbox_session_id=None)),
+        record=cast(Any, SimpleNamespace(network="egress", sandbox_session_id=None, owner="user:alice")),
     )
 
     sandbox_session_id = await bring_compute_up(held, failure_code="wake_failed")

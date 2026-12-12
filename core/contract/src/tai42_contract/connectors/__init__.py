@@ -78,6 +78,7 @@ from tai42_contract.connectors.store import (
     LiveConnection,
     SlotHolder,
 )
+from tai42_contract.connectors.way_hosts import HostByValue, WayHost, expand_way_hosts
 
 __all__ = [
     "CONNECTION_KIND",
@@ -118,6 +119,7 @@ __all__ = [
     "DiscoverAddressRequest",
     "DiscoveredServerView",
     "FlowOperation",
+    "HostByValue",
     "InstalledConnector",
     "LiveConnection",
     "McpServerDescriptor",
@@ -140,9 +142,11 @@ __all__ = [
     "VendorAppView",
     "VendorRevocation",
     "WayCredential",
+    "WayHost",
     "bound_call_connection",
     "call_connection",
     "check_slug",
     "connector_ways_refusal",
+    "expand_way_hosts",
     "normalize_uuid",
 ]

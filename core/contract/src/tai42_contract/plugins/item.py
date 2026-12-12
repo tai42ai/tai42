@@ -165,6 +165,18 @@ class PluginItem(BaseModel):
             refusal = connector_ways_refusal(self.name, self.connector)
             if refusal is not None:
                 raise ValueError(refusal)
+            self._check_way_hosts_owner(self.connector)
+
+    def _check_way_hosts_owner(self, connector: ConnectorDescriptor) -> None:
+        # A way's hosts are reached by an agent kind's sessions: only its sign-in connector declares them.
+        if self.kind is PluginItemKind.AGENT_KIND:
+            return
+        for way in connector.ways:
+            if way.hosts:
+                raise ValueError(
+                    f"plugin item {self.name}: connector {connector.id} way {way.id} declares hosts, "
+                    "which only an agent kind's sign-in connector declares"
+                )
 
     def _check_settings(self) -> None:
         keys = [setting.key for setting in self.settings]

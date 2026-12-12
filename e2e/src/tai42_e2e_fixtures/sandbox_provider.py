@@ -15,7 +15,8 @@ stack share as they share the ledger:
   or a destroy that removes the workspace;
 * every session's compute, persistent or ephemeral, is a compute directory
   ``.compute/<key>.<suffix>``, the suffix minted per compute, holding the kit's host-process
-  compute record with this worker's process as the holder; an ephemeral session's workspace is a
+  compute record with this worker's process as the holder and the spec's ``engine_hosts`` and
+  ``way_hosts`` as its provider fields; an ephemeral session's workspace is a
   fresh directory made inside it and its home (where the spec names a ``home_path``) ``home``
   inside it, all dying with the compute; the listing is the kit's reading of those records, never
   a kept disk;
@@ -68,6 +69,7 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
+    ComputeRecord,
     ExecDeadline,
     HostExecHandle,
     HostProcess,
@@ -84,6 +86,7 @@ from tai42_kit.sandbox import (
     remove_compute_directory,
     run_host_process,
 )
+from tai42_kit.sandbox.host_compute_record import RECORD_NAME
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.session import PathEntry
@@ -137,6 +140,15 @@ def _root_from_env() -> str:
     if not root:
         raise SandboxError(f"{ROOT_SETTING} is unset: the fake sandbox provider has no directory for its disks")
     return root
+
+
+def compute_records(root: str, workspace_key: str) -> list[ComputeRecord]:
+    """The records of ``workspace_key``'s computes standing under ``root`` now, as each create wrote it."""
+    return [
+        ComputeRecord.model_validate_json(Path(directory, RECORD_NAME).read_text(encoding="utf-8"))
+        for directory in list_compute_directories(Path(root, _COMPUTE_SUBDIR))
+        if directory.name.partition(".")[0] == workspace_key
+    ]
 
 
 def _remove_tree(path: str) -> None:
@@ -483,7 +495,12 @@ class FakeSandbox(ManagedSandbox):
         key = str(spec.workspace_key)
         if spec.durability == "persistent":
             _make_dir(self.workspace_disk(key))
-        made = await make_compute_directory(self._compute_parent(), spec, end_holder=self._end_held_compute)
+        made = await make_compute_directory(
+            self._compute_parent(),
+            spec,
+            end_holder=self._end_held_compute,
+            fields={"engine_hosts": list(spec.engine_hosts), "way_hosts": list(spec.way_hosts)},
+        )
         compute_dir = str(made.directory)
         if made.scratch is None:
             workspace = self.workspace_disk(key)

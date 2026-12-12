@@ -636,6 +636,23 @@ async def test_a_made_compute_directory_holds_its_record_this_process_its_holder
     assert compute.record.session_id == _SESSION_ID
 
 
+async def test_the_create_door_s_fields_reach_the_record(tmp_path: Path) -> None:
+    spec = _create_spec("ws-fields", "persistent")
+    fields = {"way_hosts": ["api.eu.example.test"], "engine_hosts": []}
+
+    made = await make_compute_directory(tmp_path, spec, end_holder=_Ends(), fields=fields)
+
+    [compute] = await read_standing_computes([made.directory], end_holder=_Ends())
+    assert compute.record.fields == fields
+
+
+async def test_a_made_compute_directory_with_no_fields_records_none(tmp_path: Path) -> None:
+    made = await make_compute_directory(tmp_path, _create_spec("ws-bare", "persistent"), end_holder=_Ends())
+
+    [compute] = await read_standing_computes([made.directory], end_holder=_Ends())
+    assert compute.record.fields == {}
+
+
 async def test_a_made_persistent_compute_directory_has_no_scratch(tmp_path: Path) -> None:
     spec = _create_spec("ws-kept", "persistent")
 

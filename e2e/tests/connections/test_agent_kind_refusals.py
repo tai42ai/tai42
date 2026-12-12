@@ -2,9 +2,10 @@
 
 A real wheel, built from the ``fixtures/refused_kinds`` source tree, is laid into the current
 plugin layer build of every stack here. A kind naming its connections setting among its credential
-settings, one naming as its sign-in a connector its item does not ship, and one naming a sign-in
-fall-back setting and no sign-in connector fail their registration: the import of the item's
-module, so the boot aborts naming the module and the reason.
+settings, one naming as its sign-in a connector its item does not ship, one naming a sign-in
+fall-back setting and no sign-in connector, and one whose item ships a connector it does not name
+as its sign-in fail their registration: the import of the item's module, so the boot aborts naming
+the module and the reason.
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ _UNSIGNED_KIND = "e2e-unsigned-kind"
 _UNSIGNED_KIND_MODULE = "tai_e2e_refusedkinds.unsigned_kind"
 _UNSHIPPED_KIND = "e2e-unshipped-kind"
 _UNSHIPPED_KIND_MODULE = "tai_e2e_refusedkinds.unshipped_kind"
+_UNNAMED_KIND = "e2e-unnamed-kind"
+_UNNAMED_KIND_MODULE = "tai_e2e_refusedkinds.unnamed_kind"
 
 
 @pytest.fixture(scope="module")
@@ -81,4 +84,17 @@ async def test_a_kind_naming_a_fallback_setting_and_no_signin_connector_aborts_t
     with pytest.raises(RuntimeError) as aborted:
         fresh_stack(_refused_kind_stack(laid_plugin, _UNSIGNED_KIND_MODULE))
     assert _UNSIGNED_KIND_MODULE in str(aborted.value)
+    assert refusal in str(aborted.value)
+
+
+@pytest.mark.needs("no-stack", "process", "files", "setting:TAI_PLUGINS_DIR", "setting:agent-kind:e2e-unnamed-kind")
+async def test_a_kind_whose_item_ships_a_connector_it_does_not_name_as_its_sign_in_aborts_the_boot(
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
+) -> None:
+    refusal = (
+        f"agent kind {_UNNAMED_KIND}: its item ships connector e2e_unnamed_signin, which signin_connector does not name"
+    )
+    with pytest.raises(RuntimeError) as aborted:
+        fresh_stack(_refused_kind_stack(laid_plugin, _UNNAMED_KIND_MODULE))
+    assert _UNNAMED_KIND_MODULE in str(aborted.value)
     assert refusal in str(aborted.value)

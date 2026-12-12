@@ -20,3 +20,16 @@ provides:
     name: e2e-unsigned-kind
     module: tai_e2e_refusedkinds.unsigned_kind
     description: "A kind naming a sign-in fall-back and no sign-in connector."
+  - kind: agent-kind
+    name: e2e-unnamed-kind
+    module: tai_e2e_refusedkinds.unnamed_kind
+    description: "A kind whose item ships a connector its declaration does not name as its sign-in."
+    connector:
+      id: e2e_unnamed_signin
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: token, label: "Key", target: header, secret: true}

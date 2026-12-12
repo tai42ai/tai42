@@ -37,6 +37,25 @@ provides:
                 label: "Key"
                 target: header
                 secret: true
+              - key: region
+                label: "Region"
+                target: header
+                required: false
+              - key: base_url
+                label: "Gateway URL"
+                target: header
+                required: false
+              - key: tier
+                label: "Tier"
+                target: header
+                required: false
+          hosts:
+            - "api.{region}.signin.e2e.test"
+            - "{base_url}"
+            - field: tier
+              hosts:
+                team: "team.signin.e2e.test"
+              otherwise: "solo.signin.e2e.test"
         - id: pair
           label: "Sign in with a key pair"
           credential:

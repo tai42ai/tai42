@@ -307,3 +307,37 @@ async def test_a_many_use_naming_no_connection_is_one_store_read(store: _Store) 
     store.add(_record(CID2, BOB))
     assert (await resolver_mod.resolve_connection("widgets", ALICE)).id == CID
     assert store.reads == 1
+
+
+async def test_the_chosen_sign_in_record_is_the_principal_s_own_before_the_shared_one(store: _Store) -> None:
+    _install("one")
+    store.add(_record(CID, ALICE))
+    store.add(_record(CID2, BOB, shared=True))
+    chosen = await resolver_mod.chosen_signin_record("widgets", ALICE)
+    assert chosen is not None
+    assert chosen.connection_id == CID
+    assert store.reads == 1
+
+
+async def test_the_chosen_sign_in_record_falls_back_to_the_shared_one(store: _Store) -> None:
+    _install("one")
+    store.add(_record(CID2, BOB, shared=True))
+    chosen = await resolver_mod.chosen_signin_record("widgets", ALICE)
+    assert chosen is not None
+    assert chosen.connection_id == CID2
+
+
+async def test_no_sign_in_record_is_chosen_where_none_is_held_or_shared(store: _Store) -> None:
+    _install("one")
+    store.add(_record(CID3, BOB))
+    assert await resolver_mod.chosen_signin_record("widgets", ALICE) is None
+    assert store.reads == 1
+
+
+async def test_a_sign_in_record_in_a_refusing_state_is_chosen_as_stored_and_nothing_refreshed(store: _Store) -> None:
+    _install("one")
+    store.add(_record(CID, ALICE).rewritten({"state": "revoked"}))
+    chosen = await resolver_mod.chosen_signin_record("widgets", ALICE)
+    assert chosen is not None
+    assert (chosen.connection_id, chosen.state) == (CID, "revoked")
+    assert (store.usable_reads, store.record_reads) == (1, 0)

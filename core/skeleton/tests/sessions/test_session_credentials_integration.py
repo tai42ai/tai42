@@ -13,11 +13,21 @@ from tai42_contract.connectors.models import ResolvedConnection
 from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.connectors.runtime.refresh import SAFETY_MARGIN_SECONDS
-from tai42_skeleton.sessions.actor import engine
+from tai42_skeleton.sessions.actor import compute, engine
 
 from .conftest import SessionWorld, resolved_connection, turn_row
 
 pytestmark = pytest.mark.integration
+
+
+def _signs_in_with(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, connector: str) -> None:
+    """The world's kind names ``connector`` as its sign-in; its create reaches no way host, no connector installed."""
+
+    async def no_way_hosts(kind: object, owner: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(compute, "session_way_hosts", no_way_hosts)
+    world.kind.signin_connector = connector
 
 
 def _connection(expires_in: float) -> ResolvedConnection:
@@ -36,7 +46,7 @@ async def test_a_token_about_to_expire_is_resolved_and_placed_again_between_turn
         return handed.pop(0) if len(handed) > 1 else handed[0]
 
     monkeypatch.setattr(engine, "resolve_signin_connection", resolve)
-    world.kind.signin_connector = "acme"
+    _signs_in_with(world, monkeypatch, "acme")
     session_id = await world.opened(keep_running=True)
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -56,7 +66,7 @@ async def test_a_refresh_that_refuses_writes_an_error_and_the_engine_goes_on(
         return handed.pop(0) if handed else None
 
     monkeypatch.setattr(engine, "resolve_signin_connection", resolve)
-    world.kind.signin_connector = "acme"
+    _signs_in_with(world, monkeypatch, "acme")
     session_id = await world.opened(keep_running=True)
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -96,7 +106,7 @@ async def test_a_sign_in_connection_the_resolver_refuses_leaves_the_input_unrun(
         raise ConnectionRefusedByResolverError(text)
 
     monkeypatch.setattr(engine, "resolve_signin_connection", refused)
-    world.kind.signin_connector = "acme"
+    _signs_in_with(world, monkeypatch, "acme")
     session_id = await world.opened()
     await world.send(session_id, "hi")
     (refusal,) = await world.until_event(session_id, "error")

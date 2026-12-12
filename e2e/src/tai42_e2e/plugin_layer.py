@@ -16,7 +16,6 @@ from pathlib import Path
 
 import yaml
 from psycopg.types.json import Json
-from tai42_kit.plugins import parse_plugin_spec
 from tai42_skeleton.marketplace.environments.layout import BuildInput, layer_dir, new_build_id, write_build_record
 from tai42_skeleton.marketplace.environments.swap import point_current
 
@@ -35,15 +34,22 @@ class LaidPlugin:
     plugin_yml: str
 
 
+def _spec_ref(plugin_yml: str) -> str:
+    spec = yaml.safe_load(plugin_yml)
+    return f"{spec['namespace']}/{spec['name']}"
+
+
 def lay_fixture_plugin(source: Path, version: str, work_dir: Path) -> LaidPlugin:
     """Forge the fixture plugin at ``source`` into a wheel at ``version``, its contract range the workspace's,
     and lay it as the current layer build of a plugins directory under ``work_dir``, as a pypi install of it
-    leaves the layer."""
+    leaves the layer.
+
+    The spec is read for its ``namespace/name`` alone, so a plugin whose items the server refuses is laid too."""
     wheel_dir = work_dir / "wheel"
     wheel_dir.mkdir()
     wheel = build_fixture_wheel(source, version, wheel_dir, contract_range=workspace_contract_range())
     built_from = BuildInput(
-        ref=parse_plugin_spec(wheel.plugin_yml).ref, package=wheel.project, version=version, source="pypi", sha256=None
+        ref=_spec_ref(wheel.plugin_yml), package=wheel.project, version=version, source="pypi", sha256=None
     )
     directory = work_dir / "plugins"
     directory.mkdir()

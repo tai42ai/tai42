@@ -169,16 +169,22 @@ async def _choose_connection(
             raise _not_yours(connection)
         return loaded
     usable = await token_store().usable_connections(connector_id, principal)
+    if not usable:
+        raise _none_held(connector_id, principal)
+    return _chosen_of(usable, entry, principal)
+
+
+def _chosen_of(
+    usable: list[LiveConnection], entry: InstalledConnector, principal: str
+) -> tuple[ConnectionRecord, bytes]:
+    """The record the one-or-many rule chooses among ``usable``, which is not empty, and its ciphertext."""
+    connector_id = entry.connector.id
     if entry.cardinality == "one":
         own = [row for row in usable if row.visibility == "private"]
         # A replaced record beside the principal's private one holds no slot and decides nothing.
         holding = [row for row in own if row.single]
-        chosen = next(iter(holding or own or usable), None)
-        if chosen is None:
-            raise _none_held(connector_id, principal)
+        chosen = next(iter(holding or own or usable))
         return _opened(chosen, connector_id, principal), chosen.blob
-    if not usable:
-        raise _none_held(connector_id, principal)
     if len(usable) > 1:
         records = [_opened(row, connector_id, principal) for row in usable]
         named = ", ".join(
@@ -234,12 +240,26 @@ async def resolve_signin_connection(connector_id: str, principal: str) -> Resolv
     return await resolve_connection(connector_id, principal)
 
 
+async def chosen_signin_record(connector_id: str, principal: str) -> ConnectionRecord | None:
+    """The record :func:`resolve_signin_connection` would hand out, as stored: chosen, never served.
+
+    Its state is not read, nothing is refreshed; ``None`` where the principal holds none and none is shared.
+    """
+    entry = _installed(connector_id)
+    usable = await token_store().usable_connections(connector_id, principal)
+    if not usable:
+        return None
+    record, _ = _chosen_of(usable, entry, principal)
+    return record
+
+
 def signin_refusal(connector_id: str, principal: str) -> ConnectionRefusedByResolverError:
     """The refusal of a sign-in whose order ran out: no connection held, none shared, no fall-back set."""
     return _none_held(connector_id, principal)
 
 
 __all__ = [
+    "chosen_signin_record",
     "resolve_connection",
     "resolve_named_connection",
     "resolve_shared_connection",

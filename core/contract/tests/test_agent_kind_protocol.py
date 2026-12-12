@@ -99,9 +99,20 @@ def test_a_signin_connector_its_item_ships_registers() -> None:
 
 def test_a_signin_connector_its_item_does_not_ship_is_refused() -> None:
     declaration = _Declaration(signin_connector="elsewhere")
-    assert kind_registration_refusals(declaration, shipped_connectors={"neutral-signin"}) == [  # type: ignore[arg-type]
+    assert kind_registration_refusals(declaration, shipped_connectors=set()) == [  # type: ignore[arg-type]
         "agent kind neutral: signin_connector elsewhere names no connector its item ships"
     ]
+
+
+@pytest.mark.parametrize("signin_connector", [None, "elsewhere"])
+def test_a_shipped_connector_the_declaration_does_not_name_as_its_signin_is_refused(
+    signin_connector: str | None,
+) -> None:
+    declaration = _Declaration(signin_connector=signin_connector)
+    refusals = kind_registration_refusals(declaration, shipped_connectors={"neutral-signin"})  # type: ignore[arg-type]
+    assert "agent kind neutral: its item ships connector neutral-signin, which signin_connector does not name" in (
+        refusals
+    )
 
 
 @pytest.mark.parametrize(

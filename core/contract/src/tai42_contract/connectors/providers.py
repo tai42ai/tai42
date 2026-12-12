@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from tai42_contract.connectors.way_hosts import WayHost, check_way_hosts, unnamed_keys
 from tai42_contract.urls import check_web_url, is_loopback_host
 
 # Canonical slug rule (connector id, way id, sub_service, field key): lowercase,
@@ -206,13 +207,23 @@ class WayCredential(BaseModel):
 
 
 class ConnectorWay(BaseModel):
-    """One way to connect a connector: its ``id`` (what a connect names), its ``label``, its credential."""
+    """One way to connect a connector: its ``id`` (what a connect names), its ``label``, its credential.
+
+    ``hosts`` are the host names a connection made this way reaches from a session, over the way's
+    non-secret fields; only an agent kind's sign-in connector declares them.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     id: str
     label: str = Field(min_length=1)
     credential: WayCredential
+    hosts: list[WayHost] = Field(default_factory=list[WayHost])
+
+    @field_validator("hosts")
+    @classmethod
+    def _check_hosts(cls, value: list[WayHost]) -> list[WayHost]:
+        return check_way_hosts(value)
 
     @field_validator("id")
     @classmethod
@@ -223,7 +234,11 @@ class ConnectorWay(BaseModel):
 
 
 def connector_ways_refusal(item: str, connector: ConnectorDescriptor) -> str | None:
-    """The refusal of a connector that declares no way or one way twice, naming ``item``; ``None`` when sound."""
+    """The refusal of a connector's ways, naming ``item``; ``None`` when sound.
+
+    A connector declaring no way or one way twice, and a way whose ``hosts`` read a key that is not
+    one of its non-secret fields, are refused.
+    """
     if not connector.ways:
         return f"plugin item {item}: connector {connector.id} declares no way"
     seen: set[str] = set()
@@ -231,6 +246,13 @@ def connector_ways_refusal(item: str, connector: ConnectorDescriptor) -> str | N
         if way.id in seen:
             return f"plugin item {item}: connector {connector.id} declares way {way.id} twice"
         seen.add(way.id)
+        non_secret = {field.key for field in way.credential.fields if not field.secret}
+        unnamed = unnamed_keys(way.hosts, non_secret)
+        if unnamed:
+            return (
+                f"plugin item {item}: connector {connector.id} way {way.id} hosts name {unnamed[0]}, "
+                "which is not a non-secret field of the way"
+            )
     return None
 
 
