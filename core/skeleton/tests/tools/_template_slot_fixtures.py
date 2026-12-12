@@ -1,7 +1,8 @@
-"""Plain tools whose parameters hold ``TemplatedText`` at different depths, tool calls, and one typed ``Any``."""
+"""Plain tools whose parameters hold ``TemplatedText`` at several depths and in a dataclass, tool calls, an ``Any``."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
@@ -73,4 +74,17 @@ def call_marked_in_union(
 @tai42_app.tools.tool
 def call_without_tool(tool_kwargs: Annotated[dict[str, Any] | None, ToolKwargsOf("tool")] = None) -> str:
     """Take marked kwargs with no ``tool`` parameter beside them."""
+    return "ok"
+
+
+@dataclasses.dataclass
+class DataclassSpec:
+    """A templated text held in a dataclass."""
+
+    prompt: TemplatedText
+
+
+@tai42_app.tools.tool
+def render_dataclass(spec: DataclassSpec) -> str:
+    """Render the spec's prompt."""
     return "ok"

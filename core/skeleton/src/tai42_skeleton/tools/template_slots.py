@@ -55,9 +55,10 @@ async def annotated_stored_refs(tool: str, kwargs: Mapping[str, Any]) -> list[Te
 
     In field, then document order. The kwargs are read as the record of the tool's input, so a tool
     call declared on the input's own fields is read with its tool sibling. Reads only the fields
-    given whose annotation names a stored reference. A tool call the input declares that the
-    platform cannot read — a mark inside a type, a marked field that is no mapping, a sibling absent
-    or no string field — is refused before any value is read, as ``ValueError``
+    given whose annotation names a stored reference. A position of a kind the platform does not
+    read, and a tool call the input declares that the platform cannot read — a mark inside a type,
+    a marked field that is no mapping, a sibling absent or no string field — are refused before any
+    value is read, as ``ValueError``
     "<field> of tool <tool> cannot be read: <position> <fault>". A value the annotation refuses,
     kwargs given with no tool, or a tool sibling holding no tool name is ``ValueError``
     "<field> is not a valid value for tool <tool>: …", quoting no value.

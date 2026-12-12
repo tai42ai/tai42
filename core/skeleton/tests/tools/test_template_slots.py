@@ -33,6 +33,7 @@ _MANIFEST = {
                 "dispatch_listed",
                 "call_marked_in_union",
                 "call_without_tool",
+                "render_dataclass",
             ],
         },
         {"title": "fx", "module": "tests.presets._fixtures", "include": ["echo"], "extensions": {"echo": [["jqpass"]]}},
@@ -222,6 +223,18 @@ def test_marked_kwargs_with_no_tool_field_beside_them_are_refused_before_any_val
             "tool_kwargs of tool 'call_without_tool' cannot be read: tool_kwargs takes the kwargs of the tool its "
             "sibling 'tool' names, and that sibling is no string field, so the stored files it names cannot be read; "
             "declare 'tool' a string field beside it"
+        )
+
+    run_in_app_context(_MANIFEST, body)
+
+
+def test_an_input_field_of_a_kind_the_platform_does_not_read_is_refused_before_any_value_is_read() -> None:
+    async def body() -> None:
+        with pytest.raises(ValueError, match=r"^spec of tool 'render_dataclass' cannot be read") as caught:
+            await annotated_stored_refs("render_dataclass", {"spec": 5})
+        assert str(caught.value) == (
+            "spec of tool 'render_dataclass' cannot be read: spec takes a value of a kind the platform does not read; "
+            "declare it a templated text, a model, a list, a tuple, a set, a typed mapping or a scalar"
         )
 
     run_in_app_context(_MANIFEST, body)

@@ -34,7 +34,7 @@ from pydantic_settings import BaseSettings
 
 from tai42_kit.settings.base import ReloadClass
 from tai42_kit.settings.default_namespace import TAI_DEFAULT_ENV_PREFIX
-from tai42_kit.typed_stored_refs import field_annotation, names_stored_refs, unreadable_position
+from tai42_kit.typed_stored_refs import field_annotation, names_stored_refs, refused_position
 
 if TYPE_CHECKING:
     from tai42_kit.settings.reader_descriptions import EnvReader
@@ -223,16 +223,18 @@ def _is_key_material(field_info: FieldInfo) -> bool:
     return any(extra.get("key_material") is True for extra in _extra_dicts(field_info))
 
 
-def _refuse_unreadable_position(name: str, annotation: Any) -> None:
-    """Raise naming the field and the position when a field naming stored files holds a position it cannot read.
+def _refuse_unread_position(name: str, annotation: Any) -> None:
+    """Raise naming the field and the position when the field holds a position the platform does not read.
 
-    The platform reads a setting's stored files from every position its type declares; a position it
-    cannot read is refused here, so the setting never passes as naming none there.
+    The platform reads a setting's stored files from every position its type declares; a position of
+    a kind it does not read is refused wherever it sits, an untyped position beside a declared one, so
+    the setting never passes as naming none there.
     """
-    found = unreadable_position(annotation, name)
+    found = refused_position(annotation, name)
     if found is not None:
         position, fault = found
-        raise ValueError(f"field {name!r} names stored files and its position {position!r} {fault}")
+        holds = "names stored files and its position" if names_stored_refs(annotation) else "at its position"
+        raise ValueError(f"field {name!r} {holds} {position!r} {fault}")
 
 
 def _as_reload_class(value: Any, source: str) -> ReloadClass:
@@ -465,8 +467,7 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
         schema = _field_schema(name, field_info)
         annotation = field_annotation(field_info)
         names_refs = names_stored_refs(annotation)
-        if names_refs:
-            _refuse_unreadable_position(name, annotation)
+        _refuse_unread_position(name, annotation)
         field = SettingsFieldInfo(
             name=name,
             env_var=_env_var(name, field_info, env_prefix, case_sensitive),

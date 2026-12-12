@@ -4,9 +4,9 @@ A templated text names stored references; so do the kwargs of a tool call a reco
 ``ToolKwargsOf``, read over the tool its string sibling field names. The unit read is a record: a
 model's fields, or a tool input's fields with the values given. A value read on its own is read as
 the registry reads a setting. The platform reads: a templated text; a ``BaseModel`` that does not
-allow extra fields, by its fields; a ``list``, ``tuple`` or ``Sequence`` by its items; a ``dict`` or
-``Mapping`` by its values; a union by its members. A scalar leaf names nothing. Any other position
-is unreadable, and :func:`stored_ref_positions` names it.
+allow extra fields, by its fields; a ``list``, ``tuple``, ``Sequence`` or set by its items; a ``dict``
+or ``Mapping`` by its values; a union by its members. A scalar leaf names nothing. A position of no
+declared type is unreadable; any other position is not read; :func:`stored_ref_positions` names both.
 """
 
 from __future__ import annotations
@@ -14,23 +14,23 @@ from __future__ import annotations
 import enum
 import functools
 import types
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, MutableSet, Sequence, Set
 from typing import Annotated, Any, Literal, NamedTuple, Union, get_args, get_origin
 
-from pydantic import BaseModel, PydanticSchemaGenerationError, TypeAdapter
+from pydantic import BaseModel, Json, PydanticSchemaGenerationError, TypeAdapter
 from pydantic.errors import PydanticInvalidForJsonSchema
 from pydantic.fields import FieldInfo
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolKwargsOf
 
-_SEQUENCE_ORIGINS = frozenset({list, tuple, Sequence})
+_SEQUENCE_ORIGINS = frozenset({list, tuple, Sequence, set, frozenset, Set, MutableSet})
 _MAPPING_ORIGINS = frozenset({dict, Mapping})
 _SCALAR_JSON_TYPES = frozenset({"string", "integer", "number", "boolean", "null"})
 
 _UNTYPED = "takes a value of no declared type, so the stored files it names cannot be read; declare its type"
 _UNREAD_KIND = (
     "takes a value of a kind the platform does not read; declare it a templated text, a model, a list, a tuple, "
-    "a typed mapping or a scalar"
+    "a set, a typed mapping or a scalar"
 )
 _OPEN_MODEL = "admits fields of no declared type, so the stored files they name cannot be read; declare its fields"
 _OFF_FIELD = (
@@ -55,18 +55,24 @@ def _tool_sibling_fault(tool_field: str) -> str:
 
 
 class PositionKind(enum.Enum):
-    """What a position of a type is to the platform's read of stored references."""
+    """What a position of a type is to the platform's read of stored references.
+
+    An ``UNREADABLE`` position takes a value of no declared type: the raw value passes through
+    unvalidated and holds no reference. A ``NOT_READ`` position takes a value of a kind the walk does
+    not enter: the value is validated against its declared content and may hold one.
+    """
 
     TEMPLATED_TEXT = "templated text"
     TOOL_CALL = "tool call"
     UNREADABLE = "unreadable"
+    NOT_READ = "not read"
 
 
 class Position(NamedTuple):
     """A position of a type and what it declares; ``fault`` says why the platform cannot read it.
 
-    A ``TOOL_CALL`` with a non-empty ``fault`` is a declared tool call the platform cannot read. An
-    ``UNREADABLE`` position is one beside the declared ones that the platform does not read.
+    A ``TOOL_CALL`` with a non-empty ``fault`` is a declared tool call the platform cannot read; an
+    ``UNREADABLE`` or ``NOT_READ`` position always carries its fault.
     """
 
     path: str
@@ -220,20 +226,24 @@ def _generic_positions(origin: Any, args: tuple[Any, ...], path: str, seen: set[
     elif origin in _MAPPING_ORIGINS and len(args) == 2:
         yield from _positions(args[1], f"{path}.*", seen)
     else:
-        yield Position(path, PositionKind.UNREADABLE, _UNREAD_KIND)
+        yield Position(path, PositionKind.NOT_READ, _UNREAD_KIND)
 
 
 def _type_positions(annotation: type, path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
-    if issubclass(annotation, TemplatedText):
+    if annotation in _SEQUENCE_ORIGINS:
+        yield from _positions(Any, f"{path}[]", seen)
+    elif annotation in _MAPPING_ORIGINS:
+        yield from _positions(Any, f"{path}.*", seen)
+    elif issubclass(annotation, TemplatedText):
         yield Position(path, PositionKind.TEMPLATED_TEXT)
     elif issubclass(annotation, BaseModel):
         yield from _model_positions(annotation, path, seen)
     elif not _is_scalar(annotation):
-        yield Position(path, PositionKind.UNREADABLE, _UNREAD_KIND)
+        yield Position(path, PositionKind.NOT_READ, _UNREAD_KIND)
 
 
 def _positions(annotation: Any, path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
-    if annotation is Any or annotation is object:
+    if annotation is Any or annotation is object or annotation is Json:
         yield Position(path, PositionKind.UNREADABLE, _UNTYPED)
         return
     origin = get_origin(annotation)
@@ -242,11 +252,11 @@ def _positions(annotation: Any, path: str, seen: set[type[BaseModel]]) -> Iterat
     elif isinstance(annotation, type):
         yield from _type_positions(annotation, path, seen)
     else:
-        yield Position(path, PositionKind.UNREADABLE, _UNREAD_KIND)
+        yield Position(path, PositionKind.NOT_READ, _UNREAD_KIND)
 
 
 def _names_stored_refs_at(positions: Iterable[Position]) -> bool:
-    return any(position.kind is not PositionKind.UNREADABLE for position in positions)
+    return any(position.kind in (PositionKind.TEMPLATED_TEXT, PositionKind.TOOL_CALL) for position in positions)
 
 
 def stored_ref_positions(annotation: Any, path: str) -> Iterator[Position]:
@@ -274,11 +284,12 @@ def field_names_stored_refs(fields: Mapping[str, Any], name: str) -> bool:
     """Whether field ``name`` of a record whose fields are ``fields`` can name a stored reference.
 
     Raises ``ValueError`` naming the position and why for a tool call the field declares that the
-    platform cannot read; a position beside the declared ones that it does not read counts for nothing.
+    platform cannot read and for a position of a kind the platform does not read; an untyped position
+    beside the declared ones counts for nothing.
     """
     positions = list(field_positions(fields, name, ""))
     for position in positions:
-        if position.kind is PositionKind.TOOL_CALL and position.fault:
+        if position.kind is PositionKind.NOT_READ or (position.kind is PositionKind.TOOL_CALL and position.fault):
             raise ValueError(f"{position.path} {position.fault}")
     return _names_stored_refs_at(positions)
 
@@ -288,12 +299,21 @@ def names_stored_refs(annotation: Any) -> bool:
     return _names_stored_refs_at(stored_ref_positions(annotation, ""))
 
 
-def unreadable_position(annotation: Any, path: str) -> tuple[str, str] | None:
-    """The first position of ``annotation`` the platform cannot read, as ``(path, fault)``, or ``None``."""
-    return next(
-        ((position.path, position.fault) for position in stored_ref_positions(annotation, path) if position.fault),
-        None,
-    )
+def refused_position(annotation: Any, path: str) -> tuple[str, str] | None:
+    """The first position of ``annotation`` a registration refuses, as ``(path, fault)``, or ``None``.
+
+    A kind the platform does not read is refused wherever it sits, because its validated value may
+    hold a reference the walk never reaches; an untyped position, an open model or a faulted tool call
+    only where the annotation names a stored reference, because an untyped value passes through unread
+    and holds none.
+    """
+    positions = list(stored_ref_positions(annotation, path))
+    not_read = next((position for position in positions if position.kind is PositionKind.NOT_READ), None)
+    if not_read is not None:
+        return not_read.path, not_read.fault
+    if not _names_stored_refs_at(positions):
+        return None
+    return next(((position.path, position.fault) for position in positions if position.fault), None)
 
 
 def _tool_call(values: Mapping[str, Any], name: str, marker: ToolKwargsOf, path: str) -> ToolCall | None:
@@ -345,7 +365,7 @@ def typed_stored_refs(value: Any, path: str) -> Iterator[TemplatedTextAt | ToolC
         yield TemplatedTextAt(path=path, text=value)
     elif isinstance(value, BaseModel):
         yield from _model_refs(value, path)
-    elif isinstance(value, list | tuple):
+    elif isinstance(value, list | tuple | set | frozenset):
         for index, item in enumerate(value):
             yield from typed_stored_refs(item, f"{path}[{index}]")
     elif isinstance(value, dict):
@@ -363,7 +383,7 @@ __all__ = [
     "field_positions",
     "field_stored_refs",
     "names_stored_refs",
+    "refused_position",
     "stored_ref_positions",
     "typed_stored_refs",
-    "unreadable_position",
 ]

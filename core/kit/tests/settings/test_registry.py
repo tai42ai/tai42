@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, TypedDict, cast
+from typing import Annotated, Any, ClassVar, NamedTuple, TypedDict, cast
 
 import pytest
 from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, Json, SecretStr, StringConstraints
@@ -671,6 +671,8 @@ _UNTYPED = "takes a value of no declared type, so the stored files it names cann
         (_AnyBeside, "prompts.payload"),
         (_AnyWithExtraBeside, "prompts.payload"),
         (_JsonBeside, "prompts.payload"),
+        (_BareJsonBeside, "prompts.payload"),
+        (TemplatedText | dict, "prompts.*"),
         (dict[str, _UntypedBeside], "prompts.*.params.*"),
     ],
     ids=[
@@ -682,6 +684,8 @@ _UNTYPED = "takes a value of no declared type, so the stored files it names cann
         "model-field-of-any",
         "model-field-of-any-with-a-schema-extra",
         "model-field-of-json-any",
+        "model-field-of-bare-json",
+        "bare-mapping",
         "mapping-of-such-a-model",
     ],
 )
@@ -698,27 +702,38 @@ class _TypedDictHolder(TypedDict):
     prompt: TemplatedText
 
 
+class _NamedTupleHolder(NamedTuple):
+    prompt: TemplatedText
+
+
 _UNREAD_KIND = (
     "takes a value of a kind the platform does not read; declare it a templated text, a model, a list, a tuple, "
-    "a typed mapping or a scalar"
+    "a set, a typed mapping or a scalar"
 )
 
 
 @pytest.mark.parametrize(
-    ("annotation", "position"),
-    [
-        (_DataclassHolder | TemplatedText, "prompts"),
-        (_TypedDictHolder | TemplatedText, "prompts"),
-        (TemplatedText | set[str], "prompts"),
-        (TemplatedText | dict, "prompts"),
-        (_BareJsonBeside, "prompts.payload"),
-    ],
-    ids=["dataclass", "typed-dict", "set", "bare-mapping", "model-field-of-bare-json"],
+    "annotation",
+    [_DataclassHolder | TemplatedText, _TypedDictHolder | TemplatedText, _NamedTupleHolder | TemplatedText],
+    ids=["dataclass", "typed-dict", "named-tuple"],
 )
-def test_a_field_holding_a_templated_text_beside_a_kind_the_platform_does_not_read_is_refused_naming_it(
-    annotation, position
-):
-    _refused(annotation, position, _UNREAD_KIND)
+def test_a_field_holding_a_templated_text_beside_a_kind_the_platform_does_not_read_is_refused_naming_it(annotation):
+    _refused(annotation, "prompts", _UNREAD_KIND)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [_DataclassHolder, _TypedDictHolder, _NamedTupleHolder],
+    ids=["dataclass", "typed-dict", "named-tuple"],
+)
+def test_a_field_of_a_kind_the_platform_does_not_read_is_refused_naming_it_though_it_declares_no_text(annotation):
+    refusal = f"field 'holder' at its position 'holder' {_UNREAD_KIND}"
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class HolderSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="HOLDER_")
+
+            holder: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
 
 
 def test_a_field_holding_a_model_that_allows_extra_fields_is_refused_naming_it():
@@ -730,7 +745,9 @@ def test_a_field_holding_a_model_that_allows_extra_fields_is_refused_naming_it()
 
 
 @pytest.mark.parametrize(
-    "annotation", [TemplatedText | dict[str, str], TemplatedText | list[int]], ids=["mapping-of-str", "list-of-int"]
+    "annotation",
+    [TemplatedText | dict[str, str], TemplatedText | list[int], TemplatedText | set[str]],
+    ids=["mapping-of-str", "list-of-int", "set-of-str"],
 )
 def test_a_typed_position_beside_a_templated_text_is_accepted_and_flagged(annotation):
     class TypedPromptSettings(TaiBaseSettings):
@@ -741,11 +758,16 @@ def test_a_typed_position_beside_a_templated_text_is_accepted_and_flagged(annota
     assert _field("TypedPromptSettings", "prompts").names_stored_refs is True
 
 
-def test_an_untyped_field_naming_no_stored_reference_registers_unflagged():
+@pytest.mark.parametrize(
+    "annotation",
+    [dict[str, Any] | None, Any, dict | None, frozenset[str] | None],
+    ids=["mapping-of-any", "any", "bare-dict", "frozenset-of-str"],
+)
+def test_a_field_naming_no_stored_reference_registers_unflagged(annotation):
     class UntypedSettings(TaiBaseSettings):
         model_config = SettingsConfigDict(env_prefix="UNTYPED_")
 
-        params: dict[str, Any] | None = None
+        params: annotation = None  # pyright: ignore[reportInvalidTypeForm]
 
     assert _field("UntypedSettings", "params").names_stored_refs is False
 

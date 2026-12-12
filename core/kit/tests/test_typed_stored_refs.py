@@ -25,19 +25,22 @@ from tai42_kit.typed_stored_refs import (
     field_positions,
     field_stored_refs,
     names_stored_refs,
+    refused_position,
     stored_ref_positions,
     typed_stored_refs,
-    unreadable_position,
 )
 
 _TEXT = PositionKind.TEMPLATED_TEXT
 _CALL = PositionKind.TOOL_CALL
+_UNREADABLE = PositionKind.UNREADABLE
+_NOT_READ = PositionKind.NOT_READ
 
 _UNTYPED = "takes a value of no declared type, so the stored files it names cannot be read; declare its type"
 _UNREAD_KIND = (
     "takes a value of a kind the platform does not read; declare it a templated text, a model, a list, a tuple, "
-    "a typed mapping or a scalar"
+    "a set, a typed mapping or a scalar"
 )
+_OPEN_MODEL = "admits fields of no declared type, so the stored files they name cannot be read; declare its fields"
 
 
 class _Colour(enum.Enum):
@@ -109,6 +112,9 @@ def _positions(annotation: Any) -> list[Position]:
         (int | None, []),
         (Json[TemplatedText], [Position("f", _TEXT)]),
         (Json[list[TemplatedText]], [Position("f[]", _TEXT)]),
+        (set[TemplatedText], [Position("f[]", _TEXT)]),
+        (set[str], []),
+        (frozenset[str], []),
     ],
     ids=[
         "text",
@@ -128,6 +134,9 @@ def _positions(annotation: Any) -> list[Position]:
         "scalar",
         "json-of-a-text",
         "json-of-a-list-of-texts",
+        "set-of-texts",
+        "set-of-scalars",
+        "frozenset-of-scalars",
     ],
 )
 def test_each_position_a_type_names_stored_references_at_is_yielded_at_its_path(annotation, expected):
@@ -167,28 +176,27 @@ class _JsonAny(BaseModel):
 
 
 @pytest.mark.parametrize(
-    ("annotation", "position", "fault"),
+    ("annotation", "position", "kind", "fault"),
     [
-        (Any, "f", _UNTYPED),
-        (object, "f", _UNTYPED),
-        (_AnyWithExtra, "f.payload", _UNTYPED),
-        (_JsonAny, "f.payload", _UNTYPED),
-        (Json, "f", _UNREAD_KIND),
-        (dict[str, Any], "f.*", _UNTYPED),
-        (list[Any], "f[]", _UNTYPED),
-        (dict, "f", _UNREAD_KIND),
-        (list, "f", _UNREAD_KIND),
-        (Mapping, "f", _UNREAD_KIND),
-        (set[str], "f", _UNREAD_KIND),
-        (_DataclassHolder, "f", _UNREAD_KIND),
-        (_PydanticDataclassHolder, "f", _UNREAD_KIND),
-        (_TypedDictHolder, "f", _UNREAD_KIND),
-        (_NamedTupleHolder, "f", _UNREAD_KIND),
-        (
-            _Open,
-            "f",
-            "admits fields of no declared type, so the stored files they name cannot be read; declare its fields",
-        ),
+        (Any, "f", _UNREADABLE, _UNTYPED),
+        (object, "f", _UNREADABLE, _UNTYPED),
+        (_AnyWithExtra, "f.payload", _UNREADABLE, _UNTYPED),
+        (_JsonAny, "f.payload", _UNREADABLE, _UNTYPED),
+        (Json, "f", _UNREADABLE, _UNTYPED),
+        (dict[str, Any], "f.*", _UNREADABLE, _UNTYPED),
+        (list[Any], "f[]", _UNREADABLE, _UNTYPED),
+        (dict, "f.*", _UNREADABLE, _UNTYPED),
+        (list, "f[]", _UNREADABLE, _UNTYPED),
+        (tuple, "f[]", _UNREADABLE, _UNTYPED),
+        (set, "f[]", _UNREADABLE, _UNTYPED),
+        (frozenset, "f[]", _UNREADABLE, _UNTYPED),
+        (Mapping, "f.*", _UNREADABLE, _UNTYPED),
+        (Sequence, "f[]", _UNREADABLE, _UNTYPED),
+        (_Open, "f", _UNREADABLE, _OPEN_MODEL),
+        (_DataclassHolder, "f", _NOT_READ, _UNREAD_KIND),
+        (_PydanticDataclassHolder, "f", _NOT_READ, _UNREAD_KIND),
+        (_TypedDictHolder, "f", _NOT_READ, _UNREAD_KIND),
+        (_NamedTupleHolder, "f", _NOT_READ, _UNREAD_KIND),
     ],
     ids=[
         "any",
@@ -200,17 +208,69 @@ class _JsonAny(BaseModel):
         "list-of-any",
         "bare-dict",
         "bare-list",
+        "bare-tuple",
+        "bare-set",
+        "bare-frozenset",
         "bare-mapping",
-        "set",
+        "bare-sequence",
+        "model-allowing-extra",
         "dataclass",
         "pydantic-dataclass",
         "typed-dict",
         "named-tuple",
-        "model-allowing-extra",
     ],
 )
-def test_each_position_the_platform_cannot_read_is_named_at_its_path_with_why(annotation, position, fault):
-    assert unreadable_position(annotation, "f") == (position, fault)
+def test_each_position_the_platform_does_not_read_is_named_at_its_path_with_its_kind_and_why(
+    annotation, position, kind, fault
+):
+    assert [found for found in _positions(annotation) if found.kind is not _TEXT] == [Position(position, kind, fault)]
+
+
+@pytest.mark.parametrize(
+    ("annotation", "expected"),
+    [
+        (_DataclassHolder, ("f", _UNREAD_KIND)),
+        (_DataclassHolder | None, ("f", _UNREAD_KIND)),
+        (_PydanticDataclassHolder, ("f", _UNREAD_KIND)),
+        (_TypedDictHolder, ("f", _UNREAD_KIND)),
+        (_NamedTupleHolder, ("f", _UNREAD_KIND)),
+        (TemplatedText | _DataclassHolder, ("f", _UNREAD_KIND)),
+        (TemplatedText | dict[str, Any] | _DataclassHolder, ("f", _UNREAD_KIND)),
+        (dict[str, Any], None),
+        (Any, None),
+        (dict, None),
+        (Json, None),
+        (frozenset[str], None),
+        (TemplatedText | dict[str, Any], ("f.*", _UNTYPED)),
+        (TemplatedText | dict, ("f.*", _UNTYPED)),
+        (_Open, ("f", _OPEN_MODEL)),
+        (TemplatedText | None, None),
+        (int, None),
+    ],
+    ids=[
+        "dataclass",
+        "optional-dataclass",
+        "pydantic-dataclass",
+        "typed-dict",
+        "named-tuple",
+        "dataclass-beside-a-text",
+        "dataclass-after-an-untyped-mapping-beside-a-text",
+        "untyped-mapping-alone",
+        "any-alone",
+        "bare-dict-alone",
+        "bare-json-alone",
+        "frozenset-of-scalars",
+        "untyped-mapping-beside-a-text",
+        "bare-dict-beside-a-text",
+        "model-allowing-extra",
+        "text",
+        "scalar",
+    ],
+)
+def test_a_kind_not_read_is_refused_wherever_it_sits_and_an_untyped_position_only_beside_a_declared_one(
+    annotation, expected
+):
+    assert refused_position(annotation, "f") == expected
 
 
 class _MarkedInUnion(BaseModel):
@@ -282,14 +342,14 @@ def _sibling_fault(tool_field: str) -> str:
 )
 def test_a_tool_call_mark_the_platform_cannot_read_is_a_tool_call_carrying_its_fault(annotation, position, fault):
     assert _positions(annotation) == [Position(position, _CALL, fault)]
-    assert unreadable_position(annotation, "f") == (position, fault)
+    assert refused_position(annotation, "f") == (position, fault)
     assert names_stored_refs(annotation) is True
 
 
 def test_a_tool_call_mark_on_a_value_read_on_its_own_is_a_tool_call_carrying_its_fault():
     marked = Annotated[dict[str, Any], ToolKwargsOf("tool")]
     assert _positions(marked) == [Position("f", _CALL, _LONE_PAIR)]
-    assert unreadable_position(marked, "f") == ("f", _LONE_PAIR)
+    assert refused_position(marked, "f") == ("f", _LONE_PAIR)
     assert names_stored_refs(marked) is True
 
 
@@ -299,8 +359,16 @@ def test_a_sibling_named_by_its_field_name_is_read_whatever_its_alias():
 
 @pytest.mark.parametrize(
     ("annotation", "expected"),
-    [(_Call, True), (list[_Holder], True), (TemplatedText | None, True), (dict[str, Any], False), (int, False)],
-    ids=["tool-call", "nested-tool-call", "templated-text", "untyped", "scalar"],
+    [
+        (_Call, True),
+        (list[_Holder], True),
+        (TemplatedText | None, True),
+        (dict[str, Any], False),
+        (int, False),
+        (_DataclassHolder | None, False),
+        (frozenset[str], False),
+    ],
+    ids=["tool-call", "nested-tool-call", "templated-text", "untyped", "scalar", "dataclass", "frozenset-of-scalars"],
 )
 def test_a_type_names_stored_refs_where_it_holds_a_templated_text_or_a_declared_tool_call(annotation, expected):
     assert names_stored_refs(annotation) is expected
@@ -364,6 +432,10 @@ def test_a_tool_sibling_holding_no_tool_name_is_refused_naming_it():
         _walk(_NumberSibling, {"tool": 3}, "f")
 
 
+def test_a_set_of_scalars_names_nothing():
+    assert _walk(frozenset[str], ["a", "b"], "f") == []
+
+
 def test_a_json_string_is_read_as_the_value_it_parses_to():
     assert _walk(Json[list[TemplatedText]], '[{"id": "t/one"}]', "p") == [
         TemplatedTextAt(path="p[0]", text=TemplatedText(id="t/one"))
@@ -421,6 +493,12 @@ def test_a_record_s_tool_call_the_platform_cannot_read_is_refused_naming_its_pos
     with pytest.raises(ValueError, match=r"^tool_kwargs ") as caught:
         field_names_stored_refs(fields, "tool_kwargs")
     assert str(caught.value) == f"tool_kwargs {fault}"
+
+
+def test_a_record_s_field_of_a_kind_the_platform_does_not_read_is_refused_naming_its_position():
+    with pytest.raises(ValueError, match=r"^holder ") as caught:
+        field_names_stored_refs({"holder": _DataclassHolder, "note": TemplatedText | None}, "holder")
+    assert str(caught.value) == f"holder {_UNREAD_KIND}"
 
 
 def test_a_record_s_unmarked_field_is_classified_at_its_own_path():
