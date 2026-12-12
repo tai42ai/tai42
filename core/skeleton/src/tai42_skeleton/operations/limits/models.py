@@ -31,12 +31,13 @@ class MyLimits(BaseModel):
 
 
 class PersonLimits(BaseModel):
-    """A person's override (a field absent where the default applies), the values in effect, and the row's key."""
+    """A person's row key, override (fields absent where a default applies), the defaults and the effective values."""
 
     model_config = ConfigDict(extra="forbid")
 
     person: str
     override: PersonLimitsOverride
+    defaults: LimitValues
     effective: LimitValues
 
 

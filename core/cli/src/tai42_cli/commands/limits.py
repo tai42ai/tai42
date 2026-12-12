@@ -41,7 +41,7 @@ def my_limits(ctx: typer.Context) -> None:
 @app.command("get")
 @covers(("GET", "/api/limits/{person}"))
 def get_limits(ctx: typer.Context, person: Annotated[str, typer.Argument(help=_PERSON_HELP)]) -> None:
-    """Show a person's override and the values in effect (admin only).
+    """Show a person's override, the deployment defaults and the values in effect (admin only).
 
     Example: ``tai limits get usr-abc123``
     """

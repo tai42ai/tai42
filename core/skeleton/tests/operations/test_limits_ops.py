@@ -311,6 +311,28 @@ async def test_a_write_sets_clears_and_leaves_fields(
     assert person_limits.rows["m-two"] == PersonLimitsOverride(max_open_sessions=2, max_agents=3)
 
 
+async def test_the_read_and_the_write_answer_the_deployment_defaults_now(
+    monkeypatch: pytest.MonkeyPatch, admin: None, neutral: _NeutralMembers, person_limits: MemoryPersonLimits
+) -> None:
+    person_limits.rows["m-two"] = PersonLimitsOverride(max_agents=3)
+    monkeypatch.setenv("TAI_SESSIONS_MAX_OPEN_PER_PERSON", "9")
+    monkeypatch.setenv("TAI_SESSIONS_NETWORK_REACH", "tools-only")
+    reset_all_settings()
+    defaults = {
+        "max_open_sessions": 9,
+        "max_agents": 20,
+        "max_lifetime_seconds": 604800,
+        "idle_shutdown_seconds": 1800,
+        "network_reach": "tools-only",
+    }
+    read = await doors_module.get_person_limits(person="m-two")
+    assert read["defaults"] == defaults
+    assert read["effective"] == {**defaults, "max_agents": 3}
+    written = await doors_module.set_person_limits(person="m-two", patch={"max_open_sessions": 2})
+    assert written["defaults"] == defaults
+    assert written["effective"] == {**defaults, "max_open_sessions": 2, "max_agents": 3}
+
+
 async def test_a_write_clearing_every_field_leaves_no_row(
     admin: None, neutral: _NeutralMembers, person_limits: MemoryPersonLimits
 ) -> None:

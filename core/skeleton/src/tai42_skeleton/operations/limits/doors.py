@@ -17,7 +17,12 @@ from tai42_skeleton.operations.errors import (
     NotSupportedError,
     OperationFailedError,
 )
-from tai42_skeleton.operations.limits.defaults import NetworkReach, idle_shutdown_exceeds_lifetime
+from tai42_skeleton.operations.limits.defaults import (
+    NetworkReach,
+    PersonSettingsDefaults,
+    idle_shutdown_exceeds_lifetime,
+    person_settings_defaults,
+)
 from tai42_skeleton.operations.limits.effective import effective_limits, override_of, values_in_effect
 from tai42_skeleton.operations.limits.models import CountedLimitFigure, MyLimits, PersonLimits
 from tai42_skeleton.operations.limits.person import Person, person_named
@@ -35,13 +40,14 @@ _COUNT_FIELDS: Final = tuple(field for field in OVERRIDE_FIELDS if field != "net
 _NETWORK_REACHES: Final = get_args(NetworkReach)
 
 
-def _person_limits(person: Person, override: PersonLimitsOverride) -> dict[str, Any]:
-    """The answer of the two administrator doors: the override with its unset fields absent."""
+def _person_limits(person: Person, override: PersonLimitsOverride, defaults: PersonSettingsDefaults) -> dict[str, Any]:
+    """The answer of the two administrator doors: the override with its unset fields absent, over ``defaults``."""
     assert person.key is not None  # noqa: S101 — person_named answers a person with a key
     return {
         "person": person.key,
         "override": override.model_dump(mode="json", exclude_none=True),
-        "effective": values_in_effect(override).model_dump(mode="json"),
+        "defaults": values_in_effect(PersonLimitsOverride(), defaults).model_dump(mode="json"),
+        "effective": values_in_effect(override, defaults).model_dump(mode="json"),
     }
 
 
@@ -98,14 +104,14 @@ async def get_my_limits() -> MyLimits:
     response_model=PersonLimits,
 )
 async def get_person_limits(person: str) -> dict[str, Any]:
-    """A person's override, the values in effect and the row's key (admin only).
+    """A person's override, the deployment defaults, the values in effect and the row's key (admin only).
 
     ``person`` is a member id or any principal id of a person; an id that names no person
     — a service principal's and the deployment's own among them — is a 404.
     """
     require_admin(await resolve_caller())
     resolved = await person_named(person)
-    return _person_limits(resolved, await override_of(resolved))
+    return _person_limits(resolved, await override_of(resolved), person_settings_defaults())
 
 
 @operation(
@@ -121,19 +127,20 @@ async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any
     Each limit is a positive integer of at most 9223372036854775807 and the network reach
     ``open`` or ``tools-only``; the idle shutdown in effect may not exceed the lifetime in effect.
     Two writes of one person land one after the other, each checked against the override the
-    other left.
+    other left. The answer is the read's.
     """
     require_admin(await resolve_caller())
     checked = _checked_patch(patch)
     resolved = await person_named(person)
     assert resolved.key is not None  # noqa: S101 — person_named answers a person with a key
+    defaults = person_settings_defaults()
     async with person_limits_store().held(resolved.key) as held:
         written = held.override.model_copy(update=checked)
-        values = values_in_effect(written)
+        values = values_in_effect(written, defaults)
         if idle_shutdown_exceeds_lifetime(values.idle_shutdown_seconds, values.max_lifetime_seconds):
             raise BadRequestError("idle_shutdown_seconds cannot exceed max_lifetime_seconds")
         await held.put(written)
-    return _person_limits(resolved, written)
+    return _person_limits(resolved, written, defaults)
 
 
 __all__ = ["get_my_limits", "get_person_limits", "set_person_limits"]

@@ -12,6 +12,13 @@ from .remote_harness import data_response, run_cli
 _PERSON = {
     "person": "usr-1",
     "override": {"max_open_sessions": 3},
+    "defaults": {
+        "max_open_sessions": 5,
+        "max_agents": 20,
+        "max_lifetime_seconds": 604800,
+        "idle_shutdown_seconds": 1800,
+        "network_reach": "open",
+    },
     "effective": {
         "max_open_sessions": 3,
         "max_agents": 20,

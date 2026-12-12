@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
 
-from tai42_skeleton.operations.limits.defaults import NetworkReach, person_settings_defaults
+from tai42_skeleton.operations.limits.defaults import NetworkReach, PersonSettingsDefaults, person_settings_defaults
 from tai42_skeleton.operations.limits.person import Person, person_of_principal
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride, person_limits_store
 
@@ -23,9 +23,8 @@ class LimitValues(BaseModel):
     network_reach: NetworkReach
 
 
-def values_in_effect(override: PersonLimitsOverride) -> LimitValues:
-    """``override`` over the deployment defaults as they stand now."""
-    defaults = person_settings_defaults()
+def values_in_effect(override: PersonLimitsOverride, defaults: PersonSettingsDefaults) -> LimitValues:
+    """``override`` over the deployment ``defaults``; an empty override gives the defaults themselves."""
 
     def pick[T](own: T | None, default: T) -> T:
         return default if own is None else own
@@ -65,7 +64,8 @@ async def effective_limits(principal_id: str) -> EffectiveLimits:
     deployment defaults field by field.
     """
     person = await person_of_principal(principal_id)
-    return EffectiveLimits(person=person, values=values_in_effect(await override_of(person)))
+    override = await override_of(person)
+    return EffectiveLimits(person=person, values=values_in_effect(override, person_settings_defaults()))
 
 
 __all__ = ["EffectiveLimits", "LimitValues", "effective_limits", "override_of", "values_in_effect"]

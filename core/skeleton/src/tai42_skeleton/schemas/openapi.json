@@ -12900,8 +12900,11 @@
       },
       "PersonLimits": {
         "additionalProperties": false,
-        "description": "A person's override (a field absent where the default applies), the values in effect, and the row's key.",
+        "description": "A person's row key, override (fields absent where a default applies), the defaults and the effective values.",
         "properties": {
+          "defaults": {
+            "$ref": "#/components/schemas/LimitValues"
+          },
           "effective": {
             "$ref": "#/components/schemas/LimitValues"
           },
@@ -12916,6 +12919,7 @@
         "required": [
           "person",
           "override",
+          "defaults",
           "effective"
         ],
         "title": "PersonLimits",
@@ -37626,7 +37630,7 @@
     },
     "/api/limits/{person}": {
       "get": {
-        "description": "A person's override, the values in effect and the row's key (admin only).\n\n``person`` is a member id or any principal id of a person; an id that names no person\n— a service principal's and the deployment's own among them — is a 404.",
+        "description": "A person's override, the deployment defaults, the values in effect and the row's key (admin only).\n\n``person`` is a member id or any principal id of a person; an id that names no person\n— a service principal's and the deployment's own among them — is a 404.",
         "operationId": "get_api_limits_person",
         "parameters": [
           {
@@ -37719,7 +37723,7 @@
         ]
       },
       "put": {
-        "description": "Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.\n\nEach limit is a positive integer of at most 9223372036854775807 and the network reach\n``open`` or ``tools-only``; the idle shutdown in effect may not exceed the lifetime in effect.\nTwo writes of one person land one after the other, each checked against the override the\nother left.",
+        "description": "Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.\n\nEach limit is a positive integer of at most 9223372036854775807 and the network reach\n``open`` or ``tools-only``; the idle shutdown in effect may not exceed the lifetime in effect.\nTwo writes of one person land one after the other, each checked against the override the\nother left. The answer is the read's.",
         "operationId": "put_api_limits_person",
         "parameters": [
           {

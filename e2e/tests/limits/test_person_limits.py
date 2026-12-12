@@ -57,13 +57,20 @@ async def test_a_member_s_override_is_one_row_named_by_its_id_or_either_principa
     written = await root.put("/api/limits/e2e-lim-pa", json={"max_open_sessions": 2, "network_reach": "tools-only"})
     assert written["person"] == "e2e-lim-two"
     assert written["override"] == {"max_open_sessions": 2, "network_reach": "tools-only"}
+    assert written["defaults"] == _DEFAULTS
     for named in ("e2e-lim-two", "e2e-lim-pa", "e2e-lim-pb"):
         read = await root.get(f"/api/limits/{named}")
         assert read["person"] == "e2e-lim-two"
         assert read["override"] == {"max_open_sessions": 2, "network_reach": "tools-only"}
+        assert read["defaults"] == _DEFAULTS
         assert read["effective"] == {**_DEFAULTS, "max_open_sessions": 2, "network_reach": "tools-only"}
     other = await root.get("/api/limits/e2e-lim-pc")
-    assert (other["person"], other["override"], other["effective"]) == ("e2e-lim-one", {}, _DEFAULTS)
+    assert (other["person"], other["override"], other["defaults"], other["effective"]) == (
+        "e2e-lim-one",
+        {},
+        _DEFAULTS,
+        _DEFAULTS,
+    )
 
 
 async def test_my_limits_are_my_person_s_with_its_network_reach(
