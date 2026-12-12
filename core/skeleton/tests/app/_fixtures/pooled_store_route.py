@@ -8,7 +8,6 @@ the request.
 
 from __future__ import annotations
 
-import asyncio
 import os
 
 from starlette.requests import Request
@@ -17,16 +16,12 @@ from tai42_contract.app import tai42_app
 from tai42_kit.clients import client_ctx, current_client_epoch
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.doors import register_door
+from tai42_kit.time_testing import poll_until
 from tests._route_door import TEST_ROUTES_DOOR
 
 from .pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 
-# How long the request waits for a reload before it fails: room for a reload with re-imports
-# on a loaded host, inside the 30 s the test's client waits for the response.
 register_door(TEST_ROUTES_DOOR)
-
-
-_RELOAD_WAIT_SECONDS = 25.0
 
 
 @tai42_app.http.custom_route(
@@ -41,15 +36,7 @@ _RELOAD_WAIT_SECONDS = 25.0
 )
 async def pooled_store_probe(_request: Request) -> JSONResponse:
     admitted_epoch = current_client_epoch()
-    # A deadline checked between short sleeps, not ``asyncio.timeout``: a cancelled timeout's
-    # timer stays scheduled until its deadline, carrying this request's context past the
-    # test's wait for the retired generation to be released.
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + _RELOAD_WAIT_SECONDS
-    while current_client_epoch() == admitted_epoch:
-        if loop.time() >= deadline:
-            raise TimeoutError(f"no reload advanced the client epoch within {_RELOAD_WAIT_SECONDS} s")
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: current_client_epoch() != admitted_epoch)
     async with client_ctx(RedisClient, url=os.environ[POOLED_STORE_URL_ENV]) as redis:
         pong = await redis.ping()
     return JSONResponse({"admitted_epoch": admitted_epoch, "pong": bool(pong)})

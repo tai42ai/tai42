@@ -22,7 +22,7 @@ from tai42_contract.agent_kinds import (
     TurnUsage,
     UsageEvent,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import fork_session, get_session
@@ -171,7 +171,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
     async def both_written() -> bool:
         return await _engine_turn_commands(session_id) == 2
 
-    await world.until(both_written)
+    await poll_until(both_written)
     fork_released.set()
     # The call whose command the queue holds first opens the turn, whichever call was made first.
     opened, waiting = await asyncio.wait(calls, timeout=WAIT_TIMEOUT_S, return_when=asyncio.FIRST_COMPLETED)

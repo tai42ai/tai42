@@ -28,7 +28,13 @@ from tai42_contract.sandbox import (
 from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import HostProcess, anchored_exec, host_process, run_host_process
 from tai42_kit.sandbox.host_process import _OUTPUT_HIGH_WATER, _PipeProtocol
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until, poll_until_blocking
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    condition_holds_within_bound,
+    park_until_blocking,
+    poll_until,
+    poll_until_blocking,
+)
 
 from ...fifo_release import release_the_reader  # noqa: TID252 shared across the suite's packages
 from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
@@ -439,13 +445,10 @@ def _bootstrap_waits_for_its_env(marker: str) -> bool:
     return any(kernel_wait(pid) == "pipe_read" for pid in _bootstrap_pids(marker))
 
 
-async def _until_the_bootstrap(marker: str, *, running: bool, deadline: float, failure: str) -> None:
-    """Wait until a bootstrap whose argv holds ``marker`` runs, or no longer runs; fail at ``deadline``."""
-    loop = asyncio.get_running_loop()
-    wanted = 0 if running else 1
-    while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != wanted:
-        assert loop.time() < deadline, failure
-        await asyncio.sleep(0.05)
+async def _until_the_bootstrap(marker: str, *, running: bool, failure: str) -> None:
+    """Wait until a bootstrap whose argv holds ``marker`` runs, or no longer runs; fail with ``failure``."""
+    if not await condition_holds_within_bound(lambda: bool(_bootstrap_pids(marker)) == running):
+        pytest.fail(failure)
 
 
 async def test_a_spawn_cancelled_while_it_waits_for_the_bootstrap_stops_it_and_closes_its_fds(
@@ -456,9 +459,7 @@ async def test_a_spawn_cancelled_while_it_waits_for_the_bootstrap_stops_it_and_c
     marker = str(tmp_path / "command-ran")
     open_fds = set(os.listdir("/dev/fd"))
     spawning = asyncio.ensure_future(spawn("touch", marker))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + WAIT_TIMEOUT_S
-    await _until_the_bootstrap(marker, running=True, deadline=deadline, failure="the bootstrap never started")
+    await _until_the_bootstrap(marker, running=True, failure="the bootstrap never started")
     spawning.cancel()
     with pytest.raises(asyncio.CancelledError):
         async with asyncio.timeout(WAIT_TIMEOUT_S):
@@ -466,7 +467,6 @@ async def test_a_spawn_cancelled_while_it_waits_for_the_bootstrap_stops_it_and_c
     await _until_the_bootstrap(
         marker,
         running=False,
-        deadline=deadline + WAIT_TIMEOUT_S,
         failure="the cancelled spawn left its bootstrap running",
     )
     assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
@@ -498,7 +498,6 @@ async def test_a_spawn_cancelled_as_its_bootstrap_starts_stops_it_and_closes_its
     await _until_the_bootstrap(
         marker,
         running=False,
-        deadline=asyncio.get_running_loop().time() + WAIT_TIMEOUT_S,
         failure="the cancelled spawn left its bootstrap running",
     )
     assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
@@ -511,11 +510,9 @@ async def test_a_spawn_cancelled_again_while_it_cleans_up_still_stops_its_bootst
     marker = str(tmp_path / "command-ran")
     # More env than a pipe holds, so its write is still pending at the cancels.
     env = {"PATH": os.environ["PATH"], "ACME_LARGE": "x" * 100_000, "ACME_OTHER": "y" * 100_000}
-    loop = asyncio.get_running_loop()
     try:
         spawning = asyncio.ensure_future(HostProcess.spawn(["touch", marker], cwd=os.getcwd(), env=env, stdin=False))
-        deadline = loop.time() + WAIT_TIMEOUT_S
-        await _until_the_bootstrap(marker, running=True, deadline=deadline, failure="the bootstrap never started")
+        await _until_the_bootstrap(marker, running=True, failure="the bootstrap never started")
         # A cancel, then another at every loop pass while the spawn cleans up.
         async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not spawning.done():
@@ -526,7 +523,6 @@ async def test_a_spawn_cancelled_again_while_it_cleans_up_still_stops_its_bootst
         await _until_the_bootstrap(
             marker,
             running=False,
-            deadline=deadline + WAIT_TIMEOUT_S,
             failure="the twice-cancelled spawn left its bootstrap running",
         )
     finally:
@@ -569,12 +565,10 @@ async def test_a_spawn_cancelled_while_its_bootstrap_waits_for_its_env_signals_t
     # More env than a pipe holds, so the bootstrap's read of it is still pending at the cancel.
     env = {"PATH": os.environ["PATH"], "ACME_LARGE": "x" * 200_000}
     spawning = asyncio.ensure_future(HostProcess.spawn(["touch", marker], cwd=os.getcwd(), env=env, stdin=False))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + WAIT_TIMEOUT_S
-    await _until_the_bootstrap(marker, running=True, deadline=deadline, failure="the bootstrap never started")
+    await _until_the_bootstrap(marker, running=True, failure="the bootstrap never started")
     async with asyncio.timeout(WAIT_TIMEOUT_S):
         await waits_for_the_report.wait()
-    [pid] = map(int, subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).stdout.split())
+    [pid] = _bootstrap_pids(marker)
     with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
         spawning.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -585,7 +579,6 @@ async def test_a_spawn_cancelled_while_its_bootstrap_waits_for_its_env_signals_t
     await _until_the_bootstrap(
         marker,
         running=False,
-        deadline=deadline + WAIT_TIMEOUT_S,
         failure="the cancelled spawn left its bootstrap running",
     )
 
@@ -621,7 +614,6 @@ async def test_a_spawn_cancelled_in_the_loops_own_start_of_its_child_never_runs_
     await _until_the_bootstrap(
         marker,
         running=False,
-        deadline=asyncio.get_running_loop().time() + WAIT_TIMEOUT_S,
         failure="the cancelled spawn left its bootstrap running",
     )
     assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"

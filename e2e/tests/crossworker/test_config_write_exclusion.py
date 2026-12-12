@@ -9,7 +9,7 @@ waits for A's persist and is then refused naming the key. The store never holds 
 a key it no longer carries.
 
 The wait is observed, not inferred from the refusal: while both writes are in flight the
-kernel's lock table (``/proc/locks``) shows a replica-B process blocked on the span's lock
+kit's lock reader (``posix_lock_pids``) shows a replica-B process blocked on the span's lock
 file while a replica-A process holds it and the stored env still carries the key, so B's
 write had started waiting before A persisted and could only enter after A left the span.
 """
@@ -19,10 +19,10 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Callable
-from pathlib import Path
 
 import httpx
 import pytest
+from tai42_kit.process_testing import posix_lock_pids
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
@@ -34,25 +34,6 @@ _UNSERVED_URL = "http://127.0.0.1:1/mcp"
 # The reserved profile a settings-profile apply saves the pre-apply stored env into, after
 # validating the profile and before building the generation that serves it.
 _PREVIOUS_PROFILE = "@previous"
-
-
-def _span_lock_table(lock_file: Path) -> tuple[set[int], set[int]]:
-    """The pids holding and the pids blocked waiting on a POSIX record lock of *lock_file*.
-
-    Read from ``/proc/locks``, where a lock reads ``N: POSIX ADVISORY WRITE <pid> <maj>:<min>:<inode> ...``
-    and a blocked request carries ``->`` after ``N:``.
-    """
-    st = os.stat(lock_file)
-    subject = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
-    holders: set[int] = set()
-    waiters: set[int] = set()
-    for line in Path("/proc/locks").read_text().splitlines():
-        fields = line.split()[1:]
-        blocked = bool(fields) and fields[0] == "->"
-        fields = fields[1:] if blocked else fields
-        if len(fields) >= 5 and fields[0] == "POSIX" and fields[4] == subject:
-            (waiters if blocked else holders).add(int(fields[3]))
-    return holders, waiters
 
 
 def _session_of(pid: int) -> int | None:
@@ -124,7 +105,7 @@ async def test_a_marker_written_on_one_replica_during_a_profile_apply_on_another
     async def _b_waits_on_the_span_a_holds() -> str | None:
         if not lock_file.exists():
             return None
-        holders, waiters = _span_lock_table(lock_file)
+        holders, waiters = posix_lock_pids(lock_file)
         held_by_a = bool(holders) and {_session_of(pid) for pid in holders} == {session_a}
         b_waiting = any(_session_of(pid) == session_b for pid in waiters)
         # Read after the lock table: the key still stored then means A had not persisted yet.

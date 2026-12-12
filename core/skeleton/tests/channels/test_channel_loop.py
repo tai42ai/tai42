@@ -29,7 +29,7 @@ from tai42_contract.interactions import (
     MediaItem,
     SuspendedInteraction,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until
 
 from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError, ask
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -112,12 +112,8 @@ def fake_channel(register_channel):
 async def _await_delivery(channel: FakeChannel) -> ChannelDelivery:
     """Poll until ``deliver`` ran (it runs after the add event, inside the asking
     task) — fail the test on timeout, never hang."""
-    deadline = asyncio.get_event_loop().time() + WAIT_TIMEOUT_S
-    while asyncio.get_event_loop().time() < deadline:
-        if channel.deliveries:
-            return channel.deliveries[0]
-        await asyncio.sleep(0.01)
-    raise AssertionError("channel.deliver was never called")
+    assert await condition_holds_within_bound(lambda: bool(channel.deliveries)), "channel.deliver was never called"
+    return channel.deliveries[0]
 
 
 def _ticket(delivery: ChannelDelivery) -> str:

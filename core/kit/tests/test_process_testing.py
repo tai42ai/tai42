@@ -1,6 +1,7 @@
 """The host-process test helpers: a kill ends a process or its group and a gone one is no error, a
 group is alive until its last process is killed, a process is gone once reaped and not while it
-runs, a flock's holder and waiter are named, and the loop serves while a child computes and not
+runs, a flock's and a POSIX record lock's holder and waiter are named, a lock line names its file by device
+and inode, and the loop serves while a child computes and not
 while a job holds it."""
 
 from __future__ import annotations
@@ -18,10 +19,12 @@ import pytest
 
 from tai42_kit import time_testing
 from tai42_kit.process_testing import (
+    _pids_locking,
     flock_pids,
     kill_process,
     kill_process_group,
     loop_serves_while_a_descendant_computes,
+    posix_lock_pids,
     process_group_alive,
     process_is_gone,
     until_a_descendant_computes,
@@ -103,6 +106,33 @@ def test_flock_pids_names_the_holder_and_a_process_waiting_for_the_lock(tmp_path
         os.close(held)
         waiter.wait(WAIT_TIMEOUT_S)
     assert flock_pids(path) == (frozenset(), frozenset())
+
+
+def test_a_lock_line_names_its_file_by_device_and_inode() -> None:
+    lines = [
+        "2: FLOCK  ADVISORY  WRITE 2001 08:01:7864554 0 EOF",
+        "3: FLOCK  ADVISORY  WRITE 1568 00:2f:7864554 0 EOF",
+        "4: -> FLOCK  ADVISORY  WRITE 1569 08:01:7864554 0 EOF",
+        "5: POSIX  ADVISORY  WRITE 699 08:01:7864554 0 EOF",
+    ]
+    assert _pids_locking(lines, "FLOCK", "08:01:7864554") == (frozenset({2001}), frozenset({1569}))
+    assert _pids_locking(lines, "POSIX", "08:01:7864554") == (frozenset({699}), frozenset())
+
+
+def test_posix_lock_pids_names_the_holder_and_a_process_waiting_for_the_lock(tmp_path: Path) -> None:
+    path = tmp_path / "lock"
+    path.touch()
+    held = os.open(path, os.O_RDWR)
+    fcntl.lockf(held, fcntl.LOCK_EX)
+    take = "import fcntl, os, sys; fcntl.lockf(os.open(sys.argv[1], os.O_RDWR), fcntl.LOCK_EX)"
+    waiter = subprocess.Popen([sys.executable, "-c", take, str(path)])
+    try:
+        poll_until_blocking(lambda: waiter.pid in posix_lock_pids(path)[1])
+        assert posix_lock_pids(path) == (frozenset({os.getpid()}), frozenset({waiter.pid}))
+    finally:
+        os.close(held)
+        waiter.wait(WAIT_TIMEOUT_S)
+    assert posix_lock_pids(path) == (frozenset(), frozenset())
 
 
 async def test_the_loop_serves_while_a_child_computes() -> None:

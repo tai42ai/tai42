@@ -294,7 +294,7 @@ def test_a_pooled_redis_connection_a_request_opened_keeps_no_retired_generation_
     async def scenario() -> None:
         async with served(monkeypatch, served_manifest) as server, httpx.AsyncClient() as client:
             surface = _boot_surface()
-            request = asyncio.create_task(client.get(f"{server.base_url}{POOLED_STORE_PATH}", timeout=30))
+            request = asyncio.create_task(client.get(f"{server.base_url}{POOLED_STORE_PATH}", timeout=WAIT_TIMEOUT_S))
             async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while epoch_mod.current_epoch().in_flight == 0:
                     await asyncio.sleep(0.01)

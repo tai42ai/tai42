@@ -27,8 +27,15 @@ from pathlib import Path
 import pytest
 import yaml
 from tai42_kit.process_lock import ProcessLock
-from tai42_kit.process_testing import flock_pids
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, poll_until_blocking
+from tai42_kit.process_testing import flock_pids, posix_lock_pids
+from tai42_kit.time_testing import (
+    STAYS_CLEAR_S,
+    WAIT_TIMEOUT_S,
+    condition_holds_within_bound_blocking,
+    park_until,
+    park_until_blocking,
+    poll_until_blocking,
+)
 from tests.config._file_manager_children import (
     LockTraffic,
     env_writer,
@@ -47,13 +54,7 @@ from tai42_skeleton.config.file_manager import FileConfigManager
 # A spawned child spends its start-up in a fresh interpreter importing the children module,
 # which takes host time only. So the start-up is awaited on events: each child reports ready
 # on a pipe just before its locked work, and a child that exits before reporting fails the test
-# at once with its exit code. A child that stays alive and never reports fails at the start-up
-# bound.
-
-# The start-up bound: twice the slowest measured start-up (2 s on an idle host, 21 s at load
-# 276, 87.8 s for a two-writer test in a full suite at load 250-300), rounded up to the next
-# 10 s.
-_START_UP_BOUND_S = 180.0
+# at once with its exit code. A child that stays alive and never reports fails at the one bound.
 
 
 def _spawn_reporting(ctx: SpawnContext, target: Callable[..., None], args: tuple) -> tuple[BaseProcess, Connection]:
@@ -70,12 +71,9 @@ def _spawn_reporting(ctx: SpawnContext, target: Callable[..., None], args: tuple
 def _await_ready(*started: tuple[str, BaseProcess, Connection]) -> None:
     """Wait until every child reported ready; fail at once when one exits first, at the bound when one never reports."""
     pending = {reader: (name, proc) for name, proc, reader in started}
-    deadline = time.monotonic() + _START_UP_BOUND_S
-    while pending:
-        woke = multiprocessing.connection.wait(list(pending), timeout=max(0.0, deadline - time.monotonic()))
-        if not woke:
-            names = ", ".join(name for name, _proc in pending.values())
-            pytest.fail(f"{names} did not report ready within {_START_UP_BOUND_S} s of starting")
+
+    def all_reported() -> bool:
+        woke = multiprocessing.connection.wait(list(pending), timeout=0)
         for reader in [r for r in pending if r in woke]:
             name, proc = pending.pop(reader)
             try:
@@ -85,6 +83,11 @@ def _await_ready(*started: tuple[str, BaseProcess, Connection]) -> None:
                 pytest.fail(f"{name} exited with code {proc.exitcode} before it reported ready")
             finally:
                 reader.close()
+        return not pending
+
+    if not condition_holds_within_bound_blocking(all_reported):
+        names = ", ".join(name for name, _proc in pending.values())
+        pytest.fail(f"{names} did not report ready within {WAIT_TIMEOUT_S} s of starting")
 
 
 def _join_after_ready(*procs: tuple[str, BaseProcess]) -> None:
@@ -905,8 +908,10 @@ def test_windows_lock_path_refuses_manifest_seams(monkeypatch, tmp_path) -> None
 
 # --- the store-wide write span ----------------------------------------------
 
-# How long a child that must stay blocked on the span is watched before the test releases it.
-_BLOCKED_WATCH_S = 1.0
+
+def _until_blocked_on_the_span(config_dir: Path, pid: int | None) -> None:
+    """Return once ``pid`` is blocked waiting for the record lock of *config_dir*'s write span."""
+    poll_until_blocking(lambda: pid in posix_lock_pids(config_dir / ".config-write.lock")[1])
 
 
 def _hold_span_in_child(ctx: SpawnContext, config_dir: str) -> tuple[BaseProcess, Event]:
@@ -925,7 +930,8 @@ def test_the_write_span_excludes_a_second_process_until_the_holder_leaves(tmp_pa
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        assert not acquired.wait(_BLOCKED_WATCH_S), "a second process entered the span while it was held"
+        _until_blocked_on_the_span(tmp_path, taker.pid)
+        assert not acquired.is_set(), "a second process entered the span while it was held"
         release.set()
         assert acquired.wait(WAIT_TIMEOUT_S)
         _join_after_ready(("the holder", holder), ("the taker", taker))
@@ -940,7 +946,8 @@ def test_the_write_span_is_released_when_its_holder_dies(tmp_path) -> None:
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        assert not acquired.wait(_BLOCKED_WATCH_S)
+        _until_blocked_on_the_span(tmp_path, taker.pid)
+        assert not acquired.is_set()
         holder.kill()
         poll_until_blocking(lambda: not holder.is_alive())
         assert acquired.wait(WAIT_TIMEOUT_S), "the span stayed held after its holder died"
@@ -962,7 +969,8 @@ def test_per_file_writes_inside_the_span_leave_it_held(tmp_path) -> None:
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         try:
             _await_ready(("the taker", taker, ready))
-            assert not acquired.wait(_BLOCKED_WATCH_S), "a per-file write inside the span released it"
+            _until_blocked_on_the_span(tmp_path, taker.pid)
+            assert not acquired.is_set(), "a per-file write inside the span released it"
         except BaseException:
             _stop_leftovers(taker)
             raise
@@ -1064,7 +1072,7 @@ def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) 
     try:
         assert entered.wait(WAIT_TIMEOUT_S), "the first thread did not enter the span"
         second.start()
-        assert not acquired.wait(_BLOCKED_WATCH_S), "a second thread of the holding process entered the span"
+        assert not acquired.wait(STAYS_CLEAR_S), "a second thread of the holding process entered the span"
     finally:
         release.set()
         poll_until_blocking(lambda: not first.is_alive())
@@ -1112,8 +1120,7 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
     def hold() -> None:
         with FileConfigManager(config_dir_path=str(tmp_path)).exclusive_write():
             entered.set()
-            # The hold spans the taker's start-up as well as its locked phase.
-            release.wait(_START_UP_BOUND_S + WAIT_TIMEOUT_S)
+            park_until_blocking(release)
 
     third = threading.Thread(target=hold)
     third.start()
@@ -1122,7 +1129,8 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         assert entered.wait(WAIT_TIMEOUT_S), "a third thread could not enter after a foreign-thread exit"
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         _await_ready(("the taker", taker, ready))
-        assert not acquired.wait(_BLOCKED_WATCH_S), "another process entered the span while the third thread held it"
+        _until_blocked_on_the_span(tmp_path, taker.pid)
+        assert not acquired.is_set(), "another process entered the span while the third thread held it"
         release.set()
         poll_until_blocking(lambda: not third.is_alive())
         assert acquired.wait(WAIT_TIMEOUT_S), "another process could not enter after the third thread left"
@@ -1179,7 +1187,7 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
         with pytest.raises(asyncio.CancelledError):
             await first
         second = asyncio.create_task(next_writer())
-        await asyncio.sleep(_BLOCKED_WATCH_S)
+        await asyncio.sleep(STAYS_CLEAR_S)
         assert not inside.is_set(), "the next writer entered while another process held the span"
         release.set()
         await asyncio.to_thread(_join_after_ready, ("the holder", holder))
@@ -1187,7 +1195,8 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
         acquired = ctx.Event()
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         await asyncio.to_thread(_await_ready, ("the taker", taker, ready))
-        held_out = not await asyncio.to_thread(acquired.wait, _BLOCKED_WATCH_S)
+        await asyncio.to_thread(_until_blocked_on_the_span, tmp_path, taker.pid)
+        held_out = not acquired.is_set()
         done.set()
         await second
         assert held_out, "another process entered the span while the next writer held it"
@@ -1225,7 +1234,8 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
                 os._exit(0)
         os.close(write_fd)
         try:
-            early, _, _ = select.select([read_fd], [], [], _BLOCKED_WATCH_S)
+            _until_blocked_on_the_span(tmp_path, pid)
+            early, _, _ = select.select([read_fd], [], [], 0)
             assert early == [], "the child entered the span while the parent held it"
             release.set()
             woke, _, _ = select.select([read_fd], [], [], WAIT_TIMEOUT_S)

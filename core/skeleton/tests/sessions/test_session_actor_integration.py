@@ -20,8 +20,9 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.sandbox import ManagedSandboxSession
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
+from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
+from tai42_skeleton.db import locks as db_locks
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions import (
@@ -45,6 +46,7 @@ from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.streams import wake_holder
 
+from .._fakes.advisory_locks import FakeAdvisoryLocks
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
@@ -124,8 +126,8 @@ async def test_an_input_written_while_the_engine_goes_down_after_a_turn_is_answe
     assert second["turn"] is None
     (queued,) = await world.until_event(session_id, "input.queued")
     assert queued.data["input_id"] == second["input_id"]
-    with pytest.raises(AssertionError):
-        await world.until_kind_called("turn two", timeout=1.0)
+    await asyncio.sleep(STAYS_CLEAR_S)
+    assert "turn two" not in world.kind.calls
     assert (holder.held.turn, holder.held.engine_up) == (None, True)
     world.kind.hold_shutdown.set()
     await world.until_event(session_id, "turn.ended", count=2)
@@ -220,10 +222,13 @@ async def test_a_delete_meeting_an_open_between_its_template_read_and_its_insert
     read_released = asyncio.Event()
     held_limits = call_held_between(reading, read_released, session_open.effective_limits)
     monkeypatch.setattr(session_open, "effective_limits", held_limits)
+    locks = FakeAdvisoryLocks()
+    monkeypatch.setattr(db_locks, "pinned_connection", locks.pinned_connection)
     opener = asyncio.create_task(open_session(agent=world.agent))
     await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     deleter = asyncio.create_task(delete_agent(world.agent))
-    await poll_until(deleter.done)
+    await wait_reached(locks.contended, "the delete waiting on the open's template lock")
+    assert not deleter.done()
     read_released.set()
     view = await asyncio.wait_for(opener, timeout=WAIT_TIMEOUT_S)
     with pytest.raises(ConflictError, match=f"agent {world.agent} has 1 open sessions"):
@@ -564,11 +569,8 @@ async def test_a_kind_s_failure_written_while_a_turn_runs_is_executed_after_the_
     await world.turn_held(session_id, "hello")
     await listener_fails(world)
 
-    async def failed_written() -> bool:
-        return "session.failed" in await world.event_names(session_id)
-
-    with pytest.raises(AssertionError):
-        await world.until(failed_written, timeout=1.0)
+    await asyncio.sleep(STAYS_CLEAR_S)
+    assert "session.failed" not in await world.event_names(session_id)
     assert world.sandbox.destroyed == []
     assert await world.state(session_id) == "running"
     world.kind.hold_turn.set()

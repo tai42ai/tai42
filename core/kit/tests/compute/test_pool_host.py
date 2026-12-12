@@ -15,7 +15,6 @@ import signal
 import subprocess
 import sys
 import textwrap
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +23,7 @@ import pytest
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
 
 from tai42_kit.process_testing import kill_process_group, process_group_alive
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking
 
 from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
 
@@ -100,12 +99,7 @@ class Owner:
 
 def _group_ends_within(group: int) -> bool:
     """Whether every process of ``group`` ends within ``WAIT_TIMEOUT_S``."""
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while time.monotonic() < deadline:
-        if not process_group_alive(group):
-            return True
-        time.sleep(0.02)
-    return False
+    return condition_holds_within_bound_blocking(lambda: not process_group_alive(group))
 
 
 @pytest.fixture

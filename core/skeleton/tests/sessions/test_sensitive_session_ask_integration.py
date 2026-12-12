@@ -13,6 +13,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.operations.interactions import answer_interaction
@@ -61,7 +62,7 @@ async def test_a_bridge_call_s_sensitive_ask_returns_its_answer_wrapped_and_its_
         async def returned() -> bool:
             return bool(world.kind.bridge_results)
 
-        await world.until(returned)
+        await poll_until(returned)
         (answer,) = received
         assert isinstance(answer, SecretValue)
         assert answer.reveal() == "s3cr3t"

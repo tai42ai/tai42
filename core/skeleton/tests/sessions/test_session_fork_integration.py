@@ -578,7 +578,7 @@ async def test_an_input_committed_after_the_drain_read_its_fork_is_answered_queu
     async def forking() -> bool:
         return any(call.startswith("fork ") for call in world.kind.calls)
 
-    await world.until(forking)
+    await poll_until(forking)
     accepted = await asyncio.wait_for(sending, timeout=WAIT_TIMEOUT_S)
     assert accepted["turn"] is None
     names = await world.event_names(source)

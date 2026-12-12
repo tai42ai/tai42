@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ResolvedConnection
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.connectors.runtime.refresh import SAFETY_MARGIN_SECONDS
 from tai42_skeleton.sessions.actor import engine
@@ -43,7 +44,7 @@ async def test_a_token_about_to_expire_is_resolved_and_placed_again_between_turn
     async def placed_twice() -> bool:
         return world.kind.calls.count("place") >= 2
 
-    await world.until(placed_twice)
+    await poll_until(placed_twice)
 
 
 async def test_a_refresh_that_refuses_writes_an_error_and_the_engine_goes_on(

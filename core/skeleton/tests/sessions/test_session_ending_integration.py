@@ -13,7 +13,7 @@ import pytest
 from tai42_contract.agent_kinds import SessionRuntime, ShutdownResult, TurnRuntime
 from tai42_contract.sessions import AgentTemplateBody
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session, move_session_version, stop_session
@@ -368,7 +368,7 @@ async def _hold_lost_during_the_shutdown(world: SessionWorld, session_id: str, s
     async def shutting_down() -> bool:
         return world.kind.calls.count("shutdown") > shutdowns
 
-    await world.until(shutting_down)
+    await poll_until(shutting_down)
     holder, task = _HOLDERS[session_id]
     await taken_by_another_worker(session_id)
     await world.until_hold_ended(holder)
@@ -499,7 +499,7 @@ async def _deadline_passed_during_the_first_shutdown(
     async def shutting_down() -> bool:
         return bool(calls)
 
-    await world.until(shutting_down)
+    await poll_until(shutting_down)
     await moment_past(session_id, "expires_at")
     release.set()
 

@@ -27,7 +27,7 @@ from tai42_contract.agent_kinds import (
     TurnRuntime,
 )
 from tai42_contract.sessions import SessionInput
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -171,7 +171,7 @@ async def test_a_line_a_lost_holder_never_sent_is_sent_by_the_next_holder(
     async def failed() -> bool:
         return bool(holder_failures(caplog, session_id))
 
-    await world.until(failed)
+    await poll_until(failed)
     assert (True, False) in await commands_taken_and_done(session_id, "input")
 
     await taken_by_the_next_holder(session_id)

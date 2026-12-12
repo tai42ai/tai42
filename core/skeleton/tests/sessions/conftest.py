@@ -34,7 +34,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
+from tai42_kit.time_testing import park_until, poll_until
 from tests._process_app import bind_app_with_empty_manifest
 
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -187,20 +187,11 @@ class SessionWorld:
         """Each event of ``session_id``'s log named ``name``, in order."""
         return [event for event in await self.events(session_id) if event.event == name]
 
-    async def until(self, predicate: Callable[[], Any], *, timeout: float = WAIT_TIMEOUT_S) -> None:
-        deadline = asyncio.get_running_loop().time() + timeout
-        while True:
-            if await predicate():
-                return
-            if asyncio.get_running_loop().time() > deadline:
-                raise AssertionError("the condition did not hold in time")
-            await asyncio.sleep(0.05)
-
     async def until_event(self, session_id: str, name: str, *, count: int = 1) -> list[LoggedEvent]:
         async def seen() -> bool:
             return len(await self.events_named(session_id, name)) >= count
 
-        await self.until(seen)
+        await poll_until(seen)
         return await self.events_named(session_id, name)
 
     async def state(self, session_id: str) -> str:
@@ -230,7 +221,7 @@ class SessionWorld:
         async def gone() -> bool:
             return held_here(session_id) is None
 
-        await self.until(gone)
+        await poll_until(gone)
 
     async def idle(self, session_id: str) -> None:
         """Wait for ``session_id``'s record to read ``idle``."""
@@ -238,7 +229,7 @@ class SessionWorld:
         async def idle() -> bool:
             return await self.state(session_id) == "idle"
 
-        await self.until(idle)
+        await poll_until(idle)
 
     async def until_destroyed(self, session_id: str) -> None:
         """Wait for ``session_id``'s sandbox to be destroyed with its workspace not kept."""
@@ -246,7 +237,7 @@ class SessionWorld:
         async def destroyed() -> bool:
             return (session_id, False) in self.sandbox.destroyed
 
-        await self.until(destroyed)
+        await poll_until(destroyed)
 
     async def until_holder_failed(self, caplog: pytest.LogCaptureFixture, session_id: str) -> None:
         """Wait for the holder of ``session_id`` to have ended with a failure, as its task's end logged it."""
@@ -254,7 +245,7 @@ class SessionWorld:
         async def failed() -> bool:
             return bool(holder_failures(caplog, session_id))
 
-        await self.until(failed)
+        await poll_until(failed)
 
     async def until_hold_ended(self, holder: Holder) -> None:
         """Wait for ``holder``'s hold to have ended."""
@@ -262,15 +253,15 @@ class SessionWorld:
         async def ended() -> bool:
             return holder.held.hold.ended
 
-        await self.until(ended)
+        await poll_until(ended)
 
-    async def until_kind_called(self, call: str, *, timeout: float = WAIT_TIMEOUT_S) -> None:
+    async def until_kind_called(self, call: str) -> None:
         """Wait for the kind to have been called with ``call``."""
 
         async def called() -> bool:
             return call in self.kind.calls
 
-        await self.until(called, timeout=timeout)
+        await poll_until(called)
 
     async def until_removed(self, session_id: str) -> None:
         """Wait for ``session_id``'s record to be gone."""
@@ -278,7 +269,7 @@ class SessionWorld:
         async def removed() -> bool:
             return await read_record(session_id) is None
 
-        await self.until(removed)
+        await poll_until(removed)
 
     async def until_input_pending(self, session_id: str) -> None:
         """Wait for an ``input`` command of ``session_id`` to be pending."""
@@ -286,7 +277,7 @@ class SessionWorld:
         async def pending() -> bool:
             return await input_pending(session_id)
 
-        await self.until(pending)
+        await poll_until(pending)
 
     async def event_names(self, session_id: str) -> list[str]:
         """The name of each event of ``session_id``'s log, in order."""
@@ -387,7 +378,7 @@ async def turn_held_open(world: SessionWorld, text: str, **body: Any) -> tuple[s
 
 
 async def hold_ended(task: asyncio.Task[None]) -> BaseException | None:
-    """What a holder's task ended with, once it ended within ten seconds: its failure, or ``None``."""
+    """What a holder's task ended with, once it ended within ``WAIT_TIMEOUT_S``: its failure, or ``None``."""
     await poll_until(task.done)
     assert task.done()
     return task.exception()
@@ -459,7 +450,7 @@ async def listener_written(world: SessionWorld) -> None:
     async def written() -> bool:
         return len(world.kind.listeners) == 1 and world.kind.listeners[0].done()
 
-    await world.until(written)
+    await poll_until(written)
     assert world.kind.listeners[0].exception() is None
 
 
@@ -614,7 +605,7 @@ async def until_commands_done(world: SessionWorld, session_id: str, kind: str, *
         commands = await commands_taken_and_done(session_id, kind)
         return len(commands) >= count and all(done for _, done in commands)
 
-    await world.until(done)
+    await poll_until(done)
 
 
 async def interaction_status(interaction_id: str) -> tuple[str, str | None] | None:
@@ -635,7 +626,7 @@ async def asks_stored(world: SessionWorld, session_id: str, *, count: int = 1) -
     async def stored() -> bool:
         return all([await interaction_status(str(ask.data["ask_id"])) is not None for ask in asked])
 
-    await world.until(stored)
+    await poll_until(stored)
     return asked
 
 

@@ -41,7 +41,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 import traceback
 import warnings
 from collections.abc import Callable
@@ -52,7 +51,7 @@ from typing import TextIO
 from tai42_kit.logging import fork_safety
 from tai42_kit.logging.fork_report_text import _headline
 from tai42_kit.logging.fork_safety import install_logging_fork_safety
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until_blocking
+from tai42_kit.time_testing import condition_holds_within_bound_blocking, park_until_blocking, poll_until_blocking
 
 # The line the writer thread is inside when the door forks: far larger than any pipe's buffer,
 # so the writer blocks in ``write(2)`` holding its stream's buffer lock until the pipe is drained.
@@ -160,14 +159,14 @@ def _start_the_writer(log: logging.Logger, stream: TextIO) -> threading.Thread:
     """Start a thread logging ``_PAYLOAD`` and return once it is blocked inside ``stream``'s write."""
     writer = threading.Thread(target=log.warning, args=(_PAYLOAD,), daemon=True)
     writer.start()
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while True:
+
+    def blocked_in_write() -> bool:
         _, writable, _ = select.select([], [stream.fileno()], [], 0)
-        if not writable and writer.is_alive():
-            return writer
-        if time.monotonic() > deadline:
-            raise RuntimeError("the writer thread never filled the pipe")
-        time.sleep(_POLL)
+        return not writable and writer.is_alive()
+
+    if not condition_holds_within_bound_blocking(blocked_in_write):
+        raise RuntimeError("the writer thread never filled the pipe")
+    return writer
 
 
 class _Drain:
@@ -205,12 +204,8 @@ class _Drain:
 
 def _exit_code_within_budget(child: _Child) -> int | None:
     """The child's exit code, or ``None`` for a child still alive at the budget, which is killed and reaped."""
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while time.monotonic() < deadline:
-        exit_code = child.exit_code()
-        if exit_code is not None:
-            return exit_code
-        time.sleep(_POLL)
+    if condition_holds_within_bound_blocking(lambda: child.exit_code() is not None):
+        return child.exit_code()
     os.kill(child.pid, signal.SIGKILL)
     poll_until_blocking(lambda: child.exit_code() is not None)
     return None

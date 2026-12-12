@@ -22,7 +22,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer
 from tai42_contract.states import StateContext
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
@@ -96,7 +96,7 @@ async def test_the_kind_s_ask_is_logged_waiting_and_its_answer_reaches_the_kind(
     async def handed() -> bool:
         return bool(world.kind.answers)
 
-    await world.until(handed)
+    await poll_until(handed)
     ((handed_id, outcome),) = world.kind.answers
     assert handed_id == ask_id
     assert isinstance(outcome, AskAnswered)
@@ -155,7 +155,7 @@ async def test_an_expiry_with_resume_hands_the_kind_expired(asks_world: SessionW
     async def handed() -> bool:
         return bool(world.kind.answers)
 
-    await world.until(handed)
+    await poll_until(handed)
     assert world.kind.answers == [(ask_id, AskExpired())]
     world.kind.hold_turn.set()
 
@@ -198,7 +198,7 @@ async def test_a_person_s_cancel_withdraws_the_ask_and_hands_the_kind_the_withdr
     async def handed() -> bool:
         return bool(world.kind.answers)
 
-    await world.until(handed)
+    await poll_until(handed)
     assert world.kind.answers == [(ask_id, AskWithdrawn(cause="cancelled"))]
     with pytest.raises(ConflictError, match=f"ask {ask_id} was withdrawn \\(cancelled\\)"):
         await answer_interaction(ask_id, True)
@@ -228,6 +228,7 @@ async def test_an_ask_of_open_work_with_kill_is_refused(asks_world: SessionWorld
     session_id = await world.opened()
     await world.send(session_id, "work")
     await world.until_event(session_id, "background.started")
+    await world.idle(session_id)
 
     with pytest.raises(Exception, match=OPEN_WORK_KILL_REFUSAL):
         await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="kill", frame_id="fw")
@@ -296,7 +297,7 @@ async def test_an_answer_taken_by_a_lost_holder_is_handed_again_and_acknowledged
     async def handed_again() -> bool:
         return any(handed_id == ask_id for handed_id, _ in world.kind.answers)
 
-    await world.until(handed_again)
+    await poll_until(handed_again)
     assert len(await world.events_named(session_id, "ask.answered")) == 1
     await until_commands_done(world, session_id, "answer")
     assert await command_payloads(session_id, "answer") == [{"ask_id": ask_id, "answered_by": "alice"}]
@@ -335,7 +336,7 @@ async def test_a_bridge_call_s_ask_waits_for_its_answer(
         async def returned() -> bool:
             return bool(world.kind.bridge_results)
 
-        await world.until(returned)
+        await poll_until(returned)
         (result,) = world.kind.bridge_results
         assert result.ok is True
         assert result.result == "the blue one"
@@ -366,7 +367,7 @@ async def _bridge_ask_ended_while_delivering(
         async def returned() -> bool:
             return bool(world.kind.bridge_results)
 
-        await world.until(returned)
+        await poll_until(returned)
         (result,) = world.kind.bridge_results
         world.kind.hold_turn.set()
         return ask_id, result

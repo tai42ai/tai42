@@ -8,7 +8,6 @@ import json
 import logging
 import os
 import signal
-import time
 from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import Mock
@@ -20,7 +19,7 @@ from tai42_kit.backend import fork_safety
 from tai42_kit.compute import ComputePoolClient, compute_pool, stop_compute_pool
 from tai42_kit.compute.testing import one_compute_worker
 from tai42_kit.fork_gate import ForkGate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking
 
 from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 from .preludes import RESHAPING_PRELUDES, run_reshaped
@@ -210,11 +209,14 @@ def _guarded_process(gate: ForkGate) -> int:  # pragma: no cover - runs in a for
 
 def _exit_code_within(pid: int) -> int:
     """Reap ``pid``; past ``WAIT_TIMEOUT_S`` it is killed and its exit code is the kill's."""
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while time.monotonic() < deadline:
+    status = 0
+
+    def reaped() -> bool:
+        nonlocal status
         done, status = os.waitpid(pid, os.WNOHANG)
-        if done:
-            return os.waitstatus_to_exitcode(status)
-        time.sleep(0.01)
+        return done != 0
+
+    if condition_holds_within_bound_blocking(reaped):
+        return os.waitstatus_to_exitcode(status)
     os.kill(pid, signal.SIGKILL)
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])

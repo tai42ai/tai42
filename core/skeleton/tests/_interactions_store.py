@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import condition_holds_within_bound
 
 
 def configure_interactions_store(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -30,10 +28,14 @@ def pending_question_store(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_cli
 async def await_add_event(fake_redis, store) -> tuple[str, str]:
     """Poll the events stream until an ``interaction.add`` event appears and
     return its ``(interaction_id, group_id)``; fail the test on timeout."""
-    deadline = asyncio.get_event_loop().time() + WAIT_TIMEOUT_S
-    while asyncio.get_event_loop().time() < deadline:
+    found: list[tuple[str, str]] = []
+
+    async def seen() -> bool:
         for _entry_id, fields in await fake_redis.xrange(store.events_key):
             if fields.get("type") == "interaction.add":
-                return fields["interaction_id"], fields["group_id"]
-        await asyncio.sleep(0.01)
-    raise AssertionError("no interaction.add event was written")
+                found.append((fields["interaction_id"], fields["group_id"]))
+                return True
+        return False
+
+    assert await condition_holds_within_bound(seen), "no interaction.add event was written"
+    return found[0]

@@ -19,7 +19,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, AskAnswer
 from tai42_contract.states import StateContext
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions.ask.prepared import AskDraft
@@ -412,7 +412,7 @@ async def test_a_take_over_withdraws_the_ask_its_lost_holder_never_persisted_and
     async def attached() -> bool:
         return bool(seen)
 
-    await world.until(attached)
+    await poll_until(attached)
     assert [acknowledged.asks for acknowledged in seen] == [[]]
     await until_commands_done(world, session_id, "withdraw")
     withdrawn = await world.events_named(session_id, "ask.withdrawn")

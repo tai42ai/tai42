@@ -25,7 +25,7 @@ from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy, report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -238,7 +238,7 @@ async def _ended_row(world: SessionWorld, session_id: str, turn: int) -> RunRow:
         row = await store.get(turn_run_id(session_id, turn))
         return row is not None and row.ended_at is not None
 
-    await world.until(ended)
+    await poll_until(ended)
     return await turn_row(session_id, turn)
 
 
@@ -589,7 +589,7 @@ async def test_a_call_whose_caller_stops_waiting_runs_to_its_end_and_answers_its
 ) -> None:
     session_id, bridge = await _engine_turn_bridge(world)
     calling = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "kept"}))
-    await world.until(lambda: _began(probe_tools))
+    await poll_until(lambda: _began(probe_tools))
     calling.cancel()
     with pytest.raises(asyncio.CancelledError):
         await calling
@@ -604,7 +604,7 @@ async def test_a_call_whose_caller_stops_waiting_runs_to_its_end_and_answers_its
         row = await store.get(turn_run_id(session_id, 1))
         return row is not None and len(row.calls) == 1
 
-    await world.until(entered)
+    await poll_until(entered)
     again = await bridge.call("c-1", _WAIT, {"note": "kept"})
     assert (again.ok, again.result) == (True, "kept")
     assert probe_tools.waits_begun == ["kept"]
@@ -644,7 +644,7 @@ async def test_a_stop_whose_call_end_the_fence_refuses_answers_the_call_lost_and
     async def answered() -> bool:
         return bool(world.kind.bridge_results)
 
-    await world.until(answered)
+    await poll_until(answered)
     lost = "call c-1 was lost with its worker"
     assert [(found.ok, found.error) for found in world.kind.bridge_results] == [(False, lost)]
     await world.released(session_id)
@@ -688,7 +688,7 @@ async def test_a_call_whose_hold_ends_while_its_bridge_call_is_written_is_answer
     calling = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "never"}))
     await asyncio.wait_for(writing.wait(), timeout=WAIT_TIMEOUT_S)
     stopping = asyncio.create_task(stop_holders())
-    await world.until(bridge_call_ended(holder, "c-1", "lost"))
+    await poll_until(bridge_call_ended(holder, "c-1", "lost"))
     written.set()
     await stopping
     result = await asyncio.wait_for(calling, WAIT_TIMEOUT_S)
@@ -706,7 +706,7 @@ async def test_a_call_presented_again_while_in_flight_joins_it_and_runs_once(
     session_id, bridge = await _engine_turn_bridge(world)
     first = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "once"}))
     again = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "once"}))
-    await world.until(lambda: _began(probe_tools))
+    await poll_until(lambda: _began(probe_tools))
     probe_tools.released.set()
     results = await asyncio.wait_for(asyncio.gather(first, again), WAIT_TIMEOUT_S)
     assert [(result.ok, result.result) for result in results] == [(True, "once"), (True, "once")]
@@ -728,7 +728,7 @@ async def test_a_call_whose_end_the_log_refuses_ends_the_hold_on_that_failure(
     session_id, bridge = await _engine_turn_bridge(world)
     task = _HOLDERS[session_id][1]
     calling = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "refused"}))
-    await world.until(lambda: _began(probe_tools))
+    await poll_until(lambda: _began(probe_tools))
     if not awaited:
         calling.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -792,13 +792,13 @@ async def test_a_call_presented_again_while_its_first_writes_its_end_joins_it_an
             async def left() -> bool:
                 return call_id not in holder.held.bridge_calls
 
-            await world.until(left)
+            await poll_until(left)
         return result
 
     monkeypatch.setattr(turns, "logged_bridge_result", a_later_read_answered_once_the_first_call_left)
     session_id, bridge = await _engine_turn_bridge(world)
     first = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "once"}))
-    await world.until(lambda: _began(probe_tools))
+    await poll_until(lambda: _began(probe_tools))
     probe_tools.released.set()
     await asyncio.wait_for(ending.wait(), WAIT_TIMEOUT_S)
     again = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "once"}))
@@ -871,7 +871,7 @@ async def _ended_past_the_bound(world: SessionWorld, task: asyncio.Task[None]) -
     async def cancelled() -> bool:
         return task.cancelling() > 0
 
-    await world.until(cancelled)
+    await poll_until(cancelled)
     return stopping
 
 
@@ -884,9 +884,9 @@ async def test_a_holder_ended_past_the_bound_while_its_turn_s_stop_waits_lets_th
     holder, task = _HOLDERS[session_id]
     async with _turn_row_held(session_id, 1):
         calling = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "stopped"}))
-        await world.until(lambda: _began(probe_tools))
+        await poll_until(lambda: _began(probe_tools))
         assert await stop_session(session_id) == {"turn": 1}
-        await world.until(a_statement_waits_on_a_lock)
+        await poll_until(a_statement_waits_on_a_lock)
         call_task = holder.held.bridge_calls["c-1"].task
         stopping = await _ended_past_the_bound(world, task)
     await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
@@ -913,11 +913,11 @@ async def test_a_holder_ended_past_the_bound_while_its_hold_s_end_waits_lets_a_c
     session_id, bridge = await _engine_turn_bridge(world)
     holder, task = _HOLDERS[session_id]
     dispatching = asyncio.create_task(bridge.call("c-2", _WAIT, {"note": "lost"}))
-    await world.until(lambda: _began(probe_tools))
+    await poll_until(lambda: _began(probe_tools))
     dispatching_task = holder.held.bridge_calls["c-2"].task
     async with _turn_row_held(session_id, 1):
         ending = asyncio.create_task(bridge.call("c-1", _ECHO, {"payload": "whole"}))
-        await world.until(a_statement_waits_on_a_lock)
+        await poll_until(a_statement_waits_on_a_lock)
         ending_task = holder.held.bridge_calls["c-1"].task
         stopping = await _ended_past_the_bound(world, task)
         assert not ending_task.done()
@@ -949,7 +949,7 @@ async def test_a_take_over_ended_past_the_bound_in_a_lost_call_s_end_writes_none
     async with _turn_row_held(session_id, 1):
         assert await hold_and_serve(session_id) is not None
         task = _HOLDERS[session_id][1]
-        await world.until(a_statement_waits_on_a_lock)
+        await poll_until(a_statement_waits_on_a_lock)
         stopping = await _ended_past_the_bound(world, task)
         await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
     assert task.cancelled()
@@ -987,7 +987,7 @@ async def test_a_holder_ended_past_the_bound_whose_call_s_end_then_fails_logs_th
     refused = RuntimeError("the run index refused the entry")
     async with _turn_row_held(session_id, 1):
         ending = asyncio.create_task(bridge.call("c-1", _ECHO, {"payload": "refused"}))
-        await world.until(a_statement_waits_on_a_lock)
+        await poll_until(a_statement_waits_on_a_lock)
         _entries_refused(monkeypatch, turn_run_id(session_id, 1), refused)
         stuck = the_drain_s_next_read_sticks(monkeypatch)
         holder.poke()

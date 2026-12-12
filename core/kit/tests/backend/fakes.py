@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-import time
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, ClassVar, Self
@@ -24,7 +23,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
 
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until, park_until_blocking
 
 # A launch-subcommand map, annotated so a test class declares it as the ClassVar
 # the base already types it as.
@@ -262,10 +261,10 @@ async def running_runtime(runtime_cls: type[RecordingRuntime]) -> RecordingRunti
     The wait is off-loop: an on-loop body only reaches its entry when the serving
     loop is free, so blocking here would deadlock against the thing being awaited.
     """
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while runtime_cls.latest is None:
-        assert time.monotonic() < deadline, f"{runtime_cls.__name__} was never constructed"
-        await asyncio.sleep(0)
+    assert await condition_holds_within_bound(lambda: runtime_cls.latest is not None), (
+        f"{runtime_cls.__name__} was never constructed"
+    )
     runtime = runtime_cls.latest
-    assert await asyncio.to_thread(runtime.started.wait, max(0.0, deadline - time.monotonic()))
+    assert runtime is not None
+    assert await asyncio.to_thread(runtime.started.wait, WAIT_TIMEOUT_S), f"{runtime_cls.__name__} never started"
     return runtime

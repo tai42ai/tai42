@@ -18,7 +18,7 @@ import anyio
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until_blocking, poll_until
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -174,14 +174,12 @@ def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
 
 
 async def _eventually_rotated(store: _Store) -> None:
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while time.monotonic() < deadline:
+    def rotated() -> bool:
         stored = store.record()
-        if stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated":
-            assert stored.state == "connected"
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("the refresh did not complete")
+        return stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated"
+
+    assert await condition_holds_within_bound(rotated), "the refresh did not complete"
+    assert store.record().state == "connected"
 
 
 async def _warm(fake: FakeOAuthServer, loop: asyncio.AbstractEventLoop | None = None) -> None:

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import BackgroundFinishedEvent, TurnUsage, UsageEvent, WorkFinished
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.operations.sessions import get_session
 from tai42_skeleton.runs.models import RunIndexFilter, RunRow, RunScope
@@ -72,7 +72,7 @@ async def _lost_inside_the_start_row(world: SessionWorld, held: _HeldStartRow, s
     async def entered() -> bool:
         return held.entered.is_set()
 
-    await world.until(entered)
+    await poll_until(entered)
     await holder_lost(session_id)
 
 

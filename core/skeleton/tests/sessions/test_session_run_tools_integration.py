@@ -253,7 +253,7 @@ async def test_a_connection_request_s_ask_is_waited_through_and_its_answer_is_th
         async def returned() -> bool:
             return bool(world.kind.bridge_results)
 
-        await world.until(returned)
+        await poll_until(returned)
         (result,) = world.kind.bridge_results
         assert (result.ok, result.result) == (True, {"connection_id": "conn-9"})
         world.kind.hold_turn.set()

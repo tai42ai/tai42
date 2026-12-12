@@ -18,7 +18,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox.models import PreparedEnvironment
 from tai42_contract.sessions import AgentTemplate, SessionInput
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.operations.sessions import close_session, open_session, rewind_session, stop_session
@@ -92,7 +92,7 @@ async def test_a_stop_met_while_a_bridge_call_is_written_ends_that_call_stopped(
     assert await stop_session(session_id) == {"turn": 1}
     holder = held_here(session_id)
     assert holder is not None
-    await world.until(bridge_call_ended(holder, "c-1", "stopped"))
+    await poll_until(bridge_call_ended(holder, "c-1", "stopped"))
     assert "interrupt" not in world.kind.calls
     written.set()
     (ended,) = await world.until_event(session_id, "turn.ended")

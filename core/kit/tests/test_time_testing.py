@@ -15,6 +15,7 @@ from tai42_kit import time_testing
 from tai42_kit.time_testing import (
     VirtualClockEventLoop,
     condition_holds_within_bound,
+    condition_holds_within_bound_blocking,
     host_time_breaks,
     in_virtual_time,
     park_until,
@@ -41,6 +42,24 @@ async def test_a_condition_that_holds_is_answered_true_and_an_awaitable_answer_i
 async def test_a_condition_that_never_holds_is_answered_false_at_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(time_testing, "WAIT_TIMEOUT_S", 0.05)
     assert await condition_holds_within_bound(lambda: False) is False
+
+
+def test_a_condition_that_holds_is_answered_true_off_the_loop() -> None:
+    asks: list[int] = []
+
+    def holds_on_the_third_ask() -> bool:
+        asks.append(1)
+        return len(asks) == 3
+
+    assert condition_holds_within_bound_blocking(holds_on_the_third_ask) is True
+    assert len(asks) == 3
+
+
+def test_a_condition_that_never_holds_is_answered_false_at_the_bound_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time_testing, "WAIT_TIMEOUT_S", 0.05)
+    assert condition_holds_within_bound_blocking(lambda: False) is False
 
 
 async def test_poll_until_returns_once_the_predicate_holds() -> None:

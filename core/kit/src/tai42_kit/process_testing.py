@@ -1,7 +1,7 @@
-"""The host processes a test started: killed, gone or alive, holding or awaiting a flock, computing; a thread by name.
+"""The host processes a test started: killed, gone or alive, holding or awaiting a lock, computing; a thread by name.
 
-A process is named by pid or process group. A kill sends ``SIGKILL``; a process or group already
-gone is the outcome asked for, never an error.
+A process is named by pid or process group; a lock is a ``flock`` or a POSIX record lock. A kill sends
+``SIGKILL``; a process or group already gone is the outcome asked for, never an error.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import contextlib
 import os
 import signal
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ __all__ = [
     "kill_process",
     "kill_process_group",
     "loop_serves_while_a_descendant_computes",
+    "posix_lock_pids",
     "process_group_alive",
     "process_is_gone",
     "until_a_descendant_computes",
@@ -75,16 +77,37 @@ def process_group_alive(group: int) -> bool:
 
 
 def flock_pids(path: Path) -> tuple[frozenset[int], frozenset[int]]:
-    """The pids holding a ``flock`` on ``path``, and the pids waiting for one, as ``/proc/locks`` lists them."""
-    inode = str(path.stat().st_ino)
+    """The pids holding a ``flock`` on ``path``, and the pids blocked waiting for one."""
+    return _lock_pids(path, "FLOCK")
+
+
+def posix_lock_pids(path: Path) -> tuple[frozenset[int], frozenset[int]]:
+    """The pids holding a POSIX record lock on ``path``, and the pids blocked waiting for one."""
+    return _lock_pids(path, "POSIX")
+
+
+def _lock_pids(path: Path, kind: str) -> tuple[frozenset[int], frozenset[int]]:
+    st = path.stat()
+    subject = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    return _pids_locking(Path("/proc/locks").read_text().splitlines(), kind, subject)
+
+
+def _pids_locking(lines: Iterable[str], kind: str, subject: str) -> tuple[frozenset[int], frozenset[int]]:
+    """The pids holding a ``kind`` lock on the file ``subject``, and those blocked waiting for one.
+
+    A ``/proc/locks`` line reads ``N: [-> ]KIND ADVISORY|MANDATORY READ|WRITE <pid> <maj>:<min>:<inode> <start> <end>``.
+
+    ``->`` marks a request blocked behind the lock above it. A file is ``<maj>:<min>:<inode>``: an inode
+    number is unique only within one filesystem.
+    """
     holding: set[int] = set()
     waiting: set[int] = set()
-    for line in Path("/proc/locks").read_text().splitlines():
-        fields = line.split()
-        waits = fields[1] == "->"
-        kind, pid, device = fields[1 + waits], fields[4 + waits], fields[5 + waits]
-        if kind == "FLOCK" and device.rsplit(":", 1)[1] == inode:
-            (waiting if waits else holding).add(int(pid))
+    for line in lines:
+        fields = line.split()[1:]
+        blocked = bool(fields) and fields[0] == "->"
+        fields = fields[1:] if blocked else fields
+        if len(fields) >= 5 and fields[0] == kind and fields[4] == subject:
+            (waiting if blocked else holding).add(int(fields[3]))
     return frozenset(holding), frozenset(waiting)
 
 

@@ -16,7 +16,6 @@ import asyncio
 import base64
 import contextvars
 import threading
-import time
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -284,15 +283,6 @@ class CredentialPath:
     def attempts(self) -> list[str | None]:
         """The ``Authorization`` of every connection attempt (``initialize``) the server received."""
         return [seen.authorization for seen in self.mcp.initializes]
-
-    def eventually_rotated(self) -> None:
-        deadline = time.monotonic() + WAIT_TIMEOUT_S
-        while time.monotonic() < deadline:
-            stored = self.stored()
-            if stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated":
-                return
-            time.sleep(0.02)
-        raise AssertionError("the refresh did not complete and store the rotated token")
 
 
 @contextmanager

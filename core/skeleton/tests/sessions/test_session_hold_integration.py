@@ -102,7 +102,7 @@ async def test_a_command_written_after_the_release_statement_is_taken_at_once_by
     async def sent() -> bool:
         return bool(sending)
 
-    await world.until(sent)
+    await poll_until(sent)
     answer = await asyncio.wait_for(sending[0], WAIT_TIMEOUT_S)
     assert answer["turn"] == 2
     await world.until_event(session_id, "turn.ended", count=2)
@@ -232,7 +232,7 @@ async def test_a_command_written_as_the_holder_releases_is_taken_up_by_its_sende
     async def behind_the_release_or_sent() -> bool:
         return sending.done() or await a_statement_waits_on_a_lock()
 
-    await world.until(behind_the_release_or_sent)
+    await poll_until(behind_the_release_or_sent)
     commit.set()
     await asyncio.wait_for(sending, timeout=WAIT_TIMEOUT_S)
     if sender == "an input":
@@ -244,7 +244,7 @@ async def test_a_command_written_as_the_holder_releases_is_taken_up_by_its_sende
     async def nothing_pending() -> bool:
         return await pending_commands(session_id) == []
 
-    await world.until(nothing_pending)
+    await poll_until(nothing_pending)
 
 
 async def test_a_release_whose_fence_finds_the_lease_taken_releases_nothing_and_ends_the_hold_with_one_warning(
@@ -374,7 +374,7 @@ async def _the_drain_s_holder_ended(world: SessionWorld, holders: list[Holder]) 
     async def noted() -> bool:
         return bool(holders)
 
-    await world.until(noted)
+    await poll_until(noted)
     (holder,) = holders
     return holder, await hold_ended(holder.task)
 
@@ -695,7 +695,7 @@ async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_
         async def waiting() -> bool:
             return bool(lock._waiters)
 
-        await world.until(waiting)
+        await poll_until(waiting)
 
     outcomes = _release_held_past_its_commit(monkeypatch, a_write_waits_on_the_hold)
     caplog.set_level(logging.INFO)
@@ -705,7 +705,7 @@ async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_
     async def releasing() -> bool:
         return bool(outcomes)
 
-    await world.until(releasing)
+    await poll_until(releasing)
     writing = (
         world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
         if written == "engine_turn"
@@ -899,7 +899,7 @@ async def test_a_renewal_queued_behind_a_release_that_keeps_the_hold_renews(
     async def renewed_after_the_kept_release() -> bool:
         return "release False" in landed and "renewal" in landed[landed.index("release False") :]
 
-    await world.until(renewed_after_the_kept_release)
+    await poll_until(renewed_after_the_kept_release)
     assert [written for written in landed if written.startswith("release")][:1] == ["release False"]
     assert lease_lost_lines(caplog) == []
     await world.until_event(session_id, "session.failed")
@@ -1375,7 +1375,7 @@ async def test_a_closed_session_s_release_whose_streams_delete_raises_keeps_the_
     async def delete_tried() -> bool:
         return bool(releasing)
 
-    await world.until(delete_tried)
+    await poll_until(delete_tried)
     ((token, task),) = releasing
     assert await hold_ended(task) is gone
     assert holder_failures(caplog, session_id) == [gone]
@@ -1413,7 +1413,7 @@ async def test_a_closed_session_s_release_ended_past_the_stop_s_bound_at_its_str
     async def delete_hanging() -> bool:
         return bool(releasing)
 
-    await world.until(delete_hanging)
+    await poll_until(delete_hanging)
     ((token, task),) = releasing
     await stop_holders()
     assert task.cancelled()

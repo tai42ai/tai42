@@ -27,6 +27,7 @@ __all__ = [
     "WAIT_TIMEOUT_S",
     "VirtualClockEventLoop",
     "condition_holds_within_bound",
+    "condition_holds_within_bound_blocking",
     "host_time_breaks",
     "in_virtual_time",
     "park_until",
@@ -86,18 +87,24 @@ async def wait_reached(event: asyncio.Event, what: str) -> None:
         raise AssertionError(f"{what} was never reached within {WAIT_TIMEOUT_S}s") from None
 
 
+def condition_holds_within_bound_blocking(predicate: Callable[[], bool]) -> bool:
+    """:func:`condition_holds_within_bound` for a caller off any event loop: it blocks the thread between asks."""
+    deadline = time.monotonic() + WAIT_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(_POLL_INTERVAL_S)
+    return False
+
+
 def poll_until_blocking(predicate: Callable[[], bool]) -> None:
     """:func:`poll_until` for a caller off any event loop: it blocks the thread between asks.
 
     Raises:
         AssertionError: ``predicate`` did not answer true within ``WAIT_TIMEOUT_S``.
     """
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(_POLL_INTERVAL_S)
-    raise AssertionError(f"condition not met within {WAIT_TIMEOUT_S}s")
+    if not condition_holds_within_bound_blocking(predicate):
+        raise AssertionError(f"condition not met within {WAIT_TIMEOUT_S}s")
 
 
 async def park_until(released: asyncio.Event) -> None:
