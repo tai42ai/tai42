@@ -1,11 +1,11 @@
-"""Plain tools whose parameters hold ``TemplatedText`` at several depths and in a dataclass, tool calls, an ``Any``."""
+"""Plain tools holding ``TemplatedText`` at several depths and in a dataclass, tool calls and untyped values."""
 
 from __future__ import annotations
 
 import dataclasses
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolKwargsOf
@@ -26,6 +26,19 @@ def shaped_answer(question: str, response_format: TemplatedText | dict[str, Any]
 @tai42_app.tools.tool
 def opaque_payload(payload: Any = None) -> str:
     """Take an opaque payload."""
+    return "ok"
+
+
+class JudgedQuestion(BaseModel):
+    """A question over JSON content."""
+
+    instructions: str | dict[str, JsonValue] | list[JsonValue]
+    criteria: JsonValue = None
+
+
+@tai42_app.tools.tool
+def judge_state(state: JsonValue, questions: dict[str, JudgedQuestion]) -> str:
+    """Judge a JSON state against the questions."""
     return "ok"
 
 

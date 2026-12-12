@@ -13,7 +13,17 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, NamedTuple, TypedDict, cast
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, Json, SecretStr, StringConstraints
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Json,
+    JsonValue,
+    SecretStr,
+    StringConstraints,
+)
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from tai42_contract.template import TemplatedText
@@ -647,6 +657,11 @@ class _BareJsonBeside(BaseModel):
     payload: Json = None
 
 
+class _JsonValueBeside(BaseModel):
+    prompt: TemplatedText
+    payload: JsonValue = None
+
+
 def _refused(annotation: Any, position: str, fault: str) -> None:
     refusal = f"field 'prompts' names stored files and its position {position!r} {fault}"
     with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
@@ -657,7 +672,7 @@ def _refused(annotation: Any, position: str, fault: str) -> None:
             prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
 
 
-_UNTYPED = "takes a value of no declared type, so the stored files it names cannot be read; declare its type"
+_UNTYPED = "takes a value of any shape, so the stored files it names cannot be read; declare its type"
 
 
 @pytest.mark.parametrize(
@@ -672,6 +687,7 @@ _UNTYPED = "takes a value of no declared type, so the stored files it names cann
         (_AnyWithExtraBeside, "prompts.payload"),
         (_JsonBeside, "prompts.payload"),
         (_BareJsonBeside, "prompts.payload"),
+        (_JsonValueBeside, "prompts.payload"),
         (TemplatedText | dict, "prompts.*"),
         (dict[str, _UntypedBeside], "prompts.*.params.*"),
     ],
@@ -685,6 +701,7 @@ _UNTYPED = "takes a value of no declared type, so the stored files it names cann
         "model-field-of-any-with-a-schema-extra",
         "model-field-of-json-any",
         "model-field-of-bare-json",
+        "model-field-of-json-value",
         "bare-mapping",
         "mapping-of-such-a-model",
     ],
@@ -760,8 +777,8 @@ def test_a_typed_position_beside_a_templated_text_is_accepted_and_flagged(annota
 
 @pytest.mark.parametrize(
     "annotation",
-    [dict[str, Any] | None, Any, dict | None, frozenset[str] | None],
-    ids=["mapping-of-any", "any", "bare-dict", "frozenset-of-str"],
+    [dict[str, Any] | None, Any, dict | None, frozenset[str] | None, JsonValue],
+    ids=["mapping-of-any", "any", "bare-dict", "frozenset-of-str", "json-value"],
 )
 def test_a_field_naming_no_stored_reference_registers_unflagged(annotation):
     class UntypedSettings(TaiBaseSettings):
@@ -810,8 +827,8 @@ def test_a_templated_text_beside_tool_kwargs_declared_for_their_tool_registers_m
 
 def test_the_same_tool_kwargs_undeclared_are_refused_naming_the_position():
     refusal = (
-        "field 'handler' names stored files and its position 'handler.tool_kwargs.*' takes a value of no declared "
-        "type, so the stored files it names cannot be read; declare its type"
+        "field 'handler' names stored files and its position 'handler.tool_kwargs.*' takes a value of any shape, "
+        "so the stored files it names cannot be read; declare its type"
     )
     with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
 

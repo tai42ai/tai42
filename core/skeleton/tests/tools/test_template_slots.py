@@ -28,6 +28,7 @@ _MANIFEST = {
                 "render_items",
                 "shaped_answer",
                 "opaque_payload",
+                "judge_state",
                 "dispatch_handler",
                 "call_with",
                 "dispatch_listed",
@@ -262,6 +263,17 @@ def test_an_extension_branch_presents_its_own_field_beside_the_bases() -> None:
 def test_an_any_field_is_not_read() -> None:
     async def body() -> None:
         assert await annotated_stored_refs("opaque_payload", {"payload": {"id": "t/one"}}) == []
+
+    run_in_app_context(_MANIFEST, body)
+
+
+def test_json_value_fields_at_any_depth_are_not_read() -> None:
+    async def body() -> None:
+        kwargs = {
+            "state": {"id": "t/one"},
+            "questions": {"q": {"instructions": {"id": "t/two"}, "criteria": {"id": "t/three"}}},
+        }
+        assert await annotated_stored_refs("judge_state", kwargs) == []
 
     run_in_app_context(_MANIFEST, body)
 

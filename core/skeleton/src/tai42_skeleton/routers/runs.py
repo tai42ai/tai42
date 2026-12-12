@@ -36,13 +36,12 @@ from tai42_skeleton.operations import (
     operation_metadata_of,
     register_operation_route,
 )
-from tai42_skeleton.operations._paging import read_cursor
 from tai42_skeleton.operations.adapter import read_page_window, read_query_int
 from tai42_skeleton.operations.response_models.runs import RunView
 from tai42_skeleton.operations.runs import RunsFilterQuery, export_run_views
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op
 from tai42_skeleton.operations.runs import prune_runs as _prune_runs_op
-from tai42_skeleton.runs.models import RUN_OUTCOMES, RunIndexCursor
+from tai42_skeleton.runs.models import RUN_OUTCOMES
 
 #: The runs family's door.
 API_RUNS_DOOR = DoorDeclaration(
@@ -88,11 +87,9 @@ def _extract_runs_filter(request: Request) -> dict[str, Any]:
 async def _extract_runs_query(request: Request) -> dict[str, Any]:
     """Decode the runs-list query string into the operation's flat params.
 
-    Raises the door's explicit 400 on a malformed filter, cursor, page size or time bound.
+    Raises the door's explicit 400 on a malformed filter, page size or time bound.
     """
-    window = await read_page_window(request)
-    window["cursor"] = read_cursor(window["cursor"], RunIndexCursor.from_token)
-    return {**_extract_runs_filter(request), **window}
+    return {**_extract_runs_filter(request), **await read_page_window(request)}
 
 
 list_runs = register_operation_route(

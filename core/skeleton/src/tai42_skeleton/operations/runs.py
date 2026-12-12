@@ -29,7 +29,7 @@ from tai42_kit.db import component_store_configured
 from tai42_skeleton.access_control.user import acting_principal, restricted_identity
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, PayloadTooLargeError, operation
-from tai42_skeleton.operations._paging import page_limit
+from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.response_models.runs import RunsPage, RunsPruneResult
 from tai42_skeleton.ownership import acts_as_every_owner
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunOutcome, RunScope, ScopedRunRow
@@ -186,7 +186,7 @@ async def list_runs(
     outcome: str | None,
     t0: datetime | None,
     t1: datetime | None,
-    cursor: RunIndexCursor | None,
+    cursor: str | None,
     page_size: int = DEFAULT_RUNS_PAGE_SIZE,
 ) -> dict:
     """A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.
@@ -195,11 +195,12 @@ async def list_runs(
     a ``page_size`` below 1 is a 400 either way.
     """
     limit = page_limit(page_size, max_page_size=run_index_settings().max_page_size)
+    after = read_cursor(cursor, RunIndexCursor.from_token)
     if not component_store_configured(SKELETON_COMPONENT):
         return {"items": [], "next_cursor": None}
 
     run_filter = _run_filter(preset, version, principal, session, interaction, outcome, t0, t1)
-    page = await get_run_index_store().list(await _list_scope(), run_filter, limit=limit, after=cursor)
+    page = await get_run_index_store().list(await _list_scope(), run_filter, limit=limit, after=after)
     return {
         "items": [_row_view(r) for r in page.rows],
         "next_cursor": page.next.to_token() if page.next is not None else None,

@@ -19,8 +19,11 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
+from fastmcp.tools import Tool
 
 import tai42_skeleton.operations.runs as ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.routers import runs as router
 from tai42_skeleton.runs.models import (
     RunIndexCursor,
@@ -227,6 +230,18 @@ async def test_a_page_with_rows_past_it_answers_the_cursor_its_next_page_reads_a
     assert first["next_cursor"] is not None
     await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="2", cursor=first["next_cursor"])))
     assert store.list_calls[0]["after"] is None
+    assert store.list_calls[1]["after"] == RunIndexCursor(
+        started_at=datetime(2026, 1, 1, 12, tzinfo=UTC), order_key=_ORDER_KEY
+    )
+
+
+async def test_the_tool_door_pages_with_the_next_cursor_its_first_page_answered(store, caller):
+    store.rows = [_row(f"r{i}") for i in range(3)]
+    tool = Tool.from_function(_make_tool(operation_metadata_of(ops.list_runs)), name="list_runs")
+    filters = dict.fromkeys(("preset", "version", "principal", "session", "interaction", "outcome", "t0", "t1"))
+    first = (await tool.run({**filters, "cursor": None, "page_size": 2})).structured_content
+    assert first is not None
+    await tool.run({**filters, "cursor": first["next_cursor"], "page_size": 2})
     assert store.list_calls[1]["after"] == RunIndexCursor(
         started_at=datetime(2026, 1, 1, 12, tzinfo=UTC), order_key=_ORDER_KEY
     )

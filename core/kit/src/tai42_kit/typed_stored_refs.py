@@ -5,8 +5,8 @@ A templated text names stored references; so do the kwargs of a tool call a reco
 model's fields, or a tool input's fields with the values given. A value read on its own is read as
 the registry reads a setting. The platform reads: a templated text; a ``BaseModel`` that does not
 allow extra fields, by its fields; a ``list``, ``tuple``, ``Sequence`` or set by its items; a ``dict``
-or ``Mapping`` by its values; a union by its members. A scalar leaf names nothing. A position of no
-declared type is unreadable; any other position is not read; :func:`stored_ref_positions` names both.
+or ``Mapping`` by its values; a union by its members. A scalar leaf names nothing. A position that takes
+a value of any shape is unreadable; any other position is not read; :func:`stored_ref_positions` names both.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import types
 from collections.abc import Iterable, Iterator, Mapping, MutableSet, Sequence, Set
 from typing import Annotated, Any, Literal, NamedTuple, Union, get_args, get_origin
 
-from pydantic import BaseModel, Json, PydanticSchemaGenerationError, TypeAdapter
+from pydantic import BaseModel, Json, JsonValue, PydanticSchemaGenerationError, TypeAdapter
 from pydantic.errors import PydanticInvalidForJsonSchema
 from pydantic.fields import FieldInfo
 from tai42_contract.template import TemplatedText
@@ -27,7 +27,7 @@ _SEQUENCE_ORIGINS = frozenset({list, tuple, Sequence, set, frozenset, Set, Mutab
 _MAPPING_ORIGINS = frozenset({dict, Mapping})
 _SCALAR_JSON_TYPES = frozenset({"string", "integer", "number", "boolean", "null"})
 
-_UNTYPED = "takes a value of no declared type, so the stored files it names cannot be read; declare its type"
+_UNTYPED = "takes a value of any shape, so the stored files it names cannot be read; declare its type"
 _UNREAD_KIND = (
     "takes a value of a kind the platform does not read; declare it a templated text, a model, a list, a tuple, "
     "a set, a typed mapping or a scalar"
@@ -57,8 +57,8 @@ def _tool_sibling_fault(tool_field: str) -> str:
 class PositionKind(enum.Enum):
     """What a position of a type is to the platform's read of stored references.
 
-    An ``UNREADABLE`` position takes a value of no declared type: the raw value passes through
-    unvalidated and holds no reference. A ``NOT_READ`` position takes a value of a kind the walk does
+    An ``UNREADABLE`` position takes a value of any shape: the raw value passes through as plain data
+    and holds no reference. A ``NOT_READ`` position takes a value of a kind the walk does
     not enter: the value is validated against its declared content and may hold one.
     """
 
@@ -220,20 +220,18 @@ def _generic_positions(origin: Any, args: tuple[Any, ...], path: str, seen: set[
         for member in args:
             yield from _positions(member, path, seen)
     elif origin in _SEQUENCE_ORIGINS:
-        for item in args:
+        for item in args or (Any,):
             if item is not Ellipsis:
                 yield from _positions(item, f"{path}[]", seen)
-    elif origin in _MAPPING_ORIGINS and len(args) == 2:
-        yield from _positions(args[1], f"{path}.*", seen)
+    elif origin in _MAPPING_ORIGINS:
+        yield from _positions(args[1] if len(args) == 2 else Any, f"{path}.*", seen)
     else:
         yield Position(path, PositionKind.NOT_READ, _UNREAD_KIND)
 
 
 def _type_positions(annotation: type, path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
-    if annotation in _SEQUENCE_ORIGINS:
-        yield from _positions(Any, f"{path}[]", seen)
-    elif annotation in _MAPPING_ORIGINS:
-        yield from _positions(Any, f"{path}.*", seen)
+    if annotation in _SEQUENCE_ORIGINS or annotation in _MAPPING_ORIGINS:
+        yield from _generic_positions(annotation, (), path, seen)
     elif issubclass(annotation, TemplatedText):
         yield Position(path, PositionKind.TEMPLATED_TEXT)
     elif issubclass(annotation, BaseModel):
@@ -243,7 +241,7 @@ def _type_positions(annotation: type, path: str, seen: set[type[BaseModel]]) -> 
 
 
 def _positions(annotation: Any, path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
-    if annotation is Any or annotation is object or annotation is Json:
+    if annotation is Any or annotation is object or annotation is Json or annotation is JsonValue:
         yield Position(path, PositionKind.UNREADABLE, _UNTYPED)
         return
     origin = get_origin(annotation)

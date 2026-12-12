@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import typing
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
@@ -11,7 +12,7 @@ from typing import Annotated, Any, Literal, NamedTuple, TypedDict
 
 import pydantic
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, Json, RootModel, SecretStr, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, Json, JsonValue, RootModel, SecretStr, TypeAdapter
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolKwargsOf
 
@@ -35,7 +36,7 @@ _CALL = PositionKind.TOOL_CALL
 _UNREADABLE = PositionKind.UNREADABLE
 _NOT_READ = PositionKind.NOT_READ
 
-_UNTYPED = "takes a value of no declared type, so the stored files it names cannot be read; declare its type"
+_UNTYPED = "takes a value of any shape, so the stored files it names cannot be read; declare its type"
 _UNREAD_KIND = (
     "takes a value of a kind the platform does not read; declare it a templated text, a model, a list, a tuple, "
     "a set, a typed mapping or a scalar"
@@ -183,6 +184,9 @@ class _JsonAny(BaseModel):
         (_AnyWithExtra, "f.payload", _UNREADABLE, _UNTYPED),
         (_JsonAny, "f.payload", _UNREADABLE, _UNTYPED),
         (Json, "f", _UNREADABLE, _UNTYPED),
+        (JsonValue, "f", _UNREADABLE, _UNTYPED),
+        (dict[str, JsonValue], "f.*", _UNREADABLE, _UNTYPED),
+        (JsonValue | None, "f", _UNREADABLE, _UNTYPED),
         (dict[str, Any], "f.*", _UNREADABLE, _UNTYPED),
         (list[Any], "f[]", _UNREADABLE, _UNTYPED),
         (dict, "f.*", _UNREADABLE, _UNTYPED),
@@ -192,6 +196,11 @@ class _JsonAny(BaseModel):
         (frozenset, "f[]", _UNREADABLE, _UNTYPED),
         (Mapping, "f.*", _UNREADABLE, _UNTYPED),
         (Sequence, "f[]", _UNREADABLE, _UNTYPED),
+        (typing.Dict, "f.*", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
+        (typing.List, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
+        (typing.Set, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
+        (typing.FrozenSet, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
+        (typing.Tuple, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
         (_Open, "f", _UNREADABLE, _OPEN_MODEL),
         (_DataclassHolder, "f", _NOT_READ, _UNREAD_KIND),
         (_PydanticDataclassHolder, "f", _NOT_READ, _UNREAD_KIND),
@@ -204,6 +213,9 @@ class _JsonAny(BaseModel):
         "any-with-a-schema-extra",
         "json-any",
         "bare-json",
+        "json-value",
+        "mapping-of-json-values",
+        "optional-json-value",
         "mapping-of-any",
         "list-of-any",
         "bare-dict",
@@ -213,6 +225,11 @@ class _JsonAny(BaseModel):
         "bare-frozenset",
         "bare-mapping",
         "bare-sequence",
+        "bare-typing-dict",
+        "bare-typing-list",
+        "bare-typing-set",
+        "bare-typing-frozenset",
+        "bare-typing-tuple",
         "model-allowing-extra",
         "dataclass",
         "pydantic-dataclass",
@@ -240,8 +257,10 @@ def test_each_position_the_platform_does_not_read_is_named_at_its_path_with_its_
         (Any, None),
         (dict, None),
         (Json, None),
+        (JsonValue, None),
         (frozenset[str], None),
         (TemplatedText | dict[str, Any], ("f.*", _UNTYPED)),
+        (TemplatedText | JsonValue, ("f", _UNTYPED)),
         (TemplatedText | dict, ("f.*", _UNTYPED)),
         (_Open, ("f", _OPEN_MODEL)),
         (TemplatedText | None, None),
@@ -259,8 +278,10 @@ def test_each_position_the_platform_does_not_read_is_named_at_its_path_with_its_
         "any-alone",
         "bare-dict-alone",
         "bare-json-alone",
+        "json-value-alone",
         "frozenset-of-scalars",
         "untyped-mapping-beside-a-text",
+        "json-value-beside-a-text",
         "bare-dict-beside-a-text",
         "model-allowing-extra",
         "text",
@@ -367,8 +388,18 @@ def test_a_sibling_named_by_its_field_name_is_read_whatever_its_alias():
         (int, False),
         (_DataclassHolder | None, False),
         (frozenset[str], False),
+        (JsonValue, False),
     ],
-    ids=["tool-call", "nested-tool-call", "templated-text", "untyped", "scalar", "dataclass", "frozenset-of-scalars"],
+    ids=[
+        "tool-call",
+        "nested-tool-call",
+        "templated-text",
+        "untyped",
+        "scalar",
+        "dataclass",
+        "frozenset-of-scalars",
+        "json-value",
+    ],
 )
 def test_a_type_names_stored_refs_where_it_holds_a_templated_text_or_a_declared_tool_call(annotation, expected):
     assert names_stored_refs(annotation) is expected
