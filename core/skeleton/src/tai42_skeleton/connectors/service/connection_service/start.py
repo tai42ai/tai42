@@ -17,22 +17,19 @@ from tai42_contract.connectors.providers import ConnectorWay
 from tai42_contract.connectors.service import StartConnectResult
 
 from tai42_skeleton.connectors.oauth import state
-from tai42_skeleton.connectors.providers.registry import not_installed_message
 from tai42_skeleton.connectors.service import connection_service as _svc
 
 from .disconnect import revoke_held_grant_returning_vendor_revocation
 from .flow import _start_flow
 from .listing import list_the_acts_entries
 from .persist import _persist, private_slot_conflict, slot_of
-from .validation import _validate_return_url, _validate_sub_services, resolve_way, validate_fields
-
-
-def installed_connector(connector_id: str) -> InstalledConnector:
-    """The installed connector ``connector_id`` names; one no installed item ships is a ``ValueError`` (400)."""
-    try:
-        return _svc.get_connector(connector_id)
-    except KeyError as exc:
-        raise ValueError(not_installed_message(connector_id)) from exc
+from .validation import (
+    _validate_return_url,
+    _validate_sub_services,
+    installed_connector,
+    resolve_way,
+    validate_fields,
+)
 
 
 async def _refuse_a_second_private(entry: InstalledConnector, owner: str) -> None:

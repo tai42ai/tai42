@@ -32086,7 +32086,7 @@
     },
     "/api/connections/{connection_id}/share": {
       "post": {
-        "description": "Mark the connection the deployment's shared one of its connector; the administrator owner's act.\n\nA connection is shared with ``*`` alone: any other ``with`` is a 400. For a ``one`` connector, a\nshare where the deployment shares another replaces that one — its grant revoked at the vendor,\nthe record written its owner's private one in state ``revoked`` with the reason; the shared one\nshared again is answered unchanged.",
+        "description": "Mark the connection the deployment's shared one of its connector; the administrator owner's act.\n\nA connection is shared with ``*`` alone: any other ``with`` is a 400. For a ``one`` connector, a\nshare where the deployment shares another replaces that one — its grant revoked at the vendor,\nthe record written its owner's private one in state ``revoked`` with the reason; the shared one\nshared again is answered unchanged. Any other share of a connection whose connector no installed\nitem ships is a 400.",
         "operationId": "post_api_connections_connection_id_share",
         "parameters": [
           {
@@ -32307,7 +32307,7 @@
     },
     "/api/connections/{connection_id}/unshare": {
       "post": {
-        "description": "Make the deployment's shared connection private to its owner again; the owner's act.\n\nAn owner whose live private connection of a ``one`` connector holds the slot is refused with its\n``409``; a lapsed one holding it is purged by the write.",
+        "description": "Make the deployment's shared connection private to its owner again; the owner's act.\n\nAn owner whose live private connection of a ``one`` connector holds the slot is refused with its\n``409``; a lapsed one holding it is purged by the write. A private connection is answered\nunchanged; any other unshare of one whose connector no installed item ships is a 400.",
         "operationId": "post_api_connections_connection_id_unshare",
         "parameters": [
           {
@@ -32337,6 +32337,16 @@
               }
             },
             "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
           },
           "401": {
             "content": {

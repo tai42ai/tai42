@@ -37,7 +37,8 @@ from .disconnect import disconnect
 from .patch import patch_sub_services
 from .persist import ConcurrentConnectionUpdateError, slot_of
 from .share import write_sharing
-from .start import installed_connector, start_connect, start_reconnect
+from .start import start_connect, start_reconnect
+from .validation import installed_connector
 
 # Re-exported so callers import the lifecycle errors + operations from one place.
 __all__ = [

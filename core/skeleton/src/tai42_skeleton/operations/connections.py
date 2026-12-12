@@ -554,7 +554,8 @@ async def share_connection(connection_id: str, share_with: ShareWith) -> dict[st
     A connection is shared with ``*`` alone: any other ``with`` is a 400. For a ``one`` connector, a
     share where the deployment shares another replaces that one — its grant revoked at the vendor,
     the record written its owner's private one in state ``revoked`` with the reason; the shared one
-    shared again is answered unchanged.
+    shared again is answered unchanged. Any other share of a connection whose connector no installed
+    item ships is a 400.
     """
     return await _share(connection_id, share_with)
 
@@ -562,14 +563,15 @@ async def share_connection(connection_id: str, share_with: ShareWith) -> dict[st
 @operation(
     summary="Unshare a connection",
     tags=["connections"],
-    errors=[ConflictError, NotFoundError, *OWNER_ACT_ERRORS],
+    errors=[BadRequestError, ConflictError, NotFoundError, *OWNER_ACT_ERRORS],
     response_model=SharedRecordView,
 )
 async def unshare_connection(connection_id: str) -> dict[str, Any]:
     """Make the deployment's shared connection private to its owner again; the owner's act.
 
     An owner whose live private connection of a ``one`` connector holds the slot is refused with its
-    ``409``; a lapsed one holding it is purged by the write.
+    ``409``; a lapsed one holding it is purged by the write. A private connection is answered
+    unchanged; any other unshare of one whose connector no installed item ships is a 400.
     """
     return await _share(connection_id, None)
 

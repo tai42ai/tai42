@@ -6,6 +6,8 @@ import pytest
 
 from tai42_skeleton.connectors.service.connection_service.complete import _extract_account_identity
 from tai42_skeleton.connectors.service.connection_service.validation import (
+    MissingWayFieldError,
+    UnknownWayFieldError,
     _validate_return_url,
     _validate_sub_services,
     resolve_way,
@@ -51,14 +53,16 @@ def test_resolve_way_refuses_no_way_named_where_several_are_declared():
 
 def test_validate_fields_refuses_a_key_the_way_does_not_declare():
     way = make_form_stdio_descriptor().ways[0]
-    with pytest.raises(ValueError, match="nope is not a field of way key"):
+    with pytest.raises(UnknownWayFieldError, match=r"^nope is not a field of way key$") as refused:
         validate_fields(way, {"api_key": "k", "nope": "x"})
+    assert (refused.value.key, refused.value.way) == ("nope", "key")
 
 
 def test_validate_fields_refuses_a_missing_required_field():
     way = make_form_stdio_descriptor().ways[0]
-    with pytest.raises(ValueError, match="api_key is required"):
+    with pytest.raises(MissingWayFieldError, match=r"^api_key is required$") as refused:
         validate_fields(way, {})
+    assert (refused.value.key, refused.value.way) == ("api_key", "key")
 
 
 def test_validate_fields_refuses_any_field_on_an_oauth_way():

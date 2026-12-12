@@ -16,8 +16,8 @@ from tai42_skeleton.connectors.service import connection_service as _svc
 from .flow import _start_flow
 from .listing import list_the_acts_entries
 from .persist import _persist
-from .start import _refuse_a_regrant_beside_the_private_one, installed_connector
-from .validation import _validate_return_url, _validate_sub_services, resolve_way
+from .start import _refuse_a_regrant_beside_the_private_one
+from .validation import _validate_return_url, _validate_sub_services, installed_connector, resolve_way
 
 
 def _split_toggled_on(

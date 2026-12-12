@@ -1,15 +1,52 @@
 """Client-input validators for the connection lifecycle.
 
-Return-URL shape, the way a connect names, a form way's fields, sub-service membership and
-launchability.
+The connection's connector installed, return-URL shape, the way a connect names, a form way's
+fields, sub-service membership and launchability.
 """
 
 from __future__ import annotations
 
+from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.providers import ConnectorDescriptor, ConnectorWay
 
+from tai42_skeleton.connectors.providers.registry import not_installed_message
 from tai42_skeleton.connectors.runtime.launch import resolve_mcp_server
+from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.plugins.settings import hosted_ui_settings, is_same_origin_path
+
+
+class WayFieldError(ValueError):
+    """A ``fields`` key refused against a way: ``key`` the field, ``way`` the way's id."""
+
+    def __init__(self, message: str, *, key: str, way: str) -> None:
+        """Carry ``message`` as the refusal's text."""
+        super().__init__(message)
+        self.key = key
+        self.way = way
+
+
+class UnknownWayFieldError(WayFieldError):
+    """A key the way does not declare."""
+
+    def __init__(self, *, key: str, way: str) -> None:
+        """Refuse ``key`` as no field of ``way``."""
+        super().__init__(f"{key} is not a field of way {way}", key=key, way=way)
+
+
+class MissingWayFieldError(WayFieldError):
+    """A required field of the way with no value."""
+
+    def __init__(self, *, key: str, way: str) -> None:
+        """Refuse ``key``, a required field of ``way``, as missing."""
+        super().__init__(f"{key} is required", key=key, way=way)
+
+
+def installed_connector(connector_id: str) -> InstalledConnector:
+    """The installed connector ``connector_id`` names; one no installed item ships is a ``ValueError`` (400)."""
+    try:
+        return _svc.get_connector(connector_id)
+    except KeyError as exc:
+        raise ValueError(not_installed_message(connector_id)) from exc
 
 
 def _validate_return_url(value: str | None) -> str:
@@ -43,17 +80,19 @@ def resolve_way(connector: ConnectorDescriptor, way: str | None) -> ConnectorWay
 
 
 def validate_fields(way: ConnectorWay, fields: dict[str, str]) -> None:
-    """Validate a connect's ``fields`` whole against ``way``'s: each required one present, no other key.
+    """Validate ``fields`` whole against ``way``'s: each required one present, no other key.
 
-    An ``oauth`` way declares no field, so any field given to it is refused the same way.
+    The one rule for a connection's values, a connect's and a credential a setting holds alike; the
+    refusal is typed, so each caller words it. An ``oauth`` way declares no field, so any field given
+    to it is refused the same way.
     """
     declared = {field.key for field in way.credential.fields}
     for key in fields:
         if key not in declared:
-            raise ValueError(f"{key} is not a field of way {way.id}")
+            raise UnknownWayFieldError(key=key, way=way.id)
     for field in way.credential.fields:
         if field.required and not fields.get(field.key):
-            raise ValueError(f"{field.key} is required")
+            raise MissingWayFieldError(key=field.key, way=way.id)
 
 
 def _validate_sub_services(descriptor: ConnectorDescriptor, sub_services: list[str]) -> None:

@@ -9,13 +9,15 @@ from tai42_skeleton.connectors.service import connection_service as _svc
 
 from .persist import _persist, slot_of
 from .replacement import replace_shared_connection
+from .validation import installed_connector
 
 
 async def write_sharing(shared: ConnectionRecord) -> None:
     """Store ``shared``'s ``visibility`` and ``shared_with`` on its stored record, under the connection lock.
 
     Only the sharing fields move, and the slot with them. A record whose sharing already is
-    ``shared``'s is answered unchanged: nothing is written. A share of a ``one`` connector's
+    ``shared``'s is answered unchanged: nothing is written. Any other change of a connection whose
+    connector no installed item ships is refused (``ValueError``, a 400). A share of a ``one`` connector's
     connection where the deployment shares another replaces that one first, lapsed or live
     (:func:`replace_shared_connection`); a share that loses the shared slot to another share
     meanwhile replaces that one in turn.
@@ -24,6 +26,7 @@ async def write_sharing(shared: ConnectionRecord) -> None:
         record, started_blob = await _svc.load_record_with_blob(shared.connection_id)
         if (record.visibility, record.shared_with) == (shared.visibility, shared.shared_with):
             return
+        installed_connector(record.connector_id)
         updated = record.rewritten({"visibility": shared.visibility, "shared_with": shared.shared_with})
         slot = slot_of(updated)
         while True:
