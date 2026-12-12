@@ -323,11 +323,14 @@ async def kwargs_references(
 async def setting_references(setting: StoredRefSetting) -> list[RegistryReference]:
     """Every name ``setting``'s value names, each at its path under the setting's field, in document order.
 
-    A value its type refuses raises the parse's ``ValidationError``; one the walk cannot read raises
-    ``ValueError`` naming the setting and each refused position; an extractor fault raises
-    ``ExtractorFaultError``.
+    A value its type refuses, or one the walk cannot read, raises ``ValueError`` naming the setting
+    and each refusal, quoting no value; an extractor fault raises ``ExtractorFaultError``.
     """
-    value = TypeAdapter(setting.annotation).validate_json(setting.raw)
+    try:
+        value = TypeAdapter(setting.annotation).validate_json(setting.raw)
+    except ValidationError as exc:
+        refusals = refusals_text(setting.annotation, exc)
+        raise ValueError(f"setting {setting.env_var} is not a valid value: {refusals}") from exc
     try:
         return await typed_references(list(typed_stored_refs(value, "")), setting.site)
     except ValueError as exc:

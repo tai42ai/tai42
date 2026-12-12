@@ -33,8 +33,8 @@ class StoredObjectHeldError(Exception):
 class HolderUnreadableError(Exception):
     """A delete refused because a holder of what it would remove could not be read.
 
-    The text carries only the fault's type name, never its message (a settings validation
-    error quotes the value); the fault is the cause. Nothing was deleted.
+    The text carries only the fault's type name, never its message (a raw parse error quotes
+    the value); the fault is the cause. Nothing was deleted.
     """
 
     __tai_error_kind__ = ErrorKind.UPSTREAM_ERROR

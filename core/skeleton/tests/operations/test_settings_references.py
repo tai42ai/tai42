@@ -6,7 +6,6 @@ import json
 from collections.abc import Awaitable, Callable
 
 import pytest
-from pydantic import ValidationError
 
 from tai42_skeleton.operations.reference_graph import settings_references
 
@@ -106,10 +105,17 @@ def test_a_tool_call_whose_nullable_kwargs_are_null_is_read_as_a_call_with_no_kw
     _run(body)
 
 
-def test_a_value_its_type_refuses_raises_the_parse_s_error() -> None:
+def test_a_value_its_type_refuses_raises_naming_the_setting_and_each_position() -> None:
     async def body() -> None:
-        with pytest.raises(ValidationError, match="takes 'content' or 'id', not both"):
+        with pytest.raises(ValueError, match=f"(?s)^setting {PROMPT_ENV} is not a valid value: .*'content' or 'id'"):
             await settings_references({PROMPT_ENV: '{"id": "x/a", "content": ".a"}'})
+        raw = json.dumps({"child": {"prompt": {"id": "x/a", "content": "x/hidden"}}, "label": ["x/label"]})
+        with pytest.raises(ValueError, match=f"^setting {SHAPE_ENV} is not a valid value: ") as refused:
+            await settings_references({SHAPE_ENV: raw})
+        text = str(refused.value)
+        assert "label: Input should be a valid string" in text
+        assert "child.prompt: Value error, a templated text takes 'content' or 'id', not both" in text
+        assert "x/label" not in text
 
     _run(body)
 

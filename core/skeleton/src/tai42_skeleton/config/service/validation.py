@@ -67,7 +67,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
-    from tai42_skeleton.operations.reference_check import RegistryReference
 
 logger = logging.getLogger(__name__)
 
@@ -151,19 +150,6 @@ def _extension_combos(manifest: Manifest) -> Iterator[tuple[str, str, list[Exten
     for tool, combos in manifest.api_tools.extensions.items():
         for index, combo in enumerate(combos):
             yield f"api_tools.extensions[{tool}][{index}]", tool, combo
-
-
-async def _setting_references(setting: StoredRefSetting) -> list[RegistryReference]:
-    """Every name ``setting``'s value names (:func:`setting_references`).
-
-    A value its type refuses, or one the walk cannot read, raises ``ValueError`` naming the setting
-    and each refusal, quoting no value.
-    """
-    try:
-        return await setting_references(setting)
-    except ValidationError as exc:
-        refusals = refusals_text(setting.annotation, exc)
-        raise ValueError(f"setting {setting.env_var} is not a valid value: {refusals}") from exc
 
 
 async def _relieved_names(before: StoredRefSetting) -> set[str]:
@@ -441,7 +427,7 @@ class _ValidationMixin(_ConfigServiceBase):
             before = current.get(setting.env_var)
             if before is not None and before.raw == setting.raw:
                 continue
-            refs = await _setting_references(setting)
+            refs = await setting_references(setting)
             unresolved += [
                 f"setting {setting.env_var}: {line}"
                 for line in await reference_fault_lines(ref for ref in refs if ref.registry != "template")
