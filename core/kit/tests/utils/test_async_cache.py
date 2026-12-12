@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from cachetools import TTLCache
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils import async_cache
 from tai42_kit.utils.async_cache import AsyncCache
 
@@ -112,9 +112,8 @@ async def test_a_value_past_its_ttl_is_loaded_again() -> None:
     loads = _Loads()
 
     await cache.get_or_load("a", loads.of("a"))
-    await asyncio.sleep(0.3)
-
-    assert cache.currsize == 0
+    # The TTL runs on the cache's own monotonic clock, which no virtual loop drives.
+    await poll_until(lambda: cache.currsize == 0)
     await cache.get_or_load("a", loads.of("a"))
     assert loads.keys == ["a", "a"]
 

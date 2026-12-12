@@ -13,8 +13,6 @@ from typing import Any
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-# Budget for an event that must NOT fire (short: proves non-progress cheaply).
-_STAYS_CLEAR = 0.2
 # How long a holder keeps the lock in the overlap tests.
 _HOLD = 0.3
 
@@ -124,7 +122,7 @@ async def test_a_hold_cancelled_while_waiting_leaves_the_lock_free_and_its_threa
     await asyncio.wait_for(holding, WAIT_TIMEOUT_S)
     assert not lock.locked
 
-    async with asyncio.timeout(_STAYS_CLEAR * 5), lock.held():
+    async with asyncio.timeout(WAIT_TIMEOUT_S), lock.held():
         entered.append("later holder")
     assert entered == ["later holder"]
     await poll_until(lambda: _lock_threads() == 0)
@@ -180,7 +178,7 @@ async def test_a_forked_childs_reset_leaves_a_held_lock_free_and_takeable() -> N
     lock.reset_after_fork()
     assert not lock.locked
     entered: list[bool] = []
-    async with asyncio.timeout(_STAYS_CLEAR * 5), lock.held():
+    async with asyncio.timeout(WAIT_TIMEOUT_S), lock.held():
         entered.append(lock.locked)
     assert entered == [True]
     release.set()
@@ -212,9 +210,8 @@ async def test_the_loop_keeps_turning_while_a_holder_waits() -> None:
     waiting = asyncio.create_task(waiter())
     await poll_until(lambda: len(lock._queue) == 1)
     counting = asyncio.create_task(sibling())
-    await asyncio.sleep(_STAYS_CLEAR)
+    await poll_until(lambda: ticks >= 5)
     assert not waiting.done()
-    assert ticks >= 5
     counting.cancel()
     release.set()
     await asyncio.wait_for(asyncio.gather(holding, waiting), WAIT_TIMEOUT_S)

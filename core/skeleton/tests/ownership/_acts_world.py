@@ -28,8 +28,8 @@ from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
-from tests._store_sql import execute_store_sql, fetch_store_value
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
 
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -46,8 +46,6 @@ from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindSt
 from ._held import Held
 
 OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-_WAITING_ON_A_LOCK = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
 
 
 class Link(OwnedRecord):
@@ -136,11 +134,10 @@ def acting_as(principal: str | None) -> Iterator[None]:
 
 
 async def _until_finished_or_waiting(task: asyncio.Task[Any]) -> None:
-    for _ in range(500):
-        if task.done() or await column(_WAITING_ON_A_LOCK):
-            return
-        await asyncio.sleep(0.02)
-    raise AssertionError("the second act neither finished nor waited on a lock")
+    async def finished_or_waiting() -> bool:
+        return task.done() or await advisory_lock_waiters() > 0
+
+    await poll_until(finished_or_waiting)
 
 
 async def interleave(held: Held, first: Awaitable[Any], second: Callable[[], Awaitable[Any]]) -> tuple[Any, Any]:

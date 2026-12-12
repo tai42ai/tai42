@@ -13,6 +13,7 @@ from contextlib import nullcontext
 
 import pytest
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
@@ -165,8 +166,8 @@ async def test_an_id_past_its_ttl_is_read_again_with_an_unbounded_size(monkeypat
     await manager.render_by_id("b.j2", {"y": 1})
     assert manager.get_cache_info() == (2, None)
 
-    await asyncio.sleep(1.3)
-    assert compiled_cache_size(manager) == 0
+    # The TTL runs on the compiled cache's own monotonic clock, which no virtual loop drives.
+    await poll_until(lambda: compiled_cache_size(manager) == 0)
     await manager.render_by_id("a.j2", {"x": 2})
     assert store.loads == ["a.j2", "b.j2", "a.j2"]
     assert compiled_cache_size(manager) == 1

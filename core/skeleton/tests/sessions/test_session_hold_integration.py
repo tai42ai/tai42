@@ -20,6 +20,7 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tests._store_sql import a_statement_waits_on_a_lock
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session
@@ -44,7 +45,6 @@ from .conftest import (
     ENGINE_ORIGIN,
     LISTENER_LOST,
     SessionWorld,
-    a_statement_waits_on_a_row_lock,
     before_the_release,
     cancelled_while_ending,
     commands_taken_by,
@@ -230,7 +230,7 @@ async def test_a_command_written_as_the_holder_releases_is_taken_up_by_its_sende
         sending = asyncio.create_task(close_session(session_id))
 
     async def behind_the_release_or_sent() -> bool:
-        return sending.done() or await a_statement_waits_on_a_row_lock()
+        return sending.done() or await a_statement_waits_on_a_lock()
 
     await world.until(behind_the_release_or_sent)
     commit.set()

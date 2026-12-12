@@ -415,9 +415,9 @@ async def as_the_owner[T](coro: Coroutine[Any, Any, T]) -> T:
         return await coro
 
 
-def on_loop(loop: asyncio.AbstractEventLoop, coro: Any, timeout: float = 30.0) -> Any:
+def on_loop(loop: asyncio.AbstractEventLoop, coro: Any) -> Any:
     """Run ``coro`` on ``loop`` from this (non-loop) thread and return its result."""
-    return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout)
+    return asyncio.run_coroutine_threadsafe(coro, loop).result(WAIT_TIMEOUT_S)
 
 
 def bind_as_serving(state: LifecycleState, loop: asyncio.AbstractEventLoop) -> None:
@@ -426,4 +426,4 @@ def bind_as_serving(state: LifecycleState, loop: asyncio.AbstractEventLoop) -> N
     async def _bind() -> None:
         state.bind_serving_loop()
 
-    on_loop(loop, _bind(), timeout=WAIT_TIMEOUT_S)
+    on_loop(loop, _bind())

@@ -26,6 +26,7 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy, report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tests._store_sql import a_statement_waits_on_a_lock
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import stop_session
@@ -46,7 +47,6 @@ from tai42_skeleton.tools.retry import ToolRetryRegistry
 from .conftest import (
     BridgeWriteThrough,
     SessionWorld,
-    a_statement_waits_on_a_row_lock,
     bridge_call_ended,
     bridge_writes_through,
     cancelled_while_ending,
@@ -886,7 +886,7 @@ async def test_a_holder_ended_past_the_bound_while_its_turn_s_stop_waits_lets_th
         calling = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "stopped"}))
         await world.until(lambda: _began(probe_tools))
         assert await stop_session(session_id) == {"turn": 1}
-        await world.until(a_statement_waits_on_a_row_lock)
+        await world.until(a_statement_waits_on_a_lock)
         call_task = holder.held.bridge_calls["c-1"].task
         stopping = await _ended_past_the_bound(world, task)
     await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
@@ -917,7 +917,7 @@ async def test_a_holder_ended_past_the_bound_while_its_hold_s_end_waits_lets_a_c
     dispatching_task = holder.held.bridge_calls["c-2"].task
     async with _turn_row_held(session_id, 1):
         ending = asyncio.create_task(bridge.call("c-1", _ECHO, {"payload": "whole"}))
-        await world.until(a_statement_waits_on_a_row_lock)
+        await world.until(a_statement_waits_on_a_lock)
         ending_task = holder.held.bridge_calls["c-1"].task
         stopping = await _ended_past_the_bound(world, task)
         assert not ending_task.done()
@@ -949,7 +949,7 @@ async def test_a_take_over_ended_past_the_bound_in_a_lost_call_s_end_writes_none
     async with _turn_row_held(session_id, 1):
         assert await hold_and_serve(session_id) is not None
         task = _HOLDERS[session_id][1]
-        await world.until(a_statement_waits_on_a_row_lock)
+        await world.until(a_statement_waits_on_a_lock)
         stopping = await _ended_past_the_bound(world, task)
         await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
     assert task.cancelled()
@@ -987,7 +987,7 @@ async def test_a_holder_ended_past_the_bound_whose_call_s_end_then_fails_logs_th
     refused = RuntimeError("the run index refused the entry")
     async with _turn_row_held(session_id, 1):
         ending = asyncio.create_task(bridge.call("c-1", _ECHO, {"payload": "refused"}))
-        await world.until(a_statement_waits_on_a_row_lock)
+        await world.until(a_statement_waits_on_a_lock)
         _entries_refused(monkeypatch, turn_run_id(session_id, 1), refused)
         stuck = the_drain_s_next_read_sticks(monkeypatch)
         holder.poke()

@@ -159,6 +159,7 @@ def _notes(error: BaseException) -> list[str]:
     return list(getattr(error, "__notes__", []))
 
 
+@in_virtual_time
 async def test_a_work_that_returns_is_released_while_its_claim_is_renewed() -> None:
     frame = _Frame()
     renewals = 0
@@ -169,7 +170,7 @@ async def test_a_work_that_returns_is_released_while_its_claim_is_renewed() -> N
         return True
 
     async def work() -> str:
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.045)
         return "done"
 
     async def release(result: str) -> bool:
@@ -180,7 +181,8 @@ async def test_a_work_that_returns_is_released_while_its_claim_is_renewed() -> N
         await asyncio.wait_for(_held(frame, work, renew=renew, release=release, timeout_seconds=0.03), WAIT_TIMEOUT_S)
         == "done"
     )
-    assert renewals >= 2
+    # A renewal every third of the 0.03 s timeout: four land within the work's 0.045 s.
+    assert renewals == 4
     assert frame.log == ["release done"]
 
 

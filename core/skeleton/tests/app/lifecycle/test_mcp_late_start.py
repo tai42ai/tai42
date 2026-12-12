@@ -250,9 +250,7 @@ def test_a_reload_from_the_serving_loop_after_a_job_driven_rebuild_binds_and_joi
     with owner_loop() as loop, job_loop() as job:
         bind_as_serving(m, loop)
         job.run(reload_gate.run(functools.partial(_listing_of_rebuild, m), reimports=False))
-        result = on_loop(
-            loop, reload_gate.run(functools.partial(m._reload_mcp, "svc"), reimports=False), timeout=WAIT_TIMEOUT_S
-        )
+        result = on_loop(loop, reload_gate.run(functools.partial(m._reload_mcp, "svc"), reimports=False))
         assert result["status"] == "ok"
         assert m._mcp_bound_tools["svc"] == {"svc_t"}
 

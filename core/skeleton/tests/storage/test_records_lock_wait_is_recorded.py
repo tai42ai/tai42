@@ -126,7 +126,7 @@ async def test_a_job_waiting_on_a_held_record_parks_its_span_and_counts_again_be
             inside.append(fork_gate.live_spans)
 
     task = asyncio.create_task(_job())
-    await asyncio.sleep(_STAYS_CLEAR)
+    await poll_until(lambda: records.waiting[FILE] == 1)
     assert fork_gate.live_spans == 0, "a job waiting on the records lock holds a re-import up"
     await elsewhere.let_go()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -377,7 +377,7 @@ async def test_a_span_counting_again_past_its_bound_is_logged_at_error_and_the_r
 
     with caplog.at_level(logging.ERROR):
         task = asyncio.create_task(_job())
-        await asyncio.sleep(_STAYS_CLEAR)
+        await poll_until(lambda: records.waiting[FILE] == 1)
         await exclusive_fork_gate.hold()
         await elsewhere.let_go()
         await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -403,7 +403,7 @@ async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_rec
             ran.append(True)
 
     task = asyncio.create_task(_job())
-    await asyncio.sleep(_STAYS_CLEAR)
+    await poll_until(lambda: records.waiting[FILE] == 1)
     await exclusive_fork_gate.hold()
     await elsewhere.let_go()
     await poll_until(lambda: records._locks[FILE].locked())

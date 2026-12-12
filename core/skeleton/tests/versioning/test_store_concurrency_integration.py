@@ -29,7 +29,8 @@ from tai42_contract.versioning.errors import DocumentExistsError
 from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tai42_kit.time_testing import poll_until
+from tests._store_sql import a_statement_waits_on_a_lock, execute_store_sql
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import skeleton_entry
@@ -77,10 +78,9 @@ async def test_concurrent_editor_reads_committed_body_no_spurious_404(real_store
             await store.save_version(kind, name, {"gen": 2}, tx=tx)
             lock_held.set()
             await reader_started.wait()
-            # Give the second editor's FOR UPDATE statement time to reach Postgres and
-            # block on the lock BEFORE this transaction commits — the exact race that trips
-            # the JOIN's EvalPlanQual hazard.
-            await asyncio.sleep(0.5)
+            # The second editor's FOR UPDATE statement blocks on the lock BEFORE this
+            # transaction commits — the exact race that trips the JOIN's EvalPlanQual hazard.
+            await poll_until(a_statement_waits_on_a_lock)
 
     async def second_editor() -> dict:
         await lock_held.wait()
@@ -117,9 +117,9 @@ async def test_concurrent_seed_claims_converge_on_the_winner(real_store):
             await store.create(kind, name, winner_body, tx=tx)
             claimed.set()
             await loser_started.wait()
-            # Let the loser's INSERT reach Postgres and block on this uncommitted index
-            # entry BEFORE this transaction commits — the exact concurrent-boot race.
-            await asyncio.sleep(0.5)
+            # The loser's INSERT blocks on this uncommitted index entry BEFORE this
+            # transaction commits — the exact concurrent-boot race.
+            await poll_until(a_statement_waits_on_a_lock)
 
     async def losing_replica() -> dict:
         await claimed.wait()

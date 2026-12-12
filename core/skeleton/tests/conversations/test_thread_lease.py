@@ -189,7 +189,6 @@ async def test_headline_without_the_lease_loses_an_update(fake):
     await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
     await _aio.wait_for(b_in.wait(), WAIT_TIMEOUT_S)
     # Both turns entered concurrently and read the same empty parent.
-    await _aio.sleep(0.05)
     hold.set()
     await _aio.wait_for(_aio.gather(ta, tb), WAIT_TIMEOUT_S)
 

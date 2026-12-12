@@ -35,6 +35,7 @@ from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError
 from tai42_kit.llm.checkpoint.envelope import envelope_reference
 from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDIS_VALUE_KEY_PREFIX
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import poll_until
 
 from ._delta_reducer import extend_with_writes
 from ._real_redis import REAL_REDIS_ENV
@@ -385,9 +386,12 @@ async def test_the_values_expire_with_the_threads_retention(redis_store: Store) 
     saved, _previous = await put_checkpoint(short, _config(thread_id), None, {"docs": DOCS}, {"docs": "1"})
     await short.aput_writes(saved, [("docs", {"d9": _doc(9)})], task_id="task-1")
     assert len(await redis_store.digests(thread_id)) == 4
-    await asyncio.sleep(4.5)
-    assert await _value_ttls(redis_store, thread_id) == {}
-    assert await short.aget_tuple(_config(thread_id)) is None
+
+    async def expired() -> bool:
+        return await _value_ttls(redis_store, thread_id) == {} and await short.aget_tuple(_config(thread_id)) is None
+
+    # Redis keeps the retention on its own clock.
+    await poll_until(expired)
 
 
 # --------------------------------------------------------------------------- #

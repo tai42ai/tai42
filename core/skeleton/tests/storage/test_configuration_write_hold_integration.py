@@ -29,8 +29,8 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
-from tests._store_sql import execute_store_sql, fetch_store_value
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
 
 import tai42_skeleton.versioning.backup as versioning_backup
 import tai42_skeleton.versioning.store as versioning_store
@@ -596,6 +596,18 @@ async def _role_naming(role_ids: list[int], token: str, resource_id: str) -> str
     return role
 
 
+async def _advisory_lock_waiters_are(count: int) -> None:
+    async def queued() -> bool:
+        return await advisory_lock_waiters() == count
+
+    await poll_until(queued)
+
+
+async def _guard_connection_waiters_are(store: PostgresAccessControlStore, count: int) -> None:
+    pool = await store._guard_pool()
+    await poll_until(lambda: pool.get_stats()["requests_waiting"] == count)
+
+
 def _guarded_writes(governed: str, body: dict[str, Any], count: int) -> list[asyncio.Task[Any]]:
     """``count`` guarded policy writes of ``governed``, each started now and waiting on the principal guard."""
     return [
@@ -740,7 +752,7 @@ async def test_with_one_connection_a_store_read_completes_while_two_guard_takers
     first = asyncio.ensure_future(holder())
     await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
     second = asyncio.ensure_future(queued())
-    await asyncio.sleep(ARRIVAL_SECONDS)
+    await _guard_connection_waiters_are(store, 1)
 
     row = await asyncio.wait_for(store.get_principal(maker), WAIT_TIMEOUT_S)
 
@@ -781,17 +793,27 @@ async def test_more_takers_than_the_pool_holds_each_get_the_key_in_arrival_order
 ) -> None:
     store = PostgresAccessControlStore()
     entered: list[int] = []
+    release = [asyncio.Event() for _ in range(pool_size + 1)]
 
     async def taker(index: int) -> None:
         async with store.principal_guard_txn():
             entered.append(index)
-            await asyncio.sleep(ARRIVAL_SECONDS / 5)
+            await release[index].wait()
 
-    tasks: list[asyncio.Task[None]] = []
-    for index in range(pool_size + 1):
+    # The first taker holds the key; each next one holds a connection and queues on the key, and the
+    # last one, with every connection held, queues for a connection.
+    tasks = [asyncio.ensure_future(taker(0))]
+    await poll_until(lambda: entered == [0])
+    for index in range(1, pool_size):
         tasks.append(asyncio.ensure_future(taker(index)))
-        await asyncio.sleep(ARRIVAL_SECONDS / 10)
+        await _advisory_lock_waiters_are(index)
+    tasks.append(asyncio.ensure_future(taker(pool_size)))
+    await _guard_connection_waiters_are(store, 1)
 
+    for index in range(pool_size):
+        release[index].set()
+        await poll_until(lambda index=index: entered == list(range(index + 2)))
+    release[pool_size].set()
     await asyncio.wait_for(asyncio.gather(*tasks), WAIT_TIMEOUT_S)
     assert entered == list(range(pool_size + 1))
 
@@ -838,7 +860,7 @@ async def test_a_taker_cancelled_while_it_waits_for_the_key_frees_its_connection
     first = asyncio.ensure_future(holder())
     await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
     cancelled = asyncio.ensure_future(waiter())
-    await asyncio.sleep(ARRIVAL_SECONDS)
+    await _advisory_lock_waiters_are(1)
     cancelled.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cancelled

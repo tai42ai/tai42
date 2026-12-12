@@ -29,3 +29,21 @@ async def fetch_store_value(sql: QueryNoTemplate, params: tuple = (), *, compone
         await cur.execute(sql, params)
         row = await cur.fetchone()
     return None if row is None else row[0]
+
+
+async def a_statement_waits_on_a_lock(*, component: str = SKELETON_COMPONENT) -> bool:
+    """Whether a statement on ``component``'s database waits on a lock another transaction holds."""
+    waiting = await fetch_store_value(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        component=component,
+    )
+    return bool(waiting)
+
+
+async def advisory_lock_waiters(*, component: str = SKELETON_COMPONENT) -> int:
+    """How many of ``component``'s database sessions wait for an advisory lock now."""
+    waiting = await fetch_store_value(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted", component=component
+    )
+    assert isinstance(waiting, int)
+    return waiting

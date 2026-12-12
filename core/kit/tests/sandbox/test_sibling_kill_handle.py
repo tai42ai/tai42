@@ -625,6 +625,7 @@ async def test_after_a_kill_that_found_nothing_running_a_reader_slower_than_the_
     assert items == [*_SIX_CHUNKS, SandboxStreamExit(exit_code=0)]
 
 
+@in_virtual_time
 async def test_output_that_arrives_while_a_slow_reader_is_away_is_read_without_spending_the_grace() -> None:
     handle = _QueueExecHandle(kill_result=KillResult(KillOutcome.NOTHING_RUNNING))
     await handle.kill()
@@ -643,6 +644,7 @@ async def test_output_that_arrives_while_a_slow_reader_is_away_is_read_without_s
     assert items == [*_SIX_CHUNKS, SandboxStreamExit(exit_code=0)]
 
 
+@in_virtual_time
 async def test_the_grace_counts_every_wait_on_the_stream_together() -> None:
     # The command runs on after the kill, writing a little at a time: no one wait reaches the
     # grace, but together they do.
@@ -661,7 +663,8 @@ async def test_the_grace_counts_every_wait_on_the_stream_together() -> None:
 
     with pytest.raises(SandboxError, match=r"^the stream stayed open after the kill$"):
         await _drain()
-    assert 0 < len(received) < 19
+    # Each tick costs the reader 0.4 of the grace in waiting: two spend 0.8 of it, and the third lands past its end.
+    assert len(received) == 2
 
 
 @in_virtual_time

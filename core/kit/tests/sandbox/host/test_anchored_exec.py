@@ -444,14 +444,12 @@ def _is_open(fd: int) -> bool:
     return True
 
 
-@pytest.mark.parametrize("cancelled_after", [0, 0.05], ids=["at-its-first-await", "while-it-waits-for-data"])
-async def test_a_cancelled_report_read_closes_its_end_while_the_writer_still_holds_its_own(
-    cancelled_after: float,
-) -> None:
+async def test_a_cancelled_report_read_closes_its_end_while_the_writer_still_holds_its_own() -> None:
     report, writer = os.pipe()
     try:
         reading = asyncio.ensure_future(anchored_exec.read_to_eof(report))
-        await asyncio.sleep(cancelled_after)
+        # One turn of the loop: the read's first step finds the pipe empty and parks at its wait for data.
+        await asyncio.sleep(0)
         reading.cancel()
         with pytest.raises(asyncio.CancelledError):
             await reading

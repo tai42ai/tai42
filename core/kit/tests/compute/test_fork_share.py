@@ -259,8 +259,8 @@ class _Parent:
             loop.remove_reader(self._pidfd)
 
 
-def _ends_its_parent_mid_job() -> object:
-    """In a child of a sharing process: end the parent during a job, then run another job."""
+def _ends_its_parent_mid_job(before_the_kill: Callable[[], None]) -> object:
+    """In a child of a sharing process: ``before_the_kill()``, end the parent during a job, then run another job."""
 
     async def outcome(job: Awaitable[object]) -> str:
         try:
@@ -274,6 +274,7 @@ def _ends_its_parent_mid_job() -> object:
             # The parent is killed once the job is in a worker, which holds it until its answer is in: an
             # answer that waited for the job's end never comes.
             async with a_job_holding_its_worker(compute_pool().run, Path(scratch)) as held:
+                before_the_kill()
                 os.kill(parent.pid, signal.SIGKILL)
                 seen = [await outcome(held)]
             # The next job is sent once the parent has closed its sockets.
@@ -285,33 +286,16 @@ def _ends_its_parent_mid_job() -> object:
 
 
 def test_a_child_whose_sharing_parent_ended_gets_compute_pool_unavailable_error() -> None:
-    def body() -> object:
-        # The sharing process is killed by its child, so the child reports to this process directly.
-        read_fd, write_fd = os.pipe()
-        sharing = os.fork()
-        if sharing == 0:  # pragma: no cover - the sharing process, killed by its child
-            try:
-                os.close(read_fd)
-                share_compute_pool()
-                _worker_pid()
-                child = os.fork()
-                if child == 0:
-                    code = 1
-                    try:
-                        code = report_to(write_fd, _ends_its_parent_mid_job)
-                    finally:
-                        os._exit(code)
-                os.close(write_fd)
-                time.sleep(0.1)
-                fork_child(lambda: time.sleep(5))  # a sibling forked while the first child's job runs
-                time.sleep(30)
-            finally:
-                os._exit(1)
-        os.close(write_fd)
-        seen, sharing_exit = report_and_exit(read_fd, sharing)
-        return {"seen": seen, "sharing_exit": sharing_exit}
+    # A sibling is forked in the sharing process while the child's job runs there.
+    def child(pids: int) -> object:
+        paused: list[int] = []
+        try:
+            return _ends_its_parent_mid_job(before_the_kill=lambda: paused.append(_paused_pid_read_from(pids)))
+        finally:
+            for pid in paused:
+                os.kill(pid, signal.SIGKILL)
 
-    assert in_forked_process(body) == {
+    assert _a_child_ends_its_sharing_parent(_fork_a_paused_child_once_a_job_is_received, child) == {
         "seen": [
             _no_result_for(_HELD_JOB),
             "the process holding the compute pool is gone; _operator.add cannot run",
@@ -644,6 +628,24 @@ def _paused_pid_read_from(pids: int) -> int:
     return int(os.read(pids, 64).split()[0])
 
 
+def _fork_a_paused_child_once_a_job_is_received(pid_to: int) -> None:
+    """Make ``recvmsg`` fork a paused child, its pid written to ``pid_to``, once it received a job's socket.
+
+    The call waits a second at most for another thread's fork, so the fork lands while the received socket
+    is in hand, or as soon as the receiving lets it.
+    """
+    forks: list[int] = []
+    receive = socket.socket.recvmsg
+
+    def receive_then_fork(end: socket.socket, *args: object) -> tuple[bytes, list[tuple[int, int, bytes]], int, object]:
+        received = receive(end, *args)  # type: ignore[arg-type]
+        if received[1]:
+            _from_another_thread(lambda: _fork_a_paused_child(forks, pid_to), wait=1)
+        return received
+
+    socket.socket.recvmsg = receive_then_fork  # type: ignore[method-assign,assignment]
+
+
 def _a_child_ends_its_sharing_parent(arm: Callable[[int], None], child: Callable[[int], object]) -> object:
     """What ``child(pids)`` returned, run in a child of a sharing process it ends.
 
@@ -739,23 +741,6 @@ def test_a_grandchild_forked_by_another_thread_while_a_job_is_sent_leaves_a_kill
 
 
 def test_a_child_forked_by_another_thread_while_a_job_is_received_leaves_that_job_failing_at_once() -> None:
-    # The sharing process's call to ``recvmsg`` waits, a second at most, for another thread to
-    # fork once it received a job's socket, so the fork lands while the received socket is in
-    # hand, or as soon as the receiving lets it.
-    def arm(pid_to: int) -> None:
-        forks: list[int] = []
-        receive = socket.socket.recvmsg
-
-        def receive_then_fork(
-            end: socket.socket, *args: object
-        ) -> tuple[bytes, list[tuple[int, int, bytes]], int, object]:
-            received = receive(end, *args)  # type: ignore[arg-type]
-            if received[1]:
-                _from_another_thread(lambda: _fork_a_paused_child(forks, pid_to), wait=1)
-            return received
-
-        socket.socket.recvmsg = receive_then_fork  # type: ignore[method-assign,assignment]
-
     def child(pids: int) -> object:
         # The paused child has landed before the parent is killed.
         paused: list[int] = []
@@ -767,7 +752,7 @@ def test_a_child_forked_by_another_thread_while_a_job_is_received_leaves_that_jo
             for pid in paused:
                 os.kill(pid, signal.SIGKILL)
 
-    assert _a_child_ends_its_sharing_parent(arm, child) == _KILLED_MID_JOB
+    assert _a_child_ends_its_sharing_parent(_fork_a_paused_child_once_a_job_is_received, child) == _KILLED_MID_JOB
 
 
 def test_a_child_forked_while_the_share_starts_leaves_a_later_childs_job_failing_once_the_parent_ended() -> None:

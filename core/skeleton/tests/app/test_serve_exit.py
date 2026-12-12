@@ -193,10 +193,11 @@ async def test_an_sse_reply_handed_to_its_stream_before_the_graceful_stop_is_wri
     monkeypatch: pytest.MonkeyPatch, sigterms_after_serve: list[int]
 ) -> None:
     # The client stops reading the session stream after its calls. A large reply fills the
-    # socket buffers, so the stream's write of it waits on the client's reads, and the held
-    # call's reply, handed to the stream after it, waits behind that write. The stop begins
-    # after both hand-offs, and the client reads again only once the response library's
-    # stream watch has polled its flag past the signal.
+    # socket buffers, so the stream's write of it waits on the client's reads. The stop begins
+    # once both tools' bodies have returned, and it waits for each call until its reply is
+    # written, so both replies arrive whether the signal meets the held reply before or behind
+    # the large write. The client reads again only once the response library's stream watch
+    # has polled its flag past the signal.
     install_access_control(monkeypatch)
     async with served(monkeypatch, SSE_MANIFEST, transport="sse", timeout_graceful_shutdown=SHUTDOWN_CAP_S) as running:
         arm_serve_exit(ExitDrain(), _StopsBegan())

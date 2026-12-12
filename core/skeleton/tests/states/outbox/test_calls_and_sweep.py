@@ -150,8 +150,7 @@ async def test_a_claim_taken_over_cancels_the_running_call(
     probe.gate = asyncio.Event()
     row = await _calls_row(bed, ("echo", {}))
     runner = asyncio.create_task(run_calls(bed.svc, row))
-    while not probe.applied:
-        await asyncio.sleep(0.02)
+    await poll_until(lambda: bool(probe.applied))
     await execute("UPDATE state_outbox SET claimed_by = 'other' WHERE id = %s", (row,))
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.states.outbox.apply"):
         await asyncio.wait_for(runner, WAIT_TIMEOUT_S)
@@ -230,8 +229,8 @@ async def test_on_the_serving_loop_a_readers_help_along_never_waits_for_the_call
     applied_by: list[str] = []
 
     async def _slow_fast_path(service: Any, row_id: int, *, deadline: float | None = None) -> Any:
-        if deadline is None:  # the fast path's root task: let the reader's help-along win the record part
-            await asyncio.sleep(0.2)
+        if deadline is None:  # the fast path's root task: the reader's help-along wins the record part
+            await poll_until(lambda: bool(applied_by))
         outcome = await real_apply_row(service, row_id, deadline=deadline)
         applied_by.append(f"{'reader' if deadline is not None else 'fast'}:{outcome.outcome}")
         return outcome
@@ -249,8 +248,7 @@ async def test_on_the_serving_loop_a_readers_help_along_never_waits_for_the_call
     assert record.data == {"n": 1}
     assert applied_by[0] == "reader:applied"
     assert probe.applied == []  # the call has not run on the reader's wait
-    while not probe.applied:
-        await asyncio.sleep(0.02)
+    await poll_until(lambda: bool(probe.applied))
     assert probe.applied == [({"target": "echo", "arguments": {}}, f"{row}:0")]
     probe.gate.set()
     await asyncio.gather(*in_flight_tasks())

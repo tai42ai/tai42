@@ -17,6 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import current_state_context
+from tests._store_sql import a_statement_waits_on_a_lock
 
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.sessions import writes
@@ -27,7 +28,7 @@ from tai42_skeleton.sessions.inputs import insert_input
 from tai42_skeleton.sessions.queue import take_hold
 from tai42_skeleton.sessions.writes import fenced_write, session_write
 
-from .conftest import SessionWorld, a_statement_waits_on_a_row_lock, failing_after_its_write
+from .conftest import SessionWorld, failing_after_its_write
 
 pytestmark = pytest.mark.integration
 
@@ -161,7 +162,7 @@ async def test_an_input_written_while_the_holder_writes_a_kind_event_commits_bes
             # The holder's write has renewed its lease; the input inserts its row, then waits on the session's row.
             sending.append(asyncio.create_task(world.send(session_id, "beside the event"), context=senders))
             await inserted.wait()
-            await world.until(a_statement_waits_on_a_row_lock)
+            await world.until(a_statement_waits_on_a_lock)
         return await reread(self, write)
 
     monkeypatch.setattr(input_seam, "insert_input", insert_noted)
@@ -221,7 +222,7 @@ async def test_an_input_logged_queued_lets_a_sender_s_insert_through_and_a_holde
     await asyncio.wait_for(locked.wait(), WAIT_TIMEOUT_S)
     await asyncio.wait_for(a_sender_s_insert(), WAIT_TIMEOUT_S)
     holding = asyncio.create_task(a_holder_s_write())
-    await world.until(a_statement_waits_on_a_row_lock)
+    await world.until(a_statement_waits_on_a_lock)
     assert not holding.done()
     commit.set()
     await asyncio.wait_for(asyncio.gather(logging_queued, holding), WAIT_TIMEOUT_S)

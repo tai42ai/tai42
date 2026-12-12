@@ -14,7 +14,7 @@ request's act lands it outside every hold's own read: before a step's lock or af
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, Literal, cast
@@ -40,6 +40,8 @@ class MemoryStoredFileOwnership:
     def __init__(self) -> None:
         self.records: dict[str, StoredFileOwnership] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # How many holds and claims wait for each key's lock now.
+        self.waiting: Counter[str] = Counter()
 
     def own(self, resource_id: str, owner: str = "deployment", **fields: Any) -> StoredFileOwnership:
         """Record ``resource_id`` as ``owner``'s stored file, with ``fields`` over the created defaults."""
@@ -69,11 +71,15 @@ class MemoryStoredFileOwnership:
 
     @asynccontextmanager
     async def _locked(self, resource_ids: Collection[str]) -> AsyncIterator[None]:
-        locks = [self._locks[resource_id] for resource_id in sorted(set(resource_ids))]
         acquired: list[asyncio.Lock] = []
         try:
-            for lock in locks:
-                await lock.acquire()
+            for resource_id in sorted(set(resource_ids)):
+                lock = self._locks[resource_id]
+                self.waiting[resource_id] += 1
+                try:
+                    await lock.acquire()
+                finally:
+                    self.waiting[resource_id] -= 1
                 acquired.append(lock)
             yield
         finally:

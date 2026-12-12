@@ -30,7 +30,7 @@ from tai42_kit.settings.cache_registry import (
     settings_cache,
     sweep_stale_settings,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, run_on_virtual_clock
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until, run_on_virtual_clock
 from tests._fakes.rebuild import no_rebuild
 from tests._route_door import TEST_ROUTES_DOOR
 
@@ -569,6 +569,7 @@ async def test_a_drain_exempt_stream_does_not_block_the_retire_drain(monkeypatch
     assert closed == ["closed"], "the retire did not close the old lifespan synchronously"
 
 
+@in_virtual_time
 async def test_a_non_exempt_in_flight_request_is_drained_before_aclose() -> None:
     """A NORMAL in-flight request (an MCP tool call / a sync REST tool run) is NOT exempt: the
     bus-driven retire DRAINS it — waits for it to finish — BEFORE ``aclose``ing the lifespan, so
@@ -1570,7 +1571,9 @@ def _request_scoped_settings() -> _RequestScopedSettings:
     return _RequestScopedSettings()
 
 
-async def _door_reload_with_a_concurrent_request(release_within_budget: bool) -> list[str]:
+async def _door_reload_with_a_concurrent_request(
+    release_within_budget: bool, caplog: pytest.LogCaptureFixture
+) -> list[str]:
     """A door-driven reload while a concurrent request holds a settings instance across an await.
 
     The driving request and the concurrent one are both admitted on the retiring
@@ -1629,7 +1632,7 @@ async def _door_reload_with_a_concurrent_request(release_within_budget: bool) ->
         await request
     else:
         # The concurrent request outlives the budget: wait until the tail has reported it.
-        await asyncio.sleep(0.7)
+        await poll_until(lambda: DRAIN_ERROR in caplog.text)
     driver_answers.set()
     await driver
     await deferred_tails_finished()
@@ -1647,7 +1650,7 @@ async def test_a_door_driven_reload_sweeps_after_the_in_flight_requests_finish(
     import logging
 
     with caplog.at_level(logging.ERROR):
-        order = await _door_reload_with_a_concurrent_request(release_within_budget=True)
+        order = await _door_reload_with_a_concurrent_request(release_within_budget=True, caplog=caplog)
     # The request finished on the old generation inside the drain budget, before the sweep.
     assert "Stale settings instance" not in caplog.text
     assert DRAIN_ERROR not in caplog.text
@@ -1660,7 +1663,7 @@ async def test_a_door_driven_reload_reports_a_request_past_the_drain_budget_and_
     import logging
 
     with caplog.at_level(logging.ERROR):
-        order = await _door_reload_with_a_concurrent_request(release_within_budget=False)
+        order = await _door_reload_with_a_concurrent_request(release_within_budget=False, caplog=caplog)
     # The drain reports the concurrent request it could not wait for — never the driver, which
     # it does not count — and the close waits for the driver's answer. The request releases its
     # settings when it ends, so nothing is reported while it runs on the retired generation or

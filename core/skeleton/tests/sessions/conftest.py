@@ -578,16 +578,6 @@ async def next_holder_executes_the_fail(world: SessionWorld, session_id: str, *,
     assert await pending_fails(session_id) == []
 
 
-async def a_statement_waits_on_a_row_lock() -> bool:
-    """Whether a statement of the store waits on a lock another transaction holds."""
-    async with skeleton_transaction() as conn:
-        cursor = await conn.execute(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
-        )
-        (waiting,) = await cursor.fetchone()
-    return bool(waiting)
-
-
 async def commands_taken_by(session_id: str, kind: str) -> list[str | None]:
     """The token each ``kind`` command of ``session_id`` was taken by, in the order they were written."""
     async with skeleton_transaction() as conn:
@@ -1002,7 +992,6 @@ __all__ = [
     "BridgeWriteThrough",
     "SentReplies",
     "SessionWorld",
-    "a_statement_waits_on_a_row_lock",
     "attached_frames",
     "before_the_release",
     "bridge_writes_through",
