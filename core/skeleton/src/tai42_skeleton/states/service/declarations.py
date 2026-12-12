@@ -60,7 +60,8 @@ class _DeclarationMixin(_StatesServiceBase):
         (:class:`NonAdditiveRedeclareError`), and removing a subject kind still present in
         records raises :class:`DeclarationInUseError`. ``retention_days`` is metadata, not
         schema, so changing it alone is never gated. The state's pending saves are applied
-        first; a save held by a failed save counts as records present: a re-declare that would
+        first; a save held by a failed save or by a reply's outcome counts as records
+        present: a re-declare that would
         refuse a held save's document, or remove a subject kind it writes, raises
         :class:`DeclarationInUseError`, and an accepted one names the held saves. A ``schema``
         given by an id the store lacks raises :class:`ValueValidationError` before any render.
@@ -125,7 +126,7 @@ class _DeclarationMixin(_StatesServiceBase):
         if saved_held:
             subjects = held_subjects(saved_held)
             logger.warning(
-                "states: re-declare of state %r accepted with %d subject(s) held by failed pending save(s) %s: %s",
+                "states: re-declare of state %r accepted with %d subject(s) held by pending save(s) %s: %s",
                 decl.name,
                 len(subjects),
                 sorted({h.held_by for h in saved_held}),
@@ -178,7 +179,7 @@ def _refuse_for_held(
     held_saves: list[HeldPendingSave],
     effective_schema: dict[str, Any],
 ) -> None:
-    """Refuse a re-declare under which a held save's retry would fail.
+    """Refuse a re-declare under which a held save's apply would fail.
 
     A subject kind a held save writes is removed, or the new effective schema refuses its document.
     """

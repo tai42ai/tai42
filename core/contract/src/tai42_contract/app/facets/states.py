@@ -71,8 +71,8 @@ class AppStates(Protocol):
         :class:`~tai42_contract.states.NonAdditiveRedeclareError` (erase the records
         first), and removing a subject kind still present in records raises
         :class:`~tai42_contract.states.DeclarationInUseError`. Never a silent overwrite.
-        The state's pending saves are applied first; a save held by a failed save counts as
-        records present, so a re-declare that would refuse its document or remove a kind it
+        The state's pending saves are applied first; a save held by a failed save or by a reply's
+        outcome counts as records present, so a re-declare that would refuse its document or remove a kind it
         writes raises :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one
         names it in ``held``.
         """
@@ -88,8 +88,8 @@ class AppStates(Protocol):
     async def stats(self, name: str) -> dict[str, Any]:
         """Counts for a state — records, subjects by kind, consumers — for the listing.
 
-        Counted over committed records; ``held`` lists the saves held by a failed save that the
-        counts do not include (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
+        Counted over committed records; ``held`` lists the saves held by a failed save or by a
+        reply's outcome that the counts do not include (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
         """
         ...
 
@@ -212,7 +212,7 @@ class AppStates(Protocol):
         Stores the resolved parameters and declarations. Runs every registered attach validator before the write; a
         raise refuses the door with the validator's message. Overlapping fragments raise
         :class:`~tai42_contract.states.AttachConflictError`. Returns the saves held by a failed save
-        whose subjects the validators and reconcilers read over their committed records.
+        or by a reply's outcome whose subjects the validators and reconcilers read over their committed records.
         """
         ...
 
@@ -232,7 +232,7 @@ class AppStates(Protocol):
         Re-runs every registered attach validator and reconciler before the write.
         ``options`` is a per-operation directive bag passed to the reconcilers for THIS
         operation only, never stored or served back (``None`` is an empty bag). Returns the saves
-        held by a failed save whose subjects were read over their committed records.
+        held by a failed save or by a reply's outcome whose subjects were read over their committed records.
         """
         ...
 
@@ -380,8 +380,8 @@ class AppStates(Protocol):
         """A keyset page of subjects for ``state`` (optionally one ``kind``).
 
         ``{"subjects": [...], "next_cursor": <cursor|None>, "held": [...]}`` — served over committed
-        records; ``held`` lists the saves held by a failed save whose subjects show their last
-        applied data (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
+        records; ``held`` lists the saves held by a failed save or by a reply's outcome whose
+        subjects show their last applied data (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
         """
         ...
 
@@ -414,7 +414,7 @@ class AppStates(Protocol):
 
         Pages like :meth:`list_subjects` (optionally one ``kind``): ``checked`` is how many records
         the page read and ``items`` are ONLY those that do not fit, each with every reason. ``held``
-        names the saves held by a failed pending save whose subjects were skipped. An undeclared
+        names the saves held by a failed save or by a reply's outcome whose subjects were skipped. An undeclared
         ``state`` is a :class:`~tai42_contract.states.StateNotFoundError`.
         """
         ...
@@ -433,7 +433,7 @@ class AppStates(Protocol):
     async def prune_expired(self) -> PruneResult:
         """Delete records past their state's ``retention_days`` and return the per-state deletion counts.
 
-        A subject held by a failed pending save keeps its record; the held saves are named in
+        A subject held by a failed save or by a reply's outcome keeps its record; the held saves are named in
         ``held``.
         """
         ...

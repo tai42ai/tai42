@@ -436,8 +436,8 @@ class _RecordMixin(_StatesServiceBase):
 
         Reads one keyset page (optionally one ``kind``) through the catalog's cached per-version
         validator, returning ONLY the records that do not fit in ``items`` while ``checked`` reports
-        how many the page read. Pages like :meth:`list_subjects`; a save held by a failed pending
-        save is skipped and named in ``held`` (the check serves over committed records).
+        how many the page read. Pages like :meth:`list_subjects`; a save held by a failed save or by
+        a reply's outcome is skipped and named in ``held`` (the check serves over committed records).
         """
         self._ensure_available()
         page = _page_limit(limit)
@@ -513,7 +513,8 @@ class _RecordMixin(_StatesServiceBase):
         scheduled sweep is the ledger's only prune, so a deployment that never runs it keeps a
         growing ``state_applied_ops`` exactly as it keeps un-pruned records. A misconfigured
         global default is refused loudly before any delete; a failing prune raises. Every state's
-        pending saves are applied first; a subject held by a failed save keeps its record.
+        pending saves are applied first; a subject held by a failed save or by a reply's
+        outcome keeps its record.
 
         Returns the per-state record removal counts and the held saves it skipped.
         """
@@ -586,7 +587,7 @@ class _RecordMixin(_StatesServiceBase):
         )
 
     async def drain_pending_saves(self, state: str, *, held: HeldMode, scan: str) -> list[HeldPendingSave]:
-        """Apply ``state``'s pending saves; meet each save held by a failed one per ``held`` (raise/skip/count)."""
+        """Apply ``state``'s pending saves; meet each held save per ``held`` (raise/skip/count)."""
         self._ensure_available()
         return await drain_state(self, state, _deadline(), held=held, scan=scan)
 

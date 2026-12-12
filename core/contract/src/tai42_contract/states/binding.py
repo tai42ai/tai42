@@ -25,11 +25,32 @@ from tai42_contract.states.models import STATE_NAME_RE
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from tai42_contract.tools import TemplateRef
 
 # The key under which the platform sets the reply's first announced delivery status on the input of an
 # ``on: "outcome"`` update's program.
 OUTCOME_STATUS_KEY = "status"
+
+
+def outcome_program_refusal(declared: Sequence[str]) -> str | None:
+    """Why a program declaring ``declared`` params cannot take a write on the reply's outcome; ``None`` when it can.
+
+    A program declaring no params accepts any input; one declaring params is given the outcome
+    under :data:`OUTCOME_STATUS_KEY`, so it must declare that key.
+    """
+    if declared and OUTCOME_STATUS_KEY not in declared:
+        return (
+            f"declares params {list(declared)} but not {OUTCOME_STATUS_KEY!r}, which the platform sets on the "
+            "reply's outcome"
+        )
+    return None
+
+
+def outcome_input_params(declared: Sequence[str]) -> list[str]:
+    """The declared params a write on the reply's outcome carries in its own input: all but the outcome key."""
+    return [name for name in declared if name != OUTCOME_STATUS_KEY]
 
 
 class StateInjection(BaseModel):

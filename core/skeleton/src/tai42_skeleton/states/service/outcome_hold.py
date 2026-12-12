@@ -19,7 +19,7 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.states import OUTCOME_STATUS_KEY
+from tai42_contract.states import OUTCOME_STATUS_KEY, outcome_input_params, outcome_program_refusal
 from tai42_contract.states.errors import OutcomeWriteRefusedError
 
 from tai42_skeleton.states.context import current_state_context
@@ -188,9 +188,12 @@ class OutcomeHold:
         declared = list(template.template_jq[program].params)
         if not declared:
             return
-        given = {*write.input, OUTCOME_STATUS_KEY}
-        missing = sorted(set(declared) - given)
-        unknown = sorted(given - set(declared))
+        refusal = outcome_program_refusal(declared)
+        if refusal is not None:
+            raise OutcomeWriteRefusedError(f"template_jq {program!r} on template {template.name!r} {refusal}")
+        expected = set(outcome_input_params(declared))
+        missing = sorted(expected - set(write.input))
+        unknown = sorted(set(write.input) - expected)
         if missing or unknown:
             raise OutcomeWriteRefusedError(
                 f"template_jq {program!r} on template {template.name!r} declares params {declared}; a write on the "

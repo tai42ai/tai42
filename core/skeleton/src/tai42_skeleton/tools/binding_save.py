@@ -18,12 +18,15 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Final
 
 from tai42_contract.states import (
+    OUTCOME_STATUS_KEY,
     AttachBody,
     ResolvedTemplateJq,
     StateAttach,
     StateBinding,
     TemplateJqReference,
     binding_template_refs,
+    outcome_input_params,
+    outcome_program_refusal,
 )
 from tai42_contract.states.errors import (
     AttachConflictError,
@@ -49,6 +52,8 @@ from tai42_skeleton.tools.programs_attach_guard import (
 from tai42_skeleton.tools.state_binding import render_slot
 
 if TYPE_CHECKING:
+    from tai42_contract.states import StateUpdate
+
     from tai42_skeleton.app.server import TaiMCP
 
 
@@ -203,7 +208,8 @@ async def validate_binding(app: TaiMCP, binding: StateBinding, *, holder: Bindin
 
     Shape, state, each absent declared template admitted through the attach validators as
     ``attach`` would (under ``holder``'s save scope), named references over the state's
-    attachments union the declared templates, rendered and compiled slots, the programs rule.
+    attachments union the declared templates, rendered and compiled slots, the programs rule, and
+    each ``on: "outcome"`` update's program by the rule its run applies.
     Writes nothing. Every stored id a slot names is checked first, before any admission or render.
     """
     await assert_templates_stored(app.storage.provider, binding_template_refs(binding), ValueValidationError)
@@ -330,8 +336,20 @@ async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: It
         )
 
 
+def _refuse_outcome_update(update: StateUpdate, program: ResolvedTemplateJq, state: str) -> None:
+    """Refuse an ``on: "outcome"`` update whose program every run refuses to fill."""
+    where = f"state binding update {update.template_jq!r} on state {state!r}"
+    refusal = outcome_program_refusal(program.params)
+    if refusal is not None:
+        raise ValueValidationError(f"{where} applies on the reply's outcome but its program {refusal}")
+
+
 async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
-    """Compile op_id/custom-jq, take each named update's resolution, and enforce the adapter-params rule."""
+    """Compile op_id/custom-jq, take each named update's resolution, and enforce the adapter-params rule.
+
+    An update with no adapter writes the run input as its program's input, so a program declaring
+    params needs one. An ``on: "outcome"`` update's program is judged by the rule its run applies.
+    """
     for update in attach.updates:
         if update.op_id is not None:
             await compile_check(
@@ -347,15 +365,23 @@ async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Itera
             if update.template_jq is None:
                 raise AssertionError
             program = _next_resolution(resolutions)
+            if update.on == "outcome":
+                _refuse_outcome_update(update, program, attach.state)
             if update.adapter is not None:
                 await compile_check(
                     await render_slot(app, f"update adapter for state {attach.state!r}", update.adapter),
                     variables=["input"],
                 )
             elif program.params:
+                carried = (
+                    f" (on the reply's outcome its input carries {outcome_input_params(program.params)}; the "
+                    f"platform sets {OUTCOME_STATUS_KEY!r})"
+                    if update.on == "outcome"
+                    else ""
+                )
                 raise ValueValidationError(
                     f"state binding update {update.template_jq!r} on state {attach.state!r} declares params "
-                    f"{program.params} but the binding carries no adapter to fill its input"
+                    f"{program.params} but the binding carries no adapter to fill its input{carried}"
                 )
 
 

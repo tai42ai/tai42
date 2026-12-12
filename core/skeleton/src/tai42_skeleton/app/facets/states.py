@@ -172,7 +172,7 @@ class StatesFacet(_Facet):
     ) -> list[HeldPendingSave]:
         """Attach ``template`` to ``state`` with ``body``; ``skip_reconcilers`` bypasses reconcilers.
 
-        Returns the saves held by a failed save the validators and reconcilers read past.
+        Returns the saves held by a failed save or by a reply's outcome the validators and reconcilers read past.
         """
         return await self._app._states_service.attach(state, template, body, skip_reconcilers=skip_reconcilers)
 
@@ -191,7 +191,7 @@ class StatesFacet(_Facet):
     ) -> list[HeldPendingSave]:
         """Update the per-template ``declarations`` of ``template``'s attachment on ``state``.
 
-        Returns the saves held by a failed save the validators and reconcilers read past.
+        Returns the saves held by a failed save or by a reply's outcome the validators and reconcilers read past.
         """
         return await self._app._states_service.update_attachment_declarations(
             state, template, declarations, options=options, skip_reconcilers=skip_reconcilers
@@ -212,7 +212,7 @@ class StatesFacet(_Facet):
     async def drain_pending_saves(
         self, state: str, *, held: Literal["raise", "skip", "count"], scan: str
     ) -> list[HeldPendingSave]:
-        """Apply ``state``'s pending saves first; a save held by a failed one is raised on, skipped or counted.
+        """Apply ``state``'s pending saves first; a held save is raised on, skipped or counted.
 
         Skeleton-only (the backup section's export/restore and other whole-state scans), off the
         ``AppStates`` protocol.
