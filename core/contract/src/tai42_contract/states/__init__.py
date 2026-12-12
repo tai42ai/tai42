@@ -15,6 +15,8 @@ from tai42_contract.states.binding import (
     StateInjection,
     StateUpdate,
     binding_template_refs,
+    outcome_input_params,
+    outcome_program_refusal,
 )
 from tai42_contract.states.consumer_seams import (
     AttachReconcileContext,
@@ -208,6 +210,8 @@ __all__ = [
     "binding_template_refs",
     "json_equal",
     "keyed_op_match_counts",
+    "outcome_input_params",
+    "outcome_program_refusal",
     "path_overlaps",
     "validate_guard",
     "validate_op",

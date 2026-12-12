@@ -19,7 +19,7 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.states import OUTCOME_STATUS_KEY
+from tai42_contract.states import OUTCOME_STATUS_KEY, outcome_input_params, outcome_program_refusal
 from tai42_contract.states.errors import OutcomeWriteRefusedError
 
 from tai42_skeleton.states.context import current_state_context
@@ -28,7 +28,7 @@ from tai42_skeleton.states.outbox.keys import subject_keys_of
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable
 
     from tai42_contract.states.models import StateBatchWrite, StateContext
 
@@ -60,25 +60,6 @@ class HeldOutcomeSet:
             if item.write is not None and item.write.origin.run_id is not None:
                 return item.write.origin.run_id
         return next((call.run_id for call in self.calls if call.run_id is not None), None)
-
-
-def outcome_program_refusal(declared: Sequence[str]) -> str | None:
-    """Why a program declaring ``declared`` params cannot take a write on the reply's outcome; ``None`` when it can.
-
-    A program declaring no params accepts any input; one declaring params is given the outcome
-    under :data:`~tai42_contract.states.OUTCOME_STATUS_KEY`, so it must declare that key.
-    """
-    if declared and OUTCOME_STATUS_KEY not in declared:
-        return (
-            f"declares params {list(declared)} but not {OUTCOME_STATUS_KEY!r}, which the platform sets on the "
-            "reply's outcome"
-        )
-    return None
-
-
-def outcome_input_params(declared: Sequence[str]) -> list[str]:
-    """The declared params a write on the reply's outcome carries in its own input: all but the outcome key."""
-    return [name for name in declared if name != OUTCOME_STATUS_KEY]
 
 
 def _write_digest(write: StateBatchWrite) -> str:

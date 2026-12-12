@@ -16,6 +16,8 @@ from tai42_contract.states import (
     StateInjection,
     StateUpdate,
     binding_template_refs,
+    outcome_input_params,
+    outcome_program_refusal,
 )
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolInvocation
@@ -171,3 +173,19 @@ def test_every_door_definition_carries_the_optional_binding() -> None:
     assert hook.state_binding == binding
     assert ToolInvocation(tool_name="x", state_binding=binding).state_binding == binding
     assert ToolInvocation(tool_name="x").state_binding is None
+
+
+@pytest.mark.parametrize("declared", [[], ["status"], ["status", "amount"]])
+def test_outcome_program_takes_a_program_declaring_no_params_or_the_status_key(declared: list[str]) -> None:
+    assert outcome_program_refusal(declared) is None
+
+
+def test_outcome_program_refuses_params_without_the_status_key() -> None:
+    refusal = outcome_program_refusal(["amount"])
+    assert refusal is not None
+    assert "['amount']" in refusal
+    assert repr(OUTCOME_STATUS_KEY) in refusal
+
+
+def test_outcome_input_params_are_the_declared_params_but_the_status_key() -> None:
+    assert outcome_input_params(["status", "amount", "note"]) == ["amount", "note"]

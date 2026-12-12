@@ -25,6 +25,8 @@ from tai42_contract.states import (
     StateBinding,
     TemplateJqReference,
     binding_template_refs,
+    outcome_input_params,
+    outcome_program_refusal,
 )
 from tai42_contract.states.errors import (
     AttachConflictError,
@@ -39,7 +41,6 @@ from tai42_contract.states.errors import (
 )
 from tai42_kit.utils.data.jq_util import compile_check
 
-from tai42_skeleton.states.service.outcome_hold import outcome_input_params, outcome_program_refusal
 from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.tools.programs_attach_guard import (
     BindingHolder,
