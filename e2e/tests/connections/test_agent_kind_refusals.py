@@ -1,9 +1,10 @@
-"""The two registration refusals a kind's declaration may meet, each aborting the boot that loads it.
+"""The registration refusals a kind's declaration may meet, each aborting the boot that loads it.
 
 A real wheel, built from the ``fixtures/refused_kinds`` source tree, is laid into the current
-plugin layer build of every stack here. A kind naming its fall-back setting among its credential
-settings, and one naming as its sign-in a connector its item does not ship, fail their
-registration: the import of the item's module, so the boot aborts naming the module and the reason.
+plugin layer build of every stack here. A kind naming its connections setting among its credential
+settings, one naming as its sign-in a connector its item does not ship, and one naming a sign-in
+fall-back setting and no sign-in connector fail their registration: the import of the item's
+module, so the boot aborts naming the module and the reason.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ _FIXTURE_SOURCE = Path(__file__).resolve().parents[2] / "fixtures" / "refused_ki
 _DOUBLED_KIND = "e2e-doubled-kind"
 _DOUBLED_SETTING = "E2E_DOUBLED_KEY"
 _DOUBLED_KIND_MODULE = "tai_e2e_refusedkinds.doubled_kind"
+_UNSIGNED_KIND = "e2e-unsigned-kind"
+_UNSIGNED_KIND_MODULE = "tai_e2e_refusedkinds.unsigned_kind"
 _UNSHIPPED_KIND = "e2e-unshipped-kind"
 _UNSHIPPED_KIND_MODULE = "tai_e2e_refusedkinds.unshipped_kind"
 
@@ -49,10 +52,10 @@ def _refused_kind_stack(laid_plugin: LaidPlugin, module: str) -> Callable[[Stack
 
 
 @pytest.mark.needs("no-stack", "process", "files", "setting:TAI_PLUGINS_DIR", "setting:agent-kind:e2e-doubled-kind")
-async def test_a_kind_naming_its_fallback_among_its_credential_settings_aborts_the_boot(
+async def test_a_kind_naming_its_connections_setting_among_its_credential_settings_aborts_the_boot(
     fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
 ) -> None:
-    refusal = f"agent kind {_DOUBLED_KIND}: {_DOUBLED_SETTING} is both a credential setting and its sign-in fall-back"
+    refusal = f"agent kind {_DOUBLED_KIND}: {_DOUBLED_SETTING} is both a credential setting and its connections setting"
     with pytest.raises(RuntimeError) as aborted:
         fresh_stack(_refused_kind_stack(laid_plugin, _DOUBLED_KIND_MODULE))
     assert _DOUBLED_KIND_MODULE in str(aborted.value)
@@ -67,4 +70,15 @@ async def test_a_kind_naming_a_connector_its_item_does_not_ship_aborts_the_boot(
     with pytest.raises(RuntimeError) as aborted:
         fresh_stack(_refused_kind_stack(laid_plugin, _UNSHIPPED_KIND_MODULE))
     assert _UNSHIPPED_KIND_MODULE in str(aborted.value)
+    assert refusal in str(aborted.value)
+
+
+@pytest.mark.needs("no-stack", "process", "files", "setting:TAI_PLUGINS_DIR", "setting:agent-kind:e2e-unsigned-kind")
+async def test_a_kind_naming_a_fallback_setting_and_no_signin_connector_aborts_the_boot(
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
+) -> None:
+    refusal = f"agent kind {_UNSIGNED_KIND}: signin_fallback_setting E2E_UNSIGNED_FALLBACK names no signin_connector"
+    with pytest.raises(RuntimeError) as aborted:
+        fresh_stack(_refused_kind_stack(laid_plugin, _UNSIGNED_KIND_MODULE))
+    assert _UNSIGNED_KIND_MODULE in str(aborted.value)
     assert refusal in str(aborted.value)

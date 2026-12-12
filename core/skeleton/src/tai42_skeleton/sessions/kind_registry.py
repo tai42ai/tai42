@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from tai42_contract.agent_kinds import AgentKind, kind_registration_refusals
+from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.plugins import PluginItem, PluginItemKind
 from tai42_kit.registry import StagedGeneration
 
@@ -19,10 +20,15 @@ from tai42_skeleton.app.mount_map import packaged_spec_for_module
 
 @dataclass(frozen=True, slots=True)
 class InstalledKind:
-    """One installed kind: its declaration and the one line its item's manifest gives it."""
+    """One installed kind: its declaration, the one line its item's manifest gives it, and the connector its item ships.
+
+    A kind naming a signin_connector or a signin_fallback_setting holds its connector:
+    its registration refuses one whose item ships no connector it names.
+    """
 
     kind: AgentKind
     description: str
+    connector: ConnectorDescriptor | None
 
 
 _GENERATION: StagedGeneration[dict[str, InstalledKind]] = StagedGeneration(dict)
@@ -58,7 +64,7 @@ def register_agent_kind(kind: AgentKind, item: PluginItem) -> None:
         refusals.append(f"agent kind {kind.name} is already registered")
     if refusals:
         raise ValueError("; ".join(refusals))
-    target[kind.name] = InstalledKind(kind=kind, description=item.description)
+    target[kind.name] = InstalledKind(kind=kind, description=item.description, connector=item.connector)
 
 
 def installed_kind(name: str) -> InstalledKind | None:

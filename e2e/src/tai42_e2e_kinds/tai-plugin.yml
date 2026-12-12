@@ -37,6 +37,15 @@ provides:
                 label: "Key"
                 target: header
                 secret: true
+        - id: pair
+          label: "Sign in with a key pair"
+          credential:
+            kind: form
+            fields:
+              - key: pair_key
+                label: "Pair key"
+                target: header
+                secret: true
         - id: signin
           label: "Sign in"
           credential:

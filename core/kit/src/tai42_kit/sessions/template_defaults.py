@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
-from pydantic import Field
+from typing import Annotated
+
+from pydantic import AfterValidator, Field
 from pydantic_settings import SettingsConfigDict
-from tai42_contract.sessions import TemplateTools
+from tai42_contract.sessions import TemplateTools, tools_entry_refusal
 
 from tai42_kit.settings import TaiBaseSettings, settings_cache
+
+
+def _check_tools(value: TemplateTools) -> TemplateTools:
+    for entry in value if isinstance(value, list) else []:
+        refusal = tools_entry_refusal(entry)
+        if refusal is not None:
+            raise ValueError(refusal)
+    return value
 
 
 class AgentTemplateDefaultsSettings(TaiBaseSettings):
@@ -14,7 +24,7 @@ class AgentTemplateDefaultsSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_AGENTS_")
 
-    default_tools: TemplateTools = Field(
+    default_tools: Annotated[TemplateTools, AfterValidator(_check_tools)] = Field(
         default_factory=list,
         description=(
             "The tools a template that names none may call: tool names, trailing-* patterns, or all-readable. "

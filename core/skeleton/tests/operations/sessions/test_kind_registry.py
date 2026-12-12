@@ -50,13 +50,41 @@ def test_a_signin_connector_its_item_does_not_ship_fails_the_registration() -> N
 
 
 def test_a_setting_in_two_roles_fails_the_registration() -> None:
-    kind = NeutralKind("doubled", connections_setting="NEUTRAL_SHARED", signin_fallback_setting="NEUTRAL_SHARED")
+    kind = NeutralKind(
+        "doubled",
+        connections_setting="NEUTRAL_SHARED",
+        signin_connector="neutral_signin",
+        signin_fallback_setting="NEUTRAL_SHARED",
+    )
     with pytest.raises(
         ValueError,
         match=r"^agent kind doubled: NEUTRAL_SHARED is both its connections setting and its sign-in fall-back$",
     ):
-        kind_registry.register_agent_kind(kind, kind_item("doubled"))
+        kind_registry.register_agent_kind(kind, kind_item("doubled", connector=SIGNIN_CONNECTOR))
     assert kind_registry.installed_kind("doubled") is None
+
+
+def test_a_fallback_setting_with_no_signin_connector_fails_the_registration() -> None:
+    kind = NeutralKind("unsigned", signin_fallback_setting="NEUTRAL_FALLBACK")
+    with pytest.raises(
+        ValueError, match=r"^agent kind unsigned: signin_fallback_setting NEUTRAL_FALLBACK names no signin_connector$"
+    ):
+        kind_registry.register_agent_kind(kind, kind_item("unsigned"))
+    assert kind_registry.installed_kind("unsigned") is None
+
+
+def test_an_installed_kind_holds_the_connector_its_item_ships() -> None:
+    kind_registry.register_agent_kind(
+        NeutralKind("signing", signin_connector="neutral_signin"), kind_item("signing", connector=SIGNIN_CONNECTOR)
+    )
+    kind_registry.register_agent_kind(NeutralKind(), kind_item())
+    installed = kind_registry.installed_kind("signing")
+    assert installed is not None
+    assert installed.connector is not None
+    assert installed.connector.id == "neutral_signin"
+    neutral = kind_registry.installed_kind("neutral")
+    assert neutral is not None
+    assert neutral.connector is None
 
 
 def test_a_skills_path_outside_the_workspace_fails_the_registration() -> None:
@@ -152,6 +180,7 @@ async def test_the_listing_reports_each_kind_s_declaration() -> None:
     assert neutral["signin_connector"] is None
     assert neutral["capabilities"].images is True
     assert neutral["kind_settings_schema"]["properties"]["depth"]["type"] == "integer"
+    assert set(neutral["kind_settings_schema"]["$defs"]["StoredFolder"]["properties"]) == {"name", "source"}
     assert signing["signin_connector"] == "neutral_signin"
 
 

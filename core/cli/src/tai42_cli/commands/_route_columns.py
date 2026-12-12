@@ -36,7 +36,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/agents"): RouteShape(
         items_key="items", columns=("name", "kind", "version", "owner", "visibility", "shared_with", "enabled")
     ),
-    ("GET", "/api/agents/{name}"): RouteShape(items_key="skills", columns=("name", "source")),
+    ("GET", "/api/agents/{name}"): RouteShape(items_key="skills", columns=("name", "source", "files")),
     ("GET", "/api/agents/{name}/versions"): RouteShape(
         items_key=None, columns=("version", "body", "tags", "created_at", "is_current")
     ),
@@ -668,11 +668,11 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("PATCH", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"): RouteShape(
         items_key="folded_from", columns=("target_kind", "target_name", "kind", "key")
     ),
-    ("POST", "/api/agents"): RouteShape(items_key="skills", columns=("name", "source")),
+    ("POST", "/api/agents"): RouteShape(items_key="skills", columns=("name", "source", "files")),
     ("POST", "/api/agents-config/entries"): RouteShape(items_key="awaiting_respawn", columns=("name", "keys")),
-    ("POST", "/api/agents/{name}/rename"): RouteShape(items_key="skills", columns=("name", "source")),
-    ("POST", "/api/agents/{name}/rollback"): RouteShape(items_key="skills", columns=("name", "source")),
-    ("POST", "/api/agents/{name}/versions"): RouteShape(items_key="skills", columns=("name", "source")),
+    ("POST", "/api/agents/{name}/rename"): RouteShape(items_key="skills", columns=("name", "source", "files")),
+    ("POST", "/api/agents/{name}/rollback"): RouteShape(items_key="skills", columns=("name", "source", "files")),
+    ("POST", "/api/agents/{name}/versions"): RouteShape(items_key="skills", columns=("name", "source", "files")),
     ("POST", "/api/api-tools"): RouteShape(items_key="awaiting_respawn", columns=("name", "keys")),
     ("POST", "/api/auth/api-keys/{user_id}/scopes"): RouteShape(
         items_key=None, columns=("user_id", "updated", "scopes")

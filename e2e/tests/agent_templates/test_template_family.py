@@ -74,20 +74,54 @@ async def test_validate_refuses_an_unknown_tool_and_a_network_above_the_ceiling(
     _, api = _person(agent_templates_stack, uniq)
     assert await api.post("/api/agents/validate", json=_template(tools=["generate_uuid", "docs_*"])) == {"valid": True}
     assert await api.post("/api/agents/validate", json=_template(tools=["no_such_tool"]), expect=400) == {
-        "error": "unknown tool no_such_tool"
+        "error": "unknown tool no_such_tool",
+        "field": "tools",
+    }
+    assert await api.post("/api/agents/validate", json=_template(tools=["do*cs"]), expect=400) == {
+        "error": "invalid tools entry 'do*cs': a tool name or a pattern ending in *",
+        "field": "tools",
     }
     assert await api.post("/api/agents/validate", json=_template(network="egress"), expect=400) == {
-        "error": f"network egress is above the deployment ceiling {TEMPLATES_NETWORK_CEILING}"
+        "error": f"network egress is above the deployment ceiling {TEMPLATES_NETWORK_CEILING}",
+        "field": "network",
     }
     assert await api.post("/api/agents/validate", json=_template(network=TEMPLATES_NETWORK_CEILING)) == {"valid": True}
     assert await api.post("/api/agents/validate", json=_template(kind="absent-kind"), expect=400) == {
-        "error": "kind absent-kind is not registered"
+        "error": "kind absent-kind is not registered",
+        "field": "kind",
     }
     name = uniq("tpl")
     assert await api.post("/api/agents", json={**_template(tools=["no_such_tool"]), "name": name}, expect=400) == {
-        "error": "unknown tool no_such_tool"
+        "error": "unknown tool no_such_tool",
+        "field": "tools",
     }
     assert name not in await listed_rows(api, "/api/agents")
+
+
+@pytest.mark.needs("kind:storage")
+async def test_a_save_pins_each_stored_folder_s_files_and_refuses_a_folder_it_cannot_resolve(
+    agent_templates_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    _, api = _person(agent_templates_stack, uniq)
+    folder = uniq("guides")
+    for path in (f"{folder}/a.md", f"{folder}/sub/b.md"):
+        await api.post("/api/storage/resources", json={"id": path, "content_text": "# a guide"})
+    name = uniq("tpl")
+    created = await api.post(
+        "/api/agents", json={**_template(skills=[{"name": "guide", "source": folder}]), "name": name}
+    )
+    assert created["skills"] == [{"name": "guide", "source": folder, "files": [f"{folder}/a.md", f"{folder}/sub/b.md"]}]
+
+    refusals = [
+        ([{"name": "a/b", "source": folder}], "invalid skill name 'a/b': must be one path segment"),
+        ([{"name": "g", "source": folder}, {"name": "g", "source": folder}], "skill g is named twice"),
+        ([{"name": "g", "source": folder, "files": []}], "skill g: files is the platform's; a save resolves them"),
+        ([{"name": "g", "source": uniq("empty")}], None),
+    ]
+    for skills, refusal in refusals:
+        answer = await api.post("/api/agents/validate", json=_template(skills=skills), expect=400)
+        expected = refusal or f"skill g: no stored file under {skills[0]['source']}"
+        assert answer == {"error": expected, "field": "skills"}
 
 
 async def test_a_template_saved_with_no_network_stores_none(

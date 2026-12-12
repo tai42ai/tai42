@@ -11,6 +11,7 @@ from tai42_contract.sessions.record import (
     SessionRecord,
     SessionState,
 )
+from tai42_contract.sessions.stored_folder import StoredFolder
 from tai42_contract.sessions.template import (
     AGENT_TEMPLATE_DOCUMENT_KIND,
     AGENT_TEMPLATE_KIND,
@@ -18,9 +19,9 @@ from tai42_contract.sessions.template import (
     AgentTemplateBody,
     AgentTemplateOwnership,
     TemplateEnvironment,
-    TemplateSkill,
     TemplateTools,
     is_tool_pattern,
+    tools_entry_refusal,
 )
 
 __all__ = [
@@ -37,8 +38,9 @@ __all__ = [
     "SessionOrigin",
     "SessionRecord",
     "SessionState",
+    "StoredFolder",
     "TemplateEnvironment",
-    "TemplateSkill",
     "TemplateTools",
     "is_tool_pattern",
+    "tools_entry_refusal",
 ]

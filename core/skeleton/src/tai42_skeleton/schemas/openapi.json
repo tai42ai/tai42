@@ -92,9 +92,9 @@
         "title": "AgentKindListing",
         "type": "object"
       },
-      "AgentTemplateBody": {
+      "AgentTemplateBody-Input": {
         "additionalProperties": false,
-        "description": "The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach.",
+        "description": "The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules\neach field's value meets past its type are the platform's refusals at a save, not this model's.",
         "properties": {
           "environment": {
             "$ref": "#/components/schemas/TemplateEnvironment"
@@ -137,7 +137,84 @@
           },
           "skills": {
             "items": {
-              "$ref": "#/components/schemas/TemplateSkill"
+              "$ref": "#/components/schemas/StoredFolder-Input"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "all-readable",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools"
+          }
+        },
+        "required": [
+          "kind",
+          "instructions"
+        ],
+        "title": "AgentTemplateBody",
+        "type": "object"
+      },
+      "AgentTemplateBody-Output": {
+        "additionalProperties": false,
+        "description": "The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules\neach field's value meets past its type are the platform's refusals at a save, not this model's.",
+        "properties": {
+          "environment": {
+            "$ref": "#/components/schemas/TemplateEnvironment"
+          },
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "keep_running": {
+            "default": false,
+            "title": "Keep Running",
+            "type": "boolean"
+          },
+          "kind": {
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_settings": {
+            "additionalProperties": true,
+            "title": "Kind Settings",
+            "type": "object"
+          },
+          "network": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "internal",
+                  "egress"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Network"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/StoredFolder-Output"
             },
             "title": "Skills",
             "type": "array"
@@ -218,7 +295,7 @@
           },
           "skills": {
             "items": {
-              "$ref": "#/components/schemas/TemplateSkill"
+              "$ref": "#/components/schemas/StoredFolder-Input"
             },
             "title": "Skills",
             "type": "array"
@@ -482,7 +559,7 @@
         "description": "One version of a template: its number, its body, its tags and whether it is the active one.",
         "properties": {
           "body": {
-            "$ref": "#/components/schemas/AgentTemplateBody"
+            "$ref": "#/components/schemas/AgentTemplateBody-Output"
           },
           "created_at": {
             "title": "Created At",
@@ -589,7 +666,7 @@
           },
           "skills": {
             "items": {
-              "$ref": "#/components/schemas/TemplateSkill"
+              "$ref": "#/components/schemas/StoredFolder-Output"
             },
             "title": "Skills",
             "type": "array"
@@ -22202,6 +22279,63 @@
         "title": "StoredFileRow",
         "type": "object"
       },
+      "StoredFolder-Input": {
+        "additionalProperties": false,
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source"
+        ],
+        "title": "StoredFolder",
+        "type": "object"
+      },
+      "StoredFolder-Output": {
+        "additionalProperties": false,
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone.",
+        "properties": {
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Files"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source"
+        ],
+        "title": "StoredFolder",
+        "type": "object"
+      },
       "StoredTextEntry": {
         "description": "A stored object the classifier reads as text, with its UTF-8 content.",
         "properties": {
@@ -23106,27 +23240,6 @@
           "text"
         ],
         "title": "TemplateRender",
-        "type": "object"
-      },
-      "TemplateSkill": {
-        "additionalProperties": false,
-        "description": "A skill a session's build writes under its kind's ``skills_path``: its name there and its stored file.",
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "source": {
-            "minLength": 1,
-            "title": "Source",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "source"
-        ],
-        "title": "TemplateSkill",
         "type": "object"
       },
       "TemplateTextEntry": {
@@ -26078,7 +26191,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentTemplateBody"
+                "$ref": "#/components/schemas/AgentTemplateBody-Input"
               }
             }
           },
@@ -26885,7 +26998,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentTemplateBody"
+                "$ref": "#/components/schemas/AgentTemplateBody-Input"
               }
             }
           },

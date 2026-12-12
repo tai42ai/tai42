@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.agent_kinds import (
     Acknowledged,
     AskOutcome,
@@ -20,15 +20,17 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.plugins import PluginItem, PluginItemKind
 from tai42_contract.sandbox.base import SessionSandbox
 from tai42_contract.sandbox.models import PreparedEnvironment
-from tai42_contract.sessions import AgentTemplate, SessionRecord
+from tai42_contract.sessions import AgentTemplate, SessionRecord, StoredFolder
 
 
 class NeutralSettings(BaseModel):
-    """A kind's settings: one bounded number."""
+    """A kind's settings: one bounded number, and stored folders the kind reads beside its skills."""
 
     model_config = ConfigDict(extra="forbid")
 
     depth: int = 1
+    docs: StoredFolder | None = None
+    shelf: list[StoredFolder] = Field(default_factory=list[StoredFolder])
 
 
 class NeutralKind:

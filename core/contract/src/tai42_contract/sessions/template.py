@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, ClassVar, Final, Literal
+from typing import Any, ClassVar, Final, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.sandbox.models import PreparedEnvironmentPackages, SandboxNetwork
+from tai42_contract.sessions.stored_folder import StoredFolder
 
 #: The versioned-document store's kind of a template.
 AGENT_TEMPLATE_DOCUMENT_KIND: Final = "agent"
@@ -27,36 +28,15 @@ class TemplateEnvironment(BaseModel):
     packages: PreparedEnvironmentPackages | None = None
 
 
-class TemplateSkill(BaseModel):
-    """A skill a session's build writes under its kind's ``skills_path``: its name there and its stored file."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    name: str
-    source: str = Field(min_length=1)
-
-    @field_validator("name")
-    @classmethod
-    def _check_name(cls, value: str) -> str:
-        # The name is the one path segment the skill is written under in the kind's skills directory.
-        if not value or "/" in value or value in {".", ".."}:
-            raise ValueError(f"skill name {value!r} must be one path segment: not empty, no '/', not '.' or '..'")
-        return value
-
-
-def _check_tools(value: list[str] | str) -> list[str] | str:
-    """Each entry of a ``tools`` list is a tool name, or a pattern whose one ``*`` is its last character."""
-    if isinstance(value, list):
-        for entry in value:
-            if not entry:
-                raise ValueError("a tools entry must not be empty")
-            if "*" in entry[:-1]:
-                raise ValueError(f"tools entry {entry!r}: a pattern's '*' is its last character")
-    return value
+def tools_entry_refusal(entry: str) -> str | None:
+    """The refusal of a ``tools`` entry that is neither a tool name nor a pattern whose one ``*`` ends it."""
+    if entry and "*" not in entry[:-1]:
+        return None
+    return f"invalid tools entry '{entry}': a tool name or a pattern ending in *"
 
 
 #: A template's ``tools``: tool names and trailing-``*`` patterns, or ``all-readable`` for every tool its owner reads.
-TemplateTools = Annotated[list[str] | Literal["all-readable"], AfterValidator(_check_tools)]
+TemplateTools = list[str] | Literal["all-readable"]
 
 
 def is_tool_pattern(entry: str) -> bool:
@@ -67,7 +47,8 @@ def is_tool_pattern(entry: str) -> bool:
 class AgentTemplateBody(BaseModel):
     """The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.
 
-    ``tools`` absent is the deployment default; ``network`` absent is the opener's reach.
+    ``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules
+    each field's value meets past its type are the platform's refusals at a save, not this model's.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -75,19 +56,11 @@ class AgentTemplateBody(BaseModel):
     kind: str = Field(min_length=1)
     instructions: str
     environment: TemplateEnvironment = Field(default_factory=TemplateEnvironment)
-    skills: list[TemplateSkill] = Field(default_factory=list[TemplateSkill])
+    skills: list[StoredFolder] = Field(default_factory=list[StoredFolder])
     tools: TemplateTools | None = None
     network: SandboxNetwork | None = None
     keep_running: bool = False
     kind_settings: dict[str, Any] = Field(default_factory=dict[str, Any])
-
-    @field_validator("skills")
-    @classmethod
-    def _check_skill_names(cls, value: list[TemplateSkill]) -> list[TemplateSkill]:
-        names = [skill.name for skill in value]
-        if len(names) != len(set(names)):
-            raise ValueError("two skills share one name")
-        return value
 
 
 class AgentTemplate(AgentTemplateBody):
@@ -110,7 +83,7 @@ __all__ = [
     "AgentTemplateBody",
     "AgentTemplateOwnership",
     "TemplateEnvironment",
-    "TemplateSkill",
     "TemplateTools",
     "is_tool_pattern",
+    "tools_entry_refusal",
 ]

@@ -48,6 +48,7 @@ from tai42_contract.agent_kinds.runtime import (
     TurnRuntime,
     WorkRuntime,
 )
+from tai42_contract.agent_kinds.signin_fallback import SigninFallbackValue, signin_fallback_value
 
 __all__ = [
     "KIND_EVENT_NAMES",
@@ -83,6 +84,7 @@ __all__ = [
     "RewindResult",
     "SessionRuntime",
     "ShutdownResult",
+    "SigninFallbackValue",
     "ToolBridge",
     "ToolCallEvent",
     "ToolResultEvent",
@@ -95,4 +97,5 @@ __all__ = [
     "WorkStarted",
     "kind_event_refusal",
     "kind_registration_refusals",
+    "signin_fallback_value",
 ]

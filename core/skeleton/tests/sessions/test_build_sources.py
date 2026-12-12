@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from tai42_contract.sessions import AgentTemplate, AgentTemplateOwnership, TemplateSkill
+from tai42_contract.sessions import AgentTemplate, AgentTemplateOwnership, StoredFolder
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.sessions import template_reach
@@ -58,7 +58,7 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> dict[str, CallerIdentity]:
 
 
 def _template(*sources: str) -> AgentTemplate:
-    skills = [TemplateSkill(name=f"skill-{index}", source=source) for index, source in enumerate(sources)]
+    skills = [StoredFolder(name=f"skill-{index}", source=source) for index, source in enumerate(sources)]
     return AgentTemplate(name="assistant", version=1, kind="scripted", instructions="be brief", skills=skills)
 
 

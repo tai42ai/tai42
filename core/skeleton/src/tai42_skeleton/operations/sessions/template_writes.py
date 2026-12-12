@@ -1,6 +1,7 @@
 """The agent-template family's writes: create, a new version, rollback, rename, delete, tags, and validate.
 
-A create, a new version and a validate share the template's refusals; a create is also counted
+A create, a new version and a validate share the template's refusals, and a create and a new
+version store the body with its stored folders pinned; a create is also counted
 against its owner's templates limit, the count and the insert under the person's lock. Every
 write but the create is the owner's act, made under the record's lock.
 """
@@ -19,8 +20,8 @@ from tai42_contract.sessions import (
     AGENT_TEMPLATE_KIND,
     AgentTemplateBody,
     AgentTemplateOwnership,
+    StoredFolder,
     TemplateEnvironment,
-    TemplateSkill,
     TemplateTools,
 )
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
@@ -51,7 +52,7 @@ from tai42_skeleton.operations.sessions.template_requests import (
     AgentTemplateRollback,
     AgentTemplateTags,
 )
-from tai42_skeleton.operations.sessions.template_validation import refuse_template
+from tai42_skeleton.operations.sessions.template_validation import checked_template
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.ownership import owned_create
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
@@ -85,7 +86,7 @@ def _body(
     kind: str,
     instructions: str,
     environment: TemplateEnvironment | None,
-    skills: list[TemplateSkill] | None,
+    skills: list[StoredFolder] | None,
     tools: TemplateTools | None,
     network: SandboxNetwork | None,
     keep_running: bool,
@@ -142,7 +143,7 @@ async def create_agent(
     kind: str,
     instructions: str,
     environment: TemplateEnvironment | None = None,
-    skills: list[TemplateSkill] | None = None,
+    skills: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
     network: SandboxNetwork | None = None,
     keep_running: bool = False,
@@ -152,10 +153,10 @@ async def create_agent(
     _refuse_name(name, "name")
     body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
     require_versioned_store()
-    await refuse_template(body)
+    checked = await checked_template(body)
     await _refuse_beyond_calling_session(body)
     async with owned_create(AGENT_TEMPLATE_KIND) as owner:
-        await _create_counted(name, body, owner)
+        await _create_counted(name, checked, owner)
     return await template_view(name)
 
 
@@ -171,7 +172,7 @@ async def save_agent_version(
     kind: str,
     instructions: str,
     environment: TemplateEnvironment | None = None,
-    skills: list[TemplateSkill] | None = None,
+    skills: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
     network: SandboxNetwork | None = None,
     keep_running: bool = False,
@@ -181,11 +182,11 @@ async def save_agent_version(
     body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
     require_versioned_store()
     await reached_template(name, OwnershipAct.NEW_VERSION)
-    await refuse_template(body)
+    checked = await checked_template(body)
     await _refuse_beyond_calling_session(body)
     async with template_owner_write(name, OwnershipAct.NEW_VERSION):
         try:
-            await agent_template_store().save_version(name, body)
+            await agent_template_store().save_version(name, checked)
         except DocumentNotFoundError as exc:
             raise NotFoundError(f"agent {name} does not exist") from exc
     return await template_view(name)
@@ -202,15 +203,14 @@ async def validate_agent(
     kind: str,
     instructions: str,
     environment: TemplateEnvironment | None = None,
-    skills: list[TemplateSkill] | None = None,
+    skills: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
     network: SandboxNetwork | None = None,
     keep_running: bool = False,
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Check a draft against every refusal a create or a new version makes; writes nothing."""
-    body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
-    await refuse_template(body)
+    await checked_template(_body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings))
     return {"valid": True}
 
 

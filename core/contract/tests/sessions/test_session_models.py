@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import get_args
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from tai42_contract.ownership import OwnershipLevel
 from tai42_contract.sessions import (
@@ -18,6 +18,8 @@ from tai42_contract.sessions import (
     SessionInput,
     SessionRecord,
     SessionState,
+    StoredFolder,
+    tools_entry_refusal,
 )
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -111,36 +113,45 @@ def test_a_template_takes_names_patterns_or_all_readable(tools: object) -> None:
     assert AgentTemplateBody.model_validate({"kind": "neutral", "instructions": "", "tools": tools}).tools == tools
 
 
-def test_a_pattern_star_stands_last() -> None:
-    with pytest.raises(ValidationError, match="is its last character"):
-        AgentTemplateBody.model_validate({"kind": "neutral", "instructions": "", "tools": ["do*cs"]})
+@pytest.mark.parametrize("entry", ["do*cs", "*docs", "", "**"])
+def test_a_tools_entry_that_is_neither_a_name_nor_a_pattern_ending_in_a_star_is_refused(entry: str) -> None:
+    assert tools_entry_refusal(entry) == f"invalid tools entry '{entry}': a tool name or a pattern ending in *"
 
 
-@pytest.mark.parametrize("name", ["../up", "a/b", ".", "..", ""])
-def test_a_skill_name_is_one_path_segment(name: str) -> None:
-    with pytest.raises(ValidationError, match="must be one path segment"):
-        AgentTemplateBody.model_validate(
-            {"kind": "neutral", "instructions": "", "skills": [{"name": name, "source": "notes.md"}]}
-        )
+@pytest.mark.parametrize("entry", ["docs_*", "generate_uuid", "*"])
+def test_a_tool_name_or_a_pattern_ending_in_a_star_is_a_tools_entry(entry: str) -> None:
+    assert tools_entry_refusal(entry) is None
 
 
-@pytest.mark.parametrize("name", ["my skill", "notes.v2", "-draft"])
-def test_any_one_path_segment_names_a_skill(name: str) -> None:
+def test_the_template_model_leaves_the_value_rules_to_the_save() -> None:
     body = AgentTemplateBody.model_validate(
-        {"kind": "neutral", "instructions": "", "skills": [{"name": name, "source": "notes.md"}]}
+        {
+            "kind": "neutral",
+            "instructions": "",
+            "tools": ["do*cs"],
+            "skills": [{"name": "a/b", "source": "x"}, {"name": "a/b", "source": "y", "files": ["y/z"]}],
+        }
     )
-    assert body.skills[0].name == name
+    assert [skill.files for skill in body.skills] == [None, ["y/z"]]
 
 
-def test_two_skills_never_share_a_name() -> None:
-    with pytest.raises(ValidationError, match="share one name"):
-        AgentTemplateBody.model_validate(
-            {
-                "kind": "neutral",
-                "instructions": "",
-                "skills": [{"name": "a", "source": "x.md"}, {"name": "a", "source": "y.md"}],
-            }
-        )
+def test_a_stored_folder_names_a_non_empty_source() -> None:
+    with pytest.raises(ValidationError, match="source"):
+        StoredFolder.model_validate({"name": "notes", "source": ""})
+
+
+def test_a_stored_folder_s_request_schema_holds_its_name_and_source_and_its_read_schema_its_files() -> None:
+    assert set(StoredFolder.model_json_schema()["properties"]) == {"name", "source"}
+    assert set(StoredFolder.model_json_schema(mode="serialization")["properties"]) == {"name", "source", "files"}
+
+
+def test_a_stored_folder_inside_a_kind_s_settings_schema_is_its_name_and_source() -> None:
+    class _Settings(BaseModel):
+        docs: StoredFolder
+
+    definition = _Settings.model_json_schema()["$defs"]["StoredFolder"]
+    assert set(definition["properties"]) == {"name", "source"}
+    assert definition["additionalProperties"] is False
 
 
 def test_a_template_version_carries_its_name_and_number() -> None:

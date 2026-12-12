@@ -44,6 +44,7 @@ from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.calling_session import CallingTemplate, CallingTurn, stub_calling_template
 from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
+from ..._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from ..._http_requests import json_request
 from ..._http_responses import response_json
 from ...versioning.conftest import FakeVersioningPg
@@ -121,13 +122,25 @@ async def _create(principal: str, name: str, **over: Any) -> dict[str, Any]:
     return await _as(principal, lambda: template_writes.create_agent(name, **_fields(**over)))
 
 
-pytestmark = pytest.mark.usefixtures("versioning_pg", "gate_on", "limits")
+@pytest.fixture
+def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    """The stored files' records: alice's folders, bob's private and shared files beside them."""
+    records = install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+    for resource_id in ("guides/a.md", "guides/sub/b.md", "guidesx/d.md", "notes/n.md"):
+        records.own(resource_id, "alice")
+    records.own("guides/c.md", "bob")
+    records.own("guides/e.md", "bob", visibility="shared", shared_with="*")
+    records.own("bobs/x.md", "bob")
+    return records
+
+
+pytestmark = pytest.mark.usefixtures("versioning_pg", "gate_on", "limits", "files")
 
 
 def test_a_create_is_version_one_owned_by_the_acting_principal_private() -> None:
     async def body() -> None:
         view = await _create(
-            "alice", "assistant", tools=["weather", "docs_*"], skills=[{"name": "a", "source": "a.md"}]
+            "alice", "assistant", tools=["weather", "docs_*"], skills=[{"name": "a", "source": "guides"}]
         )
         assert (view["name"], view["version"], view["kind"]) == ("assistant", 1, "neutral")
         assert (view["owner"], view["visibility"], view["shared_with"], view["enabled"]) == (
@@ -289,7 +302,40 @@ def test_a_create_of_a_taken_name_is_refused() -> None:
     [
         ({"kind": "absent"}, "kind absent is not registered", "kind"),
         ({"tools": ["weather", "no_such_tool"]}, "unknown tool no_such_tool", "tools"),
-        ({"kind_settings": {"depth": "deep"}}, "invalid kind_settings for kind neutral: depth:", "kind_settings"),
+        ({"tools": ["weather", "do*cs"]}, "invalid tools entry 'do*cs': a tool name or a pattern ending in *", "tools"),
+        (
+            {"skills": [{"name": "a/b", "source": "guides"}]},
+            "invalid skill name 'a/b': must be one path segment",
+            "skills",
+        ),
+        ({"skills": [{"name": "", "source": "guides"}]}, "invalid skill name '': must be one path segment", "skills"),
+        (
+            {"skills": [{"name": "a", "source": "guides"}, {"name": "a", "source": "notes"}]},
+            "skill a is named twice",
+            "skills",
+        ),
+        (
+            {"skills": [{"name": "a", "source": "guides", "files": ["guides/a.md"]}]},
+            "skill a: files is the platform's; a save resolves them",
+            "skills",
+        ),
+        ({"skills": [{"name": "a", "source": "empty"}]}, "skill a: no stored file under empty", "skills"),
+        ({"skills": [{"name": "a", "source": "bobs"}]}, "skill a: no stored file under bobs", "skills"),
+        ({"kind_settings": {"depth": "deep"}}, "kind_settings is not valid for kind neutral: depth:", "kind_settings"),
+        (
+            {"kind_settings": {"docs": {"name": "d", "source": "empty"}}},
+            "kind_settings.docs: no stored file under empty",
+            "kind_settings",
+        ),
+        (
+            {
+                "kind_settings": {
+                    "shelf": [{"name": "d", "source": "guides"}, {"name": "e", "source": "x", "files": []}]
+                }
+            },
+            "kind_settings.shelf[1]: files is the platform's; a save resolves them",
+            "kind_settings",
+        ),
     ],
 )
 def test_the_create_the_new_version_and_the_validate_share_each_refusal(
@@ -318,7 +364,7 @@ def test_a_body_the_model_refuses_is_a_422_naming_each_field_path() -> None:
             await _create("alice", "assistant", environment={"secret-key": 5}, skills=[3])
         assert str(refused.value) == (
             "invalid agent: environment: Extra inputs are not permitted; "
-            "skills.0: Input should be a valid dictionary or instance of TemplateSkill"
+            "skills.0: Input should be a valid dictionary or instance of StoredFolder"
         )
 
     _in_app(body)
@@ -597,5 +643,62 @@ def test_all_readable_under_an_all_readable_calling_session_and_any_body_from_a_
         with session_asker(CallingTurn()):
             await _create("alice", "child", tools="all-readable")
         await _create("alice", "outside", tools="all-readable")
+
+    _in_app(body)
+
+
+_GUIDES = ["guides/a.md", "guides/e.md", "guides/sub/b.md"]
+
+
+def test_a_save_pins_each_folder_s_files_the_saver_reads_and_a_read_returns_them(
+    versioning_pg: FakeVersioningPg,
+) -> None:
+    async def body() -> None:
+        view = await _create(
+            "alice",
+            "assistant",
+            skills=[{"name": "guide", "source": "guides"}],
+            kind_settings={
+                "depth": 2,
+                "shelf": [{"name": "n", "source": "notes"}],
+                "docs": {"name": "d", "source": "guidesx"},
+            },
+        )
+        assert view["skills"] == [{"name": "guide", "source": "guides", "files": _GUIDES}]
+        assert view["kind_settings"] == {
+            "depth": 2,
+            "shelf": [{"name": "n", "source": "notes", "files": ["notes/n.md"]}],
+            "docs": {"name": "d", "source": "guidesx", "files": ["guidesx/d.md"]},
+        }
+        (stored,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
+        assert stored["skills"] == view["skills"]
+        assert stored["kind_settings"] == view["kind_settings"]
+
+    _in_app(body)
+
+
+def test_a_file_put_under_a_folder_later_reaches_the_next_version_alone(files: MemoryStoredFileOwnership) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant", skills=[{"name": "guide", "source": "guides"}])
+        files.own("guides/later.md", "alice")
+        assert (await _as("alice", lambda: template_reads.get_agent("assistant")))["skills"][0]["files"] == _GUIDES
+        second = await _as(
+            "alice",
+            lambda: template_writes.save_agent_version(
+                "assistant", **_fields(skills=[{"name": "guide", "source": "guides"}])
+            ),
+        )
+        assert second["skills"][0]["files"] == ["guides/a.md", "guides/e.md", "guides/later.md", "guides/sub/b.md"]
+
+    _in_app(body)
+
+
+def test_the_validate_resolves_the_folders_and_writes_nothing(versioning_pg: FakeVersioningPg) -> None:
+    async def body() -> None:
+        validated = await _as(
+            "alice", lambda: template_writes.validate_agent(**_fields(skills=[{"name": "guide", "source": "guides"}]))
+        )
+        assert validated == {"valid": True}
+        assert not [doc for doc in versioning_pg.documents if doc["kind"] == "agent"]
 
     _in_app(body)

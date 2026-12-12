@@ -26,7 +26,7 @@ def test_all_readable_reads_bare_or_quoted(monkeypatch: pytest.MonkeyPatch, valu
 
 def test_a_star_inside_a_pattern_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_AGENTS_DEFAULT_TOOLS", '["do*cs"]')
-    with pytest.raises(ValidationError, match="is its last character"):
+    with pytest.raises(ValidationError, match=r"invalid tools entry 'do\*cs': a tool name or a pattern ending in \*"):
         AgentTemplateDefaultsSettings()
 
 

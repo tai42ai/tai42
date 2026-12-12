@@ -112,17 +112,21 @@ def test_a_signin_connector_its_item_does_not_ship_is_refused() -> None:
             "agent kind neutral: NEUTRAL_KEY is both a credential setting and its connections setting",
         ),
         (
-            _Declaration(signin_fallback_setting="NEUTRAL_KEY"),
+            _Declaration(signin_connector="neutral_signin", signin_fallback_setting="NEUTRAL_KEY"),
             "agent kind neutral: NEUTRAL_KEY is both a credential setting and its sign-in fall-back",
         ),
         (
-            _Declaration(connections_setting="NEUTRAL_SHARED", signin_fallback_setting="NEUTRAL_SHARED"),
+            _Declaration(
+                connections_setting="NEUTRAL_SHARED",
+                signin_connector="neutral_signin",
+                signin_fallback_setting="NEUTRAL_SHARED",
+            ),
             "agent kind neutral: NEUTRAL_SHARED is both its connections setting and its sign-in fall-back",
         ),
     ],
 )
 def test_a_setting_named_in_two_roles_is_refused(declaration: _Declaration, refusal: str) -> None:
-    assert kind_registration_refusals(declaration, shipped_connectors=set()) == [refusal]  # type: ignore[arg-type]
+    assert kind_registration_refusals(declaration, shipped_connectors={"neutral_signin"}) == [refusal]  # type: ignore[arg-type]
 
 
 def test_a_credential_setting_named_twice_holds_one_role() -> None:
@@ -140,3 +144,10 @@ def test_a_skills_path_outside_the_workspace_is_refused(path: str) -> None:
 def test_every_refusal_of_one_declaration_is_named() -> None:
     declaration = _Declaration(signin_connector="elsewhere", signin_fallback_setting="NEUTRAL_KEY", skills_path="/x")
     assert len(kind_registration_refusals(declaration, shipped_connectors=set())) == 3  # type: ignore[arg-type]
+
+
+def test_a_fallback_setting_with_no_signin_connector_is_refused() -> None:
+    declaration = _Declaration(credential_settings=[], signin_fallback_setting="NEUTRAL_FALLBACK")
+    assert kind_registration_refusals(declaration, shipped_connectors=set()) == [  # type: ignore[arg-type]
+        "agent kind neutral: signin_fallback_setting NEUTRAL_FALLBACK names no signin_connector"
+    ]

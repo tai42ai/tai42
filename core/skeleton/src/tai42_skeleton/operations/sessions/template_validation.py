@@ -1,42 +1,73 @@
-"""The refusals a template's create, new version and validate share.
+"""The refusals a template's create, new version and validate share, and the body a save stores.
 
 The kind is one registry fact (a plugin not installed and a kind no manifest row names read the
-same); a literal tool name must name a tool, a pattern may match nothing; a template's ``network``
-is refused here only above the deployment ceiling; ``kind_settings`` is the kind's to validate.
+same); a ``tools`` entry is a tool name or a pattern ending in ``*``, a literal name must name a
+tool and a pattern may match nothing; a template's ``network`` is refused here only above the
+deployment ceiling; a skill's name is one path segment, one per template; ``kind_settings`` is
+validated by the kind's schema; then every stored folder is pinned.
 """
 
 from __future__ import annotations
 
-from tai42_contract.sessions import AgentTemplateBody, is_tool_pattern
+from pydantic import BaseModel, ValidationError
+from tai42_contract.sessions import AgentTemplateBody, StoredFolder, is_tool_pattern, tools_entry_refusal
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.sessions.kind_registry import installed_kind
+from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
+from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kind
 from tai42_skeleton.sessions.network_tier import ceiling_refusal
 
 
-async def refuse_template(body: AgentTemplateBody) -> None:
-    """Raise :class:`BadRequestError` with the first refusal of ``body``, in the order the checks are named above.
+async def _refuse_tools(tools: list[str]) -> None:
+    for entry in tools:
+        refusal = tools_entry_refusal(entry)
+        if refusal is not None:
+            raise BadRequestError(refusal, extra={"field": "tools"})
+        if not is_tool_pattern(entry) and not await instance.app.tools.has_tool(entry):
+            raise BadRequestError(f"unknown tool {entry}", extra={"field": "tools"})
 
-    Each refusal names the body member it is about as ``field``.
+
+def _refuse_skill_names(skills: list[StoredFolder]) -> None:
+    named: set[str] = set()
+    for skill in skills:
+        if not skill.name or "/" in skill.name or skill.name in {".", ".."}:
+            raise BadRequestError(
+                f"invalid skill name '{skill.name}': must be one path segment", extra={"field": "skills"}
+            )
+        if skill.name in named:
+            raise BadRequestError(f"skill {skill.name} is named twice", extra={"field": "skills"})
+        named.add(skill.name)
+
+
+def _validated_kind_settings(installed: InstalledKind, body: AgentTemplateBody) -> BaseModel:
+    schema = installed.kind.kind_settings_schema
+    try:
+        return schema.model_validate(body.kind_settings)
+    except ValidationError as exc:
+        raise BadRequestError(
+            f"kind_settings is not valid for kind {body.kind}: {refusals_text(schema, exc)}",
+            extra={"field": "kind_settings"},
+        ) from exc
+
+
+async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
+    """``body`` as a save stores it, its stored folders pinned, once every refusal above passes.
+
+    Raises :class:`BadRequestError` with the first refusal, in the order named above, each naming
+    the body member it is about as ``field``.
     """
     installed = installed_kind(body.kind)
     if installed is None:
         raise BadRequestError(f"kind {body.kind} is not registered", extra={"field": "kind"})
     if isinstance(body.tools, list):
-        for entry in body.tools:
-            if not is_tool_pattern(entry) and not await instance.app.tools.has_tool(entry):
-                raise BadRequestError(f"unknown tool {entry}", extra={"field": "tools"})
+        await _refuse_tools(body.tools)
     refusal = None if body.network is None else ceiling_refusal(body.network)
     if refusal is not None:
         raise BadRequestError(refusal, extra={"field": "network"})
-    validate_body(
-        installed.kind.kind_settings_schema,
-        body.kind_settings,
-        f"kind_settings for kind {body.kind}",
-        extra={"field": "kind_settings"},
-    )
+    _refuse_skill_names(body.skills)
+    return await pinned_template(body, _validated_kind_settings(installed, body))
 
 
-__all__ = ["refuse_template"]
+__all__ = ["checked_template"]

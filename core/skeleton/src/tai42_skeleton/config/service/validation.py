@@ -2,11 +2,12 @@
 
 Covers the pydantic ``Manifest`` schema, the boundary refusals (X-band, unknown owned-prefix
 settings, key material, a key the deployment sets, an unrecyclable change, dangling ``!ENV``,
-incomplete admin pair, a setting naming a stored file not shared with everyone), the
-backend-needs-bus and backend-needs-hooks-store invariants in both directions, the
-workers-need-shared-stores invariants (a multi-worker server keeps its sub-MCP registration
-store and hooks registry shared), and the apply-window invariant (a bus-enabled config's fleet
-apply window covers the retire's drain floor) against the post-change env.
+incomplete admin pair, a setting naming a stored file not shared with everyone, an installed
+kind's sign-in fall-back value that is no credential of its connector), the backend-needs-bus
+and backend-needs-hooks-store invariants in both directions, the workers-need-shared-stores
+invariants (a multi-worker server keeps its sub-MCP registration store and hooks registry
+shared), and the apply-window invariant (a bus-enabled config's fleet apply window covers the
+retire's drain floor) against the post-change env.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.reference_check import as_template_ref, reference_fault_lines
 from tai42_skeleton.operations.reference_graph import setting_references
+from tai42_skeleton.sessions.signin_fallback import refuse_invalid_signin_fallbacks
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_env_write
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.sub_mcp.settings import SubMcpSettings
@@ -341,6 +343,7 @@ class _ValidationMixin(_ConfigServiceBase):
         # Change-aware the same way: a key the deployment sets keeps the deployment's value, so
         # a write that sets it to a new value is refused; removing or carrying its stored copy is not.
         refuse_deployment_owned(changes, stored, ownership)
+        refuse_invalid_signin_fallbacks(changes, stored)
         effective = self.effective_env(changes, ownership)
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()
@@ -390,6 +393,7 @@ class _ValidationMixin(_ConfigServiceBase):
         # refused the same change-aware way.
         refuse_key_material(changes, stored)
         refuse_deployment_owned(changes, stored, ownership)
+        refuse_invalid_signin_fallbacks(changes, stored)
         effective = self.effective_env(changes, ownership)
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()
@@ -479,6 +483,7 @@ class _ValidationMixin(_ConfigServiceBase):
         # A profile may drop or carry unchanged a stored copy of a key the deployment sets, never
         # set one to a new value.
         refuse_deployment_owned(profile_env, stored, ownership)
+        refuse_invalid_signin_fallbacks(profile_env, stored)
         effective = self._effective_replace_env(profile_env, ownership)
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()

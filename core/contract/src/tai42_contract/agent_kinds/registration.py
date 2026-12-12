@@ -34,6 +34,10 @@ def kind_registration_refusals(kind: AgentKind, shipped_connectors: Collection[s
         refusals.append(
             f"agent kind {kind.name}: signin_connector {kind.signin_connector} names no connector its item ships"
         )
+    if kind.signin_fallback_setting is not None and kind.signin_connector is None:
+        refusals.append(
+            f"agent kind {kind.name}: signin_fallback_setting {kind.signin_fallback_setting} names no signin_connector"
+        )
     for (first_role, first_settings), (second_role, second_settings) in combinations(_setting_roles(kind), 2):
         refusals.extend(
             f"agent kind {kind.name}: {setting} is both {first_role} and {second_role}"
