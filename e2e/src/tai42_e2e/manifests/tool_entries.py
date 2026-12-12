@@ -141,14 +141,9 @@ _SEAMS_TOOLS_ENTRY = {
 _INTERACTIONS_ENTRY = {"title": "builtin-interactions", "module": "tai42_skeleton.tools.builtin.interactions"}
 
 
-# The builtin session tools a run drives a session with (``session_input`` / ``session_wait``), ``session_input``
-# branched into ``session_input_schedule_task`` so a schedule's fire writes an input, and the session tool a session's
+# The builtin session read a run reads the turn of its input with (``session_wait``), and the session tool a session's
 # engine asks its owner to connect a service with (``connection_request``).
-_SESSIONS_TOOLS_ENTRY = {
-    "title": "builtin-sessions",
-    "module": "tai42_skeleton.tools.builtin.sessions",
-    "extensions": {"session_input": [["schedule_task"]]},
-}
+_SESSIONS_TOOLS_ENTRY = {"title": "builtin-sessions", "module": "tai42_skeleton.tools.builtin.sessions"}
 _CONNECTIONS_TOOLS_ENTRY = {"title": "builtin-connections", "module": "tai42_skeleton.tools.builtin.connections"}
 
 

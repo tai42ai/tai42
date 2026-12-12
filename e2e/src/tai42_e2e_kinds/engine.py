@@ -25,8 +25,9 @@ through ``rt.ask`` before it answers, its reply then the ask's end as the kind w
 its worker as an ask's end is handed to it, before it reads it. A turn can call a tool through the bridge while its
 own ask waits, the ask kept in the workspace so the next holder's kind takes the turn up after a lost worker,
 presenting the call again and waiting on the same ask. A turn's tool can be called through the bridge several times
-side by side, its reply then each call's result in order; and the work a turn started — one work or several — can,
-once that turn ended, ask through the work and call a tool through the work's bridge, writing what each raised or
+side by side, its reply then each call's result in order, or a turn can call the tool its input names
+(:class:`InputCall` as the input's text) with the arguments it names; and the work a turn started — one work or several
+— can, once that turn ended, ask through the work and call a tool through the work's bridge, writing what each raised or
 returned to the workspace, and the next turn finishes every open work first or the oldest of them the script numbers,
 each work emitting a final message of its own before its end where the script says; the engine's own turn can ask its
 question before its message. Every event the script does not malform carries the engine's own frame id, unique per
@@ -183,6 +184,15 @@ class ScriptedCall(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
+class InputCall(BaseModel):
+    """A tool call a turn's input names, for a script whose turns call what their input says."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class ScriptSettings(BaseModel):
     """The script a template gives the engine, every member off by default."""
 
@@ -197,6 +207,7 @@ class ScriptSettings(BaseModel):
     call_arguments: dict[str, Any] = Field(default_factory=dict)
     own_session_argument: str | None = None
     call_arguments_each: list[dict[str, Any]] | None = None
+    input_calls: bool = False
     list_reach: bool = False
     search_reach: str | None = None
     describe_tool: str | None = None
@@ -492,6 +503,9 @@ class ScriptedKind:
     async def _answer_text(self, rt: SessionRuntime, script: ScriptSettings, text: str) -> str:
         if script.answer_named_file and text.startswith(READ_FILE_PREFIX):
             return (await rt.sandbox.get_file(text.removeprefix(READ_FILE_PREFIX))).decode()
+        if script.input_calls:
+            call = InputCall.model_validate_json(text)
+            return json.dumps(_call_result(await rt.bridge.call(self._frame(rt), call.tool, call.arguments)))
         if script.call_tool is not None and script.call_arguments_each is not None:
             calls = [rt.bridge.call(self._frame(rt), script.call_tool, each) for each in script.call_arguments_each]
             return json.dumps([_call_result(result) for result in await asyncio.gather(*calls)])
@@ -901,6 +915,7 @@ __all__ = [
     "EventCall",
     "FailingStep",
     "HeldCall",
+    "InputCall",
     "Malformed",
     "ScriptSettings",
     "ScriptedAsk",

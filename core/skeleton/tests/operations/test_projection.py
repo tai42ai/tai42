@@ -5,6 +5,7 @@ fail-safe."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -58,7 +59,7 @@ def test_exclude_suppresses_op():
 
 def test_include_of_unknown_op_raises_loudly():
     reg = _reg_with(("alpha", {}))
-    with pytest.raises(ValueError, match="not registered"):
+    with pytest.raises(ValueError, match=r"names no operation face: \[.ghost.\]"):
         _project(reg, ApiToolsConfig(include=["ghost"]))
 
 
@@ -151,10 +152,9 @@ def test_boot_projection_is_one_to_one_over_every_eligible_op():
             # set is exactly "all ops that are not tier-1" (tier-2 becomes includable,
             # destructive is exposed).
             fake = SimpleNamespace(tools=ProjectedToolsRecorder())
-            projected = project_operations(
-                fake, ApiToolsConfig(include=sorted(reg.names()), expose_destructive=True), registry=reg
-            )
-            eligible = sorted(op.name for op in ops if not is_tier1(op))
+            faces = sorted(op.face_name for op in ops)
+            projected = project_operations(fake, ApiToolsConfig(include=faces, expose_destructive=True), registry=reg)
+            eligible = sorted(op.face_name for op in ops if not is_tier1(op))
 
             assert sorted(projected) == eligible  # no eligible op missing
             assert len(projected) == len(set(projected))  # no op yields two tools
@@ -183,3 +183,70 @@ def test_exposure_tier_fail_safe_predicates_match_projection():
             assert op.name not in names, f"{op.name} matched a tier predicate but was projected default-in"
         else:
             assert op.name in names
+
+
+def _reg_with_a_face() -> OperationRegistry:
+    reg = OperationRegistry()
+
+    @operation(summary="s", tags=["t"], tool_name="send", registry=reg)
+    async def send_message(target: str, text: str | None = None) -> dict:
+        """Send a message."""
+        return {"target": target, "text": text}
+
+    return reg
+
+
+def test_an_operation_declaring_a_tool_name_projects_under_it_with_its_own_arguments():
+    app, names = _project(_reg_with_a_face(), ApiToolsConfig())
+    assert names == ["send"]
+    assert set(app.tools.registered) == {"send"}
+    face = app.tools.registered["send"]["function"]
+    assert face.__name__ == "send"
+    assert list(inspect.signature(face).parameters) == ["target", "text"]
+    assert asyncio.run(face(target="a", text="hi")) == {"target": "a", "text": "hi"}
+
+
+def test_an_operation_declaring_no_tool_name_projects_under_its_own_name():
+    app, names = _project(_reg_with(("alpha", {})), ApiToolsConfig())
+    assert names == ["alpha"]
+    assert app.tools.registered["alpha"]["function"].__name__ == "alpha"
+
+
+def test_an_exclude_naming_the_declared_face_drops_that_face():
+    _, names = _project(_reg_with_a_face(), ApiToolsConfig(exclude=["send"]))
+    assert names == []
+
+
+def test_an_exclude_naming_the_operation_behind_a_declared_face_drops_nothing():
+    _, names = _project(_reg_with_a_face(), ApiToolsConfig(exclude=["send_message"]))
+    assert names == ["send"]
+
+
+def test_an_include_names_a_face_and_an_operation_name_behind_one_is_no_face():
+    _, names = _project(_reg_with_a_face(), ApiToolsConfig(include=["send"]))
+    assert names == ["send"]
+    with pytest.raises(ValueError, match=r"names no operation face: \['send_message'\]"):
+        _project(_reg_with_a_face(), ApiToolsConfig(include=["send_message"]))
+
+
+def test_the_input_route_s_operation_is_listed_as_session_input_alone():
+    """The deployment's tool listing holds ``session_input`` once — the face of ``send_session_input``, with the
+    operation's own arguments — beside the builtin read ``session_wait``, and no tool under the operation's name."""
+    from tai42_skeleton.app.instance import app
+    from tai42_skeleton.manifest import Manifest
+
+    manifest = Manifest.model_validate(
+        {
+            "api_tools": {"enabled": True},
+            "tools": [{"title": "builtin-sessions", "module": "tai42_skeleton.tools.builtin.sessions"}],
+        }
+    )
+
+    async def run():
+        async with app.app_context(manifest):
+            tools = await app.tools.get_tools()
+            listed = sorted(name for name in tools if "session_input" in name or name == "session_wait")
+            assert listed == ["session_input", "session_wait"]
+            assert sorted(tools["session_input"].parameters["properties"]) == ["attachments", "session_id", "text"]
+
+    asyncio.run(run())

@@ -98,7 +98,7 @@ def resolve_dispatch(
     Chases the preset map (``PresetManager``) and the extension-branch map
     (``ToolRegistry._extend_tools`` via ``base_of``) alternately until the name stops
     moving, then returns the operation metadata if the settled base is a projected
-    operation. A resolution cycle terminates on the visited set.
+    operation's face. A resolution cycle terminates on the visited set.
 
     A preset's ``fixed_kwargs`` are constants a caller can neither supply nor override, so
     they are applied OVER the arguments handed in and the decision keys on what the
@@ -127,8 +127,9 @@ def resolve_dispatch(
                 continue
         break
 
-    if reg.has(current):
+    operation = reg.face(current)
+    if operation is not None:
         _assert_record_usable(name, current, reg)
-        return ResolvedDispatch(reg.get(current), arguments)
+        return ResolvedDispatch(operation, arguments)
     _assert_capability_decidable(name, current, reg)
     return None

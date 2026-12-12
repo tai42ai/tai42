@@ -55,6 +55,7 @@ from tai42_skeleton.operations.sessions.template_validation import refuse_templa
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.ownership import owned_create
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
+from tai42_skeleton.sessions.calling_session_reach import tools_refusal
 from tai42_skeleton.sessions.store import count_open_sessions_of_agent
 from tai42_skeleton.sessions.template_reach import reached_template
 from tai42_skeleton.sessions.template_store import agent_template_store
@@ -108,6 +109,13 @@ def _body(
     )
 
 
+async def _refuse_beyond_calling_session(body: AgentTemplateBody) -> None:
+    """Refuse a template whose ``tools`` reach beyond the calling session's, from a session's turn."""
+    refusal = await tools_refusal(body.tools)
+    if refusal is not None:
+        raise BadRequestError(refusal)
+
+
 async def _create_counted(name: str, body: AgentTemplateBody, owner: str) -> None:
     """Write ``owner``'s template ``name`` once the person's templates limit admits one more."""
     limits = await effective_limits(owner)
@@ -145,6 +153,7 @@ async def create_agent(
     body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
     require_versioned_store()
     await refuse_template(body)
+    await _refuse_beyond_calling_session(body)
     async with owned_create(AGENT_TEMPLATE_KIND) as owner:
         await _create_counted(name, body, owner)
     return await template_view(name)
@@ -173,6 +182,7 @@ async def save_agent_version(
     require_versioned_store()
     await reached_template(name, OwnershipAct.NEW_VERSION)
     await refuse_template(body)
+    await _refuse_beyond_calling_session(body)
     async with template_owner_write(name, OwnershipAct.NEW_VERSION):
         try:
             await agent_template_store().save_version(name, body)

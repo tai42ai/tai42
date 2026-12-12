@@ -38,6 +38,8 @@ class OperationMetadata:
     name: str
     func: Callable[..., Awaitable[object]]
     summary: str
+    # The name the operation's tool face is registered and curated under where it differs from ``name``.
+    tool_name: str | None = None
     tags: tuple[str, ...] = ()
     destructive: bool = False
     reload_gated: bool = False
@@ -79,12 +81,32 @@ class OperationMetadata:
     # ``TOOL_META_RUN_KIND`` declaration at projection; ``None``: a ``tool`` run.
     run_kind: ToolRunKind | None = None
 
+    @property
+    def face_name(self) -> str:
+        """The name of the operation's tool face: its declared ``tool_name``, else its own name."""
+        return self.tool_name or self.name
+
+
+@dataclass
+class _OperationGeneration:
+    """One generation's operations, by name and by the name of their tool face."""
+
+    by_name: dict[str, OperationMetadata] = field(default_factory=dict[str, OperationMetadata])
+    by_face: dict[str, OperationMetadata] = field(default_factory=dict[str, OperationMetadata])
+
+    def __copy__(self) -> _OperationGeneration:
+        return _OperationGeneration(dict(self.by_name), dict(self.by_face))
+
+    def clear(self) -> None:
+        self.by_name.clear()
+        self.by_face.clear()
+
 
 class OperationRegistry:
-    """In-memory map of every registered operation, keyed by operation name.
+    """In-memory map of every registered operation, keyed by operation name and by tool face name.
 
-    Registering the SAME name twice raises loudly — mirroring the tool binding's
-    duplicate-name guard — so two operations cannot silently claim one name.
+    Registering the SAME name, or the same face name, twice raises loudly — mirroring the tool
+    binding's duplicate-name guard — so two operations cannot silently claim one name or one face.
 
     The registry also states whether it is SETTLED, i.e. whether its silence about a
     name is an answer. A boot/reload tears it down and replays it while the serving
@@ -98,39 +120,50 @@ class OperationRegistry:
         # against; an epoch build stages into a fresh generation promoted in ONE reference
         # assignment only on a successful build. A failed build drops it and never touches
         # the committed surface, so the request path never observes a torn rebuild.
-        self._generation: StagedGeneration[dict[str, OperationMetadata]] = StagedGeneration(dict)
+        self._generation: StagedGeneration[_OperationGeneration] = StagedGeneration(_OperationGeneration)
         self._rebuild_depth = 0
 
     def register(self, metadata: OperationMetadata) -> None:
-        """Register ``metadata``, raising when its name is already registered."""
+        """Register ``metadata``, raising when its name or its face name is already registered."""
         target = self._generation.write_target()
-        existing = target.get(metadata.name)
+        existing = target.by_name.get(metadata.name)
         if existing is not None and existing is not metadata:
             raise ValueError(
                 f"Operation {metadata.name!r} is already registered; "
                 "an operation name must be unique across the registry."
             )
-        target[metadata.name] = metadata
+        facing = target.by_face.get(metadata.face_name)
+        if facing is not None and facing is not metadata:
+            raise ValueError(
+                f"{metadata.face_name!r} is already the tool face of operation {facing.name!r}; "
+                "a tool face name must be unique across the registry."
+            )
+        target.by_name[metadata.name] = metadata
+        target.by_face[metadata.face_name] = metadata
 
     def get(self, name: str) -> OperationMetadata:
         """Return the committed operation registered under ``name``, raising ``KeyError`` when absent."""
         try:
-            return self._generation.committed()[name]
+            return self._generation.committed().by_name[name]
         except KeyError:
             raise KeyError(f"Operation {name!r} is not registered.") from None
 
     def has(self, name: str) -> bool:
         """Whether an operation is registered under ``name`` in the committed generation."""
-        return name in self._generation.committed()
+        return name in self._generation.committed().by_name
+
+    def face(self, name: str) -> OperationMetadata | None:
+        """The committed operation whose tool face is named ``name``, else ``None``."""
+        return self._generation.committed().by_face.get(name)
 
     def all(self) -> list[OperationMetadata]:
         """Every COMMITTED operation, ordered by name — the request-path surface."""
-        committed = self._generation.committed()
+        committed = self._generation.committed().by_name
         return [committed[name] for name in sorted(committed)]
 
     def names(self) -> frozenset[str]:
         """The names of every committed operation."""
-        return frozenset(self._generation.committed())
+        return frozenset(self._generation.committed().by_name)
 
     def all_staged(self) -> list[OperationMetadata]:
         """Every operation in the STAGED generation if a build is staging, else the committed one.
@@ -138,15 +171,15 @@ class OperationRegistry:
         The build's own view (the projection reads this so it projects the generation being assembled, not
         the live one).
         """
-        target = self._generation.write_target()
+        target = self._generation.write_target().by_name
         return [target[name] for name in sorted(target)]
 
-    def names_staged(self) -> frozenset[str]:
-        """The names in the STAGED generation if a build is staging, else committed.
+    def face_names_staged(self) -> frozenset[str]:
+        """The tool face names in the STAGED generation if a build is staging, else committed.
 
-        The build's own view (the projection's include/exclude validation).
+        The build's own view (the projection's include validation).
         """
-        return frozenset(self._generation.write_target())
+        return frozenset(self._generation.write_target().by_face)
 
     def clear(self) -> None:
         """Drop every registration from the write target.
@@ -208,7 +241,7 @@ class OperationRegistry:
         an app that never started). Both halves must hold — a rebuild that has already
         replayed some records is populated but not yet an answer about the rest.
         """
-        return self._rebuild_depth == 0 and bool(self._generation.committed())
+        return self._rebuild_depth == 0 and bool(self._generation.committed().by_name)
 
 
 # The one process-wide operation registry. The ``@operation`` decorator records

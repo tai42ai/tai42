@@ -36,7 +36,7 @@ async def test_a_free_answer_through_the_run_s_tool_is_checked_by_the_door_and_h
     question = {"question": "Approve the release?", "answer_format": "free", "schema": _APPROVAL}
     agent = await template(api, uniq, tools=["ask"], kind_settings={"call_tool": "ask", "call_arguments": question})
     session_id = await opened(api, agent)
-    accepted = await run_now(api, "session_input", session_id=session_id, input={"text": "go"})
+    accepted = await run_now(api, "session_input", session_id=session_id, text="go")
     ask = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]
     assert ask["answer_format"] == "free"
     ask_id = ask["interaction_id"]

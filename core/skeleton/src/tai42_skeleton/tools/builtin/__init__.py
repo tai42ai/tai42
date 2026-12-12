@@ -9,8 +9,8 @@ platform door that ALSO serves external callers over HTTP, a DISTINCT surface:
 the deployment self-calling its own door under the run's identity, with no HTTP
 request and no key. The tools are ``file_loader`` (load a file from a url or
 storage resource id), ``interactions`` (the ``ask`` human-in-the-loop tool and
-``interaction_answer``, the answer door's tool face), ``sessions`` (``session_input`` /
-``session_wait`` — a run drives a session its principal owns), ``connections``
+``interaction_answer``, the answer door's tool face), ``sessions`` (``session_wait`` — a run
+reads the turn of an input it sent a session its principal owns), ``connections``
 (``connection_request`` — a session's engine asks its owner to connect a service),
 ``get_pairing_code`` (mint a single-use pair code for a channel conversation), and ``doors``
 (``send_conversation_message`` / ``send_conversation_event`` — self-call the

@@ -23,9 +23,14 @@ from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
 
+def template_tools(tools: TemplateTools | None) -> TemplateTools:
+    """A template's ``tools`` as it selects: its own, else the deployment default."""
+    return tools if tools is not None else agent_template_defaults().default_tools
+
+
 def selected_names(tools: TemplateTools | None, names: Iterable[str]) -> list[str]:
     """The names a template's ``tools`` selects among ``names``; ``None`` reads the deployment default."""
-    patterns = tools if tools is not None else agent_template_defaults().default_tools
+    patterns = template_tools(tools)
     if patterns == "all-readable":
         return sorted(names)
     return sorted(
@@ -35,11 +40,16 @@ def selected_names(tools: TemplateTools | None, names: Iterable[str]) -> list[st
     )
 
 
+async def bound_tool_reach(tools: TemplateTools | None) -> list[str]:
+    """The sorted names of the reach a template's ``tools`` gives the execution identity bound now."""
+    selected = selected_names(tools, await tai42_app.tools.get_tools())
+    return sorted(await tools_in_reach(instance.app, selected))
+
+
 async def compute_tool_reach(tools: TemplateTools | None, identity: Any) -> list[str]:
     """The sorted names of the reach a template's ``tools`` gives ``identity``."""
-    selected = selected_names(tools, await tai42_app.tools.get_tools())
     with execution_identity_scope(identity):
-        return sorted(await tools_in_reach(instance.app, selected))
+        return await bound_tool_reach(tools)
 
 
 def reach_change(kept: Sequence[str] | None, reach: Sequence[str]) -> dict[str, list[str]] | None:
@@ -61,4 +71,11 @@ async def keep_tool_reach(write: SessionWrite, session_id: str, reach: list[str]
     await write.set(session_id, tool_reach=reach)
 
 
-__all__ = ["compute_tool_reach", "keep_tool_reach", "reach_change", "selected_names"]
+__all__ = [
+    "bound_tool_reach",
+    "compute_tool_reach",
+    "keep_tool_reach",
+    "reach_change",
+    "selected_names",
+    "template_tools",
+]

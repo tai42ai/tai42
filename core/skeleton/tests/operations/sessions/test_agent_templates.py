@@ -17,6 +17,7 @@ from tai42_contract.sandbox import SandboxPolicy
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.db import locks as db_locks
+from tai42_skeleton.interactions.session_ask import session_asker
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -35,7 +36,7 @@ from tai42_skeleton.operations.sessions import template_reads, template_writes
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
-from tai42_skeleton.sessions import kind_registry
+from tai42_skeleton.sessions import calling_session_reach, kind_registry
 from tai42_skeleton.sessions.template_store import agent_template_store
 
 from ..._fakes.advisory_locks import FakeAdvisoryLocks
@@ -530,5 +531,91 @@ def test_the_one_list_raises_where_a_stored_ownership_does_not_parse(versioning_
         _agent_document(versioning_pg, "assistant")["ownership"] = {"owner": ""}
         with pytest.raises(ValueError, match="owner"):
             await _as("alice", template_reads.list_agents)
+
+    _in_app(body)
+
+
+class _CallingTurn:
+    """The asker a session's turn deposits for the calling session ``caller``."""
+
+    session_id = "caller"
+    owner = "alice"
+
+    async def ask(self, *_: Any, **__: Any) -> Any:
+        raise AssertionError("a template write asks nothing")
+
+
+@pytest.fixture
+def calling_session(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The calling session's template ``tools`` (``calling_session["tools"]``), read at its record's version."""
+    calling: dict[str, Any] = {"tools": ["weather"]}
+
+    async def read_record(session_id: str) -> Any:
+        assert session_id == "caller"
+        return type("Record", (), {"agent": "caller-agent", "agent_version": 1})()
+
+    async def template_at(name: str, version: int) -> Any:
+        return type("Template", (), {"tools": calling["tools"]})()
+
+    monkeypatch.setattr(calling_session_reach, "read_record", read_record)
+    monkeypatch.setattr(calling_session_reach, "template_at", template_at)
+    return calling
+
+
+@pytest.mark.parametrize("tools", [["weather"], ["weat*"], []])
+def test_a_session_s_turn_creates_and_versions_a_template_within_its_reach(
+    calling_session: dict[str, Any], tools: list[str]
+) -> None:
+    async def body() -> None:
+        with session_asker(_CallingTurn()):
+            await _create("alice", "child", tools=tools)
+            await _as("alice", lambda: template_writes.save_agent_version("child", **_fields(tools=tools)))
+        assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["child"]
+
+    _in_app(body)
+
+
+@pytest.mark.parametrize(
+    ("calling_tools", "tools", "refusal"),
+    [
+        (["weather"], ["weather", "echo"], "tool echo is not in the calling session's reach"),
+        (["weather"], "all-readable", "all-readable is wider than the calling session's reach"),
+        (["weather", "echo"], "all-readable", "all-readable is wider than the calling session's reach"),
+    ],
+)
+def test_a_session_s_turn_is_refused_a_template_beyond_its_reach_at_the_create_and_the_version(
+    calling_session: dict[str, Any],
+    versioning_pg: FakeVersioningPg,
+    calling_tools: list[str],
+    tools: Any,
+    refusal: str,
+) -> None:
+    calling_session["tools"] = calling_tools
+
+    async def body() -> None:
+        await _create("alice", "child", tools=["weather"])
+        with session_asker(_CallingTurn()):
+            for act in (
+                lambda: template_writes.create_agent("second", **_fields(tools=tools)),
+                lambda: template_writes.save_agent_version("child", **_fields(tools=tools)),
+            ):
+                with pytest.raises(BadRequestError) as refused:
+                    await _as("alice", act)
+                assert str(refused.value) == refusal
+        assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["child"]
+        assert len(_agent_versions(versioning_pg, "child")) == 1
+
+    _in_app(body)
+
+
+def test_all_readable_under_an_all_readable_calling_session_and_any_body_from_a_run_that_is_no_session_are_created(
+    calling_session: dict[str, Any],
+) -> None:
+    calling_session["tools"] = "all-readable"
+
+    async def body() -> None:
+        with session_asker(_CallingTurn()):
+            await _create("alice", "child", tools="all-readable")
+        await _create("alice", "outside", tools="all-readable")
 
     _in_app(body)

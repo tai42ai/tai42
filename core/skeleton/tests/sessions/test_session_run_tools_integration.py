@@ -14,6 +14,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import MessageDeltaEvent, MessageText
 from tai42_contract.app import tai42_app
+from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
 from tai42_kit.backend.schedule_fire import SCHEDULE_DOOR
@@ -24,7 +25,9 @@ from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL, session_asker
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.operations.sessions import turn_wait
+from tai42_skeleton.operations import OperationRegistry
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.sessions import send_session_input, turn_wait
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.sessions import event_wait
@@ -33,6 +36,7 @@ from tai42_skeleton.sessions.inputs import read_input
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 
 from .._deployment_settings import set_public_base_url
+from .._fakes.projected_tools import projected_operation_tools
 from ..connectors.conftest import install, make_form_stdio_descriptor
 from .conftest import SESSIONS_DOOR, SessionWorld, failing_after_its_write, notifications_on_the_real_redis
 
@@ -54,10 +58,12 @@ async def asks_world(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> As
 
 @pytest.fixture
 def tools() -> Any:
-    """The builtin session and interactions tools."""
+    """The input route's operation projected as its tool face, and the builtin session and interactions tools."""
+    surface = OperationRegistry()
+    surface.register(operation_metadata_of(send_session_input))
 
     class _Tools:
-        session_input = staticmethod(sessions.session_input)
+        session_input = staticmethod(projected_operation_tools(surface, ApiToolsConfig())["session_input"])
         session_wait = staticmethod(sessions.session_wait)
         interaction_answer = staticmethod(interactions.interaction_answer)
 
@@ -72,7 +78,7 @@ def _run_context(door: str) -> StateContext:
 async def test_session_input_records_the_calling_run_s_door(world: SessionWorld, tools: Any, door: str) -> None:
     session_id = await world.opened()
     with state_context(_run_context(door)):
-        accepted = await tools.session_input(session_id, SessionInput(text="hi"))
+        accepted = await tools.session_input(session_id=session_id, text="hi")
     assert accepted["turn"] == 1
     assert (await read_input(accepted["input_id"])).door == door
     await world.until_event(session_id, "turn.ended")
@@ -85,7 +91,7 @@ async def test_an_input_whose_step_after_its_write_fails_is_answered_accepted_by
     failure = failing_after_its_write(monkeypatch)
 
     with state_context(SESSIONS_DOOR):
-        accepted = await tools.session_input(session_id, SessionInput(text="hi"))
+        accepted = await tools.session_input(session_id=session_id, text="hi")
 
     assert accepted["turn"] is None
     await world.until_event(session_id, "turn.ended")
@@ -98,7 +104,7 @@ async def test_an_input_whose_step_after_its_write_fails_is_answered_accepted_by
 async def test_the_read_answers_the_ended_turn_with_its_final_and_its_usage(world: SessionWorld, tools: Any) -> None:
     session_id = await world.opened()
     with state_context(SESSIONS_DOOR):
-        accepted = await tools.session_input(session_id, SessionInput(text="hi"))
+        accepted = await tools.session_input(session_id=session_id, text="hi")
     ended = await tools.session_wait(session_id, accepted["input_id"])
     assert ended == {
         "turn": 1,
@@ -112,7 +118,7 @@ async def test_a_read_of_a_queued_input_waits_for_its_turn_and_answers_its_end(w
     session_id = await world.opened()
     await world.turn_held(session_id, "first")
     with state_context(SESSIONS_DOOR):
-        queued = await tools.session_input(session_id, SessionInput(text="second"))
+        queued = await tools.session_input(session_id=session_id, text="second")
     assert queued["turn"] is None
     reading = asyncio.create_task(tools.session_wait(session_id, queued["input_id"]))
     await asyncio.sleep(0.5)
@@ -129,7 +135,7 @@ async def test_the_read_hands_the_turn_s_ask_and_an_answer_through_the_tool_lets
     world.kind.ask_in_turn = {"question": "go on?", "answer_format": "confirm", "on_expiry": "resume"}
     session_id = await world.opened()
     with state_context(SESSIONS_DOOR):
-        accepted = await tools.session_input(session_id, SessionInput(text="deploy"))
+        accepted = await tools.session_input(session_id=session_id, text="deploy")
     waiting = await tools.session_wait(session_id, accepted["input_id"])
     assert waiting["turn"] == 1
     ask = waiting["ask"]
@@ -152,7 +158,7 @@ async def test_the_owner_s_stop_ends_the_read_stopped_with_no_cause(world: Sessi
     session_id = await world.opened()
     world.kind.hold_turn.clear()
     with state_context(SESSIONS_DOOR):
-        accepted = await tools.session_input(session_id, SessionInput(text="long"))
+        accepted = await tools.session_input(session_id=session_id, text="long")
     reading = asyncio.create_task(tools.session_wait(session_id, accepted["input_id"]))
     await world.until_event(session_id, "turn.started")
     await stop_session(session_id)
@@ -192,7 +198,7 @@ async def test_an_input_of_another_session_or_none_is_not_yours(world: SessionWo
     first = await world.opened()
     second = await world.opened()
     with state_context(SESSIONS_DOOR):
-        accepted = await tools.session_input(first, SessionInput(text="hi"))
+        accepted = await tools.session_input(session_id=first, text="hi")
     for session_id, input_id in ((second, accepted["input_id"]), (first, str(uuid.uuid4()))):
         with pytest.raises(ToolError) as refused:
             await tools.session_wait(session_id, input_id)
@@ -230,7 +236,7 @@ async def test_a_connection_request_s_ask_is_waited_through_and_its_answer_is_th
         session_id = await world.opened()
         world.kind.hold_turn.clear()
         with state_context(SESSIONS_DOOR):
-            accepted = await tools.session_input(session_id, SessionInput(text="connect"))
+            accepted = await tools.session_input(session_id=session_id, text="connect")
         (asked,) = await world.until_event(session_id, "ask")
         ask_id = asked.data["ask_id"]
         assert asked.data["answer_format"] == "external"

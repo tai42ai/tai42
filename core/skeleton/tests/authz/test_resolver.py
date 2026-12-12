@@ -188,3 +188,18 @@ def test_a_reload_gate_held_without_touching_the_operation_surface_does_not_refu
             assert resolved is not None
 
     asyncio.run(run())
+
+
+def test_a_face_under_a_declared_tool_name_resolves_to_its_operation():
+    reg = OperationRegistry()
+
+    @operation(name="send_it", summary="s", tags=["t"], tool_name="it", registry=reg)
+    async def _op(**_):
+        return {}
+
+    resolved = resolve_dispatch("it", {"a": 1}, tool_registry=_FakeToolRegistry({}), preset_manager=None, registry=reg)
+    assert resolved is not None
+    assert resolved.operation.name == "send_it"
+    assert (
+        resolve_dispatch("send_it", {}, tool_registry=_FakeToolRegistry({}), preset_manager=None, registry=reg) is None
+    )

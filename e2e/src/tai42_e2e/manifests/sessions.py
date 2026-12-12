@@ -82,7 +82,8 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     Access control is on, so a session is its opener's; the network ceiling is ``egress``, a work's result is
     bounded at ``SESSIONS_EVENT_RESULT_MAX_BYTES``, a file transfer at ``SESSIONS_PUT_FILE_MAX_BYTES`` and a
     document through the media door at ``SESSIONS_MEDIA_DOCUMENT_MAX_BYTES``, and a run's read of its input's turn
-    at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the builtin session tools, ``session_input`` schedulable, and
+    at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the projected ``session_input`` is branched into
+    ``session_input_schedule_task`` so a schedule's fire writes an input, and the builtin ``session_wait`` and
     ``connection_request`` load. The connections
     and marketplace routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
     through the stack's stub sign-in service where it has one; the fake connect-ask step is registered."""
@@ -105,6 +106,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
         ],
         "sandbox_module": SANDBOX_FAKE_MODULE,
         "tools": [*base.manifest["tools"], _SESSIONS_TOOLS_ENTRY, _CONNECTIONS_TOOLS_ENTRY],
+        "api_tools": {**base.manifest.get("api_tools", {}), "extensions": {"session_input": [["schedule_task"]]}},
         "mcp": [
             *base.manifest.get("mcp", []),
             {
@@ -196,6 +198,21 @@ def build_sessions_retention_stack(res: StackResources, variants: Variants) -> S
     return replace(base, name="sessions-retention", env=env)
 
 
+#: The operation face the curated-faces stack's ``api_tools.exclude`` names.
+SESSIONS_EXCLUDED_FACE = "delete_agent"
+
+
+def build_sessions_curated_faces_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack whose ``api_tools.exclude`` names the face ``SESSIONS_EXCLUDED_FACE``: no tool there."""
+    base = build_sessions_stack(res, variants)
+    api_tools = base.manifest["api_tools"]
+    manifest = {
+        **base.manifest,
+        "api_tools": {**api_tools, "exclude": [*api_tools.get("exclude", []), SESSIONS_EXCLUDED_FACE]},
+    }
+    return replace(base, name="sessions-curated-faces", manifest=manifest)
+
+
 def build_sessions_without_public_address_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The sessions stack with no deployment public address: the machinery refuses an ``external`` ask."""
     base = build_sessions_stack(res, variants)
@@ -210,6 +227,7 @@ __all__ = [
     "SESSIONS_CLOCK_IDLE_SECONDS",
     "SESSIONS_CLOCK_LIFETIME_SECONDS",
     "SESSIONS_EVENT_RESULT_MAX_BYTES",
+    "SESSIONS_EXCLUDED_FACE",
     "SESSIONS_FAST_WALK_SECONDS",
     "SESSIONS_INPUT_WAIT_MAX_SECONDS",
     "SESSIONS_MEDIA_DOCUMENT_MAX_BYTES",
@@ -223,6 +241,7 @@ __all__ = [
     "UNDECLARED_DOOR_INPUT_MODULE",
     "build_session_routes_stack",
     "build_sessions_clock_stack",
+    "build_sessions_curated_faces_stack",
     "build_sessions_retention_stack",
     "build_sessions_stack",
     "build_sessions_takeover_stack",

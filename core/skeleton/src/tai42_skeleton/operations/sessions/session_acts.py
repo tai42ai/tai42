@@ -28,6 +28,7 @@ from tai42_skeleton.operations.response_models.sessions import (
     StopAccepted,
 )
 from tai42_skeleton.operations.sessions.input_seam import InputDoorNotHeldError, deliver_input, ended_refusal
+from tai42_skeleton.operations.sessions.session_open import refuse_beyond_calling_session
 from tai42_skeleton.operations.sessions.session_views import (
     caller,
     not_yours,
@@ -161,6 +162,7 @@ async def get_session(session_id: str) -> dict[str, Any]:
 
 @operation(
     summary="Send an input to a session",
+    tool_name="session_input",
     tags=["sessions"],
     errors=[BadRequestError, ConflictError, NotFoundError, InputDoorNotHeldError],
     request_model=SessionInput,
@@ -231,7 +233,9 @@ async def move_session_version(session_id: str, version: int | None = None) -> d
     known = {stored.version for stored in await store.versions(record.agent)}
     if version not in known:
         raise NotFoundError(f"agent {record.agent} has no version {version}")
-    await reached_build_sources(await template_at(record.agent, version))
+    target = await template_at(record.agent, version)
+    await reached_build_sources(target)
+    await refuse_beyond_calling_session(target)
     return await session_view(await _command(session_id, "agent_version", {"version": version}))
 
 

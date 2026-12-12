@@ -331,10 +331,11 @@ class ApiToolsConfig(ExtensionsConfigMixin):
     """Curates the MCP tool surface projected from the operations layer.
 
     A single app-owned block, so it carries no ``title`` and is deliberately NOT
-    a ``BaseConfig`` subclass. ``include``/``exclude`` name operations to project
-    or suppress; ``expose_destructive`` gates destructive-flagged operations; the
+    a ``BaseConfig`` subclass. ``include``/``exclude`` name the tool faces of the
+    operations to project or suppress (an operation's declared tool name, else its
+    own); ``expose_destructive`` gates destructive-flagged operations; the
     ``extensions`` map (from the mixin) attaches extension combos to projected
-    operations. Unlike ``BaseConfig``, a name appearing in BOTH ``include`` and
+    faces by name. Unlike ``BaseConfig``, a name appearing in BOTH ``include`` and
     ``exclude`` is a loud validation error — this stricter rule is unique to this
     config and is never retrofitted onto other configs.
     """

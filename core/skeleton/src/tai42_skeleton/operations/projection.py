@@ -4,9 +4,11 @@ At startup (after manifest load) and on every reload this iterates the
 :class:`OperationRegistry` and registers each SURVIVING operation as a
 first-class tool through the normal tool binding, so extensions wrap it, presets
 bake over it, ``user_tools`` curates it, and ``tai tools run`` / agents dispatch
-it. Curation is by ``api_tools`` only (``enabled`` / ``include`` / ``exclude`` /
-``expose_destructive``); it is registered ``force=True`` so the per-module
-``tools[]`` gate never double-filters a projected tool.
+it. Each tool is the operation's face, named by its declared ``tool_name`` where it
+gives one, else by the operation's name, its arguments the operation's own.
+Curation is by ``api_tools`` only (``enabled`` / ``include`` / ``exclude`` /
+``expose_destructive``), whose names are the faces'; it is registered ``force=True`` so
+the per-module ``tools[]`` gate never double-filters a projected tool.
 
 Two exclusion tiers guard the surface:
 
@@ -144,8 +146,8 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
     # whose namespace lacks the operation's imported types (e.g. ``ExtensionElement``),
     # so the tool schema fastmcp builds from the flat signature would otherwise fail
     # to resolve them.
-    projected.__name__ = op.name
-    projected.__qualname__ = op.name
+    projected.__name__ = op.face_name
+    projected.__qualname__ = op.face_name
     # The tool's description is the operation's own docstring, falling back to its
     # declared ``summary`` — always present — so a projected tool is never
     # description-less (a client-tool conversion rejects a tool with neither).
@@ -158,18 +160,18 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
 def _selected_operations(
     registry: OperationRegistry, config: ApiToolsConfig
 ) -> tuple[list[OperationMetadata], list[str]]:
-    """The operations to project plus the tier-1 names skipped, given ``config``.
+    """The operations to project plus the tier-1 faces skipped, given ``config``.
 
-    Raises loudly if ``include`` names an operation that is not registered — a
-    manifest that curates a nonexistent op fails boot rather than silently doing
-    nothing.
+    ``include`` and ``exclude`` name faces. Raises loudly if ``include`` names no
+    operation's face — a manifest that curates a nonexistent op fails boot rather than
+    silently doing nothing.
     """
-    known = registry.names_staged()
+    known = registry.face_names_staged()
     unknown_includes = sorted(set(config.include) - known)
     if unknown_includes:
         raise ValueError(
-            f"api_tools.include names operation(s) not registered: {unknown_includes!r}; "
-            f"registered operations are {sorted(known)!r}"
+            f"api_tools.include names no operation face: {unknown_includes!r}; "
+            f"the operations' faces are {sorted(known)!r}"
         )
 
     include = set(config.include)
@@ -178,35 +180,36 @@ def _selected_operations(
     tier1_skipped: list[str] = []
 
     for op in registry.all_staged():
+        face = op.face_name
         reason = _tier1_reason(op)
         if reason is not None:
             # Never projectable — not even when named in include.
-            tier1_skipped.append(op.name)
-            if op.name in include:
+            tier1_skipped.append(face)
+            if face in include:
                 logger.warning(
                     "operations projection: %r is a hardcode-blocked %s (tier 1) and is NOT "
                     "projected despite appearing in api_tools.include",
-                    op.name,
+                    face,
                     reason,
                 )
             continue
-        if op.name in exclude:
-            logger.info("operations projection: %r excluded by api_tools.exclude", op.name)
+        if face in exclude:
+            logger.info("operations projection: %r excluded by api_tools.exclude", face)
             continue
-        if op.name in include:
+        if face in include:
             selected.append(op)
             continue
         if is_tier2(op):
             logger.info(
                 "operations projection: %r is authority-changing (tier 2) and is off the default "
                 "surface; add it to api_tools.include to project it",
-                op.name,
+                face,
             )
             continue
         if op.destructive and not config.expose_destructive:
             logger.info(
                 "operations projection: %r is destructive and api_tools.expose_destructive is false; not projected",
-                op.name,
+                face,
             )
             continue
         selected.append(op)
@@ -215,7 +218,7 @@ def _selected_operations(
 
 
 def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationRegistry | None = None) -> list[str]:
-    """Register every surviving operation as an MCP tool; return the projected names.
+    """Register every surviving operation as an MCP tool under its face name; return the projected names.
 
     ``config`` is the manifest's ``api_tools`` block. With ``enabled=False`` the
     surface is empty. Each projected tool is bound ``force=True`` (so ``api_tools``
@@ -248,12 +251,12 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
         annotations = ToolAnnotations(destructiveHint=True) if op.destructive else None
         app.tools.tool(
             force=True,
-            name=op.name,
+            name=op.face_name,
             tags=set(op.tags),
             annotations=annotations,
             meta={TOOL_META_RUN_KIND: op.run_kind} if op.run_kind is not None else None,
         )(_make_tool(op))
-        projected_names.append(op.name)
+        projected_names.append(op.face_name)
 
     if projected_names:
         logger.info("operations projection: projected %d tool(s): %s", len(projected_names), sorted(projected_names))

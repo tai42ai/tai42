@@ -34,6 +34,7 @@ from tai42_skeleton.operations.sessions.address_sessions import AddressClaim, ad
 from tai42_skeleton.operations.sessions.session_views import caller, not_yours, session_view
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
+from tai42_skeleton.sessions.calling_session_reach import template_refusal
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts, read_state_lifetime
 from tai42_skeleton.sessions.kind_registry import installed_kind
 from tai42_skeleton.sessions.network_tier import network_refusal, opened_network
@@ -73,10 +74,17 @@ def network_tier(template: AgentTemplate, reach: str) -> SandboxNetwork:
     return network
 
 
+async def refuse_beyond_calling_session(template: AgentTemplate) -> None:
+    """Refuse a session of ``template`` whose tools reach beyond the calling session's, from a session's turn."""
+    refusal = await template_refusal(template)
+    if refusal is not None:
+        raise BadRequestError(refusal)
+
+
 async def opened_template(name: str, version: int | None) -> AgentTemplate:
     """The template ``name`` at ``version`` (its newest without one), once the one check lets the caller use it.
 
-    Its skill sources are read through the one check too.
+    Its skill sources are read through the one check too, and from a session's turn its tools within that session's.
     """
     await reached_template(name, OwnershipAct.USE)
     if version is None:
@@ -86,6 +94,7 @@ async def opened_template(name: str, version: int | None) -> AgentTemplate:
     except LookupError as exc:
         raise NotFoundError(f"agent {name} has no version {version}") from exc
     await reached_build_sources(template)
+    await refuse_beyond_calling_session(template)
     return template
 
 
@@ -233,4 +242,5 @@ __all__ = [
     "network_tier",
     "open_session",
     "opened_template",
+    "refuse_beyond_calling_session",
 ]

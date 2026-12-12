@@ -146,14 +146,6 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "description": "Deliver a structured event to a conversation thread under the deployment's own identity.",
     },
     {
-        "name": "session_input",
-        "kind": "tool",
-        "package": "tai42-skeleton",
-        "source": "builtin",
-        "module": "tai42_skeleton.tools.builtin.sessions",
-        "description": "Send an input to a session you own.",
-    },
-    {
         "name": "session_wait",
         "kind": "tool",
         "package": "tai42-skeleton",

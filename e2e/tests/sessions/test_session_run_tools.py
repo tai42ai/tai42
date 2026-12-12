@@ -47,7 +47,7 @@ async def _session(api: Any, uniq: Callable[[str], str], **fields: Any) -> str:
 
 
 async def _sent(api: Any, session_id: str, text: str) -> dict[str, Any]:
-    return await run_now(api, "session_input", session_id=session_id, input={"text": text})
+    return await run_now(api, "session_input", session_id=session_id, text=text)
 
 
 def _bound_refusal(input_id: str) -> tuple[int, str]:
@@ -148,7 +148,7 @@ async def test_an_input_from_a_schedule_s_fire_records_the_schedule_door_and_run
         "/api/schedules",
         json={
             "tool_name": "session_input",
-            "tool_kwargs": {"session_id": session_id, "input": {"text": "tick"}},
+            "tool_kwargs": {"session_id": session_id, "text": "tick"},
             "cadence": {"kind": "interval", "every": _SCHEDULE_INTERVAL_SECONDS},
             "schedule_name": schedule_name,
             "runs_as": key.key_id,

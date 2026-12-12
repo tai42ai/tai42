@@ -156,3 +156,42 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
     assert operation_registry.names() == surface
     for name, record in records.items():
         assert operation_registry.get(name) is record
+
+
+def test_an_operation_declaring_a_tool_name_is_found_by_that_face_and_not_by_its_own_name():
+    reg = OperationRegistry()
+
+    @operation(summary="s", tags=["x"], tool_name="thing_face", registry=reg)
+    async def do_thing() -> None:
+        return None
+
+    meta = reg.get("do_thing")
+    assert (meta.tool_name, meta.face_name) == ("thing_face", "thing_face")
+    assert reg.face("thing_face") is meta
+    assert reg.face("do_thing") is None
+
+
+def test_an_operation_declaring_no_tool_name_faces_under_its_own_name():
+    reg = OperationRegistry()
+
+    @operation(summary="s", tags=["x"], registry=reg)
+    async def do_thing() -> None:
+        return None
+
+    meta = reg.get("do_thing")
+    assert (meta.tool_name, meta.face_name) == (None, "do_thing")
+    assert reg.face("do_thing") is meta
+
+
+def test_a_face_name_another_operation_already_faces_under_raises():
+    reg = OperationRegistry()
+
+    @operation(summary="s", tags=["x"], registry=reg)
+    async def shared() -> None:
+        return None
+
+    with pytest.raises(ValueError, match="'shared' is already the tool face of operation 'shared'"):
+
+        @operation(summary="s", tags=["x"], tool_name="shared", registry=reg)
+        async def other() -> None:
+            return None
