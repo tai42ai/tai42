@@ -82,9 +82,9 @@ def resolve_way(connector: ConnectorDescriptor, way: str | None) -> ConnectorWay
 def validate_fields(way: ConnectorWay, fields: dict[str, str]) -> None:
     """Validate ``fields`` whole against ``way``'s: each required one present, no other key.
 
-    The one rule for a connection's values, a connect's and a credential a setting holds alike; the
-    refusal is typed, so each caller words it. An ``oauth`` way declares no field, so any field given
-    to it is refused the same way.
+    A key the way does not declare is :class:`UnknownWayFieldError`, a required field with no value
+    :class:`MissingWayFieldError`, each carrying the key and the way. An ``oauth`` way declares no
+    field, so any field given to it is refused the same way.
     """
     declared = {field.key for field in way.credential.fields}
     for key in fields:

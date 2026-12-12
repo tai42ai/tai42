@@ -14,7 +14,10 @@ On the discovered-servers profile (access control on), against the OAuth MCP fix
   beside one in ``error`` (its refresh refused for good), which stays its owner's record: listed with
   its state, refused by the resolver as not installed, keeping the name taken, and ended by its
   owner's disconnect; and going through beside one ``revoked`` by its owner's end, the owner enabled again
-  holding it the same.
+  holding it the same;
+* a connection whose connector no installed item ships refused at its reconnect, its share and its
+  unshare with ``400 connector <id> is not installed``, a share of the shared one and an unshare of a
+  private one answered unchanged.
 """
 
 from __future__ import annotations
@@ -55,6 +58,18 @@ async def _call_text(
     async with stack.mcp(port=stack.port_a, auth=auth or stack.auth_token) as mcp:
         result = await mcp.call_tool(tool, arguments, raise_on_error=False)
     return result.is_error, "".join(getattr(part, "text", "") for part in result.content)
+
+
+def _sharing(connection_id: str, visibility: str) -> dict[str, Any]:
+    return {"name": connection_id, "visibility": visibility, "shared_with": "*" if visibility == "shared" else None}
+
+
+async def _refused_as_not_installed(api: ApiClient, connection_id: str, connector_id: str, acts: list[str]) -> None:
+    """Each act on the connection answers ``400 connector <id> is not installed``."""
+    bodies: dict[str, Any] = {"reconnect": {}, "share": {"with": "*"}, "unshare": None}
+    for act in acts:
+        status, refused = await _status(api, "POST", f"/api/connections/{connection_id}/{act}", bodies[act])
+        assert (status, refused["error"]) == (400, f"connector {connector_id} is not installed"), (act, refused)
 
 
 async def test_the_look_up_persists_nothing_and_the_install_creates_the_item(
@@ -176,6 +191,8 @@ async def test_the_uninstall_refuses_a_connected_connection_and_leaves_an_errore
     name = uniq("srv")
     await api.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
     connection_id = await connect_oauth(api, api, name)
+    shared = await api.post(f"/api/connections/{connection_id}/share", json={"with": "*"})
+    assert shared == _sharing(connection_id, "shared"), shared
 
     status, refused = await _status(api, "POST", "/api/marketplace/uninstall", {"ref": name})
     assert (status, refused["error"]) == (
@@ -205,6 +222,12 @@ async def test_the_uninstall_refuses_a_connected_connection_and_leaves_an_errore
     assert status == 409, taken
     assert "connection record(s) are still stored under this name" in taken["error"], taken
 
+    # The shared one shared again changes nothing; its unshare and its reconnect are refused.
+    again = await api.post(f"/api/connections/{connection_id}/share", json={"with": "*"})
+    assert again == _sharing(connection_id, "shared"), again
+    await _refused_as_not_installed(api, connection_id, name, ["unshare", "reconnect"])
+    assert (await api.get(f"/api/connections/{connection_id}"))["visibility"] == "shared"
+
     await api.delete(f"/api/connections/{connection_id}")
     assert await connections_of(api, name) == []
 
@@ -218,7 +241,7 @@ async def test_the_uninstall_goes_through_beside_a_revoked_connection_its_owner_
     root = stack.api(port=stack.port_a)
     name = uniq("srv")
     await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
-    owner, _display = await create_principal(root, uniq, kind="service")
+    owner, _display = await create_principal(root, uniq, kind="service", role="admin")
     token = (await mint_key_for(root, uniq, owner))[1]
     owner_api = root.with_token(token)
     connection_id = await connect_oauth(owner_api, owner_api, name)
@@ -237,6 +260,12 @@ async def test_the_uninstall_goes_through_beside_a_revoked_connection_its_owner_
     is_error, text = await _call_text(stack, "e2e_resolve_connection", {"connector_id": name}, auth=token)
     assert is_error, text
     assert f"connector {name} is not installed" in text, text
+
+    # The private one unshared changes nothing; its share and its reconnect are refused.
+    unshared = await owner_api.post(f"/api/connections/{connection_id}/unshare")
+    assert unshared == _sharing(connection_id, "private"), unshared
+    await _refused_as_not_installed(owner_api, connection_id, name, ["share", "reconnect"])
+    assert (await owner_api.get(f"/api/connections/{connection_id}"))["visibility"] == "private"
 
     await owner_api.delete(f"/api/connections/{connection_id}")
     assert await connections_of(owner_api, name) == []
