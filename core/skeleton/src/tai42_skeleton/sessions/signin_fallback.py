@@ -1,13 +1,54 @@
-"""The stored env's writes of an installed kind's sign-in fall-back setting, each read as its connector's credential."""
+"""A kind's sign-in fall-back value, one credential of its sign-in connector: read, and checked at each write."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-from tai42_contract.agent_kinds import signin_fallback_value
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_kit.settings import present_env_value
 
+from tai42_skeleton.connectors.service.connection_service.validation import (
+    MissingWayFieldError,
+    UnknownWayFieldError,
+    validate_fields,
+)
 from tai42_skeleton.sessions.kind_registry import installed_kinds
+
+
+class SigninFallbackValue(BaseModel):
+    """The way of the sign-in connector the value is a credential of, and that way's fields."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    way: str
+    fields: dict[str, str] = Field(repr=False)
+
+
+def signin_fallback_value(setting: str, connector: ConnectorDescriptor, raw: str) -> SigninFallbackValue:
+    """``raw``, the value of the fall-back setting ``setting``, read as a credential of ``connector``.
+
+    Its fields are checked as a connection's; a value that is no such credential raises
+    ``ValueError`` naming ``setting``. Only a ``form`` way that declares a field holds a credential
+    the deployment can set.
+    """
+    try:
+        value = SigninFallbackValue.model_validate_json(raw)
+    except ValidationError as exc:
+        raise ValueError(f"{setting} must be an object {{way, fields}}") from exc
+    way = connector.way(value.way)
+    if way is None:
+        ways = ", ".join(candidate.id for candidate in connector.ways)
+        raise ValueError(f"{setting}: no way {value.way}; the ways are {ways}")
+    if way.credential.kind != "form" or not way.credential.fields:
+        raise ValueError(f"{setting}: way {way.id} holds nothing the deployment can set")
+    try:
+        validate_fields(way, value.fields)
+    except UnknownWayFieldError as exc:
+        raise ValueError(f"{setting}: {exc}") from exc
+    except MissingWayFieldError as exc:
+        raise ValueError(f"{setting}: way {exc.way} requires {exc.key}") from exc
+    return value
 
 
 def refuse_invalid_signin_fallbacks(changes: Mapping[str, str], stored: Mapping[str, str]) -> None:
@@ -32,4 +73,4 @@ def refuse_invalid_signin_fallbacks(changes: Mapping[str, str], stored: Mapping[
         raise ValueError("\n".join(refusals))
 
 
-__all__ = ["refuse_invalid_signin_fallbacks"]
+__all__ = ["SigninFallbackValue", "refuse_invalid_signin_fallbacks", "signin_fallback_value"]

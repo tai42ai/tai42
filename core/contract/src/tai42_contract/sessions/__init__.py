@@ -11,7 +11,7 @@ from tai42_contract.sessions.record import (
     SessionRecord,
     SessionState,
 )
-from tai42_contract.sessions.stored_folder import StoredFolder
+from tai42_contract.sessions.stored_folder import STORED_FOLDER_ANNOTATION_KEY, StoredFolder
 from tai42_contract.sessions.template import (
     AGENT_TEMPLATE_DOCUMENT_KIND,
     AGENT_TEMPLATE_KIND,
@@ -28,6 +28,7 @@ __all__ = [
     "AGENT_TEMPLATE_DOCUMENT_KIND",
     "AGENT_TEMPLATE_KIND",
     "SESSION_KIND",
+    "STORED_FOLDER_ANNOTATION_KEY",
     "AgentTemplate",
     "AgentTemplateBody",
     "AgentTemplateOwnership",

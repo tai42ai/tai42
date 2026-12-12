@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import pytest
-
-from tai42_contract.agent_kinds import SigninFallbackValue, signin_fallback_value
 from tai42_contract.connectors.providers import ConnectorDescriptor
+
+from tai42_skeleton.connectors.service.connection_service.validation import (
+    MissingWayFieldError,
+    UnknownWayFieldError,
+    WayFieldError,
+)
+from tai42_skeleton.sessions.signin_fallback import SigninFallbackValue, signin_fallback_value
 
 _SETTING = "NEUTRAL_FALLBACK"
 
@@ -70,15 +75,30 @@ def test_the_fields_never_show_in_the_value_s_repr() -> None:
         ('{"way": "other", "fields": {}}', f"{_SETTING}: no way other; the ways are key, pair, bare, signin"),
         ('{"way": "signin", "fields": {}}', f"{_SETTING}: way signin holds nothing the deployment can set"),
         ('{"way": "bare", "fields": {}}', f"{_SETTING}: way bare holds nothing the deployment can set"),
-        ('{"way": "key", "fields": {"region": "eu"}}', f"{_SETTING}: way key requires token"),
-        ('{"way": "key", "fields": {"token": ""}}', f"{_SETTING}: way key requires token"),
-        (
-            '{"way": "key", "fields": {"token": "t", "pair_key": "p"}}',
-            f"{_SETTING}: pair_key is not a field of way key",
-        ),
     ],
 )
 def test_a_value_that_is_no_credential_of_the_connector_is_refused_with_its_text(raw: str, refusal: str) -> None:
     with pytest.raises(ValueError, match=_SETTING) as refused:
         signin_fallback_value(_SETTING, _CONNECTOR, raw)
     assert str(refused.value) == refusal
+
+
+@pytest.mark.parametrize(
+    ("raw", "refusal", "cause"),
+    [
+        ('{"way": "key", "fields": {"region": "eu"}}', f"{_SETTING}: way key requires token", MissingWayFieldError),
+        ('{"way": "key", "fields": {"token": ""}}', f"{_SETTING}: way key requires token", MissingWayFieldError),
+        (
+            '{"way": "key", "fields": {"token": "t", "pair_key": "p"}}',
+            f"{_SETTING}: pair_key is not a field of way key",
+            UnknownWayFieldError,
+        ),
+    ],
+)
+def test_the_fields_are_checked_as_a_connection_s_and_refused_naming_the_setting(
+    raw: str, refusal: str, cause: type[WayFieldError]
+) -> None:
+    with pytest.raises(ValueError, match=_SETTING) as refused:
+        signin_fallback_value(_SETTING, _CONNECTOR, raw)
+    assert str(refused.value) == refusal
+    assert type(refused.value.__cause__) is cause

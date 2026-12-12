@@ -22281,7 +22281,7 @@
       },
       "StoredFolder-Input": {
         "additionalProperties": false,
-        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone.",
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.",
         "properties": {
           "name": {
             "title": "Name",
@@ -22298,11 +22298,12 @@
           "source"
         ],
         "title": "StoredFolder",
-        "type": "object"
+        "type": "object",
+        "x-tai42-stored-folder": true
       },
       "StoredFolder-Output": {
         "additionalProperties": false,
-        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone.",
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.",
         "properties": {
           "files": {
             "anyOf": [
@@ -22334,7 +22335,8 @@
           "source"
         ],
         "title": "StoredFolder",
-        "type": "object"
+        "type": "object",
+        "x-tai42-stored-folder": true
       },
       "StoredTextEntry": {
         "description": "A stored object the classifier reads as text, with its UTF-8 content.",

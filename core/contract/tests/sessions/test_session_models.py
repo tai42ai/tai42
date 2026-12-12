@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import get_args
+from typing import Literal, get_args
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -12,6 +12,7 @@ from tai42_contract.ownership import OwnershipLevel
 from tai42_contract.sessions import (
     AGENT_TEMPLATE_KIND,
     SESSION_KIND,
+    STORED_FOLDER_ANNOTATION_KEY,
     AgentTemplate,
     AgentTemplateBody,
     AgentTemplateOwnership,
@@ -152,6 +153,31 @@ def test_a_stored_folder_inside_a_kind_s_settings_schema_is_its_name_and_source(
     definition = _Settings.model_json_schema()["$defs"]["StoredFolder"]
     assert set(definition["properties"]) == {"name", "source"}
     assert definition["additionalProperties"] is False
+
+
+@pytest.mark.parametrize(
+    ("mode", "properties"),
+    [("validation", {"name", "source"}), ("serialization", {"name", "source", "files"})],
+)
+def test_a_stored_folder_is_found_by_its_mark_at_every_site_of_a_kind_s_settings_schema(
+    mode: Literal["validation", "serialization"], properties: set[str]
+) -> None:
+    class _Settings(BaseModel):
+        docs: StoredFolder
+        shelf: list[StoredFolder]
+        extra: StoredFolder | None = None
+        named: dict[str, StoredFolder]
+
+    schema = _Settings.model_json_schema(mode=mode)
+    definition = schema["$defs"]["StoredFolder"]
+    assert definition[STORED_FOLDER_ANNOTATION_KEY] is True
+    assert set(definition["properties"]) == properties
+    ref = "#/$defs/StoredFolder"
+    sites = schema["properties"]
+    assert sites["docs"]["$ref"] == ref
+    assert sites["shelf"]["items"]["$ref"] == ref
+    assert {"$ref": ref} in sites["extra"]["anyOf"]
+    assert sites["named"]["additionalProperties"]["$ref"] == ref
 
 
 def test_a_template_version_carries_its_name_and_number() -> None:
