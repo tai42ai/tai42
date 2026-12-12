@@ -26,6 +26,7 @@ from tai42_kit.time_testing import (
     WAIT_TIMEOUT_S,
     in_virtual_time,
     park_until,
+    park_until_first_done,
     poll_until,
     poll_until_blocking,
     wait_reached,
@@ -603,7 +604,7 @@ class _FailingPubSub(KitAsyncPubSub):
         trip = _aio.ensure_future(park_until(self._owner.lose_subscription))
         drop = _aio.ensure_future(park_until(self._owner.drop_under_read))
         try:
-            done, _ = await _aio.wait({read, trip, drop}, return_when=_aio.FIRST_COMPLETED)
+            done = await park_until_first_done({read, trip, drop})
         finally:
             for pending in (read, trip, drop):
                 if not pending.done():

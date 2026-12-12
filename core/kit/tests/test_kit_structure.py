@@ -30,6 +30,12 @@ def test_leaf_rule_imports_only_tai_contract():
     assert not offenders, offenders
 
 
-def test_no_test_waits_without_a_bound_or_bounds_time_on_the_host_clock_with_a_number():
-    """No test waits with no bound, nor bounds a wait or a duration on the host clock with a number written out."""
+def test_no_test_breaks_the_host_time_rule():
+    """No test waits with no bound, bounds a wait or a duration on the host clock with a number written out, or waits in
+    a form that returns silently at the one bound.
+
+    A wait for something the test caused polls to ``WAIT_TIMEOUT_S`` (``poll_until``, ``poll_until_blocking``,
+    ``wait_reached``); a stand-in's park is named (``park_until``, ``park_until_blocking``, ``park_until_first_done``);
+    a verdict on a duration the product keeps runs on the virtual clock.
+    """
     assert host_time_breaks(Path(__file__).parent) == []

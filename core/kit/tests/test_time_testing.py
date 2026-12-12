@@ -1,5 +1,6 @@
 """The time helpers for tests: a wait polls to one bound, a stand-in parks by name, the virtual clock jumps to its
-timers, and the check finds every wait with no bound and every wait or duration a number bounds on the host clock."""
+timers, and the check finds every wait with no bound, every wait or duration a number bounds on the host clock, and
+every wait that returns silently at the one bound, however the file spells its modules."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from tai42_kit.time_testing import (
     in_virtual_time,
     park_until,
     park_until_blocking,
+    park_until_first_done,
     poll_until,
     poll_until_blocking,
     run_on_virtual_clock,
@@ -72,13 +74,24 @@ def test_poll_until_blocking_returns_once_another_thread_makes_the_predicate_hol
     setter = threading.Thread(target=flag.set)
     setter.start()
     poll_until_blocking(flag.is_set)
-    setter.join(time_testing.WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not setter.is_alive())
 
 
 async def test_park_until_returns_once_released() -> None:
     released = asyncio.Event()
     parked = asyncio.ensure_future(park_until(released))
     await asyncio.sleep(0)
+    assert not parked.done()
+    released.set()
+    await asyncio.wait_for(parked, time_testing.WAIT_TIMEOUT_S)
+
+
+async def test_park_until_first_done_returns_the_task_that_ended_first_and_leaves_the_other_pending() -> None:
+    released = asyncio.Event()
+    ends = asyncio.ensure_future(asyncio.sleep(0))
+    parked = asyncio.ensure_future(park_until(released))
+    done = await asyncio.wait_for(park_until_first_done({ends, parked}), time_testing.WAIT_TIMEOUT_S)
+    assert done == {ends}
     assert not parked.done()
     released.set()
     await asyncio.wait_for(parked, time_testing.WAIT_TIMEOUT_S)
@@ -377,4 +390,33 @@ def test_a_wait_that_returns_silently_at_the_bound_is_found(tmp_path: Path, body
 )
 def test_a_poll_a_read_asyncio_wait_and_a_thrown_away_wait_are_not_found(tmp_path: Path, body: str) -> None:
     source = f"async def case(thread, tasks, event):\n    {body}\n"
+    assert _breaks_in(tmp_path, source) == []
+
+
+@pytest.mark.parametrize(
+    ("imports", "body"),
+    [
+        ("import asyncio as _aio", "done, _ = await _aio.wait(tasks, return_when=_aio.FIRST_COMPLETED)"),
+        ("from asyncio import wait", "done, _ = await wait(tasks)"),
+        ("from tai42_kit import time_testing", "thread.join(time_testing.WAIT_TIMEOUT_S)"),
+        ("from time import monotonic", "assert monotonic() - started < 1.0"),
+        ("import time as t", "assert t.monotonic() - started < 1.0"),
+    ],
+)
+def test_a_break_is_found_however_the_file_spells_its_module(tmp_path: Path, imports: str, body: str) -> None:
+    source = f"{imports}\nasync def case(tasks, thread, started):\n    {body}\n"
+    assert _breaks_in(tmp_path, source) == ["case.py:3"]
+
+
+@pytest.mark.parametrize(
+    ("imports", "body"),
+    [
+        ("import asyncio as _aio", "await _aio.wait_for(event.wait(), WAIT_TIMEOUT_S)"),
+        ("from asyncio import timeout", "async with timeout(WAIT_TIMEOUT_S):\n        await event.wait()"),
+        ("import asyncio", "async with asyncio.timeout(WAIT_TIMEOUT_S):\n        await helper(coro=event.wait())"),
+        ("from tai42_kit.time_testing import park_until_first_done", "done = await park_until_first_done(tasks)"),
+    ],
+)
+def test_a_bounded_wait_however_spelled_and_a_named_race_are_not_found(tmp_path: Path, imports: str, body: str) -> None:
+    source = f"{imports}\nasync def case(event, helper, tasks):\n    {body}\n"
     assert _breaks_in(tmp_path, source) == []

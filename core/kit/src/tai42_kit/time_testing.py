@@ -1,11 +1,11 @@
-"""How a test treats time: its waits, the window it watches, the clock it measures on, and the check of both bounds.
+"""How a test treats time: its waits, the window it watches, the clock it measures on, and the host-time rule's check.
 
 Its waits are for what it caused; the window is how long an event it must not see is watched for.
 
 A wait for something the test caused polls up to one generous bound, ``WAIT_TIMEOUT_S``, so it fails only
 on a hang. A verdict on a duration the product keeps runs on a virtual clock, where the duration is exact
-whatever the host's speed. :func:`host_time_breaks` finds the waits that take no bound and the waits and
-verdicts that take a number.
+whatever the host's speed. :func:`host_time_breaks` finds the waits that take no bound, the waits and verdicts
+bounded on the host clock by a number, and the waits that return silently at the one bound.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ __all__ = [
     "in_virtual_time",
     "park_until",
     "park_until_blocking",
+    "park_until_first_done",
     "poll_until",
     "poll_until_blocking",
     "run_on_virtual_clock",
@@ -110,6 +111,15 @@ async def park_until(released: asyncio.Event) -> None:
 def park_until_blocking(released: threading.Event) -> None:
     """:func:`park_until` for a stand-in on a worker thread."""
     released.wait()
+
+
+async def park_until_first_done(tasks: Iterable[asyncio.Future[Any]]) -> set[asyncio.Future[Any]]:
+    """A stand-in's park on the first of ``tasks`` to end, with no bound, as the product's own race would.
+
+    Returns the tasks that ended.
+    """
+    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    return done
 
 
 class _Clock:
@@ -210,14 +220,54 @@ _UNBOUNDED_ATTRIBUTE_WAITS = frozenset({"join", "wait", "communicate"})
 _TIME_CLOCKS = frozenset({"monotonic", "time", "perf_counter"})
 _VIRTUAL_DECORATOR = "in_virtual_time"
 _VIRTUAL_RUNNER = "run_on_virtual_clock"
+# The modules whose members the check reads by their qualified name, ``<module>.<member>``.
+_READ_MODULES = frozenset({"asyncio", "time"})
 
 
-def _called_name(func: ast.expr) -> str | None:
-    if isinstance(func, ast.Name):
-        return func.id
-    if isinstance(func, ast.Attribute):
+def _leaf_name(node: ast.expr) -> str | None:
+    """A name spelled without its qualifier: ``x`` and ``m.x`` both give ``x``; another expression gives ``None``."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _asyncio_function(func: ast.expr) -> str | None:
+    """The ``asyncio`` function ``func`` spells (``asyncio.wait`` gives ``wait``), else ``None``."""
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "asyncio":
         return func.attr
     return None
+
+
+class _OneSpelling(ast.NodeTransformer):
+    """Respells each name a file's imports give a module of ``_READ_MODULES``, or its member, as the check reads it.
+
+    A module reads as ``<module>`` and a member as ``<module>.<member>``:
+    ``import asyncio as a`` makes ``a`` read as ``asyncio``; ``from asyncio import wait as w`` makes ``w`` read as
+    ``asyncio.wait``. An import inside a function counts for the whole file.
+    """
+
+    def __init__(self, module: ast.Module) -> None:
+        self._modules: dict[str, str] = {}
+        self._members: dict[str, tuple[str, str]] = {}
+        for node in ast.walk(module):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in _READ_MODULES:
+                        self._modules[alias.asname or alias.name] = alias.name
+            elif isinstance(node, ast.ImportFrom) and node.module in _READ_MODULES:
+                for alias in node.names:
+                    self._members[alias.asname or alias.name] = (node.module, alias.name)
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if node.id in self._modules:
+            return ast.copy_location(ast.Name(id=self._modules[node.id], ctx=node.ctx), node)
+        if node.id in self._members:
+            module, member = self._members[node.id]
+            spelled = ast.Attribute(value=ast.Name(id=module, ctx=ast.Load()), attr=member, ctx=node.ctx)
+            return ast.copy_location(spelled, node)
+        return node
 
 
 def _is_literal_seconds(node: ast.expr) -> bool:
@@ -233,8 +283,8 @@ def _is_literal_seconds(node: ast.expr) -> bool:
 
 def _is_loop(node: ast.expr) -> bool:
     if isinstance(node, ast.Call):
-        return _called_name(node.func) in ("get_running_loop", "get_event_loop")
-    name = _called_name(node)
+        return _leaf_name(node.func) in ("get_running_loop", "get_event_loop")
+    name = _leaf_name(node)
     return name is not None and "loop" in name.lower()
 
 
@@ -262,8 +312,9 @@ def _wait_bound(call: ast.Call) -> ast.expr | None:
     func = call.func
     if not isinstance(func, ast.Attribute):
         return None
-    if isinstance(func.value, ast.Name) and func.value.id == "asyncio":
-        position, keyword = _ASYNCIO_WAITS.get(func.attr, (None, ""))
+    asyncio_function = _asyncio_function(func)
+    if asyncio_function is not None:
+        position, keyword = _ASYNCIO_WAITS.get(asyncio_function, (None, ""))
     elif func.attr in _ATTRIBUTE_WAITS:
         position, keyword = _ATTRIBUTE_WAITS[func.attr]
     else:
@@ -285,12 +336,13 @@ def _waits_with_no_bound(call: ast.Call, function: str | None) -> bool:
     func = call.func
     if not isinstance(func, ast.Attribute) or _wait_bound(call) is not None:
         return False
+    asyncio_function = _asyncio_function(func)
+    if asyncio_function is not None:
+        return asyncio_function == "wait"
     receiver = func.value
-    if isinstance(receiver, ast.Name) and receiver.id == "asyncio":
-        return func.attr == "wait"
-    if isinstance(receiver, ast.Call) and _called_name(receiver.func) == "Event":
+    if isinstance(receiver, ast.Call) and _leaf_name(receiver.func) == "Event":
         return False
-    if isinstance(receiver, ast.Call) and _called_name(receiver.func) == "super" and func.attr == function:
+    if isinstance(receiver, ast.Call) and _leaf_name(receiver.func) == "super" and func.attr == function:
         return False
     return func.attr in _UNBOUNDED_ATTRIBUTE_WAITS
 
@@ -300,8 +352,8 @@ def _joins_to_the_bound(wait: ast.Call, bound: ast.expr | None) -> bool:
     return (
         isinstance(wait.func, ast.Attribute)
         and wait.func.attr == "join"
-        and isinstance(bound, ast.Name)
-        and bound.id == "WAIT_TIMEOUT_S"
+        and bound is not None
+        and _leaf_name(bound) == "WAIT_TIMEOUT_S"
     )
 
 
@@ -316,7 +368,7 @@ def _wait_passed_by_reference(call: ast.Call) -> ast.Call:
 
     ``to_thread(x.wait, *a)`` and ``run_in_executor(e, x.wait, *a)`` are read as ``x.wait(*a)``.
     """
-    position = {"to_thread": 0, "run_in_executor": 1}.get(_called_name(call.func) or "")
+    position = {"to_thread": 0, "run_in_executor": 1}.get(_leaf_name(call.func) or "")
     if position is None or len(call.args) <= position:
         return call
     waited = call.args[position]
@@ -327,14 +379,7 @@ def _wait_passed_by_reference(call: ast.Call) -> ast.Call:
 
 def _is_bounding_call(node: ast.AST, names: tuple[str, ...]) -> bool:
     """Whether ``node`` calls ``asyncio.<name>`` for one of ``names``, given a bound."""
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "asyncio"
-        and node.func.attr in names
-        and _wait_bound(node) is not None
-    )
+    return isinstance(node, ast.Call) and _asyncio_function(node.func) in names and _wait_bound(node) is not None
 
 
 def _opens_a_timeout_block(node: ast.AST) -> bool:
@@ -345,11 +390,16 @@ def _opens_a_timeout_block(node: ast.AST) -> bool:
 
 
 def _awaited_parts(node: ast.AST) -> list[ast.AST]:
-    """The children an ``await`` at or above ``node`` reaches through calls alone: its operand, a call's arguments."""
+    """The children an ``await`` at or above ``node`` reaches through calls alone.
+
+    An ``await``'s operand; a call's arguments, by position or keyword.
+    """
     if isinstance(node, ast.Await):
         return [node.value]
     if isinstance(node, ast.Call):
-        return [*node.args, *(keyword.value for keyword in node.keywords)]
+        return [*node.args, *node.keywords]
+    if isinstance(node, ast.keyword):
+        return [node.value]
     return []
 
 
@@ -367,9 +417,9 @@ def _caps_elapsed(left: ast.expr, op: ast.cmpop, right: ast.expr, elapsed_names:
 
 
 def _runs_on_virtual_clock(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if any(_called_name(decorator) == _VIRTUAL_DECORATOR for decorator in function.decorator_list):
+    if any(_leaf_name(decorator) == _VIRTUAL_DECORATOR for decorator in function.decorator_list):
         return True
-    return any(isinstance(node, ast.Call) and _called_name(node.func) == _VIRTUAL_RUNNER for node in ast.walk(function))
+    return any(isinstance(node, ast.Call) and _leaf_name(node.func) == _VIRTUAL_RUNNER for node in ast.walk(function))
 
 
 def _names_bound(nodes: Iterable[ast.AST], is_value: Callable[[ast.expr], bool]) -> dict[str, int]:
@@ -441,7 +491,7 @@ def _deadline_lines(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterato
 def _is_sleep(node: ast.expr) -> bool:
     if isinstance(node, ast.Await):
         node = node.value
-    return isinstance(node, ast.Call) and _called_name(node.func) == "sleep"
+    return isinstance(node, ast.Call) and _leaf_name(node.func) == "sleep"
 
 
 def _only_waits(statements: list[ast.stmt]) -> bool:
@@ -559,7 +609,10 @@ def _host_time_break_lines(
 def host_time_breaks(root: Path) -> list[str]:
     """Every ``<path>:<line>`` under ``root`` that breaks the host-time rule.
 
-    A break is a wait with no bound, or a wait or a verdict bounded on the host clock by a number written out.
+    A break is a wait with no bound; a wait or a verdict bounded on the host clock by a number written out; or a wait
+    that returns silently at the one bound (a ``.join`` given ``WAIT_TIMEOUT_S``; an ``asyncio.wait`` given a bound
+    whose result is thrown away). A name is read by the module it comes from however the file spells it
+    (``import asyncio as x``, ``from asyncio import wait``), and a bound by its name without its qualifier.
 
     A wait with no bound is a call of ``.wait``, ``.join``, ``.communicate`` or ``asyncio.wait`` given no
     bound, awaited or not, outside ``asyncio.wait_for`` given one; or a poll: a loop that sleeps, has an exit
@@ -569,10 +622,10 @@ def host_time_breaks(root: Path) -> list[str]:
     poll whose sleep is awaited. A wait primitive handed by reference to ``to_thread`` or ``run_in_executor``
     is read as that wait, called with the arguments handed after it. A wait on a fresh ``Event()`` waits for
     nothing, and ``super().<name>()`` inside a method named ``<name>`` is the override's delegation, not a wait;
-    :func:`wait_reached`, :func:`poll_until`, :func:`poll_until_blocking`, :func:`park_until` and
-    :func:`park_until_blocking` are the named forms. A bare ``.result()`` is not read: asyncio spells a read of
-    a done future the same way. An ``await`` of a task or a future, a queue's ``get`` and an ``async for`` are
-    not read either.
+    :func:`wait_reached`, :func:`poll_until` and :func:`poll_until_blocking` are the named waits, and
+    :func:`park_until`, :func:`park_until_blocking` and :func:`park_until_first_done` the named parks. A bare
+    ``.result()`` is not read: asyncio spells a read of a done future the same way. An ``await`` of a task or a
+    future, a queue's ``get`` and an ``async for`` are not read either.
 
     A ``.join`` given ``WAIT_TIMEOUT_S`` is a break: a thread's or a process's join returns silently at its bound,
     so the wait for its end is ``poll_until_blocking(lambda: not thread.is_alive())``. An ``asyncio.wait`` given a
@@ -591,6 +644,7 @@ def host_time_breaks(root: Path) -> list[str]:
     sites: list[str] = []
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _OneSpelling(tree).visit(tree)
         relative = path.relative_to(root)
         lines = _host_time_break_lines(tree, frozenset(), on_virtual_clock=False, reach=_Reach())
         sites.extend(f"{relative}:{line}" for line in sorted(set(lines)))

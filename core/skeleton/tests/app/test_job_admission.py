@@ -150,6 +150,7 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
 
     running = asyncio.create_task(_run())
     await wait_reached(in_wait, "the job's recorded wait")
+    assert counts == [1, 0]
     assert old.waiting == set(records)
     assert records != [None]
 
@@ -164,6 +165,7 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
     async with asyncio.timeout(WAIT_TIMEOUT_S):
         await running
         await tail
+    assert counts == [1, 0, 1]
     assert job.events == ["job ended, its resource open", "resource closed"]
 
 
