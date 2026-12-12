@@ -115,7 +115,7 @@ more rows.
 
 WhatsApp delivers a freeform reply only inside a 24-hour window opened by the
 client's last message. For a `whatsapp:` pair the channel tracks that window and
-reports it on every bridged turn as `turn.reply_window` (`{state, closes_at}`), so
+reports it on every turn of a tool-targeted route as `turn.reply_window` (`{state, closes_at}`), so
 a route's `start_expr`, `reply_expr` or tool can see it before replying:
 
 - each new inbound message on the pair opens the window for 24 hours from the
@@ -128,7 +128,7 @@ a route's `start_expr`, `reply_expr` or tool can see it before replying:
 The window lives in the channel's Redis (`CHANNEL_TWILIO_REDIS_URL`), one key per
 pair that expires when the window closes, plus one first-receipt key per
 WhatsApp `MessageSid` that expires after 24 hours; there is no setting. The state is read
-once per turn, so a turn that runs past `closes_at` may still see `open`; Twilio's
+once per tool turn, so a turn that runs past `closes_at` may still see `open`; Twilio's
 63016 rejection of an out-of-window send stays the final check.
 
 ## Message ids and addresses

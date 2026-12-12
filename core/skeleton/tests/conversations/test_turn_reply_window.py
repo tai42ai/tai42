@@ -1,6 +1,6 @@
 """The ``turn.reply_window`` block: read once per tool turn from the channel, fresh again on a late reply.
 
-A session target's turn reads none.
+An agent or session target's turn reads none.
 """
 
 from __future__ import annotations
@@ -227,7 +227,7 @@ async def test_a_failed_read_is_a_recorded_error_outcome(conversations_env, monk
 
 
 @pytest.mark.parametrize("target_kind", ["agent", "session"])
-async def test_a_session_target_turn_reads_no_window(conversations_env, monkeypatch, target_kind):
+async def test_an_agent_or_session_target_turn_reads_no_window(conversations_env, monkeypatch, target_kind):
     channel = WindowChannel(ConnectionError("vendor store down"))
     _wire(monkeypatch, FakeManager(_channel_route(target_kind=target_kind)), channel)
     delivered: list[str] = []

@@ -394,7 +394,7 @@ tai conversations failed
 ```
 
 The channel tracks that window per pair (`phone_number_id`, `wa_id`) and reports
-it on every bridged turn as `turn.reply_window` (`{state, closes_at}`), so a
+it on every turn of a tool-targeted route as `turn.reply_window` (`{state, closes_at}`), so a
 route's `start_expr`, `reply_expr` or tool can choose a template before Meta
 refuses a freeform reply:
 
@@ -410,7 +410,7 @@ refuses a freeform reply:
 
 The window lives in the channel's Redis (`CHANNEL_WHATSAPP_REDIS_URL`), one key
 per pair that expires when the window closes. There is no setting: the 24 hours
-are Meta's rule. The state is read once per turn, so a turn that runs past
+are Meta's rule. The state is read once per tool turn, so a turn that runs past
 `closes_at` may still see `open`; Meta's 131047 rejection stays the final check.
 
 A **pre-approved template** is the one message delivered outside the window. Send

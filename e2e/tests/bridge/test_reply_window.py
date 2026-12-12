@@ -1,7 +1,7 @@
-"""The ``reply_window`` a turn carries — whether the channel lets a free-form reply reach the client now.
+"""The ``reply_window`` a tool turn carries — whether the channel lets a free-form reply reach the client now.
 
-Every turn's ``turn`` block carries ``reply_window: {state, closes_at}``, read once per turn from the
-channel the turn replies on:
+Every tool turn's ``turn`` block carries ``reply_window: {state, closes_at}``, read once per turn from
+the channel the turn replies on; an agent or session target's turn reads none:
 
 * WhatsApp Cloud opens the pair's 24-hour window at the client message's own Meta ``timestamp``, so a
   fresh message reads ``open`` with ``closes_at`` = timestamp + 24h, and a message older than 24 hours
