@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetJsonSchemaHandler,
+    ValidationInfo,
+    ValidatorFunctionWrapHandler,
+    model_validator,
+)
 from pydantic_core import CoreSchema
 
 # The vendor-extension key the ``StoredFolder`` type stamps on its own generated JSON schema.
 STORED_FOLDER_ANNOTATION_KEY = "x-tai42-stored-folder"
+
+# The validation-context key of a list to which a validation appends each ``StoredFolder`` it
+# builds, as ``(its input, the folder)``.
+STORED_FOLDERS_BUILT_KEY = "tai42.stored_folders_built"
 
 
 class StoredFolder(BaseModel):
@@ -33,5 +46,17 @@ class StoredFolder(BaseModel):
             handler.resolve_ref_schema(json_schema)["properties"].pop("files")
         return json_schema
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _report_built(cls, value: Any, handler: ValidatorFunctionWrapHandler, info: ValidationInfo) -> StoredFolder:
+        """Where the context holds a list under :data:`STORED_FOLDERS_BUILT_KEY`, append ``(value, the folder)``."""
+        folder = handler(value)
+        context: object = info.context
+        if isinstance(context, Mapping):
+            built = cast("Mapping[str, list[tuple[object, StoredFolder]]]", context).get(STORED_FOLDERS_BUILT_KEY)
+            if built is not None:
+                built.append((value, folder))
+        return folder
 
-__all__ = ["STORED_FOLDER_ANNOTATION_KEY", "StoredFolder"]
+
+__all__ = ["STORED_FOLDERS_BUILT_KEY", "STORED_FOLDER_ANNOTATION_KEY", "StoredFolder"]

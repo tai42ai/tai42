@@ -9,8 +9,9 @@ validated by the kind's schema; then every stored folder is pinned.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from tai42_contract.sessions import AgentTemplateBody, StoredFolder, is_tool_pattern, tools_entry_refusal
+from tai42_contract.storage import is_name_segment
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.model_refusals import refusals_text
@@ -18,6 +19,7 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
 from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kind
 from tai42_skeleton.sessions.network_tier import ceiling_refusal
+from tai42_skeleton.sessions.template_folders import TemplateFolder, kind_settings_folders
 
 
 async def _refuse_tools(tools: list[str]) -> None:
@@ -32,7 +34,7 @@ async def _refuse_tools(tools: list[str]) -> None:
 def _refuse_skill_names(skills: list[StoredFolder]) -> None:
     named: set[str] = set()
     for skill in skills:
-        if not skill.name or "/" in skill.name or skill.name in {".", ".."}:
+        if "/" in skill.name or not is_name_segment(skill.name):
             raise BadRequestError(
                 f"invalid skill name '{skill.name}': must be one path segment", extra={"field": "skills"}
             )
@@ -41,10 +43,10 @@ def _refuse_skill_names(skills: list[StoredFolder]) -> None:
         named.add(skill.name)
 
 
-def _validated_kind_settings(installed: InstalledKind, body: AgentTemplateBody) -> BaseModel:
+def _kind_settings_folders(installed: InstalledKind, body: AgentTemplateBody) -> list[TemplateFolder]:
     schema = installed.kind.kind_settings_schema
     try:
-        return schema.model_validate(body.kind_settings)
+        return kind_settings_folders(schema, body.kind_settings)
     except ValidationError as exc:
         raise BadRequestError(
             f"kind_settings is not valid for kind {body.kind}: {refusals_text(schema, exc)}",
@@ -67,7 +69,7 @@ async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
     if refusal is not None:
         raise BadRequestError(refusal, extra={"field": "network"})
     _refuse_skill_names(body.skills)
-    return await pinned_template(body, _validated_kind_settings(installed, body))
+    return await pinned_template(body, _kind_settings_folders(installed, body))
 
 
 __all__ = ["checked_template"]

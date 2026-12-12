@@ -37,7 +37,7 @@ class NeutralKind:
     """A kind whose engine the tests never run."""
 
     capabilities = KindCapabilities(images=True)
-    kind_settings_schema = NeutralSettings
+    kind_settings_schema: type[BaseModel] = NeutralSettings
     remove: Callable[[SessionRecord], Awaitable[None]] | None = None
     state_lifetime_seconds: Callable[[], int] | None = None
 

@@ -5,15 +5,19 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastmcp.exceptions import ToolError
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, RootModel
+from pydantic.dataclasses import dataclass
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.sandbox import SandboxPolicy
+from tai42_contract.sessions import StoredFolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.db import locks as db_locks
@@ -43,6 +47,7 @@ from ..._fakes.advisory_locks import FakeAdvisoryLocks
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.calling_session import CallingTemplate, CallingTurn, stub_calling_template
 from ..._fakes.live_principals import every_owner_live
+from ..._fakes.local_storage import install_local_storage, install_provider_records
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from ..._http_requests import json_request
@@ -319,6 +324,11 @@ def test_a_create_of_a_taken_name_is_refused() -> None:
             "skill a: files is the platform's; a save resolves them",
             "skills",
         ),
+        (
+            {"skills": [{"name": "a", "source": "guides", "files": None}]},
+            "skill a: files is the platform's; a save resolves them",
+            "skills",
+        ),
         ({"skills": [{"name": "a", "source": "empty"}]}, "skill a: no stored file under empty", "skills"),
         ({"skills": [{"name": "a", "source": "bobs"}]}, "skill a: no stored file under bobs", "skills"),
         ({"kind_settings": {"depth": "deep"}}, "kind_settings is not valid for kind neutral: depth:", "kind_settings"),
@@ -334,6 +344,11 @@ def test_a_create_of_a_taken_name_is_refused() -> None:
                 }
             },
             "kind_settings.shelf[1]: files is the platform's; a save resolves them",
+            "kind_settings",
+        ),
+        (
+            {"kind_settings": {"docs": {"name": "d", "source": "guides", "files": None}}},
+            "kind_settings.docs: files is the platform's; a save resolves them",
             "kind_settings",
         ),
     ],
@@ -700,5 +715,120 @@ def test_the_validate_resolves_the_folders_and_writes_nothing(versioning_pg: Fak
         )
         assert validated == {"valid": True}
         assert not [doc for doc in versioning_pg.documents if doc["kind"] == "agent"]
+
+    _in_app(body)
+
+
+class _Shelf(RootModel[list[StoredFolder]]):
+    pass
+
+
+@dataclass
+class _Held:
+    folder: StoredFolder
+
+
+class _ShapedSettings(BaseModel):
+    """A kind's settings in the shapes a schema may give a member: aliases, coerced keys, a root model, a dataclass."""
+
+    model: StoredFolder | None = Field(default=None, validation_alias=AliasChoices("model", "model_name"))
+    note: str | None = Field(default=None, validation_alias=AliasChoices("note", "remark"))
+    deep: StoredFolder | None = Field(default=None, validation_alias=AliasPath("nested", 0, "docs"))
+    by_slot: dict[int, StoredFolder] = Field(default_factory=dict[int, StoredFolder])
+    counts: dict[int, int] = Field(default_factory=dict[int, int])
+    shelf: _Shelf | None = None
+    held: _Held | None = None
+    pair: tuple[StoredFolder, ...] = ()
+
+
+class _ShapedKind(NeutralKind):
+    kind_settings_schema = _ShapedSettings
+
+
+def _in_shaped_app(body: Callable[[], Awaitable[None]]) -> None:
+    async def with_shaped_kind() -> None:
+        kind_registry.register_agent_kind(_ShapedKind("shaped"), kind_item("shaped"))
+        await body()
+
+    _in_app(with_shaped_kind)
+
+
+_NOTES = {"name": "n", "source": "notes"}
+_PINNED_NOTES = {**_NOTES, "files": ["notes/n.md"]}
+
+
+@pytest.mark.parametrize(
+    ("kind_settings", "stored"),
+    [
+        ({"model_name": _NOTES}, {"model_name": _PINNED_NOTES}),
+        ({"remark": "no folder"}, {"remark": "no folder"}),
+        ({"nested": [{"docs": _NOTES}]}, {"nested": [{"docs": _PINNED_NOTES}]}),
+        ({"by_slot": {"1": _NOTES}}, {"by_slot": {"1": _PINNED_NOTES}}),
+        ({"counts": {"1": 2}}, {"counts": {"1": 2}}),
+        ({"shelf": [_NOTES]}, {"shelf": [_PINNED_NOTES]}),
+        ({"held": {"folder": _NOTES}}, {"held": {"folder": _PINNED_NOTES}}),
+        ({"pair": [_NOTES]}, {"pair": [_PINNED_NOTES]}),
+    ],
+    ids=[
+        "alias-choices",
+        "alias-choices-no-folder",
+        "alias-path",
+        "coerced-key",
+        "coerced-key-no-folder",
+        "root-model",
+        "dataclass",
+        "tuple",
+    ],
+)
+def test_a_save_pins_each_folder_at_the_body_member_it_came_from_whatever_the_schema_s_shape(
+    kind_settings: dict[str, Any], stored: dict[str, Any]
+) -> None:
+    async def body() -> None:
+        view = await _create("alice", "assistant", kind="shaped", kind_settings=kind_settings)
+        assert view["kind_settings"] == stored
+
+    _in_shaped_app(body)
+
+
+@pytest.mark.parametrize(
+    ("kind_settings", "refusal"),
+    [
+        ({"shelf": [{**_NOTES, "files": ["any-id"]}]}, "kind_settings.shelf[0]: files is the platform's"),
+        ({"held": {"folder": {**_NOTES, "files": ["any-id"]}}}, "kind_settings.held.folder: files is the platform's"),
+        ({"by_slot": {"1": {**_NOTES, "files": None}}}, "kind_settings.by_slot.1: files is the platform's"),
+    ],
+    ids=["root-model", "dataclass", "coerced-key"],
+)
+def test_a_folder_carrying_files_is_refused_whatever_the_schema_s_shape(
+    kind_settings: dict[str, Any], refusal: str
+) -> None:
+    async def body() -> None:
+        with pytest.raises(BadRequestError) as refused:
+            await _as(
+                "alice", lambda: template_writes.validate_agent(**_fields(kind="shaped", kind_settings=kind_settings))
+            )
+        assert str(refused.value) == f"{refusal}; a save resolves them"
+        assert refused.value.extra == {"field": "kind_settings"}
+
+    _in_shaped_app(body)
+
+
+@pytest.mark.parametrize("source", ["x/../../../etc", "../guides", "."])
+def test_a_source_at_or_above_the_storage_root_has_no_stored_file_under_it_on_the_provider_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
+) -> None:
+    install_local_storage(monkeypatch, tmp_path)
+    install_provider_records(monkeypatch)
+
+    async def body() -> None:
+        acts = [
+            lambda: template_writes.create_agent("assistant", **_fields(skills=[{"name": "s", "source": source}])),
+            lambda: template_writes.validate_agent(**_fields(skills=[{"name": "s", "source": source}])),
+        ]
+        for act in acts:
+            with pytest.raises(BadRequestError) as refused:
+                await _as("alice", act)
+            assert str(refused.value) == f"skill s: no stored file under {source}"
+            assert refused.value.extra == {"field": "skills"}
 
     _in_app(body)

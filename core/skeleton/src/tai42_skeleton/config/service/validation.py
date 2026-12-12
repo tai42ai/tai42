@@ -99,6 +99,32 @@ def _refuse_unrecyclable_merge(
     refuse_unrecyclable_env_change(stored, _stored_after(stored, changes), ownership, change="this env change")
 
 
+def _refuse_stored_env_write(
+    written: Mapping[str, str],
+    stored: Mapping[str, str],
+    after: Mapping[str, str],
+    ownership: DeploymentOwnership,
+    *,
+    source: str,
+) -> None:
+    """Refuse what every write of the stored env is refused for, before anything is written.
+
+    ``written`` is the write's declared payload, ``stored`` the stored env it is judged against
+    and ``after`` the stored env it would leave. Refuses, in order: an X-band key in ``written``;
+    a key under an owned prefix no setting accepts; an ``after`` that sets one name under two
+    spellings (named by ``source``); a change to key material; a new value for a key the
+    deployment sets; and an installed kind's sign-in fall-back value that is no credential of its
+    connector. The last three are change-aware: a value ``written`` carries as ``stored`` holds it
+    is not refused. Each refusal raises ``ValueError``.
+    """
+    refuse_x_band(written.keys())
+    refuse_unknown_owned_env_write([key for key, value in written.items() if value != ""])
+    refuse_colliding_spellings(after, source=source)
+    refuse_key_material(written, stored)
+    refuse_deployment_owned(written, stored, ownership)
+    refuse_invalid_signin_fallbacks(written, stored)
+
+
 def _check_apply_window(effective: dict[str, str], *, stored_env_file: str | None) -> None:
     """Evaluate the apply-window invariant against the post-change env ``effective``.
 
@@ -321,10 +347,9 @@ class _ValidationMixin(_ConfigServiceBase):
     ) -> None:
         """Validate the effective config an env change produces against ``inputs``.
 
-        Refuses an X-band key in the change PAYLOAD, a stored env that would set one name under two
-        spellings, a change that sets a key the deployment sets, and a change no recycle can
-        carry, resolves the persisted manifest's ``!ENV`` markers against the post-change env (so
-        a marker that materializes a backend participates,
+        Refuses what :func:`_refuse_stored_env_write` refuses, a half-set admin pair, and a change
+        no recycle can carry, resolves the persisted manifest's ``!ENV`` markers against the
+        post-change env (so a marker that materializes a backend participates,
         and a dropped reference is caught as dangling), and evaluates the backend-needs-bus and
         backend-needs-hooks-store invariants against the post-change bus and hooks-store
         configuration (so removing either while a backend remains is rejected too), the
@@ -332,18 +357,8 @@ class _ValidationMixin(_ConfigServiceBase):
         a multi-worker server shares is rejected) and the apply-window invariant against the post-change env.
         The persisted manifest's combos bind over the served tools of ``inputs``.
         """
-        refuse_x_band(changes.keys())
-        refuse_unknown_owned_env_write([key for key, value in changes.items() if value != ""])
         stored = self._read_stored_env()
-        refuse_colliding_spellings(_stored_after(stored, changes), source="an env write")
-        # Change-aware: refuse a key-material key only when the payload SETS it to a value
-        # different from the current stored value (rotation-via-editor), never an unchanged
-        # carry — the stored env is the real values a read-modify-write round-trip re-sends.
-        refuse_key_material(changes, stored)
-        # Change-aware the same way: a key the deployment sets keeps the deployment's value, so
-        # a write that sets it to a new value is refused; removing or carrying its stored copy is not.
-        refuse_deployment_owned(changes, stored, ownership)
-        refuse_invalid_signin_fallbacks(changes, stored)
+        _refuse_stored_env_write(changes, stored, _stored_after(stored, changes), ownership, source="an env write")
         effective = self.effective_env(changes, ownership)
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()
@@ -374,26 +389,17 @@ class _ValidationMixin(_ConfigServiceBase):
     ) -> None:
         """Validate a combined env-write + manifest-mutate before it persists, against ``inputs``.
 
-        Refuses an X-band key in the env change PAYLOAD, a stored env that would set one name under
-        two spellings, a change that sets a key the deployment sets, and a change no recycle can
-        carry, resolves the MUTATED manifest's ``!ENV`` markers against the post-change effective
-        env (so the marker the mutator
+        Refuses what :func:`_refuse_stored_env_write` refuses, a half-set admin pair, and a change
+        no recycle can carry, resolves the MUTATED manifest's ``!ENV`` markers against the
+        post-change effective env (so the marker the mutator
         just wrote resolves against the value the env write supplies, and a dropped
         reference is caught as dangling), validates the resolved projection, and
         evaluates backend-needs-bus, backend-needs-hooks-store, workers-need-bus,
         workers-need-shared-stores and the apply-window invariant against the post-change env.
         The combos bind over the served tools of ``inputs``.
         """
-        refuse_x_band(changes.keys())
-        refuse_unknown_owned_env_write([key for key, value in changes.items() if value != ""])
         stored = self._read_stored_env()
-        refuse_colliding_spellings(_stored_after(stored, changes), source="an env write")
-        # Change-aware key-material refusal (see :meth:`_validate_env`): a CHANGE to a KEK /
-        # signing key is refused, an unchanged carry is allowed. A key the deployment sets is
-        # refused the same change-aware way.
-        refuse_key_material(changes, stored)
-        refuse_deployment_owned(changes, stored, ownership)
-        refuse_invalid_signin_fallbacks(changes, stored)
+        _refuse_stored_env_write(changes, stored, _stored_after(stored, changes), ownership, source="an env write")
         effective = self.effective_env(changes, ownership)
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()
@@ -462,28 +468,16 @@ class _ValidationMixin(_ConfigServiceBase):
 
         The apply's validate-before-persist entry, mirroring :meth:`ConfigService.apply_replace`.
 
-        Refuses any X-band key in the profile's DECLARED payload (NEVER the post-carry
-        effective env — the applier legitimately CARRIES the whole X band across
-        ``replace_env``), refuses a profile that sets one name under two spellings, refuses a
-        profile that sets a key the deployment sets to a value other
-        than its stored one, refuses a change that leaves a manifest ``!ENV`` marker
-        dangling against the replace-effective env, and evaluates the backend-needs-bus,
+        Refuses what :func:`_refuse_stored_env_write` refuses of the profile's DECLARED payload
+        (NEVER the post-carry effective env — the applier legitimately CARRIES the whole X band
+        across ``replace_env``), a half-set admin pair, and a change that leaves a manifest
+        ``!ENV`` marker dangling against the replace-effective env, and evaluates the backend-needs-bus,
         backend-needs-hooks-store, workers-need-bus, workers-need-shared-stores and apply-window
         invariants against that same env. The persisted manifest's combos bind over the served
         tools of ``inputs``.
         """
-        refuse_x_band(profile_env.keys())
-        refuse_colliding_spellings(profile_env, source="a profile")
-        refuse_unknown_owned_env_write([key for key, value in profile_env.items() if value != ""])
-        # Change-aware key-material refusal: a profile snapshotted from the stored env carries
-        # the KEK unchanged (allowed); only a profile that would SET key material to a new
-        # value is refused (see :meth:`_validate_env`).
         stored = self._read_stored_env()
-        refuse_key_material(profile_env, stored)
-        # A profile may drop or carry unchanged a stored copy of a key the deployment sets, never
-        # set one to a new value.
-        refuse_deployment_owned(profile_env, stored, ownership)
-        refuse_invalid_signin_fallbacks(profile_env, stored)
+        _refuse_stored_env_write(profile_env, stored, profile_env, ownership, source="a profile")
         effective = self._effective_replace_env(profile_env, ownership)
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()

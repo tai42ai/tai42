@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.sessions import AgentTemplateBody, StoredFolder
 
-from tai42_skeleton.sessions.template_folders import template_folders
+from tai42_skeleton.sessions.template_folders import kind_settings_folders, template_folders
 
 
 class _Shelf(BaseModel):
@@ -29,9 +29,8 @@ def _found(kind_settings: dict[str, Any]) -> list[tuple[str, str, Any]]:
         skills=[StoredFolder(name="guide", source="guides")],
         kind_settings=kind_settings,
     )
-    return [
-        (each.label, each.field, each.place) for each in template_folders(body, _Settings.model_validate(kind_settings))
-    ]
+    found = template_folders(body, kind_settings_folders(_Settings, kind_settings))
+    return [(each.label, each.field, each.place) for each in found]
 
 
 def test_the_skills_come_first_then_each_folder_at_its_place_as_the_body_named_it() -> None:

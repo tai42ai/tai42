@@ -73,20 +73,6 @@ def test_a_fallback_setting_with_no_signin_connector_fails_the_registration() ->
     assert kind_registry.installed_kind("unsigned") is None
 
 
-def test_an_installed_kind_holds_the_connector_its_item_ships() -> None:
-    kind_registry.register_agent_kind(
-        NeutralKind("signing", signin_connector="neutral_signin"), kind_item("signing", connector=SIGNIN_CONNECTOR)
-    )
-    kind_registry.register_agent_kind(NeutralKind(), kind_item())
-    installed = kind_registry.installed_kind("signing")
-    assert installed is not None
-    assert installed.connector is not None
-    assert installed.connector.id == "neutral_signin"
-    neutral = kind_registry.installed_kind("neutral")
-    assert neutral is not None
-    assert neutral.connector is None
-
-
 def test_a_skills_path_outside_the_workspace_fails_the_registration() -> None:
     with pytest.raises(
         ValueError, match=r"^agent kind neutral: skills_path /etc is not a directory inside /workspace$"

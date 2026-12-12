@@ -15,10 +15,13 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.providers import ConnectorDescriptor
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.sessions import kind_registry
 
 from .._worker_bus import disable_bus
@@ -35,12 +38,16 @@ _REFUSAL = f"{_SETTING} must be an object {{way, fields}}"
 
 @pytest.fixture(autouse=True)
 def signing_kind(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """An installed kind whose sign-in fall-back setting is ``NEUTRAL_FALLBACK``, of its item's one-way connector."""
+    """An installed kind whose sign-in fall-back setting is ``NEUTRAL_FALLBACK``, of its installed one-way connector."""
     disable_bus(monkeypatch)
     kind_registry.reset_kind_registry()
     kind = NeutralKind("signing", signin_connector="neutral_signin", signin_fallback_setting=_SETTING)
     kind_registry.register_agent_kind(kind, kind_item("signing", connector=SIGNIN_CONNECTOR))
-    with tai42_app.bound(instance.build_app()):
+    connector = ConnectorDescriptor.model_validate(SIGNIN_CONNECTOR)
+    with tai42_app.bound(instance.build_app()), connector_registry.registrations_fresh():
+        connector_registry.register_connector(
+            InstalledConnector(item="signing", cardinality="one", display_name="Signing", connector=connector)
+        )
         yield
     kind_registry.reset_kind_registry()
 
