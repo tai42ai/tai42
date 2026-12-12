@@ -75,6 +75,16 @@ def _record(schema: dict[str, Any]) -> dict[str, Any]:
             ["a", "record", "k"],
             id="unevaluated-properties",
         ),
+        pytest.param(
+            {"type": "object", "properties": {"record": {"$ref": "#/x-lib/R"}}, "x-lib": {"R": _X_ONLY}},
+            ["a", "record"],
+            id="ref-target-under-unknown-keyword",
+        ),
+        pytest.param(
+            _record({"type": "object", "propertyNames": {"enum": ["x"]}}), ["a", "record"], id="property-names"
+        ),
+        pytest.param(_record({"type": "object", "maxProperties": 1}), ["a", "record"], id="max-properties"),
+        pytest.param(_record({"type": "object", "maxProperties": 1.0}), ["a", "record"], id="max-properties-decimal"),
     ],
 )
 async def test_traced_object_write_validates_under_the_composed_schema(
