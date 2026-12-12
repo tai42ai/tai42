@@ -122,7 +122,10 @@ async def test_notify_user_route_refuses_an_unknown_top_level_key_with_422(monke
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "recipent": "+15550000000"}'))
     assert resp.status_code == 422
-    assert response_error(resp) == [{"loc": ["recipent"], "type": "extra_forbidden"}]
+    assert response_json(resp) == {
+        "error": "invalid request body",
+        "fields": [{"loc": ["recipent"], "type": "extra_forbidden"}],
+    }
     assert sent == []
 
 
@@ -132,7 +135,10 @@ async def test_notify_user_route_refuses_an_unknown_key_inside_a_rich_field_with
         _post_request(b'{"message": "hi", "location": {"latitude": 1, "longitude": 2, "lable": "x"}}')
     )
     assert resp.status_code == 422
-    assert response_error(resp) == [{"loc": ["location", "lable"], "type": "extra_forbidden"}]
+    assert response_json(resp) == {
+        "error": "invalid request body",
+        "fields": [{"loc": ["location", "lable"], "type": "extra_forbidden"}],
+    }
 
 
 # -- the read per principal on the read door -----------------------------------

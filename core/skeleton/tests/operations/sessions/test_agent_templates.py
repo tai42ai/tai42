@@ -43,7 +43,7 @@ from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._http_requests import json_request
-from ..._http_responses import response_error
+from ..._http_responses import response_json
 from ...versioning.conftest import FakeVersioningPg
 from ._kinds import NeutralKind, kind_item
 
@@ -186,8 +186,9 @@ def test_rename_moves_the_template_and_refuses_a_taken_name(open_sessions: dict[
         await _create("alice", "other")
         renamed = await _as("alice", lambda: template_writes.rename_agent("assistant", "helper"))
         assert (renamed["name"], renamed["version"], renamed["owner"]) == ("helper", 1, "alice")
-        with pytest.raises(ConflictError, match=r"^agent other already exists$"):
+        with pytest.raises(ConflictError, match=r"^agent other already exists$") as refused:
             await _as("alice", lambda: template_writes.rename_agent("helper", "other"))
+        assert refused.value.extra == {"field": "new_name"}
 
     _in_app(body)
 
@@ -230,10 +231,10 @@ def test_delete_removes_the_template_from_every_read(open_sessions: dict[str, in
     _in_app(body)
 
 
-async def _http_refusal(request: Request, handler: Callable[[Request], Awaitable[Response]]) -> str:
+async def _http_refusal(request: Request, handler: Callable[[Request], Awaitable[Response]]) -> dict[str, Any]:
     response = await _as("alice", lambda: handler(request))
     assert response.status_code == 400
-    return response_error(response)
+    return response_json(response)
 
 
 @pytest.mark.parametrize("bad_name", ["a/b", ""])
@@ -244,14 +245,17 @@ def test_both_doors_refuse_a_name_outside_the_template_name_rule_with_one_answer
 
     async def body() -> None:
         create_request = json_request("POST", "/api/agents", body={"name": bad_name, **_fields()})
-        assert await _http_refusal(create_request, agents_router.create_agent) == refusal
+        assert await _http_refusal(create_request, agents_router.create_agent) == {"error": refusal, "field": "name"}
         with pytest.raises(ToolError, match=f"^{re.escape(refusal)}$"):
             await _as("alice", lambda: create(name=bad_name, **_fields()))
         await _create("alice", "assistant")
         rename_request = json_request(
             "POST", "/api/agents/assistant/rename", body={"new_name": bad_name}, name="assistant"
         )
-        assert await _http_refusal(rename_request, agents_router.rename_agent) == refusal
+        assert await _http_refusal(rename_request, agents_router.rename_agent) == {
+            "error": refusal,
+            "field": "new_name",
+        }
         with pytest.raises(ToolError, match=f"^{re.escape(refusal)}$"):
             await _as("alice", lambda: rename(name="assistant", new_name=bad_name))
         assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["assistant"]
@@ -271,21 +275,24 @@ def test_a_template_named_defaults_is_created_and_read_as_its_own_body() -> None
 def test_a_create_of_a_taken_name_is_refused() -> None:
     async def body() -> None:
         await _create("alice", "assistant")
-        with pytest.raises(ConflictError, match=r"^agent assistant already exists$"):
+        with pytest.raises(ConflictError, match=r"^agent assistant already exists$") as refused:
             await _create("alice", "assistant")
+        assert refused.value.extra == {"field": "name"}
 
     _in_app(body)
 
 
 @pytest.mark.parametrize(
-    ("over", "refusal"),
+    ("over", "refusal", "field"),
     [
-        ({"kind": "absent"}, "kind absent is not registered"),
-        ({"tools": ["weather", "no_such_tool"]}, "unknown tool no_such_tool"),
-        ({"kind_settings": {"depth": "deep"}}, "invalid kind_settings for kind neutral: depth:"),
+        ({"kind": "absent"}, "kind absent is not registered", "kind"),
+        ({"tools": ["weather", "no_such_tool"]}, "unknown tool no_such_tool", "tools"),
+        ({"kind_settings": {"depth": "deep"}}, "invalid kind_settings for kind neutral: depth:", "kind_settings"),
     ],
 )
-def test_the_create_the_new_version_and_the_validate_share_each_refusal(over: dict[str, Any], refusal: str) -> None:
+def test_the_create_the_new_version_and_the_validate_share_each_refusal(
+    over: dict[str, Any], refusal: str, field: str
+) -> None:
     async def body() -> None:
         await _create("alice", "assistant")
         acts = [
@@ -297,6 +304,7 @@ def test_the_create_the_new_version_and_the_validate_share_each_refusal(over: di
             with pytest.raises(BadRequestError) as refused:
                 await _as("alice", act)
             assert str(refused.value).startswith(refusal)
+            assert refused.value.extra == {"field": field}
         assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["assistant"]
 
     _in_app(body)
@@ -330,8 +338,11 @@ def test_a_network_above_the_ceiling_is_refused_at_validate_and_one_at_it_passes
     monkeypatch.setattr("tai42_skeleton.sandbox.policy.resolve_sandbox_policy", lambda: ceiling)
 
     async def body() -> None:
-        with pytest.raises(BadRequestError, match=r"^network egress is above the deployment ceiling internal$"):
+        with pytest.raises(
+            BadRequestError, match=r"^network egress is above the deployment ceiling internal$"
+        ) as refused:
             await _as("alice", lambda: template_writes.validate_agent(**_fields(network="egress")))
+        assert refused.value.extra == {"field": "network"}
         assert await _as("alice", lambda: template_writes.validate_agent(**_fields(network="internal"))) == {
             "valid": True
         }

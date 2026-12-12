@@ -572,6 +572,26 @@ def build_openapi_spec() -> dict[str, Any]:
                         "Optional: absent when the error carries only a human-readable message."
                     ),
                 },
+                "field": {
+                    "type": "string",
+                    "description": "The request-body member a refusal is about, present on refusals that name one.",
+                },
+                "fields": {
+                    "type": "array",
+                    "description": (
+                        "The members of the request — its body's, or its query's — a validation refusal names: "
+                        "each one's location and the failure's type, never the value sent. Present on refusals "
+                        "that name them."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "loc": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+                            "type": {"type": "string"},
+                        },
+                        "required": ["loc", "type"],
+                    },
+                },
             },
             "required": ["error"],
         },

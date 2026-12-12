@@ -83,8 +83,16 @@ def _server_message(response: httpx.Response) -> str | None:
     if isinstance(body, Mapping):
         error = body.get("error")
         if isinstance(error, str):
+            fields = body.get("fields")
+            if isinstance(fields, list) and fields:
+                return f"{error}: {'; '.join(_failed_member(entry) for entry in fields)}"
             return error
     return None
+
+
+def _failed_member(entry: Mapping[str, Any]) -> str:
+    """One ``fields`` entry as ``<loc joined by '.'> (<type>)``."""
+    return f"{'.'.join(str(part) for part in entry['loc'])} ({entry['type']})"
 
 
 def _error_from_response(response: httpx.Response) -> ApiError:

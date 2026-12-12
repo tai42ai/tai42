@@ -144,6 +144,13 @@ def test_validate_body_refuses_as_the_error_class_the_door_names() -> None:
     )
 
 
+def test_validate_body_carries_the_extra_the_door_names_on_its_refusal() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Probe, {"name": "abc", "count": "x"}, "probe params", extra={"field": "probe"})
+    assert excinfo.value.extra == {"field": "probe"}
+    assert excinfo.value.message.startswith("invalid probe params: count:")
+
+
 # -- request_with_body -------------------------------------------------------------
 
 

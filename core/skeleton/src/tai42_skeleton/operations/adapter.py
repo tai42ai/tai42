@@ -135,18 +135,23 @@ def parse_json_object(raw: bytes) -> dict[str, Any]:
 
 
 def validate_body[M: BaseModel](
-    model: type[M], body: object, what: str, *, error: type[OperationError] = BadRequestError
+    model: type[M],
+    body: object,
+    what: str,
+    *,
+    error: type[OperationError] = BadRequestError,
+    extra: dict[str, object] | None = None,
 ) -> M:
     """``body`` validated as ``model``; refused as ``error("invalid <what>: <refusals>")`` (:func:`refusals_text`).
 
-    ``error`` is ``BadRequestError`` (400) unless the door answers another status. ``body`` is any
-    decoded JSON value: a value that is not an object is refused by the model's own rule ("Input
-    should be a valid dictionary or instance of …").
+    ``error`` is ``BadRequestError`` (400) unless the door answers another status. ``extra`` is merged
+    into the refusal's error body. ``body`` is any decoded JSON value: a value that is not an object is
+    refused by the model's own rule ("Input should be a valid dictionary or instance of …").
     """
     try:
         return model.model_validate(body)
     except ValidationError as exc:
-        raise error(f"invalid {what}: {refusals_text(model, exc)}") from exc
+        raise error(f"invalid {what}: {refusals_text(model, exc)}", extra=extra) from exc
 
 
 def refuse_unknown_fields(body: dict[str, Any], fields: Collection[str], what: str) -> None:
@@ -271,7 +276,8 @@ async def _read_operation_kwargs(
         except ValidationError as exc:
             # Field paths + error types only — never the rejected input values, which a
             # pydantic error entry carries and could leak a secret.
-            raise _ParseError(422, {"error": validation_error_fields(exc)}) from exc
+            message = "invalid request body" if reads_body else "invalid query parameters"
+            raise _ParseError(422, {"error": message, "fields": validation_error_fields(exc)}) from exc
         kwargs.update(model.model_dump())
     return kwargs
 

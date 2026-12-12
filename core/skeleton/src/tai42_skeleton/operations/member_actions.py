@@ -202,7 +202,7 @@ async def invoke_member_action(
     try:
         payload = action.input_model.model_validate(input)
     except ValidationError as exc:
-        raise ValidationRejectedError("invalid action input", extra={"error": validation_error_fields(exc)}) from exc
+        raise ValidationRejectedError("invalid action input", extra={"fields": validation_error_fields(exc)}) from exc
     try:
         result = await provider.invoke_member_action(action_id, target=target, payload=payload)
     except MemberActionError as exc:

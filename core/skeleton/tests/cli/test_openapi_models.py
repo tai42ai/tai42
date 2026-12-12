@@ -451,22 +451,27 @@ def test_variant_reached_only_through_a_discriminator_mapping_survives_the_prune
     assert "MappingOnlyVariant" in reachable
 
 
-def test_error_schema_documents_the_optional_machine_readable_code(spec: dict) -> None:
-    # The shared Error component documents both fields the adapter emits: the required
-    # human-readable ``error`` and the OPTIONAL machine-readable ``code`` a refusal opts
-    # into (the 501 not-configured family). ``code`` is a string and absent from
-    # ``required``, so an error carrying only ``error`` still validates — additive and
-    # non-breaking.
+def test_error_schema_documents_the_optional_machine_readable_members(spec: dict) -> None:
+    # The shared Error component states the required human-readable ``error`` and the
+    # OPTIONAL members a client keys a generic follow-up on — ``code`` (the 501
+    # not-configured family), ``field`` (the request-body member a refusal is about) and
+    # ``fields`` (the request members a validation refusal names, present on refusals that
+    # name them). Each is absent from
+    # ``required``, so an error carrying only ``error`` still validates; the component sets
+    # no ``additionalProperties: false``, so a refusal's own riders validate too.
     schema = spec["components"]["schemas"]["Error"]
     assert schema["required"] == ["error"]
     assert schema["properties"]["error"]["type"] == "string"
     assert schema["properties"]["code"]["type"] == "string"
-    assert "code" not in schema["required"]
+    assert schema["properties"]["field"]["type"] == "string"
+    assert schema["properties"]["fields"]["type"] == "array"
 
-    # A bare error and a coded error both validate against the shared component.
     validator = Draft202012Validator({**schema, "components": spec["components"]})
     validator.validate({"error": "boom"})
     validator.validate({"error": "not configured", "code": "marketplace-not-configured"})
+    validator.validate({"error": "kind absent is not registered", "field": "kind"})
+    validator.validate({"error": "invalid request body", "fields": [{"loc": ["name"], "type": "missing"}]})
+    assert not validator.is_valid({"error": "kind absent is not registered", "field": 1})
 
 
 def test_reloading_error_schema_matches_the_gate_body(spec: dict) -> None:

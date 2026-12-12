@@ -214,7 +214,9 @@ async def export_run_trace(request: Request) -> Response:
     try:
         query = TraceExportQuery.model_validate(dict(request.query_params))
     except ValidationError as exc:
-        return JSONResponse({"error": validation_error_fields(exc)}, status_code=400)
+        return JSONResponse(
+            {"error": "invalid query parameters", "fields": validation_error_fields(exc)}, status_code=400
+        )
     resolve = query.resolve
     try:
         await assert_caller_reads_trace(trace_id)

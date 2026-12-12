@@ -6552,6 +6552,39 @@
           },
           "error": {
             "type": "string"
+          },
+          "field": {
+            "description": "The request-body member a refusal is about, present on refusals that name one.",
+            "type": "string"
+          },
+          "fields": {
+            "description": "The members of the request — its body's, or its query's — a validation refusal names: each one's location and the failure's type, never the value sent. Present on refusals that name them.",
+            "items": {
+              "properties": {
+                "loc": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "loc",
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [

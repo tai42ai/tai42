@@ -17,18 +17,26 @@ from tai42_skeleton.sessions.network_tier import ceiling_refusal
 
 
 async def refuse_template(body: AgentTemplateBody) -> None:
-    """Raise :class:`BadRequestError` with the first refusal of ``body``, in the order the checks are named above."""
+    """Raise :class:`BadRequestError` with the first refusal of ``body``, in the order the checks are named above.
+
+    Each refusal names the body member it is about as ``field``.
+    """
     installed = installed_kind(body.kind)
     if installed is None:
-        raise BadRequestError(f"kind {body.kind} is not registered")
+        raise BadRequestError(f"kind {body.kind} is not registered", extra={"field": "kind"})
     if isinstance(body.tools, list):
         for entry in body.tools:
             if not is_tool_pattern(entry) and not await instance.app.tools.has_tool(entry):
-                raise BadRequestError(f"unknown tool {entry}")
+                raise BadRequestError(f"unknown tool {entry}", extra={"field": "tools"})
     refusal = None if body.network is None else ceiling_refusal(body.network)
     if refusal is not None:
-        raise BadRequestError(refusal)
-    validate_body(installed.kind.kind_settings_schema, body.kind_settings, f"kind_settings for kind {body.kind}")
+        raise BadRequestError(refusal, extra={"field": "network"})
+    validate_body(
+        installed.kind.kind_settings_schema,
+        body.kind_settings,
+        f"kind_settings for kind {body.kind}",
+        extra={"field": "kind_settings"},
+    )
 
 
 __all__ = ["refuse_template"]

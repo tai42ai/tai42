@@ -305,7 +305,7 @@ async def test_invoke_input_type_error_is_422_with_field_paths(monkeypatch: pyte
             input={"note": 123, "unexpected": "x"},  # wrong type on a declared field
         )
     # The 422 carries the offending field path, never the rejected value.
-    errors = cast("list[dict[str, Any]]", excinfo.value.extra["error"])
+    errors = cast("list[dict[str, Any]]", excinfo.value.extra["fields"])
     assert any(entry["loc"] == ["note"] for entry in errors)
 
 

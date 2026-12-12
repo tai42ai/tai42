@@ -64,9 +64,10 @@ _TEMPLATE_WRITE_ERRORS = (BadRequestError, NotFoundError, NotSupportedError, Val
 _TEMPLATE_NAME_RE: Final = re.compile(PRESET_NAME_PATTERN)
 
 
-def _refuse_name(name: str) -> None:
+def _refuse_name(name: str, field: str) -> None:
+    """Refuse ``name`` outside the template name rule, naming the body member ``field`` it came in."""
     if _TEMPLATE_NAME_RE.fullmatch(name) is None:
-        raise BadRequestError(f"invalid agent name {name!r}: must match {PRESET_NAME_PATTERN}")
+        raise BadRequestError(f"invalid agent name {name!r}: must match {PRESET_NAME_PATTERN}", extra={"field": field})
 
 
 @asynccontextmanager
@@ -118,7 +119,7 @@ async def _create_counted(name: str, body: AgentTemplateBody, owner: str) -> Non
         try:
             await agent_template_store().create(name, body, AgentTemplateOwnership(owner=owner))
         except DocumentExistsError as exc:
-            raise ConflictError(f"agent {name} already exists") from exc
+            raise ConflictError(f"agent {name} already exists", extra={"field": "name"}) from exc
 
 
 @operation(
@@ -140,7 +141,7 @@ async def create_agent(
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create version 1 of the agent template ``name``, owned by the acting principal and private."""
-    _refuse_name(name)
+    _refuse_name(name, "name")
     body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
     require_versioned_store()
     await refuse_template(body)
@@ -233,7 +234,7 @@ async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
 
     A template with open sessions is not renamed.
     """
-    _refuse_name(new_name)
+    _refuse_name(new_name, "new_name")
     require_versioned_store()
     await reached_template(name, OwnershipAct.EDIT)
     async with _template_without_open_sessions(name), template_owner_write(name, OwnershipAct.EDIT):
@@ -242,7 +243,7 @@ async def rename_agent(name: str, new_name: str) -> dict[str, Any]:
         except DocumentNotFoundError as exc:
             raise NotFoundError(f"agent {name} does not exist") from exc
         except DocumentExistsError as exc:
-            raise ConflictError(f"agent {new_name} already exists") from exc
+            raise ConflictError(f"agent {new_name} already exists", extra={"field": "new_name"}) from exc
     return await template_view(new_name)
 
 

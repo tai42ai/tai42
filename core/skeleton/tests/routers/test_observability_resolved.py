@@ -154,7 +154,10 @@ async def test_export_trace_refuses_a_bad_resolve_value():
     _install_reference_trace()
     resp = await router.export_run_trace(observability_request(urlencode({"resolve": "maybe"}), trace_id="t1"))
     assert resp.status_code == 400
-    assert response_json(resp) == {"error": [{"loc": ["resolve"], "type": "bool_parsing"}]}
+    assert response_json(resp) == {
+        "error": "invalid query parameters",
+        "fields": [{"loc": ["resolve"], "type": "bool_parsing"}],
+    }
 
 
 @pytest.mark.parametrize("value", ["True", "1", "yes", "on"])

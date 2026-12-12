@@ -151,6 +151,17 @@ def test_request_raw_raises_typed_error_on_failure() -> None:
         client.request_raw("GET", "/api/obs/export")
 
 
+def test_error_with_failed_members_names_each_member_after_the_text() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        fields = [{"loc": ["location", "lable"], "type": "extra_forbidden"}, {"loc": ["message"], "type": "missing"}]
+        return httpx.Response(422, json={"error": "invalid request body", "fields": fields})
+
+    with _client(handler) as client, pytest.raises(ApiError) as excinfo:
+        client.post("/api/notify", json={})
+
+    assert excinfo.value.message == "invalid request body: location.lable (extra_forbidden); message (missing)"
+
+
 def test_error_without_envelope_falls_back_to_body_text() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, text="plain not found")

@@ -21,7 +21,7 @@ from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 
 from .._http_requests import http_request, json_request
-from .._http_responses import response_data, response_error, response_json
+from .._http_responses import response_data, response_json
 
 
 def _run(awaitable: Awaitable[Response]) -> Response:
@@ -187,7 +187,9 @@ def test_validation_error_422_omits_input_values():
     resp = _run(handler(json_request("POST", "/api/sample/greet", body={"name": ["leaked-99"]})))
     assert resp.status_code == 422
     assert "leaked-99" not in bytes(resp.body).decode()
-    entry = response_error(resp)[0]
+    body = response_json(resp)
+    assert body["error"] == "invalid request body"
+    entry = body["fields"][0]
     assert entry["loc"] == ["name"]
     assert "type" in entry
     assert "input" not in entry
@@ -458,7 +460,7 @@ def test_context_extractor_error_maps_to_status():
     assert response_json(resp) == {"error": "no token presented"}
 
 
-def test_get_reads_query_params():
+def _list_things_handler():
     reg = OperationRegistry()
 
     class Query(BaseModel):
@@ -476,9 +478,20 @@ def test_get_reads_query_params():
         return {"limit": limit}
 
     meta = operation_metadata_of(list_things)
-    handler = register_operation_route(
+    return register_operation_route(
         SpecApp(), meta, path="/api/things", method="GET", action="read", door=TEST_ROUTES_DOOR.name
     )
 
-    resp = _run(handler(http_request("GET", "/api/things", query="limit=5")))
+
+def test_get_reads_query_params():
+    resp = _run(_list_things_handler()(http_request("GET", "/api/things", query="limit=5")))
     assert response_json(resp) == {"data": {"limit": 5}}
+
+
+def test_get_refuses_an_invalid_query_param_with_its_member():
+    resp = _run(_list_things_handler()(http_request("GET", "/api/things", query="limit=many")))
+    assert resp.status_code == 422
+    assert response_json(resp) == {
+        "error": "invalid query parameters",
+        "fields": [{"loc": ["limit"], "type": "int_parsing"}],
+    }
