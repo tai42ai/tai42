@@ -9609,7 +9609,7 @@
       },
       "LimitValues": {
         "additionalProperties": false,
-        "description": "The five per-person settings in effect: each the override's value, else the deployment default.",
+        "description": "A value for each of the five per-person settings.",
         "properties": {
           "idle_shutdown_seconds": {
             "title": "Idle Shutdown Seconds",

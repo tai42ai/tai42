@@ -12,7 +12,7 @@ from tai42_skeleton.operations.limits.store import PersonLimitsOverride, person_
 
 
 class LimitValues(BaseModel):
-    """The five per-person settings in effect: each the override's value, else the deployment default."""
+    """A value for each of the five per-person settings."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
