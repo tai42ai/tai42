@@ -54,8 +54,9 @@ async def test_a_supervised_run_leaving_its_recorded_wait_is_drained_by_the_defe
         await _until_cancelled(log, "run")
 
     run = supervised(_supervised_run)
-    while not boot.waiting_tasks:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.waiting_tasks:
+            await asyncio.sleep(0)
     await bus_delivered_reload(drain_deadline=0.05)
     [tail] = epoch_retire_mod.deferred_retires()
     for _ in range(20):
@@ -92,8 +93,9 @@ async def test_a_failing_deferred_tail_is_logged_at_error_with_its_traceback(
             await job_done.wait()
 
     request = served_request(boot, _waiter)
-    while not boot.waiting:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.waiting:
+            await asyncio.sleep(0)
     with caplog.at_level(logging.ERROR, logger=epoch_retire_mod.__name__):
         await bus_delivered_reload(drain_deadline=0.05)
         [tail] = epoch_retire_mod.deferred_retires()
@@ -132,8 +134,9 @@ async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_ta
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             job_done.set()  # the fleet work the other run waits on ends during the run drain
-            while boot.waiting_tasks:
-                await asyncio.sleep(0)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                while boot.waiting_tasks:
+                    await asyncio.sleep(0)
             log.append("ordinary run cancelled")
             raise
 
@@ -146,8 +149,9 @@ async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_ta
     waiting_run = supervised(_waiting_run)
     ordinary_run = supervised(_ordinary_run)
     request = served_request(boot, _request)
-    while not boot.waiting_tasks or not boot.in_flight:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.waiting_tasks or not boot.in_flight:
+            await asyncio.sleep(0)
     await bus_delivered_reload(drain_deadline=1.0)
     assert "closed" not in log, f"the retire closed under the generation's undrained work: {log}"
     [tail] = epoch_retire_mod.deferred_retires()
@@ -184,8 +188,9 @@ async def test_a_request_that_starts_waiting_during_the_run_drain_leaves_the_ret
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             run_drain_started.set()  # the request starts its wait during the run drain
-            while not boot.waiting:
-                await asyncio.sleep(0)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                while not boot.waiting:
+                    await asyncio.sleep(0)
             log.append("ordinary run cancelled")
             raise
 
@@ -197,8 +202,9 @@ async def test_a_request_that_starts_waiting_during_the_run_drain_leaves_the_ret
 
     ordinary_run = supervised(_ordinary_run)
     request = served_request(boot, _request)
-    while not boot.in_flight:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.in_flight:
+            await asyncio.sleep(0)
     await bus_delivered_reload(drain_deadline=0.05)
     assert boot.waiting, "the request left its recorded wait before the retire returned"
     assert "closed" not in log, f"the retire closed the generation under a request in a recorded wait: {log}"
@@ -259,8 +265,9 @@ async def test_a_run_kept_out_of_the_run_drain_while_waiting_is_drained_before_t
 
     monkeypatch.setattr(boot, "_drain_in_flight", _drain_while_a_run_starts_waiting)
     request = served_request(boot, _request)
-    while not boot.in_flight:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.in_flight:
+            await asyncio.sleep(0)
     await bus_delivered_reload(drain_deadline=1.0)
     [tail] = epoch_retire_mod.deferred_retires()
     request_released.set()

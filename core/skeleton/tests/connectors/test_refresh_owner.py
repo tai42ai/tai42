@@ -63,8 +63,7 @@ class _Store:
     async def put(self, connection_id, blob, *, create_only=False, expected_blob=None, session_expires_at=None):
         if self.hang:
             self.entered.set()
-            while not self.release.is_set():
-                await asyncio.sleep(0.01)
+            await poll_until(self.release.is_set)
         if expected_blob is not None and expected_blob != self.blob:
             return False
         self.blob = blob
@@ -106,8 +105,8 @@ def wiring(monkeypatch: pytest.MonkeyPatch, fake: FakeOAuthServer, client_store_
         waiting = w.lock_waiting.get(connection_id)
         if waiting is not None:
             waiting.set()
-        while gate is not None and not gate.is_set():
-            await asyncio.sleep(0.01)
+        if gate is not None:
+            await poll_until(gate.is_set)
         yield
 
     async def _false(cid, *args):

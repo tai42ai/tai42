@@ -17,7 +17,6 @@ import asyncio
 import logging
 import signal
 import threading
-import time
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -25,7 +24,7 @@ import pytest
 from tai42_contract.backend.runtime import BackendRuntime
 
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 from .fakes import (
     FakeApp,
@@ -260,11 +259,8 @@ async def test_wiring_survives_an_environment_that_refuses_signal_handlers(
 
 
 def _settle() -> None:
-    """Give an abandoned daemon body a moment to finish off-loop."""
-    for _ in range(100):
-        if not any(thread.name.startswith("tai-backend-") for thread in threading.enumerate()):
-            return
-        time.sleep(0.01)
+    """Wait until an abandoned daemon body, released, has finished off-loop."""
+    poll_until_blocking(lambda: not any(thread.name.startswith("tai-backend-") for thread in threading.enumerate()))
 
 
 # -- the non-consuming half of the grid ---------------------------------------

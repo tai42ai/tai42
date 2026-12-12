@@ -1,4 +1,4 @@
-"""The host processes a test started: killed, gone or alive, holding or awaiting a flock, or computing.
+"""The host processes a test started: killed, gone or alive, holding or awaiting a flock, computing; a thread by name.
 
 A process is named by pid or process group. A kill sends ``SIGKILL``; a process or group already
 gone is the outcome asked for, never an error.
@@ -10,12 +10,14 @@ import asyncio
 import contextlib
 import os
 import signal
+import threading
 from pathlib import Path
 from typing import Any
 
 from tai42_kit.time_testing import condition_holds_within_bound, poll_until
 
 __all__ = [
+    "a_thread_named",
     "flock_pids",
     "kill_process",
     "kill_process_group",
@@ -56,6 +58,11 @@ def kill_process_group(pgid: int) -> None:
     """Kill every host process of group ``pgid`` with ``SIGKILL``; a group already gone is the outcome asked for."""
     with contextlib.suppress(ProcessLookupError):
         os.killpg(pgid, signal.SIGKILL)
+
+
+def a_thread_named(name: str) -> bool:
+    """Whether a thread of this process named ``name`` is alive."""
+    return any(thread.name == name for thread in threading.enumerate())
 
 
 def process_group_alive(group: int) -> bool:

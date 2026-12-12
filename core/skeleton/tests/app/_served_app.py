@@ -34,6 +34,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_identity_redis.settings import redis_identity_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton import asgi
@@ -194,11 +195,12 @@ async def served(
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     try:
-        while not server.started:
-            if task.done():
-                task.result()
-                raise RuntimeError("the served app stopped before it started")
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not server.started:
+                if task.done():
+                    task.result()
+                    raise RuntimeError("the served app stopped before it started")
+                await asyncio.sleep(0.01)
         port = server.servers[0].sockets[0].getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         yield Served(base_url=f"{origin}{prefix}", origin=origin, server=server, serving=task)

@@ -191,10 +191,11 @@ async def test_a_loop_that_keeps_passing_stays_alive(app: FakeApp, liveness_path
 
         # Each check reads the file as at the end of the latest pass's promise: the loop has kept every
         # promise up to then, whatever the host's pace.
-        while not runtime.wedged.is_set():
-            promised_until = runtime.pass_times[-1] + _NEXT_WITHIN
-            assert check_liveness(liveness_path, _GRACE, now=lambda at=promised_until: at).alive
-            await asyncio.sleep(_PASS_SECONDS)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not runtime.wedged.is_set():
+                promised_until = runtime.pass_times[-1] + _NEXT_WITHIN
+                assert check_liveness(liveness_path, _GRACE, now=lambda at=promised_until: at).alive
+                await asyncio.sleep(_PASS_SECONDS)
 
         runtime.release()
         await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)

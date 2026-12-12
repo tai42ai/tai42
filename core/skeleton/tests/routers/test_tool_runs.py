@@ -25,7 +25,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.states import StateContext
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.interactions import visit as visit_module
@@ -522,11 +522,11 @@ async def test_liveness_refresher_survives_a_transient_refresh_error():
     try:
         # The first refresh raises; a surviving loop reaches a later successful one
         # that finally sets the liveness key.
-        for _ in range(400):
-            if await redis.get(store.liveness_key("r1")) is not None:
-                break
-            await asyncio.sleep(0.01)
-        assert await redis.get(store.liveness_key("r1")) is not None
+
+        async def alive() -> bool:
+            return await redis.get(store.liveness_key("r1")) is not None
+
+        await poll_until(alive)
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

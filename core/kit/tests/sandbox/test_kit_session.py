@@ -34,7 +34,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.session import PathEntry
-from tai42_kit.time_testing import in_virtual_time
+from tai42_kit.time_testing import in_virtual_time, poll_until
 
 from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
 
@@ -410,8 +410,12 @@ async def test_a_reader_s_handle_on_a_creating_row_has_no_workspace_path() -> No
     sandbox = with_permissive_policy(FakeSandbox())
     with wrapped_primitive(sandbox, "_create_session_resources", delayed(0.5)):
         create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key="creating")))
-        while not (rows := await sandbox.session_ledger.list_rows()):
-            await asyncio.sleep(0.01)
+
+        async def listed() -> bool:
+            return bool(await sandbox.session_ledger.list_rows())
+
+        await poll_until(listed)
+        rows = await sandbox.session_ledger.list_rows()
         reader = await with_permissive_policy(sandbox.peer()).get_session(rows[0].id)
         with pytest.raises(
             SandboxError, match=f"sandbox session {rows[0].id} has no workspace path while it is creating"

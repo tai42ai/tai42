@@ -12,6 +12,7 @@ from tai42_contract.sandbox import SandboxActsFailedError, SandboxError, Sandbox
 from tai42_kit.sandbox import LABEL_SESSION, LabelledObject
 from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
 from tai42_kit.sandbox.conformance_harness import held_runtime, raising, with_permissive_policy, wrapped_primitive
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .fakes import FakeSandbox, session_spec
 
@@ -132,8 +133,9 @@ async def test_a_create_that_finishes_after_the_walk_listed_its_rows_is_left_alo
 
     with wrapped_primitive(creator, "_create_session_resources", held_create):
         creating = asyncio.create_task(creator.create_session(_spec("in-flight", durability)))
-        while (await sandbox.session_ledger.read_hold("in-flight")) is None:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while (await sandbox.session_ledger.read_hold("in-flight")) is None:
+                await asyncio.sleep(0)
 
         def create_done_after_listing(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
             async def _list() -> Any:

@@ -32,6 +32,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, ProgressLiveness
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend, future_chaining_bound
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
+from tai42_kit.time_testing import poll_until
 
 import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
@@ -852,9 +853,6 @@ async def test_run_backend_stop_signal_drains_the_backend_and_still_runs_teardow
 
 
 async def _await_worker() -> _DrainingWorker:
-    for _ in range(1000):
-        worker = _DrainingWorker.latest
-        if worker is not None and worker.running.is_set():
-            return worker
-        await asyncio.sleep(0)
-    raise AssertionError("the backend runtime never started")
+    await poll_until(lambda: _DrainingWorker.latest is not None and _DrainingWorker.latest.running.is_set())
+    assert _DrainingWorker.latest is not None
+    return _DrainingWorker.latest

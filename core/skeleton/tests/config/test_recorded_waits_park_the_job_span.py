@@ -12,8 +12,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import pytest
-from tai42_kit.fork_gate import fork_gate
+from tai42_kit.fork_gate import SPAN_WAIT_THREAD, fork_gate
 from tai42_kit.process_lock import ProcessLock
+from tai42_kit.process_testing import a_thread_named
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded, hold_recorded_blocking
@@ -42,11 +43,16 @@ def _span_held_elsewhere(store: FakeConfigStore) -> Iterator[Callable[[], None]]
             store.span_lock.release()
 
 
-_STAYS_CLEAR = 0.2
+class _Nobody(GateParty):
+    """A waiting party that is no admitted work and no task; ``waiting`` is set once it waits."""
 
+    def __init__(self) -> None:
+        super().__init__(admission=None, task=None, task_epoch=None)
+        self.waiting = asyncio.Event()
 
-def _nobody() -> GateParty:
-    return GateParty(admission=None, task=None, task_epoch=None)
+    def wait(self) -> None:
+        super().wait()
+        self.waiting.set()
 
 
 class _HeldElsewhere:
@@ -77,13 +83,14 @@ async def test_a_job_waiting_for_a_recorded_lock_does_not_count_until_it_holds_i
     elsewhere = _HeldElsewhere(lock)
     await elsewhere.take()
     inside: list[int] = []
+    party = _Nobody()
 
     async def job() -> None:
-        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S), hold_recorded(lock.held(), _nobody()):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S), hold_recorded(lock.held(), party):
             inside.append(fork_gate.live_spans)
 
     task = asyncio.create_task(job())
-    await asyncio.sleep(_STAYS_CLEAR)
+    await asyncio.wait_for(party.waiting.wait(), WAIT_TIMEOUT_S)
     assert fork_gate.live_spans == 0
     await elsewhere.let_go()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -97,19 +104,20 @@ async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_rec
     elsewhere = _HeldElsewhere(lock)
     await elsewhere.take()
     ran: list[bool] = []
+    party = _Nobody()
 
     async def job() -> None:
-        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S), hold_recorded(lock.held(), _nobody()):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S), hold_recorded(lock.held(), party):
             ran.append(True)
 
     task = asyncio.create_task(job())
-    await asyncio.sleep(_STAYS_CLEAR)
+    await asyncio.wait_for(party.waiting.wait(), WAIT_TIMEOUT_S)
     assert fork_gate.live_spans == 0
     await exclusive_fork_gate.hold()
     await elsewhere.let_go()
     await poll_until(lambda: lock.locked)
     task.cancel()
-    await asyncio.sleep(_STAYS_CLEAR)
+    await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
     assert not task.done()
     exclusive_fork_gate.release()
     with pytest.raises(asyncio.CancelledError):
@@ -122,17 +130,18 @@ async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_rec
 async def test_a_job_blocked_entering_a_recorded_span_does_not_count_until_it_is_inside() -> None:
     store = FakeConfigStore()
     inside: list[int] = []
+    party = _Nobody()
 
     async def job() -> None:
         async with (
             fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S),
-            hold_recorded_blocking(store.exclusive_write(), _nobody()),
+            hold_recorded_blocking(store.exclusive_write(), party),
         ):
             inside.append(fork_gate.live_spans)
 
     with _span_held_elsewhere(store) as let_go:
         task = asyncio.create_task(job())
-        await asyncio.sleep(_STAYS_CLEAR)
+        await asyncio.wait_for(party.waiting.wait(), WAIT_TIMEOUT_S)
         assert fork_gate.live_spans == 0
         let_go()
         await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -145,23 +154,24 @@ async def test_a_job_cancelled_while_its_span_counts_again_leaves_the_recorded_s
 ) -> None:
     store = FakeConfigStore()
     ran: list[bool] = []
+    party = _Nobody()
 
     async def job() -> None:
         async with (
             fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S),
-            hold_recorded_blocking(store.exclusive_write(), _nobody()),
+            hold_recorded_blocking(store.exclusive_write(), party),
         ):
             ran.append(True)
 
     with _span_held_elsewhere(store) as let_go:
         task = asyncio.create_task(job())
-        await asyncio.sleep(_STAYS_CLEAR)
+        await asyncio.wait_for(party.waiting.wait(), WAIT_TIMEOUT_S)
         assert fork_gate.live_spans == 0
         await exclusive_fork_gate.hold()
         let_go()
         await poll_until(lambda: store.events == ["exclusive_write:enter"])
         task.cancel()
-        await asyncio.sleep(_STAYS_CLEAR)
+        await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
         assert not task.done()
         exclusive_fork_gate.release()
         with pytest.raises(asyncio.CancelledError):

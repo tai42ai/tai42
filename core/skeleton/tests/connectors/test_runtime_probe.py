@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_skeleton.connectors.runtime.probe as probe_mod
 from tai42_skeleton.connectors.runtime.probe import probe
@@ -160,10 +160,7 @@ async def test_a_probe_that_stops_waiting_leaves_the_start_running_to_completion
                 is False
             )
             assert await asyncio.to_thread(finished.wait, WAIT_TIMEOUT_S)
-            for _ in range(100):
-                if any("finished after its wait" in r.getMessage() for r in caplog.records):
-                    break
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: any("finished after its wait" in r.getMessage() for r in caplog.records))
         assert not cancelled.is_set()
         [late] = [r.getMessage() for r in caplog.records if "finished after its wait" in r.getMessage()]
         assert late == f"connectors: probe of {make_oauth_descriptor().id}/mail finished after its wait: listed"

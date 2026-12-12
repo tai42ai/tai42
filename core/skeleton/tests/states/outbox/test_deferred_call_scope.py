@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import current_applying_save, outbox_apply_scope, run_entry_drain
@@ -109,8 +110,11 @@ async def test_a_child_of_a_deferred_call_applies_and_waits_for_a_newer_unrelate
     finished: list[str | None] = []
 
     async def _finish_newer_calls() -> None:
-        while await bed.status(newer) != "calls":
-            await asyncio.sleep(0.02)
+
+        async def at_its_calls() -> bool:
+            return await bed.status(newer) == "calls"
+
+        await poll_until(at_its_calls)
         await execute("DELETE FROM state_outbox WHERE id = %s", (newer,))
 
     async def _child() -> None:

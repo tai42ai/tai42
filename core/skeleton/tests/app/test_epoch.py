@@ -818,8 +818,9 @@ async def test_a_request_waiting_on_the_gate_is_never_severed() -> None:
 
     async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
         request = served_request(boot, _waiter)
-        while not boot.waiting:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not boot.waiting:
+                await asyncio.sleep(0)
         await build_and_swap_epoch(
             {},
             rebuild=no_rebuild,
@@ -856,13 +857,15 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
 
     # Held by work that is no request of the boot generation.
     holder = asyncio.create_task(_held_outside_the_generation())
-    while not lock.locked:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not lock.locked:
+            await asyncio.sleep(0)
     try:
         async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
             request = served_request(boot, _waiter)
-            while not boot.waiting:
-                await asyncio.sleep(0)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                while not boot.waiting:
+                    await asyncio.sleep(0)
             await build_and_swap_epoch(
                 {},
                 ownership=DeploymentOwnership(),
@@ -906,8 +909,9 @@ async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_sever
 
     with caplog.at_level(logging.ERROR):
         request = served_request(boot, _waiter)
-        while not boot.waiting:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not boot.waiting:
+                await asyncio.sleep(0)
         async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
             await build_and_swap_epoch(
                 {},
@@ -958,8 +962,9 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
         log.append("waiter answered")
 
     request = served_request(boot, _waiter)
-    while not boot.waiting:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.waiting:
+            await asyncio.sleep(0)
     async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
         await build_and_swap_epoch(
             {},
@@ -1043,8 +1048,9 @@ async def test_a_pass_through_waiter_is_ordinary_work_once_the_gate_turns_over(
     with caplog.at_level(logging.ERROR):
         async with reload_gate.synchronized():
             request = served_request(boot, _lookup)
-            while not boot.waiting:
-                await asyncio.sleep(0)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                while not boot.waiting:
+                    await asyncio.sleep(0)
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,

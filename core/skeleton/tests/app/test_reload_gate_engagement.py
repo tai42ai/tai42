@@ -12,7 +12,9 @@ stream) that drives a reload.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -118,8 +120,9 @@ async def test_a_request_waiting_on_the_gate_leaves_the_in_flight_count_while_it
 
     async with reload_gate.synchronized():
         request = served_request(boot, _lookup)
-        while not boot.waiting:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not boot.waiting:
+                await asyncio.sleep(0)
         assert boot.in_flight == 0
     await acquired.wait()
     assert boot.in_flight == 1
@@ -130,6 +133,7 @@ async def test_a_request_waiting_on_the_gate_leaves_the_in_flight_count_while_it
 
 
 async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A bus-delivered reload (no driver) drains synchronously; a request of the retiring
@@ -149,10 +153,9 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
 
     request = served_request(boot, _lookup)
     await asyncio.sleep(0)
-    loop = asyncio.get_running_loop()
+    _drain_entries(monkeypatch, lambda _entry: go.set())  # the request reaches the gate as the drain waits
     with caplog.at_level(logging.ERROR):
         async with reload_gate.synchronized():  # the bus-delivered reload holds the gate
-            loop.call_later(0.01, go.set)
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
@@ -181,10 +184,10 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
     log: list[str] = []
     boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     go = asyncio.Event()
-    budget = 1.0
+    leave = asyncio.Event()
 
     async def _ordinary() -> None:
-        await asyncio.sleep(0.3)
+        await leave.wait()
         log.append("answered")
 
     async def _lookup() -> None:
@@ -214,21 +217,39 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
         if gives_up == "at-once":
             loop.call_soon(waiter.cancel)
 
+    def _at_drain(entry: int) -> None:
+        if entry == 1:
+            _waiter_arrives_then_leaves()  # as the synchronous drain waits
+        else:
+            leave.set()  # as the drain of the ordinary request resumes
+
+    _drain_entries(monkeypatch, _at_drain)
     with caplog.at_level(logging.ERROR):
         async with reload_gate.synchronized():  # the bus-delivered reload holds the gate
-            loop.call_later(0.02, _waiter_arrives_then_leaves)
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
                 build_serving_app=serve_sentinel("new-app"),
-                drain_deadline=budget,
+                drain_deadline=WAIT_TIMEOUT_S,
                 ownership=DeploymentOwnership(),
             )
-        await asyncio.gather(ordinary, waiter, return_exceptions=True)
+        await asyncio.wait_for(asyncio.gather(ordinary, waiter, return_exceptions=True), WAIT_TIMEOUT_S)
         await deferred_tails_finished()
     assert log == ["answered", "closed"], f"the retire closed under an in-flight request: {log}"
     assert boot.in_flight == 0
     assert DRAIN_ERROR not in caplog.text
+
+
+def _drain_entries(monkeypatch: pytest.MonkeyPatch, on_entry: Callable[[int], None]) -> None:
+    """Call ``on_entry(n)`` as the ``n``-th drain of a generation's admitted work enters its wait."""
+    drain = Epoch._drain_in_flight
+    entries = itertools.count(1)
+
+    async def entered(self: Epoch, deadline: float, *, until_gate_wait: bool = False) -> bool:
+        on_entry(next(entries))
+        return await drain(self, deadline, until_gate_wait=until_gate_wait)
+
+    monkeypatch.setattr(Epoch, "_drain_in_flight", entered)
 
 
 def _tail_waits(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -289,8 +310,9 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
     late = served_request(boot, _late_lookup)
     other = asyncio.create_task(_other_reload())
     await other_holds.wait()
-    while not boot.waiting:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.waiting:
+            await asyncio.sleep(0)
     driver_answers.set()
     await driver
     # The driver has answered; the tail now waits for the request waiting on the gate.
@@ -321,8 +343,9 @@ async def test_two_calls_sharing_one_request_record_wait_on_the_gate_independent
 
     async with reload_gate.synchronized():
         request = served_request(boot, _session)
-        while len(waiters) < 2:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while len(waiters) < 2:
+                await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert boot.waiting
         waiters[0].cancel()

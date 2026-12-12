@@ -20,6 +20,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tai42_kit.clients.impl import redis as redis_mod
 from tai42_kit.clients.impl import redis_connections as connections_mod
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ._redis_kit_connections import UNDIALLED, async_kit_connection, sync_kit_connection
 from ._redis_log import LOGGER, kit_warnings
@@ -173,8 +174,9 @@ async def test_async_the_view_is_outermost_again_after_a_raise_and_after_a_cance
     slow = _async_view(redis_mod._LoggedAsyncRetry(ExponentialBackoff(cap=60, base=60), 2, label="L"))
     sleeping = Flaky(10)
     task = asyncio.create_task(slow.call_with_retry(sleeping, fail))
-    while sleeping.calls == 0:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while sleeping.calls == 0:
+            await asyncio.sleep(0)
     await asyncio.sleep(0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

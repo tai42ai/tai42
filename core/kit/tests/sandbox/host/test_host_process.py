@@ -280,9 +280,10 @@ async def test_a_kill_cancelled_while_it_waits_for_the_exit_still_ends_the_outpu
         killing = asyncio.ensure_future(process.kill())
         await asyncio.sleep(0)
         # A cancel at every loop pass while the kill waits for the child's exit.
-        while not killing.done():
-            killing.cancel()
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not killing.done():
+                killing.cancel()
+                await asyncio.sleep(0)
         with pytest.raises(asyncio.CancelledError):
             await killing
         async with asyncio.timeout(WAIT_TIMEOUT_S):
@@ -516,9 +517,10 @@ async def test_a_spawn_cancelled_again_while_it_cleans_up_still_stops_its_bootst
         deadline = loop.time() + WAIT_TIMEOUT_S
         await _until_the_bootstrap(marker, running=True, deadline=deadline, failure="the bootstrap never started")
         # A cancel, then another at every loop pass while the spawn cleans up.
-        while not spawning.done():
-            spawning.cancel()
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not spawning.done():
+                spawning.cancel()
+                await asyncio.sleep(0)
         with pytest.raises(asyncio.CancelledError):
             await spawning
         await _until_the_bootstrap(

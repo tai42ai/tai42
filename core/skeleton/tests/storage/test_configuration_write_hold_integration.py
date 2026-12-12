@@ -608,6 +608,13 @@ async def _guard_connection_waiters_are(store: PostgresAccessControlStore, count
     await poll_until(lambda: pool.get_stats()["requests_waiting"] == count)
 
 
+async def _guarded_writes_wait(pool_size: int) -> None:
+    """Every guarded write started at a file act's gather waits: all but one on the guard's lock, behind the
+    act's share, and the last for a connection, the pool's others being taken."""
+    await _advisory_lock_waiters_are(pool_size - 1)
+    await _guard_connection_waiters_are(PostgresAccessControlStore(), 1)
+
+
 def _guarded_writes(governed: str, body: dict[str, Any], count: int) -> list[asyncio.Task[Any]]:
     """``count`` guarded policy writes of ``governed``, each started now and waiting on the principal guard."""
     return [
@@ -668,7 +675,7 @@ async def test_a_delete_whose_gather_runs_while_guarded_writes_arrive_deletes_an
 
     async def held_by(ids: frozenset[str]) -> list[ReferenceHolder]:
         writers.extend(_guarded_writes(governed, body, pool_size))
-        await asyncio.sleep(ARRIVAL_SECONDS)
+        await _guarded_writes_wait(pool_size)
         return await _configuration_holders(ids)
 
     writes = StoreWrites(lambda: objects, held_by=held_by, evict_id=lambda _p: None, evict_dir=lambda _p: None)
@@ -694,7 +701,7 @@ def writes_arrive_at_the_gather(
 
     async def holders(resource_id: str) -> list[ReferenceHolder]:
         writers.extend(_guarded_writes(governed, await _governed_body(governed), pool_size))
-        await asyncio.sleep(ARRIVAL_SECONDS)
+        await _guarded_writes_wait(pool_size)
         return await original(resource_id)
 
     monkeypatch.setattr(configuration_hold, "_configuration_holders", holders)

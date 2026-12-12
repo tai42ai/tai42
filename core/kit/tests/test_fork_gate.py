@@ -23,16 +23,15 @@ from typing import Any
 import pytest
 
 from tai42_kit import fork_gate as fork_gate_module
-from tai42_kit.fork_gate import ForkGate, fork_gate
+from tai42_kit.fork_gate import SPAN_WAIT_THREAD, ForkGate, fork_gate
 from tai42_kit.fork_guard import ForkGuard
+from tai42_kit.process_testing import a_thread_named
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 # Budget for an event that must NOT fire (short: proves non-progress cheaply).
 _STAYS_CLEAR = 0.2
 # The timeout a test drives into an intentionally-exceeded wait.
 _TINY = 0.05
-# Poll interval where no event exists to wait on.
-_POLL = 0.005
 # A budget past every wait the test makes and under the per-test timeout: a step that waits it
 # out fails the test's ``WAIT_TIMEOUT_S`` bound, one that unwinds at once does not.
 _SLOW_BUDGET = 1.5 * WAIT_TIMEOUT_S
@@ -1075,8 +1074,7 @@ async def test_a_fork_on_the_loop_thread_never_blocks_the_rebuild_body_running_o
             body_resumed.set()
 
     async def fork() -> float:
-        while gate._owner is None:
-            await asyncio.sleep(_POLL)
+        await poll_until(lambda: gate._owner is not None)
         started = time.monotonic()
         code, _ = _fork_reporting(gate, lambda: b"")
         assert code == 0
@@ -1351,16 +1349,6 @@ def test_a_guard_with_non_positive_seconds_is_refused(gate: ForkGate):
 # -- the job span of a job that runs as a coroutine on an event loop ---------------------
 
 
-async def _loop_turns_while(waiting: asyncio.Future[Any] | asyncio.Task[Any], budget: float) -> int:
-    """Count the loop's turns while ``waiting`` is pending, for ``budget`` seconds at most."""
-    turns = 0
-    deadline = time.monotonic() + budget
-    while not waiting.done() and time.monotonic() < deadline:
-        await asyncio.sleep(_POLL)
-        turns += 1
-    return turns
-
-
 async def test_an_async_job_span_waits_out_a_held_rebuild_without_holding_the_loop(
     gate: ForkGate, joined: list[threading.Thread]
 ):
@@ -1374,7 +1362,7 @@ async def test_an_async_job_span_waits_out_a_held_rebuild_without_holding_the_lo
             ran.append(gate.live_spans)
 
     task = asyncio.create_task(job())
-    assert await _loop_turns_while(task, _STAYS_CLEAR) > 1
+    await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
     assert ran == []
     release.set()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -1396,8 +1384,7 @@ async def test_a_rebuild_waits_for_an_open_async_job_span(gate: ForkGate, joined
             await asyncio.to_thread(step)
 
     task = asyncio.create_task(job())
-    assert await _loop_turns_while(task, _STAYS_CLEAR) > 0
-    assert gate.live_spans == 1
+    await poll_until(lambda: gate.live_spans == 1)
 
     def rebuild() -> None:
         with gate.exclusive(timeout=_SLOW_BUDGET):
@@ -1423,8 +1410,8 @@ async def test_an_async_job_span_cancelled_while_it_waits_leaves_no_span(
             raise AssertionError("the body of a cancelled wait must not run")
 
     task = asyncio.create_task(job())
-    assert await _loop_turns_while(task, _STAYS_CLEAR) > 0
-    (waiter,) = [thread for thread in threading.enumerate() if thread.name == "tai-fork-gate-span-wait"]
+    await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
+    (waiter,) = [thread for thread in threading.enumerate() if thread.name == SPAN_WAIT_THREAD]
     started = time.monotonic()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1649,7 +1636,7 @@ async def test_a_parked_span_waits_out_a_rebuild_that_holds_the_gate_when_its_wa
             await parked.wait()
             release, leaving = await asyncio.to_thread(_hold_rebuild_until_released, gate, joined)
             lock.release()
-            assert await _loop_turns_while(task, _STAYS_CLEAR) > 1
+            await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
             assert not task.done()
             release.set()
             await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -1696,7 +1683,7 @@ async def test_a_park_left_early_counts_the_span_again_before_its_caller_runs_on
             go.set()
         elif stop == "cancel":
             task.cancel()
-        assert await _loop_turns_while(task, 2 * _STAYS_CLEAR) > 1
+        await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
         assert after == []
         release.set()
         with pytest.raises(expected):
@@ -1712,10 +1699,13 @@ async def test_two_waits_of_one_job_park_its_span_once(gate: ForkGate, joined: l
     started while one still waits and the other runs waits for the span."""
     first, second = await _locked(), await _locked()
     async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
-        parked = asyncio.Event()
-        waits = [asyncio.create_task(_park_on(gate, first, parked)), asyncio.create_task(_park_on(gate, second))]
+        parked, second_parked = asyncio.Event(), asyncio.Event()
+        waits = [
+            asyncio.create_task(_park_on(gate, first, parked)),
+            asyncio.create_task(_park_on(gate, second, second_parked)),
+        ]
         await parked.wait()
-        await _loop_turns_while(waits[1], _TINY)
+        await second_parked.wait()
         assert gate.live_spans == 0
         first.release()
         await asyncio.wait_for(waits[0], WAIT_TIMEOUT_S)
@@ -1841,7 +1831,10 @@ async def test_a_span_entered_beside_a_parked_wait_is_a_span_of_its_own(gate: Fo
     lock = await _locked()
     parked = asyncio.Event()
 
+    entering = threading.Event()
+
     def sync_step() -> int:
+        entering.set()
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             return gate.live_spans
 
@@ -1854,7 +1847,8 @@ async def test_a_span_entered_beside_a_parked_wait_is_a_span_of_its_own(gate: Fo
         await parked.wait()
         release = await asyncio.to_thread(_hold_rebuild, gate, joined)
         spans = [asyncio.create_task(sibling()), asyncio.create_task(asyncio.to_thread(sync_step))]
-        assert await _loop_turns_while(spans[0], _STAYS_CLEAR) > 1
+        await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
+        assert await asyncio.to_thread(entering.wait, WAIT_TIMEOUT_S)
         assert not any(span.done() for span in spans)
         release.set()
         assert await asyncio.wait_for(asyncio.gather(*spans), WAIT_TIMEOUT_S) == [1, 1]

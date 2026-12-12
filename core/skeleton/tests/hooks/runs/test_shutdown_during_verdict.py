@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
@@ -34,8 +34,7 @@ class _Held:
 
     def around(self, write):
         async def _held(*args, **kwargs):
-            while not self._cancelled():
-                await asyncio.sleep(0.005)
+            await poll_until(self._cancelled)
             return await write(*args, **kwargs)
 
         return _held

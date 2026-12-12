@@ -27,6 +27,7 @@ from tai42_contract.hooks import HookParams
 from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.detached_util import in_detached_run
 
 from tai42_skeleton.authz.execution import bind_execution_identity
@@ -341,8 +342,9 @@ async def test_hook_fired_run_in_flight_is_drained_to_failed(wired, monkeypatch)
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False))
     # Let the run create its record and reach the gated tool.
-    while not app.tools.calls and not run.done():
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not app.tools.calls and not run.done():
+            await asyncio.sleep(0)
     if run.done():
         run.result()  # a run that finished before reaching the tool re-raises its failure
     # It enrolled in the drain registry, exactly like a submitted run.
@@ -379,8 +381,9 @@ async def test_a_hook_fire_of_a_crash_resume_tool_stores_an_unflagged_record(hoo
 
     await manager.on_event("t", {"any": 1})
     try:
-        while not app.tools.calls:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not app.tools.calls:
+                await asyncio.sleep(0)
         [entry] = await wired.ops.list_tool_runs("echo_tool")
         record = await wired.store.get_run(wired.fake, entry["run_id"])
         assert record["status"] == "running"
@@ -408,8 +411,9 @@ async def test_the_submit_seam_still_flags_a_crash_resume_tool(wired, monkeypatc
         with state_context(fire):
             run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=True))
     try:
-        while not app.tools.calls:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not app.tools.calls:
+                await asyncio.sleep(0)
         [entry] = await wired.ops.list_tool_runs("echo_tool")
         assert (await wired.store.get_run(wired.fake, entry["run_id"]))["crash_resume"] == "1"
     finally:

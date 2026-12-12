@@ -330,10 +330,11 @@ class _GatedAct:
         try:
             await asyncio.wait_for(asyncio.wait({self.holding, self.acting}), WAIT_TIMEOUT_S)
         finally:
-            while not self.holding.done():
-                # A run whose end never returns is killed as the stop's bound kills it, so the test fails and ends.
-                self.holding.cancel()
-                await asyncio.sleep(0)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                while not self.holding.done():
+                    # A run whose end never returns is killed as the stop's bound kills it, so the test fails and ends.
+                    self.holding.cancel()
+                    await asyncio.sleep(0)
 
 
 @pytest.mark.parametrize("engine_turn", [True, False], ids=["engine turn", "open work"])

@@ -52,7 +52,7 @@ from typing import TextIO
 from tai42_kit.logging import fork_safety
 from tai42_kit.logging.fork_report_text import _headline
 from tai42_kit.logging.fork_safety import install_logging_fork_safety
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 # The line the writer thread is inside when the door forks: far larger than any pipe's buffer,
 # so the writer blocks in ``write(2)`` holding its stream's buffer lock until the pipe is drained.
@@ -212,8 +212,7 @@ def _exit_code_within_budget(child: _Child) -> int | None:
             return exit_code
         time.sleep(_POLL)
     os.kill(child.pid, signal.SIGKILL)
-    while child.exit_code() is None:
-        time.sleep(_POLL)
+    poll_until_blocking(lambda: child.exit_code() is not None)
     return None
 
 

@@ -30,7 +30,7 @@ from tai42_kit.sandbox.exec_status_scripts import (
     record_argv_status,
     report_argv_status,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from .process_namespace import PROCESS_NAMESPACE_MARKS
 from .wrapped_exec import wrapped_exec
@@ -134,8 +134,7 @@ async def test_a_kill_reads_the_status_the_wrapper_left_in_its_mark(tmp_path) ->
     try:
         (tmp_path / "tai-exec.marked").write_text(f"{proc.pid}\n")
         kill = asyncio.ensure_future(_run_kill(tmp_path, "marked"))
-        while not mark.exists():
-            await asyncio.sleep(0.01)
+        await poll_until(mark.exists)
         (tmp_path / "status").write_text("5\n")
         (tmp_path / "status").rename(mark)
         assert await kill == _reported(KILL_SIGNALLED, 5)

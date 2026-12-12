@@ -37,7 +37,7 @@ from tai42_contract.connectors.providers import (
 )
 from tai42_contract.connectors.store import LiveConnection
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 import tai42_skeleton.connectors.runtime.resolver as resolver_mod
@@ -191,8 +191,7 @@ class CredentialPath:
         @asynccontextmanager
         async def _lock(connection_id: str):
             self.locks += 1
-            while self.lock_held:
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: not self.lock_held)
             yield
 
         async def _cooldown_active(connection_id: str) -> bool:

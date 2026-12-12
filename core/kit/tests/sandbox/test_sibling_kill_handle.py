@@ -15,7 +15,7 @@ from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, Sandbo
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResult
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
 
@@ -340,8 +340,7 @@ async def test_the_deadline_stops_an_exec_nobody_reads_and_counts_the_output_its
 async def test_a_write_racing_the_deadline_stop_waits_for_it_and_raises() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.kill_gate.clear()
-    while handle.kills == 0:
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: handle.kills != 0)
     write = asyncio.ensure_future(handle.write_stdin(b"x"))
     await asyncio.sleep(0.01)
     assert not write.done()
@@ -396,8 +395,7 @@ async def test_a_kill_made_while_the_deadline_kill_is_in_flight_ends_the_output_
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.kill_gate.clear()
     reader = asyncio.ensure_future(drain(handle.output))
-    while handle.kills == 0:
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: handle.kills != 0)
     caller_kill = asyncio.ensure_future(handle.kill())
     await asyncio.sleep(0)
     handle.kill_gate.set()

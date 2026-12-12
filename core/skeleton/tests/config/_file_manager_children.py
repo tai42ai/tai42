@@ -15,12 +15,11 @@ the base it read before either wrote, so an update is lost on every round.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from multiprocessing.connection import Connection
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 from tai42_skeleton.config.file_manager import FileConfigManager
 
@@ -54,12 +53,13 @@ class LockTraffic:
     def wait_until_the_other_contends(self) -> None:
         """Return once the other writer waits on the lock (arrived, not completed) or has finished."""
         other = 1 - self._me
-        while True:
+
+        def contends() -> bool:
             with self._counts.get_lock():
                 arrivals, completions, finished = self._counts[3 * other : 3 * other + 3]
-            if arrivals > completions or finished:
-                return
-            time.sleep(0.001)
+            return arrivals > completions or bool(finished)
+
+        poll_until_blocking(contends)
 
 
 class _ContendedManager(FileConfigManager):

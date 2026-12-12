@@ -36,7 +36,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
@@ -308,10 +308,7 @@ async def test_reprobe_snapshots_failed_set_under_the_gate_lock(monkeypatch, cap
     try:
         with caplog.at_level(logging.INFO):
             await asyncio.wait_for(reload_ran.wait(), timeout=WAIT_TIMEOUT_S)
-            for _ in range(1000):  # let the pass reach its post-snapshot log line
-                if "re-probe pass" in caplog.text:
-                    break
-                await asyncio.sleep(0)
+            await poll_until(lambda: "re-probe pass" in caplog.text)  # the pass reached its post-snapshot log line
         # The pass snapshotted AFTER acquiring the gate, so its probed set holds BOTH
         # the boot failure and the one the concurrent reload added under the lock.
         assert "probed=['a', 'b']" in caplog.text
@@ -720,10 +717,7 @@ async def test_the_loop_the_reload_failed_door_and_a_late_start_share_one_apply_
     m._failed_mcps = {}
     m._record_failed_mcp(_cfg("late"), McpStartPending("late", 3.0, 15.0, start=start))
     await asyncio.to_thread(m._apply_late_probe(_cfg("late")), start, [_FakeMcpTool()])
-    for _ in range(100):
-        if "late" not in m._failed_mcps:
-            break
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: "late" not in m._failed_mcps)
 
     assert seam == ["loop", "door", "late"]
     assert m._mcp_bound_tools == {"loop": {"loop_t"}, "door": {"door_t"}, "late": {"late_t"}}

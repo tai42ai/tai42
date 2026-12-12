@@ -58,8 +58,9 @@ def _bridge(log: _Log, acting: ActingTurn) -> SessionBridge:
 
 
 async def _in_its_dispatch(in_flight: dict[str, InFlightCall], call_id: str) -> InFlightCall:
-    while (call := in_flight.get(call_id)) is None or call.stage != "dispatching":
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while (call := in_flight.get(call_id)) is None or call.stage != "dispatching":
+            await asyncio.sleep(0)
     return call
 
 

@@ -15,7 +15,7 @@ from tai42_kit.backend import PrivateLoop, private_loop
 from tai42_kit.backend.testing import sleep_then
 from tai42_kit.clients import PooledClient
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from .conftest import _LOGGER
 
@@ -485,8 +485,7 @@ def test_a_close_refused_while_the_loop_runs_a_job_leaves_the_loop_leasing() -> 
 
     async def _leases_once_the_close_failed() -> str:
         started.set()
-        while not go_on.is_set():
-            await asyncio.sleep(0.01)
+        await poll_until(go_on.is_set)
         async with _ProbeClient().current(url="probe") as client:
             leased.append(client)
         return "done"

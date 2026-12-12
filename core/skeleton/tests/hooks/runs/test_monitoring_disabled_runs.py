@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.monitoring import MonitoringExportHealth
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
@@ -128,8 +129,9 @@ async def test_the_first_attempt_runs_with_monitoring_off(store, request, backen
 
     assert _DISABLED.get() is False
     run_id = await _accept(manager, monitoring_disabled=True)
-    while not seen:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not seen:
+            await asyncio.sleep(0)
 
     stored = await get_run(manager, run_id)
     assert stored is not None
@@ -199,8 +201,9 @@ async def test_a_start_replayed_after_a_drain_runs_with_monitoring_off(
     seen = _probe(world, gate=gate)
 
     run_id = await _accept(manager, monitoring_disabled=True)
-    while not seen:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not seen:
+            await asyncio.sleep(0)
     await drain_supervisors(reason="the epoch retires")
     await hook_runs.drain()
     assert (await held_run(manager, run_id)).status == "pending"
@@ -270,8 +273,9 @@ async def _dead_letter(manager, world, hook_runs, **kwargs) -> tuple[str, str | 
     gate = asyncio.Event()
     watched = _probe(world, "watch_probe", gate=gate)
     run_id = await _accept(manager, **kwargs)
-    while not watched:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not watched:
+            await asyncio.sleep(0)
     [failed_job] = [
         job.id
         for job in (await manager.list_hook_runs(None, 200, None)).items

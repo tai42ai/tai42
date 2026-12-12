@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import errno
+import functools
 import logging
 import multiprocessing
 import operator
@@ -39,7 +40,7 @@ from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.job import job_name
 from tai42_kit.compute.testing import report_to
 from tai42_kit.compute.wire_sockets import wire_sockets
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from ..fifo_release import hold_the_reader  # noqa: TID252 shared across the suite's packages
 from .descriptor_limit import at_descriptor_limit
@@ -72,6 +73,12 @@ def _is_gone(pid: int) -> bool:
     except ProcessLookupError:
         return True
     return False
+
+
+def _live_until_let_go(lives: int, let_go: int) -> None:
+    """Live until the write end ``let_go`` is closed by the parent; this process's own copy is closed first."""
+    os.close(let_go)
+    os.read(lives, 1)
 
 
 def _gone_at_last(pid: int) -> bool:
@@ -166,20 +173,24 @@ def test_cancelling_a_childs_job_terminates_its_worker_in_the_parent() -> None:
         first_worker = _worker_pid()
 
         def child() -> object:
-            async def cancelled() -> bool:
-                job = asyncio.ensure_future(compute_pool().run(time.sleep, 30))
-                await asyncio.sleep(0.3)
-                job.cancel()
-                try:
-                    await job
-                except asyncio.CancelledError:
-                    return True
-                return False
+            async def cancelled() -> dict[str, bool]:
+                with tempfile.TemporaryDirectory() as scratch:
+                    # The worker is held until the block ends: a cancel that reaches it ends it while it holds.
+                    async with a_job_holding_its_worker(compute_pool().run, Path(scratch)) as job:
+                        job.cancel()
+                        try:
+                            await job
+                        except asyncio.CancelledError:
+                            cancelled = True
+                        else:
+                            cancelled = False
+                        await poll_until(lambda: _is_gone(first_worker))
+                        return {"cancelled": cancelled, "first_worker_gone": True}
 
-            return {"cancelled": asyncio.run(cancelled()), "next": _worker_pid()}
+            return {**asyncio.run(cancelled()), "next": _worker_pid()}
 
         seen = fork_child(child).result()
-        return {"first_worker": first_worker, "first_worker_gone": _gone_at_last(first_worker), **seen}  # type: ignore[dict-item]
+        return {"first_worker": first_worker, **seen}  # type: ignore[dict-item]
 
     seen = _sharing(body)
 
@@ -194,14 +205,18 @@ def test_cancelling_a_childs_job_terminates_its_worker_while_a_grandchild_forked
 
         def child() -> object:
             async def cancelled_with_a_grandchild() -> bool:
-                job = asyncio.ensure_future(compute_pool().run(time.sleep, 30))
-                await asyncio.sleep(0.3)
-                grandchild = fork_child(lambda: time.sleep(5))
-                job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-                gone = _gone_at_last(first_worker)
+                with tempfile.TemporaryDirectory() as scratch:
+                    async with a_job_holding_its_worker(compute_pool().run, Path(scratch)) as job:
+                        # The grandchild lives until it is let go, after the worker is gone.
+                        lives, let_go = os.pipe()
+                        grandchild = fork_child(functools.partial(_live_until_let_go, lives, let_go))
+                        os.close(lives)
+                        job.cancel()
+                        await asyncio.gather(job, return_exceptions=True)
+                        await poll_until(lambda: _is_gone(first_worker))
+                        os.close(let_go)
                 grandchild.result()
-                return gone
+                return True
 
             return asyncio.run(cancelled_with_a_grandchild())
 
@@ -614,11 +629,17 @@ def _fork_a_paused_child(forks: list[int], pid_to: int | None = None) -> None:
         os.write(pid_to, f"{child}\n".encode())
 
 
-def _from_another_thread(call: Callable[[], None], wait: float | None = None) -> None:
-    """Run ``call`` on a thread of its own; wait for it to end, or for ``wait`` seconds at most."""
-    thread = threading.Thread(target=call)
+def _fork_from_another_thread(forks: list[int], pid_to: int | None = None) -> threading.Thread:
+    """Start a thread that runs ``_fork_a_paused_child(forks, pid_to)``; the thread, for a caller that waits for it."""
+    thread = threading.Thread(target=_fork_a_paused_child, args=(forks, pid_to))
     thread.start()
-    thread.join(wait)
+    return thread
+
+
+def _ended(thread: threading.Thread) -> None:
+    """Wait for ``thread`` to end, within the wait bound."""
+    thread.join(WAIT_TIMEOUT_S)
+    assert not thread.is_alive(), f"{thread.name} did not end within {WAIT_TIMEOUT_S}s"
 
 
 def _paused_pid_read_from(pids: int) -> int:
@@ -631,8 +652,8 @@ def _paused_pid_read_from(pids: int) -> int:
 def _fork_a_paused_child_once_a_job_is_received(pid_to: int) -> None:
     """Make ``recvmsg`` fork a paused child, its pid written to ``pid_to``, once it received a job's socket.
 
-    The call waits a second at most for another thread's fork, so the fork lands while the received socket
-    is in hand, or as soon as the receiving lets it.
+    The fork is asked of another thread while the received socket is in hand; the wire's lock lands it as soon as
+    the receiving lets it, with the socket on the wire's record.
     """
     forks: list[int] = []
     receive = socket.socket.recvmsg
@@ -640,7 +661,7 @@ def _fork_a_paused_child_once_a_job_is_received(pid_to: int) -> None:
     def receive_then_fork(end: socket.socket, *args: object) -> tuple[bytes, list[tuple[int, int, bytes]], int, object]:
         received = receive(end, *args)  # type: ignore[arg-type]
         if received[1]:
-            _from_another_thread(lambda: _fork_a_paused_child(forks, pid_to), wait=1)
+            _fork_from_another_thread(forks, pid_to)
         return received
 
     socket.socket.recvmsg = receive_then_fork  # type: ignore[method-assign,assignment]
@@ -725,7 +746,7 @@ def test_a_grandchild_forked_by_another_thread_while_a_job_is_sent_leaves_a_kill
         send = socket.send_fds
 
         def send_after_a_fork(*args: object, **kwargs: object) -> int:
-            _from_another_thread(lambda: _fork_a_paused_child(forks))
+            _ended(_fork_from_another_thread(forks))
             return send(*args, **kwargs)  # type: ignore[arg-type]
 
         socket.send_fds = send_after_a_fork  # type: ignore[assignment]

@@ -545,8 +545,7 @@ async def test_a_kill_of_a_group_whose_escaped_process_holds_the_output_reports_
     async with _wrapped(tmp_path, "held", *argv) as wrapper:
         with _stopped_at_exit(holder):
             await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
-            while not holder.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(holder.read_text()))
             assert await _run_kill(tmp_path, "held") == _found(KILL_SIGNALLED_OUTPUT_HELD)
             # The escaped process still holds the output, so the wrapper waits, its identity kept:
             # it goes on polling for the holder's end.
@@ -566,8 +565,7 @@ async def test_a_kill_after_the_wrapper_was_ended_from_outside_reports_an_escape
     async with _wrapped(tmp_path, "left", "sh", "-c", _escaped(holder)) as wrapper:
         with _stopped_at_exit(holder):
             await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
-            while not holder.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(holder.read_text()))
             await _ended_from_outside(wrapper, tmp_path, "left")
             assert await _run_kill(tmp_path, "left") == _found(KILL_NOTHING_RUNNING_OUTPUT_HELD)
             holder_pid = int(holder.read_text())
@@ -610,8 +608,7 @@ async def test_a_kill_fails_on_a_process_whose_open_files_it_cannot_read(tmp_pat
     with _stopped_at_exit(hidden):
         async with _wrapped(tmp_path, "hidden", *argv):
             await asyncio.wait_for(_until_exists(hidden), WAIT_TIMEOUT_S)
-            while not hidden.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(hidden.read_text()))
             status, stdout, stderr = await _run_kill(tmp_path, "hidden")
     assert (status, stdout) == (1, b"")
     assert f"cannot read the open files of process {hidden.read_text()}".encode() in stderr
@@ -815,8 +812,7 @@ async def test_a_kill_that_fails_on_a_listing_reports_all_of_its_text_on_one_lin
     async with _wrapped(tmp_path, "listed", *argv):
         with _stopped_at_exit(holder):
             await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
-            while not holder.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(holder.read_text()))
             status, stdout, stderr = await _run_kill(tmp_path, "listed", path=f"{bin_dir}:{os.environ['PATH']}")
     assert (status, stdout) == (1, b"")
     assert stderr == (f"cannot read the open files of process {holder.read_text().strip()}: {reported}\n").encode()
@@ -936,8 +932,7 @@ async def test_a_kill_reports_a_process_whose_leading_thread_ended_while_another
     async with _wrapped(tmp_path, "leaderless", *argv):
         with _stopped_at_exit(holder):
             await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
-            while not holder.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(holder.read_text()))
             await asyncio.wait_for(_until_leader_ended(int(holder.read_text())), WAIT_TIMEOUT_S)
             assert await _run_kill(tmp_path, "leaderless") == _found(KILL_SIGNALLED_OUTPUT_HELD)
 
@@ -1001,8 +996,7 @@ async def test_a_kill_reads_past_a_thread_of_a_leaderless_process_that_ends_whil
     async with _wrapped(tmp_path, "leaderless", *argv):
         with _stopped_at_exit(holder):
             await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
-            while not holder.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(holder.read_text()))
             await asyncio.wait_for(_until_leader_ended(int(holder.read_text())), WAIT_TIMEOUT_S)
             result = await _run_kill(tmp_path, "leaderless", path=f"{bin_dir}:{os.environ['PATH']}")
     assert result == _found(finding)
@@ -1031,8 +1025,7 @@ async def test_a_kill_reads_a_process_whose_threads_keep_ending_as_holding_nothi
     async with _wrapped(tmp_path, "churned", *argv):
         with _stopped_at_exit(bystander):
             await asyncio.wait_for(_until_exists(bystander), WAIT_TIMEOUT_S)
-            while not bystander.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(bystander.read_text()))
             assert await _run_kill(tmp_path, "churned") == _found(KILL_SIGNALLED)
 
 
@@ -1085,8 +1078,7 @@ async def test_a_kill_reads_a_process_whose_name_holds_a_newline(tmp_path: Path)
     async with _wrapped(tmp_path, "named", *argv):
         with _stopped_at_exit(named):
             await asyncio.wait_for(_until_exists(named), WAIT_TIMEOUT_S)
-            while not named.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(named.read_text()))
             assert await _run_kill(tmp_path, "named") == _found(KILL_SIGNALLED)
 
 
@@ -1135,8 +1127,7 @@ async def test_a_later_exec_removes_an_identity_whose_holder_has_since_ended(tmp
     async with _wrapped(tmp_path, "left", "sh", "-c", _escaped(holder)) as wrapper:
         with _stopped_at_exit(holder):
             await asyncio.wait_for(_until_exists(holder), WAIT_TIMEOUT_S)
-            while not holder.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(holder.read_text()))
             # The wrapper is ended from outside while the escaped process holds the output, so
             # the identity stays, and a later exec's start keeps it while it is held.
             await _ended_from_outside(wrapper, tmp_path, "left")
@@ -1279,8 +1270,7 @@ async def test_a_kill_after_the_command_exited_kills_the_process_it_left_in_its_
     async with _wrapped(tmp_path, "left", *argv) as wrapper:
         with _stopped_at_exit(child):
             await asyncio.wait_for(_until_exists(child), WAIT_TIMEOUT_S)
-            while not child.read_text():
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: bool(child.read_text()))
             leader = int((tmp_path / "tai-exec.left").read_text())
             await asyncio.wait_for(_until_dead(leader), WAIT_TIMEOUT_S)
             assert await _run_kill(tmp_path, "left") == _found(KILL_SIGNALLED)

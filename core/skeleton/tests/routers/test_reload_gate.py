@@ -203,8 +203,7 @@ async def test_two_jobs_running_a_reimporting_reload_at_once_do_not_hold_each_ot
                 await gate.run(lambda: body("first"), reimports=True)
 
             task = asyncio.create_task(reload())
-            while not gate.reloading:
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: gate.reloading)
             first_holds_the_lock.set()
             await task
 
@@ -396,8 +395,7 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
         queued = asyncio.create_task(job())
         await span_open.wait()
         reload = asyncio.create_task(gate.run(body, reimports=True))
-        while not gate.reloading:
-            await asyncio.sleep(0.01)
+        await poll_until(lambda: gate.reloading)
         lock_held.set()
         await asyncio.wait_for(in_body.wait(), WAIT_TIMEOUT_S)
         if stop == "cancel":
@@ -666,8 +664,9 @@ async def test_driving_records_the_request_as_waiting_then_driving_until_it_fini
 
     async with reload_gate.synchronized():
         request = served_request(epoch, _body)
-        while not epoch.waiting:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not epoch.waiting:
+                await asyncio.sleep(0)
         # Waiting: it cannot move, so it is out of the in-flight count; not yet driving.
         assert (len(epoch.waiting), epoch.driving, epoch.in_flight) == (1, set(), 0)
         # The holder only synchronizes: it applies no reload.
@@ -698,8 +697,9 @@ async def test_synchronized_records_the_request_as_waiting_only_while_it_waits()
 
     async with reload_gate.synchronized():
         request = served_request(epoch, _body)
-        while not epoch.waiting:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not epoch.waiting:
+                await asyncio.sleep(0)
         # Waiting: out of the in-flight count while it cannot move.
         assert epoch.in_flight == 0
     await inside.wait()
@@ -721,8 +721,9 @@ async def test_a_waiter_cancelled_on_the_gate_leaves_no_record() -> None:
 
     async with reload_gate.synchronized():
         request = served_request(epoch, _body)
-        while not epoch.waiting:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not epoch.waiting:
+                await asyncio.sleep(0)
         request.cancel()
         with pytest.raises(asyncio.CancelledError):
             await request

@@ -7,6 +7,7 @@ from typing import ClassVar
 
 from tai42_kit.clients import PooledClient, advance_client_epoch, client_ctx, current_client_epoch, drain_epoch
 from tai42_kit.clients.base import _shutdown_all_clients
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ._counting_pooled_client import FakeConnection
 
@@ -43,8 +44,9 @@ def _slow_closing_class() -> type[_SlowClosingClient]:
 
 
 async def _until_a_close_begins(cls: type[_SlowClosingClient]) -> None:
-    while not cls.closes_begun:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not cls.closes_begun:
+            await asyncio.sleep(0)
 
 
 async def _cancelled_while_it_closes(
@@ -115,8 +117,9 @@ async def test_a_client_created_under_an_epoch_retired_meanwhile_is_closed_throu
             pass
 
     task = asyncio.create_task(lease())
-    while not cls.created:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not cls.created:
+            await asyncio.sleep(0)
     advance_client_epoch()
     cls.create_held.set()
     await _until_a_close_begins(cls)

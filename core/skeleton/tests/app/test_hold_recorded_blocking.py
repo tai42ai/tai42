@@ -9,7 +9,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.app.admission import Admission
 from tai42_skeleton.app.epoch import Epoch
@@ -235,10 +235,7 @@ async def test_an_error_entering_the_span_after_its_waiter_was_cancelled_is_logg
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.reload_gate"):
         span.release.set()
         assert await asyncio.to_thread(span.refused.wait, WAIT_TIMEOUT_S)
-        for _ in range(50):
-            if caplog.records:
-                break
-            await asyncio.sleep(0.01)
+        await poll_until(lambda: bool(caplog.records))
     [record] = caplog.records
     assert record.exc_info is not None
     assert isinstance(record.exc_info[1], OSError)

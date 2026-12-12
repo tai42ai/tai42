@@ -21,6 +21,7 @@ from redis.asyncio import Redis
 from tai42_contract.access_control import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, SuspendedInteraction
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -641,8 +642,7 @@ async def test_reaper_loop_survives_a_raising_pass(monkeypatch, caplog):
 
     caplog.set_level(logging.ERROR)
     task = asyncio.create_task(reaper_module.run_expiry_reaper_loop())
-    while calls["n"] < 2:  # the failing pass AND at least one that follows it
-        await asyncio.sleep(0.005)
+    await poll_until(lambda: calls["n"] >= 2)  # the failing pass AND at least one that follows it
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
