@@ -118,7 +118,7 @@ test('a connector of one way connects through the sign-in popup, then disconnect
   await popup.waitForEvent('close');
   const done = await completed;
   expect(done.status(), await done.text()).toBe(200);
-  await expect(page.getByText('Connected successfully.')).toBeVisible();
+  await expect(page.getByText('Connected.', { exact: true })).toBeVisible();
 
   // UI: the connection lands under Your connections. API: the same record, over the same
   // origin; the read round-robins across the MULTIWORKER(2) port, so it is polled.
