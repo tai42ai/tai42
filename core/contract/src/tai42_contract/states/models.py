@@ -645,9 +645,10 @@ class UnitCommitResult(BaseModel):
 
     ``results`` is the provisional per-staged-write :class:`ApplyResult` in staged order, the
     answers the scope was served; ``outbox_id`` names the pending save the commit wrote (``None``
-    when nothing was staged and no call was deferred) and ``deferred_calls`` counts the calls it
-    carries. The save is applied after the caller returns, in per-subject order, and every later
-    reader of its subjects waits for it.
+    when nothing was staged and no call was deferred), ``deferred_calls`` counts the calls it
+    carries, and ``outcome_writes`` and ``outcome_calls`` the writes and calls it holds for the
+    reply's outcome. The save is applied after the caller returns, in per-subject order, and every
+    later reader of its subjects waits for it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -655,6 +656,8 @@ class UnitCommitResult(BaseModel):
     results: list[ApplyResult] = Field(default_factory=list[ApplyResult])
     outbox_id: str | None = None
     deferred_calls: int = 0
+    outcome_writes: int = 0
+    outcome_calls: int = 0
 
 
 class WriteEntry(BaseModel):

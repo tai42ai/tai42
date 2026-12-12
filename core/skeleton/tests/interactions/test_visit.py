@@ -532,33 +532,6 @@ async def test_no_binding_deposits_nothing_around_start():
     assert seen["invocation"] is None
 
 
-async def test_the_doors_result_check_is_deposited_around_start():
-    judged: list[object] = []
-
-    async def _door_check(result, /):
-        judged.append(result)
-
-    seen: dict[str, object] = {}
-
-    async def _start(extras):
-        invocation = current_tool_invocation()
-        assert invocation is not None
-        assert invocation.result_check is not None
-        seen["tool_name"] = invocation.tool_name
-        seen["binding"] = invocation.state_binding
-        await invocation.result_check({"ok": 1})
-        return {"ok": 1}
-
-    outcome = await visit_module.visit(
-        target_name="tgt", cancel=[], resume=[], start=_start, extras={}, result_check=_door_check
-    )
-    assert outcome.action == "started"
-    assert seen == {"tool_name": "tgt", "binding": None}
-    # The deposit is the door's check composed after the pending output stages; none are pending.
-    assert judged == [{"ok": 1}]
-    assert current_tool_invocation() is None
-
-
 # --- the parked-run API -------------------------------------------------------------
 
 

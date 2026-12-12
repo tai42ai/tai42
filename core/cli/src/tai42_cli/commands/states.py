@@ -516,7 +516,13 @@ app.add_typer(pending_saves_app)
 def list_state_pending_saves(
     ctx: typer.Context,
     status: Annotated[
-        str | None, typer.Option("--status", help="'outstanding' (every save) or 'failed' (the failed ones).")
+        str | None,
+        typer.Option(
+            "--status",
+            help="'outstanding' (every save), 'failed' (the failed ones), 'awaiting_outcome' "
+            "(writes held until a reply's outcome) or 'parked' (writes a parked turn held until the "
+            "resumed turn's reply).",
+        ),
     ] = None,
     limit: Annotated[int | None, typer.Option("--limit", help="Page size.")] = None,
     cursor: Annotated[str | None, typer.Option("--cursor", help="A keyset cursor from a prior page.")] = None,
@@ -543,10 +549,10 @@ def retry_state_pending_save(
 @covers(("DELETE", "/api/state-pending-saves/{id}"))
 def discard_state_pending_save(
     ctx: typer.Context,
-    save_id: Annotated[str, typer.Argument(metavar="ID", help="The failed pending save's id.")],
+    save_id: Annotated[str, typer.Argument(metavar="ID", help="The failed pending save's, or held writes', id.")],
     yes: Annotated[bool, typer.Option("--yes", help="Confirm: its writes and calls are never applied.")] = False,
 ) -> None:
-    """Discard a failed pending save for good, releasing its subjects."""
+    """Discard a failed pending save, releasing its subjects, or writes held for a reply's outcome, for good."""
     if not yes:
         raise typer.BadParameter("pass --yes to discard a pending save")
     ctx_obj = app_context(ctx)

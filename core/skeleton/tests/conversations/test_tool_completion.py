@@ -207,7 +207,7 @@ async def test_deliver_tool_completion_unmappable_success_delivers_error_notice(
 
 async def test_deliver_tool_completion_silent_reply_delivers_nothing(env, monkeypatch):
     # A success whose reply_expr maps to null is a designed silent outcome: nothing delivered,
-    # and — naturally idempotent — no record anchors it.
+    # and a terminal silent record anchors it — the landing the turn's held outcome writes settle on.
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.reply // null")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -219,8 +219,11 @@ async def test_deliver_tool_completion_silent_reply_delivers_nothing(env, monkey
         status=PARK_COMPLETION_SUCCEEDED,
     )
     await _settle()
-    assert out == {"message_id": None}
-    assert await _store().get_record("s1") is None
+    assert out == {"message_id": "s1"}
+    record = await _store().get_record("s1")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.SILENT
+    assert record.reply_pending is False
     assert channel.sends == []
 
 

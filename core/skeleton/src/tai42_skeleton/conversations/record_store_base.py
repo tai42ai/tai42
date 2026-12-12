@@ -16,6 +16,7 @@ from tai42_skeleton.conversations.delivery_events import (
     unreadable_payload,
 )
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.outcome_settle import arm_outcome_writes, settle_outcome_writes
 from tai42_skeleton.conversations.record_scripts import _F_STATUS
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
@@ -88,25 +89,37 @@ class RecordStoreBase(ABC):
     async def mark_unreadable(self, message_id: str, now: float) -> int:
         """Move an unrecoverable sweep row to the terminal ``failed`` state (the delivery concern implements it)."""
 
-    async def _announce_landed(self, message_id: str, landing: Landing) -> None:
-        """Fire the delivery-status event for the row a landing write left, from the snapshot its script returned.
+    async def _announce_completed(self, record: ConversationRecord) -> None:
+        """Arm what ``record``'s turn held for its reply, now that the record entered ``pending_delivery``.
 
-        Nothing fires when the answer carries no row: the write landed nothing, or landed a status the event
-        does not announce. The snapshot was taken inside the write's own script, so the event names the state
-        this write stored. A row that no longer decodes is logged at WARNING and announced with its id and
-        status alone.
+        Called after the write and before the reply can be sent, so the turn's held writes block the
+        other turns on their subjects from before the send until the landing settles them
+        (:func:`~tai42_skeleton.conversations.outcome_settle.arm_outcome_writes`).
+        """
+        await arm_outcome_writes(record)
+
+    async def _announce_landed(self, message_id: str, landing: Landing) -> None:
+        """Settle the landed turn's held state writes, then fire the delivery-status event, from the script's snapshot.
+
+        Nothing happens when the answer carries no row: the write landed nothing, or landed a status the
+        event does not announce. The snapshot was taken inside the write's own script, so both steps read
+        the state this write stored. The record settles the writes its turn held for the reply's outcome
+        (:func:`~tai42_skeleton.conversations.outcome_settle.settle_outcome_writes`). A row that no longer
+        decodes settles nothing, is logged at WARNING and is announced with its id and status alone.
         """
         if not landing.row:
             return
         try:
-            payload = delivery_status_payload(self._from_hash(landing.row))
+            record = self._from_hash(landing.row)
         except (ValueError, KeyError):
             logger.warning(
-                "conversations: record %s landed %r but does not decode; its delivery-status event names its id "
-                "and status alone",
+                "conversations: record %s landed %r but does not decode; it settles no held state writes and its "
+                "delivery-status event names its id and status alone",
                 message_id,
                 landing.row[_F_STATUS],
                 exc_info=True,
             )
-            payload = unreadable_payload(message_id, landing.row[_F_STATUS])
-        await announce_delivery_status(payload)
+            await announce_delivery_status(unreadable_payload(message_id, landing.row[_F_STATUS]))
+            return
+        await settle_outcome_writes(record)
+        await announce_delivery_status(delivery_status_payload(record))

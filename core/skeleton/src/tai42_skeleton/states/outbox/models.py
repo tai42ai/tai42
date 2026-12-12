@@ -2,14 +2,16 @@
 
 A row stores a unit's staging serialized: every staged write with what it recorded at stage
 (``OutboxItem``), every touched subject with the base it was staged against and its projected
-document (``OutboxSubject``), and every deferred call (``OutboxCall``).
+document (``OutboxSubject``), and every deferred call (``OutboxCall``). A row awaiting a reply's
+outcome carries its held writes as items with no stage record and no subjects: they are staged
+nowhere and applied as written once the reply's status completes their input.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.states.models import (
@@ -20,12 +22,25 @@ from tai42_contract.states.models import (
     WriteOrigin,
 )
 
-RowStatus = Literal["pending", "calls", "running", "failed"]
+# A row held for its turn's reply: in flight, or parked while the turn waits on a later execution.
+HeldStatus = Literal["awaiting_outcome", "parked"]
+# Every status a ``state_outbox`` row takes; the one list the SQL predicates, the sweep's gauges, the
+# operator door and its response models read.
+RowStatus = Literal[HeldStatus, "pending", "calls", "running", "failed"]
+ROW_STATUSES: tuple[RowStatus, ...] = get_args(RowStatus)
+# What the operator door's listing keeps: every outstanding save, or the saves in one status an
+# operator acts on.
+PendingSavesFilter = Literal["outstanding", "failed", HeldStatus]
+PENDING_SAVES_FILTERS: tuple[PendingSavesFilter, ...] = get_args(PendingSavesFilter)
 FailedPhase = Literal["records", "calls"]
 
 
 class OutboxItem(BaseModel):
-    """One staged write: a batch item (``write``) or a whole-document replace, with its stage record."""
+    """One staged write: a batch item (``write``) or a whole-document replace, with its stage record.
+
+    ``ledger``, ``row`` and ``provisional`` are the stage record; a write held for a reply's outcome
+    was never staged and carries none of them.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -39,9 +54,9 @@ class OutboxItem(BaseModel):
     batch: int
     applied_ops: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
     paths: list[list[Any]] = Field(default_factory=list[list[Any]])
-    ledger: bool
-    row: bool
-    provisional: ApplyResult
+    ledger: bool | None = None
+    row: bool | None = None
+    provisional: ApplyResult | None = None
 
 
 class OutboxSubject(BaseModel):
@@ -93,8 +108,11 @@ class OutboxRow:
     last_error: str | None
     failed_phase: FailedPhase | None
     created_at: datetime
+    applicable_at: datetime | None
     records_applied_at: datetime | None
     failed_at: datetime | None
+    turn_id: str | None
+    landed_status: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,13 +120,14 @@ class RowApply:
     """What one apply of a row's record part came to.
 
     ``applied`` — this call applied it; ``not_pending`` — gone or past its record part already;
-    ``held`` — an older failed row (``held_by``) shares one of its record keys; ``failed`` — the
-    apply failed deterministically and the row is now failed; ``retry`` — a transient failure,
-    the row is pending with a backoff; ``contended`` — a key lock was not granted in time. ``error``
-    carries the failure for ``failed`` / ``retry`` / ``contended``.
+    ``awaiting`` — the row (``held_by``) awaiting its reply's outcome is this one or an older one
+    sharing one of its record keys; ``held`` — an older failed row (``held_by``) shares one of its
+    record keys; ``failed`` — the apply failed deterministically and the row is now failed;
+    ``retry`` — a transient failure, the row is pending with a backoff; ``contended`` — a key lock
+    was not granted in time. ``error`` carries the failure for ``failed`` / ``retry`` / ``contended``.
     """
 
-    outcome: Literal["applied", "not_pending", "held", "failed", "retry", "contended"]
+    outcome: Literal["applied", "not_pending", "awaiting", "held", "failed", "retry", "contended"]
     held_by: int | None = None
     error: BaseException | None = None
 

@@ -1,8 +1,9 @@
 """The conversation agent route applies its target config's state binding around the start.
 
 Injections write the agent's run input before the drive, updates evaluate over the run's value
-after a clean terminal, a park defers them, and a failed turn applies nothing — the same rule
-every door that carries a binding follows. Driven with a neutral agent through the real turn.
+after every clean terminal (a reply the route cannot map fails the turn and keeps them), a park
+defers them, and a failed run applies nothing — the same rule every door that carries a binding
+follows. Driven with a neutral agent through the real turn.
 """
 
 from __future__ import annotations
@@ -17,13 +18,11 @@ from tai42_contract.agent.events import MessageFinal, RecursionLimitFinal, Struc
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.interactions import (
     RunTerminalFailed,
-    VisitOutcome,
     reset_resume_continuation_tool,
     set_resume_continuation_tool,
 )
 from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateSubject, StateUpdate
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import ResultRefused
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance as app_instance
@@ -34,7 +33,6 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
-from tai42_skeleton.conversations.turn.agent_reply import EMPTY_ANSWER_ERROR
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding, resolve_async_continuation
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding, run_completion_id
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -418,7 +416,7 @@ async def test_the_binding_work_runs_under_the_turn_budget(env, monkeypatch):
     assert states.read_budget_armed == [True]
 
 
-# --- the route's check of the run's value ----------------------------------------------------------
+# --- a reply the route cannot map ----------------------------------------------------------------
 
 
 async def _failed_turn(message_id: str) -> str:
@@ -429,14 +427,16 @@ async def _failed_turn(message_id: str) -> str:
     return record.error
 
 
-async def test_a_reply_the_route_cannot_map_applies_no_updates(env, monkeypatch):
+async def test_a_reply_the_route_cannot_map_fails_the_turn_and_keeps_the_updates(env, monkeypatch):
     agent = ProbeAgent("the answer")
     channel, states = _wire_bound(monkeypatch, _binding(updates=[_LAST_UPDATE]), agent, reply_expr="[]")
 
     message_id = await _turn("hello")
 
     assert len(agent.calls) == 1
-    assert states.enqueue_batch_calls == []
+    (writes,) = states.enqueue_batch_calls
+    (write,) = writes
+    assert write.ops == [{"op": "set", "path": ["last"], "value": {"out": "the answer", "msg": "hello"}}]
     error = await _failed_turn(message_id)
     assert "reply_expr error: a tool reply array must carry at least one message" in error
     assert [send.message for send in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
@@ -450,18 +450,18 @@ class _NoTerminal(ProbeAgent):
 
 
 @pytest.mark.parametrize(("agent", "label"), [(ProbeAgent("  "), "blank"), (_NoTerminal(), "no-terminal")])
-async def test_a_run_with_no_answer_applies_no_updates(env, monkeypatch, agent, label):
+async def test_a_run_with_no_answer_fails_the_turn_and_keeps_the_updates(env, monkeypatch, agent, label):
     channel, states = _wire_bound(monkeypatch, _binding(updates=[_LAST_UPDATE]), agent)
 
     message_id = await _turn("hello")
 
     assert len(agent.calls) == 1, label
-    assert states.enqueue_batch_calls == []
+    assert len(states.enqueue_batch_calls) == 1, label
     assert "agent produced an empty answer" in await _failed_turn(message_id)
     assert [send.message for send in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
-async def test_a_passing_check_applies_the_updates_once_and_delivers_the_mapped_reply(env, monkeypatch):
+async def test_a_mapped_answer_applies_the_updates_once_and_delivers_the_reply(env, monkeypatch):
     agent = ProbeAgent("the answer")
     channel, states = _wire_bound(monkeypatch, _binding(updates=[_LAST_UPDATE]), agent, reply_expr='"mapped: " + .')
 
@@ -539,43 +539,3 @@ async def test_a_reply_mapping_fault_is_the_turns_error_outcome(env, monkeypatch
 
     assert "reply_expr error: no reply" in await _failed_turn(message_id)
     assert [send.message for send in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
-
-
-async def test_the_visit_carries_the_routes_check_for_a_live_resume(env, monkeypatch):
-    checks: list[Any] = []
-
-    async def _visit(**kwargs: Any) -> VisitOutcome:
-        checks.append(kwargs["result_check"])
-        return VisitOutcome(action="resumed", kind="result", result="the resumed answer")
-
-    channel, _ = _wire_bound(monkeypatch, None, ProbeAgent(), reply_expr='"mapped: " + .')
-    monkeypatch.setattr(agent_turn_module, "visit", _visit)
-
-    await _turn("hello")
-
-    (check,) = checks
-    await check("the resumed answer")
-    with pytest.raises(ResultRefused) as caught:
-        await check({"not": "a string"})
-    assert caught.value.reason.startswith("reply_expr error: ")
-    assert [send.message for send in channel.sends] == ["mapped: the resumed answer"]
-
-
-async def test_a_live_resume_with_no_answer_is_refused_as_the_turn_fails_it(env, monkeypatch):
-    checks: list[Any] = []
-
-    async def _visit(**kwargs: Any) -> VisitOutcome:
-        checks.append(kwargs["result_check"])
-        return VisitOutcome(action="resumed", kind="result", result=None)
-
-    _wire_bound(monkeypatch, None, ProbeAgent())
-    monkeypatch.setattr(agent_turn_module, "visit", _visit)
-
-    message_id = await _turn("hello")
-
-    # The check judges the resumed value as the reply reads it: no answer is the empty-answer failure.
-    (check,) = checks
-    with pytest.raises(ResultRefused) as caught:
-        await check(None)
-    assert caught.value.reason == EMPTY_ANSWER_ERROR
-    assert EMPTY_ANSWER_ERROR in await _failed_turn(message_id)

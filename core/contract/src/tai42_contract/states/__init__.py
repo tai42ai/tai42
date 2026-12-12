@@ -9,6 +9,7 @@ shapes and errors that facet passes across the door-agnostic seam.
 from __future__ import annotations
 
 from tai42_contract.states.binding import (
+    OUTCOME_STATUS_KEY,
     StateAttach,
     StateBinding,
     StateInjection,
@@ -28,6 +29,7 @@ from tai42_contract.states.errors import (
     DeferredCallRefusedError,
     InvalidPathError,
     NonAdditiveRedeclareError,
+    OutcomeWriteRefusedError,
     RegimeViolationError,
     SchemaValidationError,
     StateExistsError,
@@ -125,6 +127,7 @@ __all__ = [
     "MAX_REMOVE_KEYS",
     "MAX_RETENTION_DAYS",
     "OPS",
+    "OUTCOME_STATUS_KEY",
     "PERSON_KIND",
     "STATE_NAME_RE",
     "SUBJECT_KIND_RE",
@@ -145,6 +148,7 @@ __all__ = [
     "HeldPendingSave",
     "InvalidPathError",
     "NonAdditiveRedeclareError",
+    "OutcomeWriteRefusedError",
     "PathSegment",
     "PruneResult",
     "ReadsRegime",

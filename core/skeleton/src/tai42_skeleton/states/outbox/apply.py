@@ -5,7 +5,8 @@ its calls phase), after taking every record key's advisory lock in sorted order 
 older row with unapplied records on those keys (per-key FIFO). ``run_calls`` runs a row's calls
 under a leased claim that waits for every older outstanding row on its subjects. A failure is
 retried with a backoff when transient; a deterministic one, or the last attempt, fails the row
-loudly and holds its subjects.
+loudly and holds its subjects. A row awaiting its reply's outcome is held until the outcome
+releases it; a released row applies its writes as written, under the origin completed at hold.
 """
 
 from __future__ import annotations
@@ -29,12 +30,14 @@ from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.service.staging import staged_from_outbox
 
 from .calls import deferred_call_kind
+from .keys import record_key
 from .loud import report_failed
 from .metrics import outbox_metrics
 from .models import OutboxRow, RowApply
 
 if TYPE_CHECKING:
-    from tai42_contract.states.models import ApplyResult
+    from psycopg import AsyncConnection
+    from tai42_contract.states.models import ApplyResult, CompletedOrigin, StateBatchWrite
 
     from tai42_skeleton.states.service.base import _StatesServiceBase
     from tai42_skeleton.states.store import PostgresStatesStore
@@ -92,10 +95,12 @@ async def apply_row(service: _StatesServiceBase, row_id: int, *, deadline: float
         if isinstance(older, RowApply):
             return older
         older_id, older_status = older
+        if older_status == "awaiting_outcome":
+            return RowApply("awaiting", held_by=older_id)
         if older_status != "pending":
             return RowApply("held", held_by=older_id)
         first = await apply_row(service, older_id, deadline=deadline)
-        if first.outcome == "held":
+        if first.outcome in ("awaiting", "held"):
             return first
         if first.outcome == "failed":
             return RowApply("held", held_by=older_id)
@@ -107,6 +112,13 @@ def _lock_timeout(deadline: float | None) -> float:
     if deadline is None:
         return states_settings().outbox_drain_timeout_seconds
     return max(0.001, deadline - monotonic())
+
+
+def _applicable_at(row: OutboxRow) -> datetime:
+    """When a ``pending`` row became applicable; such a row always carries it."""
+    if row.applicable_at is None:
+        raise AssertionError(f"pending save {row.id} has no applicable_at")
+    return row.applicable_at
 
 
 async def _apply_once(service: _StatesServiceBase, row_id: int, deadline: float | None) -> RowApply | tuple[int, str]:
@@ -123,10 +135,18 @@ async def _apply_once(service: _StatesServiceBase, row_id: int, deadline: float 
             if older is not None:
                 return older
             row = await store.outbox_lock_row(conn, row_id)
+            if row is not None and row.status == "awaiting_outcome":
+                return RowApply("awaiting", held_by=row_id)
             if row is None or row.status != "pending":
                 return RowApply("not_pending")
-            writes, records = staged_from_outbox(row.records, row.subjects)
-            results = await service._commit_writes(writes, staged=records, conn=conn)
+            applicable_at = _applicable_at(row)
+            served: tuple[list[ApplyResult], list[ApplyResult]] | None = None
+            if row.landed_status is not None:
+                await _apply_released(service, row, conn)
+            else:
+                writes, records = staged_from_outbox(row.records, row.subjects)
+                results = await service._commit_writes(writes, staged=records, conn=conn)
+                served = ([r.provisional for r in records], results)
             await store.outbox_finish_records(conn, row_id, has_calls=bool(row.calls))
     except LockNotAvailable as exc:
         outbox_metrics().lock_waits.inc()
@@ -136,9 +156,35 @@ async def _apply_once(service: _StatesServiceBase, row_id: int, deadline: float 
         return await _attempt_failed(store, row_id, "records", exc, claim=None)
     metrics = outbox_metrics()
     metrics.applied.labels("records").inc()
-    metrics.apply_latency_seconds.observe((datetime.now(UTC) - row.created_at).total_seconds())
-    _report_divergence(row, [r.provisional for r in records], results)
+    metrics.apply_latency_seconds.observe((datetime.now(UTC) - applicable_at).total_seconds())
+    if served is not None:
+        _report_divergence(row, *served)
     return RowApply("applied")
+
+
+async def _apply_released(service: _StatesServiceBase, row: OutboxRow, conn: AsyncConnection[Any]) -> None:
+    """Apply a released row's held writes on ``conn``, in record order, each as written.
+
+    Each write runs its program over the committed record under the origin completed when it was
+    held; nothing was projected for it, so there is no served answer to compare.
+    """
+    held: list[tuple[StateBatchWrite, str, CompletedOrigin]] = []
+    for item in row.records:
+        write = item.write
+        if write is None or write.template_jq is None:
+            raise ValueError(f"pending save {row.id} holds an item for the reply's outcome that is not a program write")
+        held.append((write, write.template_jq, item.completed_origin))
+    for write, program, origin in sorted(held, key=lambda entry: record_key(entry[0].state, entry[0].subject)):
+        await service._apply_template_jq_completed(
+            write.state,
+            write.subject,
+            program,
+            write.input,
+            op_id=write.op_id,
+            origin=origin,
+            conn=conn,
+            admit_erasing=True,
+        )
 
 
 def _report_divergence(row: OutboxRow, provisional: list[ApplyResult], applied: list[ApplyResult]) -> None:

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from tai42_contract.states.models import ApplyResult, StateBatchWrite, UnitCommitResult
 
 
 class StateUnitClosedError(RuntimeError):
-    """The unit of work was already committed or discarded; it accepts no further staging, savepoint or commit."""
+    """The unit of work was already committed or discarded; it accepts no further staging or commit."""
 
 
 @runtime_checkable
@@ -23,26 +23,52 @@ class StateUnit(Protocol):
     every facet read of a subject the unit has staged is served from the projection (the
     committed document overlaid with the unit's staged deltas in order, on a monotonic
     provisional sequence), so the scope reads its own staged writes while every other scope
-    still sees the store's committed document. ``defer_call`` stages a tool call to run after the
-    unit's writes apply. ``commit`` writes the staged batches and calls durably as one pending
-    save, applied after the caller returns in per-subject order. ``discard`` drops the staging.
+    still sees the store's committed document. A staged write set may hold some of its writes
+    until the conversation turn lands with the run's reply (``stage``'s ``on_outcome``), all or
+    nothing with the writes it projects. ``defer_call`` stages a tool call to run after the unit's
+    writes apply; ``defer_call_on_outcome`` holds a call until the turn lands with the reply.
+    ``commit`` writes the staged batches and calls durably as one pending save, applied after the
+    caller returns in per-subject order, and what is held in the same transaction. ``discard``
+    drops the staging.
     A unit neither committed nor discarded by the end of its scope is discarded by the scope
     teardown, an error the caller logs.
     """
 
-    async def stage(self, writes: list[StateBatchWrite]) -> list[ApplyResult]:
-        """Validate and project ``writes`` into the unit's staging, returning the provisional per-write result.
+    async def stage(
+        self, writes: list[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
+    ) -> list[ApplyResult]:
+        """Stage one write set: project ``writes`` and hold ``on_outcome``, all or nothing; the per-write results.
 
-        Each write is validated and projected exactly as
+        Each of ``writes`` is validated and projected exactly as
         :meth:`~tai42_contract.app.facets.AppStates.apply` /
         :meth:`~tai42_contract.app.facets.AppStates.apply_template_jq` would apply it, over the
         unit's current projection, and returns its provisional :class:`ApplyResult` (a re-staged
         ``op_id`` — already staged here or already committed — answers ``applied=False`` without
         touching the projection, mirroring the ledger at commit). The whole-document schema is
         checked once per touched subject, on the document the batch's last write for it leaves, so
-        a batch is accepted or refused as one multi-op ``apply`` would be. No store write happens;
-        a validation, composing-shape or schema error raises loudly and leaves nothing of the batch
-        staged. A committed or discarded unit raises :class:`StateUnitClosedError`.
+        a batch is accepted or refused as one multi-op ``apply`` would be. No store write happens.
+
+        Each of ``on_outcome`` is held to be applied when this conversation turn lands with the
+        run's reply, with that landing's delivery status (the first one announced); a turn that
+        lands without the run's reply (``error``, merged, superseded) finishes them unmade; a turn
+        that parks settles them on the record that carries its reply. Until they are applied they
+        hold up every other turn's work on their subjects but nothing inside this turn, and nothing
+        at all while the turn is parked: a read of their subject sees the record without them. Each
+        names an ``update``-purpose ``template_jq`` program and carries an input object without the
+        :data:`~tai42_contract.states.OUTCOME_STATUS_KEY` key: the platform sets the landing's
+        delivery status there when it applies the write. Each is validated as a projected write is
+        — state, subject, program, ``op_id``, origin, and the program's declared params with the
+        outcome key counted as present — but not projected: its input is complete only at the
+        outcome. A held write with no ``op_id`` is given one derived from the turn and the write, so
+        applying it again is a no-op. ``commit`` writes the held writes in the same store
+        transaction as the pending save; ``discard`` drops them with the staging.
+
+        Any error raises loudly and leaves nothing of the set staged or held: a validation,
+        composing-shape or schema error of ``writes``, and
+        :class:`~tai42_contract.states.errors.OutcomeWriteRefusedError` when ``on_outcome`` is given
+        and the run has no reply whose outcome could arrive (no state context, a door other than
+        ``conversation``, or no turn id) or a write cannot take the outcome. A committed or
+        discarded unit raises :class:`StateUnitClosedError`.
         """
         ...
 
@@ -59,10 +85,25 @@ class StateUnit(Protocol):
         """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
 
         Captured with the caller's execution identity, state context and run attribution; dropped
-        with the unit on discard and with a savepoint on its rollback. ``run_id`` names the
+        with the unit on discard. ``run_id`` names the
         caller's run, as ``WriteOrigin.run_id`` does. Raises
         :class:`~tai42_contract.states.errors.DeferredCallRefusedError` when the tool is not
         registered or the arguments are not plain JSON.
+        """
+        ...
+
+    async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None) -> None:
+        """Capture ``tool`` with ``arguments`` to run when this turn's reply reaches its first announced status.
+
+        That delivery status is handed in the arguments under ``status``
+        (:data:`~tai42_contract.states.OUTCOME_STATUS_KEY`). Captured as :meth:`defer_call` captures
+        it; a turn that lands without the run's reply drops it unrun. ``commit`` writes it in the
+        same store transaction as the pending save; ``discard`` drops it with the staging.
+
+        Raises :class:`~tai42_contract.states.errors.OutcomeWriteRefusedError` off a conversation
+        turn or when ``arguments`` already carries ``status``, and
+        :class:`~tai42_contract.states.errors.DeferredCallRefusedError` as :meth:`defer_call` does;
+        a committed or discarded unit raises :class:`StateUnitClosedError`.
         """
         ...
 
@@ -70,15 +111,5 @@ class StateUnit(Protocol):
         """Drop the unit's staging without writing.
 
         A committed or discarded unit raises :class:`StateUnitClosedError`.
-        """
-        ...
-
-    def savepoint(self) -> AbstractAsyncContextManager[None]:
-        """A nested staging scope inside the unit.
-
-        Writes staged inside the ``async with`` block are KEPT on a clean exit and DROPPED on an
-        exception — only the child's staged deltas roll back, and the exception propagates
-        loudly. Savepoints nest to any depth. Entering one on a committed or discarded unit raises
-        :class:`StateUnitClosedError`.
         """
         ...

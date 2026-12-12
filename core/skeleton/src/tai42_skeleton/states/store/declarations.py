@@ -19,6 +19,7 @@ from tai42_contract.states.pending import HeldPendingSave
 from tai42_kit.clients.impl.postgres import read_connection
 
 from tai42_skeleton.states.outbox.models import HeldRecord, OutboxSubject
+from tai42_skeleton.states.outbox.predicates import UNAPPLIED
 
 from .base import _StoreBase
 from .connection import _pool, _settings
@@ -250,8 +251,7 @@ class _DeclarationStore(_StoreBase):
     ) -> tuple[list[HeldPendingSave], list[HeldRecord]]:
         """The state's held saves still outstanding, and the records they write — read under the guard's lock."""
         await cur.execute(
-            "SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] "
-            "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL)) ORDER BY id",
+            f"SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] AND {UNAPPLIED} ORDER BY id",  # noqa: S608 constant status predicates, no input
             (name,),
         )
         rows = list(await cur.fetchall())

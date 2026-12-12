@@ -240,7 +240,9 @@ class _StoreReads(_StoreKeys):
         are the run's, and ``chain_keys`` the chained calls the interaction is nested under,
         self-contained so the kill's durable record, the keys it fires and its terminal delivery
         survive the prune. ``continuation_tool`` is the state hash request's continuation tool or
-        the continuation-due record's ``tool``. The state hash also yields the ask's delivery
+        the continuation-due record's ``tool``; ``turn_id`` is the turn the state hash request's
+        continuation state context or the continuation-due record's state context names. The state
+        hash also yields the ask's delivery
         ``channel``, ``recipient`` and ``sender_identity`` off its stored request (a hash without one is a torn record
         and raises); the other two records hold no channel reservation and carry ``None``.
         """
@@ -261,6 +263,11 @@ class _StoreReads(_StoreKeys):
                 recipient=request.recipient,
                 sender_identity=request.sender_identity,
                 continuation_tool=request.continuation_tool,
+                turn_id=(
+                    request.continuation_state_context.turn_id
+                    if request.continuation_state_context is not None
+                    else None
+                ),
             )
         raw_outcome = await cast(
             "Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.outcome_key(interaction_id))
@@ -282,19 +289,16 @@ class _StoreReads(_StoreKeys):
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_due.items()}
             raw_delivery = fields.get("delivery")
             raw_context = fields.get("state_context")
-            subjects = (
-                subjects_descriptor(StateContext.model_validate_json(raw_context).candidates)
-                if raw_context is not None
-                else None
-            )
+            context = StateContext.model_validate_json(raw_context) if raw_context is not None else None
             return KillTarget(
                 kind="running",
                 group_id=None,
                 delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
                 run_delivery_id=fields.get("run_delivery_id"),
-                subjects=subjects,
+                subjects=subjects_descriptor(context.candidates) if context is not None else None,
                 chain_keys=decode_chain_keys(fields),
                 continuation_tool=fields.get("tool"),
+                turn_id=context.turn_id if context is not None else None,
             )
         return None
 

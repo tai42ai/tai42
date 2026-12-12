@@ -164,6 +164,7 @@ async def _states_referee(names: frozenset[str]) -> dict[str, list[ReferenceHold
     # (the states component's database unbound) holds none.
     from tai42_skeleton.states.db import states_store_configured
     from tai42_skeleton.states.outbox.keys import target_key
+    from tai42_skeleton.states.outbox.target_lines import save_under_target_line
     from tai42_skeleton.states.store import PostgresStatesStore
 
     if not states_store_configured():
@@ -180,7 +181,7 @@ async def _states_referee(names: frozenset[str]) -> dict[str, list[ReferenceHold
             holder_kinds.PENDING_SAVE.holder(
                 name=str(row_id),
                 locator={"status": status},
-                summary=_pending_save_summary(row_id, status, where),
+                summary=save_under_target_line(row_id, status, where),
             )
             for row_id, status, _keys, row_targets in outstanding
             if key in row_targets
@@ -198,16 +199,6 @@ async def _states_referee(names: frozenset[str]) -> dict[str, list[ReferenceHold
         if held:
             holders[name] = held
     return holders
-
-
-def _pending_save_summary(row_id: int, status: str, where: str) -> str:
-    if status == "failed":
-        return f"failed pending state save {row_id} holds writes under {where}; an operator must retry or discard it"
-    if status in ("calls", "running"):
-        return f"pending state save {row_id} under {where} is still running its deferred calls"
-    if status == "pending":
-        return f"pending state save {row_id} under {where} is not applied yet"
-    raise ValueError(f"pending state save {row_id} under {where} has an unknown status {status!r}")
 
 
 def register_platform_rename_referees() -> None:

@@ -6,16 +6,17 @@ refuses a save that is not failed with 409 — or 404 when no such save is outst
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from tai42_contract.states.errors import StatesNotConfiguredError
-from tai42_contract.states.models import StateSubject
+from tai42_contract.states.models import CompletedOrigin, StateBatchWrite, StateSubject, WriteOrigin
 
 from tai42_skeleton.operations import ConflictError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations import states_outbox as ops
-from tai42_skeleton.states.outbox.models import OutboxCall, OutboxRow, OutboxSubject
+from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject
 from tai42_skeleton.states.service.pending_saves import RetryOutcome
 
 _CREATED = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -53,8 +54,11 @@ def _row(row_id: int, *, status: str = "failed", last_error: str | None = "Value
         last_error=last_error,
         failed_phase="records" if status == "failed" else None,
         created_at=_CREATED,
+        applicable_at=None if status in ("awaiting_outcome", "parked") else _CREATED,
         records_applied_at=None,
         failed_at=_CREATED if status == "failed" else None,
+        turn_id=None,
+        landed_status=None,
     )
 
 
@@ -109,6 +113,7 @@ async def test_the_list_serves_the_view_and_the_totals(facet: _Facet) -> None:
         "states": ["profile"],
         "subjects": [{"state": "profile", "subject": _SUBJECT.model_dump(mode="json")}],
         "calls": [{"kind": "tool", "target": "notify"}],
+        "landed_status": None,
         "attempts": 2,
         "last_error": "ValueValidationError: refused",
         "failed_phase": "records",
@@ -116,6 +121,45 @@ async def test_the_list_serves_the_view_and_the_totals(facet: _Facet) -> None:
         "failed_at": "2026-01-02T03:04:05Z",
     }
     assert "never served" not in str(page)
+
+
+def _awaiting(row_id: int) -> OutboxRow:
+    """A save holding one write for a reply's outcome: no stage record, its subject only in the write."""
+    write = StateBatchWrite(
+        state="profile", subject=_SUBJECT, template_jq="mark", input={"label": "a"}, origin=WriteOrigin(consumer="c")
+    )
+    item = OutboxItem(
+        kind="batch", write=write, completed_origin=CompletedOrigin(consumer="c", door="conversation"), batch=0
+    )
+    return replace(_row(row_id, status="awaiting_outcome", last_error=None), subjects=[], records=[item], turn_id="t")
+
+
+async def test_an_awaiting_save_serves_the_subjects_of_its_held_writes_and_counts_as_outstanding(
+    facet: _Facet,
+) -> None:
+    facet.rows = [_awaiting(9)]
+    facet.counts = {"awaiting_outcome": 2, "failed": 1}
+    page = await ops.list_state_pending_saves(status=None, limit=50)
+    assert (page["outstanding"], page["awaiting_outcome"], page["failed"]) == (3, 2, 1)
+    [item] = page["items"]
+    assert (item["status"], item["landed_status"]) == ("awaiting_outcome", None)
+    assert item["subjects"] == [{"state": "profile", "subject": _SUBJECT.model_dump(mode="json")}]
+
+
+async def test_a_parked_save_is_listed_and_counted_as_parked_and_outstanding(facet: _Facet) -> None:
+    facet.rows = [replace(_awaiting(9), status="parked")]
+    facet.counts = {"awaiting_outcome": 1, "parked": 2}
+    page = await ops.list_state_pending_saves(status="parked", limit=50)
+    assert facet.listed == [{"status": "parked", "limit": 50, "before": None}]
+    assert (page["outstanding"], page["awaiting_outcome"], page["parked"]) == (3, 1, 2)
+    [item] = page["items"]
+    assert item["status"] == "parked"
+
+
+async def test_a_released_save_serves_the_status_its_reply_landed_with(facet: _Facet) -> None:
+    facet.rows = [replace(_row(9, status="pending", last_error=None), landed_status="delivered")]
+    page = await ops.list_state_pending_saves(status=None, limit=50)
+    assert page["items"][0]["landed_status"] == "delivered"
 
 
 async def test_a_short_page_is_the_last(facet: _Facet) -> None:
@@ -129,7 +173,7 @@ async def test_a_short_page_is_the_last(facet: _Facet) -> None:
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"status": "held"}, "status is 'outstanding' or 'failed'"),
+        ({"status": "held"}, "status is 'outstanding', 'failed', 'awaiting_outcome' or 'parked'"),
         ({"limit": 0}, "limit is between 1 and 200"),
         ({"limit": 201}, "limit is between 1 and 200"),
         ({"cursor": "x"}, "a pending save id is an integer"),
@@ -166,6 +210,20 @@ async def test_a_retry_of_a_save_that_is_not_failed_is_a_conflict(facet: _Facet)
     facet.retry = RetryOutcome(requeued=False, row=None)
     facet.current = _row(7, status="calls", last_error=None)
     with pytest.raises(ConflictError, match="pending save 7 is not failed"):
+        await ops.retry_state_pending_save("7")
+
+
+async def test_a_retry_of_a_save_awaiting_its_outcome_is_a_conflict_that_says_so(facet: _Facet) -> None:
+    facet.retry = RetryOutcome(requeued=False, row=None)
+    facet.current = _awaiting(7)
+    with pytest.raises(ConflictError, match="holds writes awaiting a reply's outcome; it is not failed"):
+        await ops.retry_state_pending_save("7")
+
+
+async def test_a_retry_of_a_parked_save_is_a_conflict_that_says_so(facet: _Facet) -> None:
+    facet.retry = RetryOutcome(requeued=False, row=None)
+    facet.current = replace(_awaiting(7), status="parked")
+    with pytest.raises(ConflictError, match="holds writes of a parked turn; it is not failed"):
         await ops.retry_state_pending_save("7")
 
 

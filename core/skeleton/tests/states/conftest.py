@@ -44,6 +44,7 @@ from psycopg.types.json import Jsonb
 from tai42_kit.clients.impl.postgres import PostgresClient
 
 import tai42_skeleton.states.store as store_module
+from tai42_skeleton.states.outbox.predicates import HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
 
@@ -98,7 +99,6 @@ class _FakeTxn:
         self._outer = self._conn.in_transaction
         self._snapshot = self._pg.snapshot()
         self._conn.in_transaction = True
-        self._pg.savepoints += int(self._outer)
         self._pg.transactions += int(not self._outer)
         return self
 
@@ -209,7 +209,6 @@ class FakeStatesPg:
         self.advisory_locks: list[str] = []
         self.shared_advisory_locks: list[str] = []
         self.attachment_joins = 0
-        self.savepoints = 0
         self.transactions = 0
         self._clock = 0
         self._write_id = 0
@@ -1271,11 +1270,27 @@ def _exact(sql: str):
 
 
 def _unapplied(row: dict[str, Any]) -> bool:
-    return row["status"] == "pending" or (row["status"] == "failed" and row["records_applied_at"] is None)
+    return row["status"] in ("awaiting_outcome", "pending") or (
+        row["status"] == "failed" and row["records_applied_at"] is None
+    )
 
 
 def _outstanding(row: dict[str, Any]) -> bool:
-    return row["status"] in ("pending", "calls", "running", "failed")
+    return row["status"] in ("awaiting_outcome", "pending", "calls", "running", "failed")
+
+
+def _held(row: dict[str, Any]) -> bool:
+    return row["status"] in ("awaiting_outcome", "parked")
+
+
+def _held_for(row: dict[str, Any], turn: str | None) -> bool:
+    """Whether ``row`` awaits ``turn``'s own reply: it holds nothing up inside that turn."""
+    return row["status"] == "awaiting_outcome" and turn is not None and row["turn_id"] == turn
+
+
+def _turn_of(pg, row_id: int) -> str | None:
+    row = pg.outbox.get(row_id)
+    return None if row is None else row["turn_id"]
 
 
 def _overlaps(row_keys: list[str], keys: list[str]) -> bool:
@@ -1283,16 +1298,18 @@ def _overlaps(row_keys: list[str], keys: list[str]) -> bool:
 
 
 @_exact(
-    "SELECT a.canonical_kind, a.canonical_key, EXISTS (SELECT 1 FROM state_outbox o "
-    "WHERE o.record_keys && %(keys)s::text[] "
-    "AND (o.status = 'pending' OR (o.status = 'failed' AND o.records_applied_at IS NULL))) AS outbox_pending "
+    "SELECT a.canonical_kind, a.canonical_key, EXISTS (SELECT 1 FROM state_outbox "  # noqa: S608 a fake-store match pattern, never executed
+    f"WHERE record_keys && %(keys)s::text[] AND {unapplied_for('%(turn)s::text')}) AS outbox_pending "
     "FROM (SELECT 1) AS one LEFT JOIN state_subject_aliases a "
     "ON a.state = %(state)s AND a.target_kind = %(tk)s AND a.target_name = %(tn)s "
     "AND a.alias_kind = %(kind)s AND a.alias_key = %(key)s"
 )
 def _resolve_alias_checked(cur, pg, norm, params):
     row = pg.aliases.get((params["state"], params["tk"], params["tn"], params["kind"], params["key"]))
-    pending = any(_unapplied(o) and _overlaps(o["record_keys"], params["keys"]) for o in pg.outbox.values())
+    pending = any(
+        _unapplied(o) and not _held_for(o, params["turn"]) and _overlaps(o["record_keys"], params["keys"])
+        for o in pg.outbox.values()
+    )
     cur._one = {
         "canonical_kind": None if row is None else row["canonical_kind"],
         "canonical_key": None if row is None else row["canonical_key"],
@@ -1301,7 +1318,9 @@ def _resolve_alias_checked(cur, pg, norm, params):
 
 
 def _insert_outbox(pg, params, *, status: str):
-    record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, subjects, calls = params
+    record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, subjects, calls, turn_id = (
+        params
+    )
     row_id = pg.next_outbox_id()
     pg.outbox[row_id] = {
         "id": row_id,
@@ -1324,16 +1343,19 @@ def _insert_outbox(pg, params, *, status: str):
         "last_error": None,
         "failed_phase": None,
         "created_at": pg.now(),
+        "applicable_at": pg.now(),
         "records_applied_at": None if status == "pending" else pg.now(),
         "failed_at": None,
+        "turn_id": turn_id,
+        "landed_status": None,
     }
     return row_id
 
 
 @_exact(
-    "INSERT INTO state_outbox (status, records_applied_at, record_keys, subject_keys, targets, states, "
-    "run_id, trace_id, parent_span_id, records, subjects, calls) VALUES ('pending', NULL, "
-    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "INSERT INTO state_outbox (status, records_applied_at, applicable_at, record_keys, subject_keys, "
+    "targets, states, run_id, trace_id, parent_span_id, records, subjects, calls, turn_id) "
+    "VALUES ('pending', NULL, clock_timestamp(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "RETURNING id"
 )
 def _insert_outbox_pending(cur, pg, norm, params):
@@ -1341,13 +1363,104 @@ def _insert_outbox_pending(cur, pg, norm, params):
 
 
 @_exact(
-    "INSERT INTO state_outbox (status, records_applied_at, record_keys, subject_keys, targets, states, "
-    "run_id, trace_id, parent_span_id, records, subjects, calls) VALUES ('calls', clock_timestamp(), "
-    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "INSERT INTO state_outbox (status, records_applied_at, applicable_at, record_keys, subject_keys, "
+    "targets, states, run_id, trace_id, parent_span_id, records, subjects, calls, turn_id) "
+    "VALUES ('calls', clock_timestamp(), clock_timestamp(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "RETURNING id"
 )
 def _insert_outbox_calls(cur, pg, norm, params):
     cur._one = {"id": _insert_outbox(pg, params, status="calls")}
+
+
+@_on(r"^INSERT INTO state_outbox \(status, turn_id, .* VALUES \('awaiting_outcome', .* RETURNING id$")
+def _insert_outbox_awaiting(cur, pg, norm, params):
+    turn_id, record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, calls = params
+    row_id = _insert_outbox(
+        pg,
+        (record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, [], calls, turn_id),
+        status="awaiting_outcome",
+    )
+    pg.outbox[row_id].update(applicable_at=None, records_applied_at=None)
+    cur._one = {"id": row_id}
+
+
+@_on(
+    r"^SELECT id, status, .* FROM state_outbox WHERE turn_id = %s AND "  # noqa: S608 a fake-store match pattern, never executed
+    + re.escape(HELD)
+    + r" ORDER BY id FOR UPDATE$"
+)
+def _outbox_lock_held(cur, pg, norm, params):
+    (turn_id,) = params
+    cur._all = [dict(o) for _i, o in sorted(pg.outbox.items()) if o["turn_id"] == turn_id and _held(o)]
+
+
+@_on(
+    r"^UPDATE state_outbox SET status = 'pending', applicable_at = clock_timestamp\(\), landed_status = %s, "
+    r"records = %s, calls = %s WHERE id = %s .*$"
+)
+def _outbox_mark_released_pending(cur, pg, norm, params):
+    landed_status, records, calls, row_id = params
+    pg.outbox[row_id].update(
+        status="pending",
+        applicable_at=pg.now(),
+        landed_status=landed_status,
+        records=_unwrap(records),
+        calls=_unwrap(calls),
+    )
+
+
+@_on(
+    r"^UPDATE state_outbox SET status = 'calls', records_applied_at = clock_timestamp\(\), "
+    r"applicable_at = clock_timestamp\(\), landed_status = %s, records = %s, calls = %s WHERE id = %s .*$"
+)
+def _outbox_mark_released_calls(cur, pg, norm, params):
+    landed_status, records, calls, row_id = params
+    pg.outbox[row_id].update(
+        status="calls",
+        records_applied_at=pg.now(),
+        applicable_at=pg.now(),
+        landed_status=landed_status,
+        records=_unwrap(records),
+        calls=_unwrap(calls),
+    )
+
+
+@_exact(f"DELETE FROM state_outbox WHERE turn_id = %s AND {HELD}")  # noqa: S608 a fake-store match pattern, never executed
+def _outbox_finish_unmade(cur, pg, norm, params):
+    (turn_id,) = params
+    gone = [i for i, o in pg.outbox.items() if o["turn_id"] == turn_id and _held(o)]
+    for i in gone:
+        del pg.outbox[i]
+    cur.rowcount = len(gone)
+
+
+@_exact("UPDATE state_outbox SET status = 'parked' WHERE turn_id = %s AND status = 'awaiting_outcome'")
+def _outbox_park(cur, pg, norm, params):
+    (turn_id,) = params
+    parked = [o for o in pg.outbox.values() if o["turn_id"] == turn_id and o["status"] == "awaiting_outcome"]
+    for o in parked:
+        o["status"] = "parked"
+    cur.rowcount = len(parked)
+
+
+@_exact(
+    "UPDATE state_outbox SET turn_id = %s, status = 'parked', "  # noqa: S608 a fake-store match pattern, never executed
+    "subject_keys = ARRAY(SELECT DISTINCT k FROM unnest(subject_keys || %s::text[]) AS k) "
+    f"WHERE turn_id = %s AND {HELD}"
+)
+def _outbox_rekey(cur, pg, norm, params):
+    to_turn, subject_keys, from_turn = params
+    moved = [o for o in pg.outbox.values() if o["turn_id"] == from_turn and _held(o)]
+    for o in moved:
+        o.update(turn_id=to_turn, status="parked", subject_keys=sorted(set(o["subject_keys"]) | set(subject_keys)))
+    cur.rowcount = len(moved)
+
+
+@_on(r"^DELETE FROM state_outbox WHERE turn_id = %s AND status = 'parked' RETURNING id, status, .*$")
+def _outbox_take_parked(cur, pg, norm, params):
+    (turn_id,) = params
+    taken = [i for i, o in sorted(pg.outbox.items()) if o["turn_id"] == turn_id and o["status"] == "parked"]
+    cur._all = [dict(pg.outbox.pop(i)) for i in taken]
 
 
 @_exact("SELECT record_keys FROM state_outbox WHERE id = %s")
@@ -1378,14 +1491,16 @@ def _shared_advisory_lock(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status FROM state_outbox WHERE id < %s AND record_keys && %s::text[] "
-    "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL)) "
-    "ORDER BY id LIMIT 1"
+    "SELECT id, status FROM state_outbox WHERE id < %s AND record_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND {unapplied_for('(SELECT turn_id FROM state_outbox WHERE id = %s)')} ORDER BY id LIMIT 1"
 )
 def _outbox_older_unapplied(cur, pg, norm, params):
-    row_id, keys = params
+    row_id, keys, _row_id = params
+    turn = _turn_of(pg, row_id)
     older = [
-        o for i, o in sorted(pg.outbox.items()) if i < row_id and _unapplied(o) and _overlaps(o["record_keys"], keys)
+        o
+        for i, o in sorted(pg.outbox.items())
+        if i < row_id and _unapplied(o) and not _held_for(o, turn) and _overlaps(o["record_keys"], keys)
     ]
     cur._one = None if not older else {"id": older[0]["id"], "status": older[0]["status"]}
 
@@ -1440,51 +1555,55 @@ def _outbox_record_failure(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "
-    "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL))) AS pending"
+    "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND {unapplied_for('%s::text')}) AS pending"
 )
 def _outbox_check_records(cur, pg, norm, params):
+    keys, turn = params
+    cur._one = {
+        "pending": any(
+            _unapplied(o) and not _held_for(o, turn) and _overlaps(o["record_keys"], keys) for o in pg.outbox.values()
+        )
+    }
+
+
+@_exact(f"SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] AND {UNAPPLIED}) AS pending")  # noqa: S608 a fake-store match pattern, never executed
+def _outbox_fold_recheck(cur, pg, norm, params):
     (keys,) = params
     cur._one = {"pending": any(_unapplied(o) and _overlaps(o["record_keys"], keys) for o in pg.outbox.values())}
 
 
 @_exact(
-    "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "
-    "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL))) AS pending"
-)
-def _outbox_fold_recheck(cur, pg, norm, params):
-    _outbox_check_records(cur, pg, norm, params)
-
-
-@_exact(
-    "SELECT id, status FROM state_outbox WHERE record_keys && %s::text[] "
-    "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL)) ORDER BY id"
+    "SELECT id, status FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND {unapplied_for('%s::text')} ORDER BY id"
 )
 def _outbox_unapplied_on_records(cur, pg, norm, params):
-    (keys,) = params
+    keys, turn = params
     cur._all = [
         {"id": o["id"], "status": o["status"]}
         for _i, o in sorted(pg.outbox.items())
-        if _unapplied(o) and _overlaps(o["record_keys"], keys)
+        if _unapplied(o) and not _held_for(o, turn) and _overlaps(o["record_keys"], keys)
     ]
 
 
 @_exact(
-    "SELECT id, status, record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, "
+    "SELECT id, status, record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, "  # noqa: S608 a fake-store match pattern, never executed
     "subjects, calls, calls_done, attempts, next_attempt_at, claimed_by, lease_until, last_error, failed_phase, "
-    "created_at, records_applied_at, failed_at FROM state_outbox WHERE states @> ARRAY[%s]::text[] "
-    "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL)) ORDER BY id"
+    "created_at, applicable_at, records_applied_at, failed_at, turn_id, landed_status FROM state_outbox "
+    "WHERE states @> ARRAY[%s]::text[] "
+    f"AND {unapplied_for('%s::text')} ORDER BY id"
 )
 def _outbox_unapplied_on_state(cur, pg, norm, params):
-    (state,) = params
-    cur._all = [dict(o) for _i, o in sorted(pg.outbox.items()) if _unapplied(o) and state in o["states"]]
+    state, turn = params
+    cur._all = [
+        dict(o)
+        for _i, o in sorted(pg.outbox.items())
+        if _unapplied(o) and not _held_for(o, turn) and state in o["states"]
+    ]
 
 
-@_exact(
-    "SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] "
-    "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL)) ORDER BY id"
-)
-def _outbox_held_on_state(cur, pg, norm, params):
+@_exact(f"SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] AND {UNAPPLIED} ORDER BY id")  # noqa: S608 a fake-store match pattern, never executed
+def _held_saves_on_state(cur, pg, norm, params):
     (state,) = params
     cur._all = [
         {"id": o["id"], "subjects": o["subjects"]}
@@ -1494,40 +1613,43 @@ def _outbox_held_on_state(cur, pg, norm, params):
 
 
 @_exact(
-    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "
-    "AND status IN ('pending', 'calls', 'running', 'failed') "
-    "ORDER BY id"
+    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND {outstanding_for('%s::text')} ORDER BY id"
 )
 def _outbox_outstanding_on_subjects(cur, pg, norm, params):
-    (keys,) = params
+    keys, turn = params
     cur._all = [
         {"id": o["id"], "status": o["status"], "subject_keys": list(o["subject_keys"])}
         for _i, o in sorted(pg.outbox.items())
-        if _outstanding(o) and _overlaps(o["subject_keys"], keys)
+        if _outstanding(o) and not _held_for(o, turn) and _overlaps(o["subject_keys"], keys)
     ]
 
 
 @_exact(
-    "SELECT id, status, subject_keys, targets FROM state_outbox WHERE targets && %s::text[] "
-    "AND status IN ('pending', 'calls', 'running', 'failed') ORDER BY id"
+    "SELECT id, status, subject_keys, targets FROM state_outbox WHERE targets && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND ({outstanding_for('%s::text')} OR {status_in('parked')}) ORDER BY id"
 )
 def _outbox_outstanding_on_targets(cur, pg, norm, params):
-    (targets,) = params
+    targets, turn = params
     cur._all = [
         {"id": o["id"], "status": o["status"], "subject_keys": list(o["subject_keys"]), "targets": list(o["targets"])}
         for _i, o in sorted(pg.outbox.items())
-        if _outstanding(o) and _overlaps(o["targets"], targets)
+        if ((_outstanding(o) and not _held_for(o, turn)) or o["status"] == "parked")
+        and _overlaps(o["targets"], targets)
     ]
 
 
 @_exact(
-    "SELECT id, status, subject_keys FROM state_outbox WHERE id < %s AND subject_keys && %s::text[] "
-    "AND status IN ('pending', 'calls', 'running', 'failed') ORDER BY id LIMIT 1"
+    "SELECT id, status, subject_keys FROM state_outbox WHERE id < %s AND subject_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND {outstanding_for('(SELECT turn_id FROM state_outbox WHERE id = %s)')} ORDER BY id LIMIT 1"
 )
 def _outbox_blocker(cur, pg, norm, params):
-    row_id, keys = params
+    row_id, keys, _row_id = params
+    turn = _turn_of(pg, row_id)
     older = [
-        o for i, o in sorted(pg.outbox.items()) if i < row_id and _outstanding(o) and _overlaps(o["subject_keys"], keys)
+        o
+        for i, o in sorted(pg.outbox.items())
+        if i < row_id and _outstanding(o) and not _held_for(o, turn) and _overlaps(o["subject_keys"], keys)
     ]
     cur._one = (
         None
@@ -1536,12 +1658,15 @@ def _outbox_blocker(cur, pg, norm, params):
     )
 
 
-@_exact(
-    "SELECT DISTINCT unnest(states) AS state FROM state_outbox "
-    "WHERE (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL)) ORDER BY state"
-)
+@_exact(f"SELECT DISTINCT unnest(states) AS state FROM state_outbox WHERE {unapplied_for('%s::text')} ORDER BY state")  # noqa: S608 a fake-store match pattern, never executed
 def _outbox_unapplied_states(cur, pg, norm, params):
-    cur._all = [{"state": s} for s in sorted({st for o in pg.outbox.values() if _unapplied(o) for st in o["states"]})]
+    (turn,) = params
+    cur._all = [
+        {"state": s}
+        for s in sorted(
+            {st for o in pg.outbox.values() if _unapplied(o) and not _held_for(o, turn) for st in o["states"]}
+        )
+    ]
 
 
 @pytest.fixture

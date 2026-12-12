@@ -53,6 +53,8 @@ async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
         raise RuntimeError("resume drive blew up")
     if kind == "null":
         return None
+    if kind == "outcome_context":
+        return _outcome_context()
     return {
         "status": "success",
         "value": answer.get("value") if isinstance(answer, dict) else answer,
@@ -62,6 +64,25 @@ async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
         "answer_received": answer,
         # The whole ``ask_result``: the answer with its quoted message and params.
         "ask_result_received": ask_result,
+    }
+
+
+def _outcome_context() -> dict[str, Any]:
+    """Where the drive holds an outcome-keyed write, and the context a re-park of it would record.
+
+    Reads both through the platform's own seams: the outcome hold's turn gate (which refuses off a
+    conversation turn) and the park's capture of the ambient state context.
+    """
+    from tai42_skeleton.interactions.continuation import _current_state_context_for_park
+    from tai42_skeleton.states.service.outcome_hold import _turn_context
+
+    held, turn_id = _turn_context("write")
+    repark = _current_state_context_for_park()
+    return {
+        "status": "success",
+        "held_turn": turn_id,
+        "held_door": held.door,
+        "repark_context": repark.model_dump(mode="json") if repark is not None else None,
     }
 
 

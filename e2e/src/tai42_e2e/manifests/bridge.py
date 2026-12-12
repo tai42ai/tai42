@@ -84,6 +84,11 @@ BRIDGE_PER_ADDRESS_TURNS_PER_HOUR = 5
 BRIDGE_SYNC_DOOR_WAIT_SECONDS = 2
 
 
+# The states outbox drain bound, pinned BELOW the twilio send timeout so a turn waiting on a reply
+# whose send the stub holds open times out on the drain, not after the held send has failed.
+BRIDGE_STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS = 8
+
+
 # Media-ingest bounds for the inbound-media suites, pinned SMALL so the over-cap image case uses a
 # small body (a few KB over the cap) instead of multi-MB fixtures, while a tiny valid PNG/PDF
 # clears it. The reaper interval is pinned LOW so a retention-reaper pass lands within a test.
@@ -304,6 +309,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     env["CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR"] = str(BRIDGE_PER_ADDRESS_TURNS_PER_HOUR)
     # Sync-door acquire bound pinned low so a cross-worker contended door refuses fast.
     env["CONVERSATIONS_SYNC_DOOR_WAIT_SECONDS"] = str(BRIDGE_SYNC_DOOR_WAIT_SECONDS)
+    env["STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS"] = str(BRIDGE_STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS)
     # Loopback callbacks share one 127.0.0.1 bucket; pin the limiter windows high so test
     # volume never trips it.
     env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__LIMIT"] = "100000"

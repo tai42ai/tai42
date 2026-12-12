@@ -200,7 +200,6 @@ def _terminal_stub(output: Any):
         reply_to_medium_message_id,
         params,
         mark_detached=True,
-        result_check=None,
     ):
         return output
 
@@ -549,7 +548,6 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
                 reply_to_medium_message_id,
                 params,
                 mark_detached=True,
-                result_check=None,
             ):
                 # The first resume asks AGAIN (a re-park) under the SAME run; the second returns a
                 # clean terminal. The re-ask captures whatever binding the drive re-established.
@@ -573,6 +571,7 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
                     reply_to_medium_message_id=None,
                     params=None,
                     park_context=None,
+                    resumer_context=None,
                     park_asked_by=[],
                     delivery=None,
                     run_delivery_id="rd-rp",
@@ -605,6 +604,7 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
                     reply_to_medium_message_id=None,
                     params=None,
                     park_context=None,
+                    resumer_context=None,
                     park_asked_by=[],
                     delivery=None,
                     run_delivery_id=state_b.request.run_delivery_id,

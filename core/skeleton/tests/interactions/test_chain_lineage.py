@@ -270,7 +270,6 @@ async def _inline_visit(wired: SimpleNamespace, state: InteractionState) -> None
             True,
             "yes",
             None,
-            None,
         )
 
 

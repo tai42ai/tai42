@@ -144,10 +144,15 @@ CREATE INDEX IF NOT EXISTS state_writes_subject_idx
 -- applied after it. A row is deleted in the transaction that finishes it, so the table holds only outstanding rows.
 -- Keys are compact JSON arrays: record_keys [state,tk,tn,kind,key] of every staged subject, its canonical and its
 -- aliases; subject_keys [tk,tn,kind,key] of the same subjects plus the enqueuing door's candidates; targets [tk,tn]
--- of every entry of both. The id is the per-key FIFO order.
+-- of every entry of both. The id is the per-key FIFO order. An 'awaiting_outcome' row holds the writes and calls a
+-- conversation turn put on its reply's outcome: it is ordered and waited on like any save by every other turn, and
+-- by nothing inside its own turn; when the reply reaches its first announced delivery status, landed_status is set,
+-- the status is handed into each write's input and each call's arguments, and the row turns 'pending' (or 'calls'
+-- when it holds no write). A 'parked' row holds what a turn that parked held: it is ordered and waited on by
+-- nothing until the resumed turn's commit, or its reply's send, re-arms it as an 'awaiting_outcome' row.
 CREATE TABLE IF NOT EXISTS state_outbox (
     id                 BIGSERIAL   PRIMARY KEY,
-    status             TEXT        NOT NULL,             -- 'pending' | 'calls' | 'running' | 'failed'
+    status             TEXT        NOT NULL,             -- 'awaiting_outcome' | 'parked' | 'pending' | 'calls' | 'running' | 'failed'
     record_keys        TEXT[]      NOT NULL,
     subject_keys       TEXT[]      NOT NULL,
     targets            TEXT[]      NOT NULL,
@@ -166,11 +171,15 @@ CREATE TABLE IF NOT EXISTS state_outbox (
     last_error         TEXT,
     failed_phase       TEXT,                             -- 'records' | 'calls' when status = 'failed'
     created_at         TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    applicable_at      TIMESTAMPTZ,                      -- when the row became the outbox's to apply; NULL while held
     records_applied_at TIMESTAMPTZ,
-    failed_at          TIMESTAMPTZ
+    failed_at          TIMESTAMPTZ,
+    turn_id            TEXT,                             -- the turn the row was written in; a held row waits for its reply
+    landed_status      TEXT                              -- that reply's first announced delivery status, once landed
 );
 CREATE INDEX IF NOT EXISTS state_outbox_record_keys_gin ON state_outbox USING gin (record_keys);
 CREATE INDEX IF NOT EXISTS state_outbox_subject_keys_gin ON state_outbox USING gin (subject_keys);
 CREATE INDEX IF NOT EXISTS state_outbox_targets_gin ON state_outbox USING gin (targets);
 CREATE INDEX IF NOT EXISTS state_outbox_states_gin ON state_outbox USING gin (states);
 CREATE INDEX IF NOT EXISTS state_outbox_status_idx ON state_outbox (status, id);
+CREATE INDEX IF NOT EXISTS state_outbox_turn_idx ON state_outbox (turn_id) WHERE turn_id IS NOT NULL;

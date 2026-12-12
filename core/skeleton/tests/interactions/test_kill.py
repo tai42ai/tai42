@@ -97,6 +97,10 @@ def _cid(run_delivery_id: str) -> str:
     return run_completion_id(run_delivery_id)
 
 
+# The subjects of a park whose state context names only its turn.
+_TURN_CANDIDATES = SubjectCandidates(target_kind="tool", target_name="resume_tool", by_kind={"person": "p1"})
+
+
 async def _add_park(
     wired,
     *,
@@ -112,6 +116,7 @@ async def _add_park(
     sender_identity: str | None = None,
     chain_keys: list[str] | None = None,
     continuation_tool: str = "resume_tool",
+    turn_id: str | None = None,
 ) -> None:
     now = datetime.now(UTC)
     deadline = now + timedelta(hours=1)
@@ -126,8 +131,10 @@ async def _add_park(
         mode="async",
         continuation_tool=continuation_tool,
         continuation_identity="svc-key",
-        continuation_state_context=StateContext(door="conversation", candidates=candidates)
-        if candidates is not None
+        continuation_state_context=StateContext(
+            door="conversation", candidates=candidates or _TURN_CANDIDATES, turn_id=turn_id
+        )
+        if candidates is not None or turn_id is not None
         else None,
         expiry_at=deadline,
         run_delivery_id=run_delivery_id,
@@ -567,7 +574,6 @@ async def test_expiry_resume_takes_the_continuation_path_not_the_kill(wired, mon
         reply_to_medium_message_id,
         params,
         mark_detached=True,
-        result_check=None,
     ):
         captured.append(interaction_id)
         from tai42_contract.interactions import SuspendedInteraction
@@ -1699,3 +1705,179 @@ async def test_a_grandchild_is_reached_through_the_run_index_and_its_lineage_key
     assert seen == ["p1", "A", _K2, _K1]
     assert not await _kill_due_present(wired, "p1")
     assert not await _kill_due_present(wired, "A")
+
+
+# --- a killed run finishes what its park turn held for its reply unmade -------------------------
+
+
+@pytest.fixture
+def finished(monkeypatch) -> list[str]:
+    from tai42_skeleton.interactions import park_turn_writes
+
+    turns: list[str] = []
+
+    async def _finish(turn_id: str) -> int:
+        turns.append(turn_id)
+        return 1
+
+    monkeypatch.setattr(park_turn_writes, "finish_outcome_writes_unmade", _finish)
+    return turns
+
+
+async def test_a_cancelled_run_finishes_its_park_turns_held_writes_unmade(wired, monkeypatch, kill_handlers, finished):
+    from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="hw", delivery=_ADDRESS, run_delivery_id="rd-hw", turn_id="t-1")
+
+    await kill_park(wired.fake, wired.store, "hw", "kg", reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN)
+
+    # The withdrawn terminal lands no record whose delivery status could settle the turn.
+    assert finished == ["t-1"]
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_WITHDRAWN]
+    assert not await _kill_due_present(wired, "hw")
+
+
+async def test_the_visit_cancel_finishes_the_park_turns_held_writes_unmade(wired, monkeypatch, kill_handlers, finished):
+    from tai42_skeleton.interactions import visit as visit_module
+
+    monkeypatch.setattr(visit_module, "client_ctx", _fake_ctx(wired.fake))
+    monkeypatch.setattr(visit_module, "interactions_settings", lambda: wired.settings)
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="vh", delivery=_ADDRESS, run_delivery_id="rd-vh", turn_id="t-4")
+
+    await visit_module._cancel_all(wired.store, ["vh"], {"vh": {"group_id": "kg"}})
+
+    assert finished == ["t-4"]
+
+
+async def test_a_whole_run_kill_finishes_every_parks_turn(wired, monkeypatch, kill_handlers, finished):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="s1", delivery=_ADDRESS, run_delivery_id="rd-s", turn_id="t-1")
+    await _add_park(wired, iid="s2", delivery=_ADDRESS, run_delivery_id="rd-s", turn_id="t-2")
+
+    await kill_park(wired.fake, wired.store, "s1", "kg", reason="cancelled")
+
+    assert sorted(finished) == ["t-1", "t-2"]
+
+
+async def test_an_expired_run_finishes_its_park_turns_held_writes_unmade(wired, monkeypatch, kill_handlers, finished):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    request = InteractionRequest(
+        interaction_id="eh",
+        group_id="eg",
+        question="?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=wired.store.reply_key("eh"),
+        created_at=datetime.now(UTC),
+        timeout_at=past,
+        mode="async",
+        continuation_tool="resume_tool",
+        continuation_identity="svc-key",
+        continuation_state_context=StateContext(door="conversation", candidates=_TURN_CANDIDATES, turn_id="t-9"),
+        expiry_at=past,
+        on_expiry="kill",
+        run_delivery_id="rd-eh",
+        delivery=_ADDRESS,
+    )
+    await wired.store.add(
+        wired.fake, request, idle_ttl=86400, continuation_fingerprint="fp-1", delivery=_ADDRESS, run_delivery_id="rd-eh"
+    )
+
+    assert await reaper_module.reap_expired_parks_once() == 1
+
+    assert finished == ["t-9"]
+
+
+async def test_a_running_entry_whose_state_aged_out_finishes_its_turn_off_the_due_record(
+    wired, monkeypatch, kill_handlers, finished
+):
+    from tai42_contract.interactions import InteractionResponse
+
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="ah", delivery=_ADDRESS, run_delivery_id="rd-ah", turn_id="t-5")
+    now = datetime.now(UTC)
+    await wired.store.record_answer(
+        wired.fake,
+        InteractionResponse(interaction_id="ah", answer="y", answered_by="op", answered_at=now),
+        "kg",
+        60,
+        continuation_due_ttl=3600,
+        continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
+    )
+    await wired.fake.delete(wired.store.state_key("ah"))
+
+    await kill_park(wired.fake, wired.store, "ah", None, reason="thread_deleted")
+
+    assert finished == ["t-5"]
+
+
+async def test_a_kill_whose_driver_is_not_ready_has_already_finished_the_turn(
+    wired, monkeypatch, kill_handlers, finished, caplog
+):
+    import logging
+
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+
+    async def _not_ready(key: str, reason: str) -> bool:
+        raise RuntimeError("not torn down yet")
+
+    _register(_not_ready)
+    await _add_park(wired, iid="nr", delivery=_ADDRESS, run_delivery_id="rd-nr", turn_id="t-6")
+
+    with caplog.at_level(logging.ERROR):
+        assert await kill_park(wired.fake, wired.store, "nr", "kg", reason="cancelled") == "pruned"
+
+    # The turn is finished before any driver is told, so a teardown the reaper later gives up still
+    # leaves no held write behind.
+    assert finished == ["t-6"]
+    assert await _kill_due_present(wired, "nr")
+
+
+async def test_a_failed_finish_keeps_the_kill_due_record_and_the_reaper_finishes_the_turn(
+    wired, monkeypatch, kill_handlers, caplog
+):
+    import logging
+
+    from tai42_skeleton.interactions import park_turn_writes
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    attempts: list[str] = []
+
+    async def _finish(turn_id: str) -> int:
+        attempts.append(turn_id)
+        if len(attempts) == 1:
+            raise ConnectionError("states store down")
+        return 1
+
+    monkeypatch.setattr(park_turn_writes, "finish_outcome_writes_unmade", _finish)
+    await _add_park(wired, iid="ff", delivery=_ADDRESS, run_delivery_id="rd-ff", turn_id="t-7")
+
+    with caplog.at_level(logging.ERROR):
+        assert await kill_park(wired.fake, wired.store, "ff", "kg", reason="cancelled") == "pruned"
+
+    assert attempts == ["t-7"]
+    assert await _kill_due_present(wired, "ff")
+    assert _deliver_statuses(tools) == []
+
+    assert await _redeliver(wired, "ff") == 1
+    assert attempts == ["t-7", "t-7"]
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert not await _kill_due_present(wired, "ff")
+
+
+async def test_a_kill_of_a_park_with_no_turn_finishes_nothing(wired, monkeypatch, kill_handlers, finished):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="nt", delivery=_ADDRESS, run_delivery_id="rd-nt")
+
+    await kill_park(wired.fake, wired.store, "nt", "kg", reason="cancelled")
+
+    assert finished == []

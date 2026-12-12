@@ -17,7 +17,7 @@ validate-and-attach live in the skeleton, and the wire shape mirrors the Studio 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -26,6 +26,10 @@ from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, ex
 
 if TYPE_CHECKING:
     from tai42_contract.tools import TemplateRef
+
+# The key under which the platform sets the reply's first announced delivery status on the input of an
+# ``on: "outcome"`` update's program.
+OUTCOME_STATUS_KEY = "status"
 
 
 class StateInjection(BaseModel):
@@ -95,7 +99,13 @@ class StateUpdate(BaseModel):
     to a custom program over the tool output (its ``.``) with the run input bound as ``$input``
     and the record as ``$record``, authoring the whole op batch itself (a custom update carries
     no adapter). ``op_id`` is an optional templated text rendering to an idempotency-key
-    expression. Frozen.
+    expression.
+
+    ``on`` says when the update applies. ``result`` (the default) applies it over the run's result
+    after a clean terminal. ``outcome`` holds it until the conversation turn's reply reaches its
+    first announced delivery status, then applies it with that status set on the program's input
+    object under :data:`OUTCOME_STATUS_KEY`; it names a ``template_jq`` program, and its input must
+    be an object that does not carry that key itself. Frozen.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -146,6 +156,7 @@ class StateUpdate(BaseModel):
             }
         ),
     ] = None
+    on: Literal["result", "outcome"] = "result"
 
     @model_validator(mode="after")
     def _exactly_one_source(self) -> StateUpdate:
@@ -155,6 +166,11 @@ class StateUpdate(BaseModel):
             raise ValueError(
                 "a custom-jq update carries no 'adapter' — it authors the batch over the tool output "
                 "(its .) with $input and $record bound"
+            )
+        if self.on == "outcome" and self.template_jq is None:
+            raise ValueError(
+                f"an update with 'on': 'outcome' names a 'template_jq' program — the platform sets the reply's "
+                f"delivery status on that program's input as {OUTCOME_STATUS_KEY!r}"
             )
         return self
 

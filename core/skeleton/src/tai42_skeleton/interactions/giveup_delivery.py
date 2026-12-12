@@ -24,11 +24,10 @@ from tai42_skeleton.interactions.continuation import (
     _continuation_scope,
     _deliver_run_outcome,
     _deliver_terminal,
-    checked_terminal,
+    apply_terminal_stages,
     giveup_drive_value,
 )
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.tools.result_check import completion_check_for
 from tai42_skeleton.tools.stage_frames import drive_output_stages
 
 logger = logging.getLogger(__name__)
@@ -68,9 +67,8 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
     captured preset output stages (a handler settling a chained terminal applies the chained stages).
     The outermost outcome a handler returns is delivered exactly as a drive's would be: reduced to
     the value a drive returns (:func:`giveup_drive_value`), a handled answer is delivered SUCCEEDED
-    after the park's terminal stages map it and the result check its address declares passes it (a
-    stage's refusal is delivered as the preset's FAILED, a check's refusal as the refused outcome's
-    FAILED), a ``RunFailed`` FAILED, a re-park nothing.
+    after the park's terminal stages map it (a stage's refusal is delivered as the
+    preset's FAILED), a ``RunFailed`` FAILED, a re-park nothing.
 
     When no driver owns a record of the park, the platform delivers the run's single FAILED itself —
     fire the run's address, else a ``failed`` waiting outcome on its subject, else drop — keyed by the
@@ -121,7 +119,7 @@ async def deliver_park_giveup(store: InteractionStore, request: InteractionReque
         await _deliver_abandoned(store, request, candidates)
         return
     try:
-        result = await checked_terminal(request.deferred_output_stages, completion_check_for(request.delivery), value)
+        result = await apply_terminal_stages(request.deferred_output_stages, value)
     except RunTerminalFailed as exc:
         result = RunFailed(outcome=exc.outcome, reply=exc.reply)
     await _deliver_run_outcome(

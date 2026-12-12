@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from tai42_contract.states import (
     ApplyResult,
     DeferredCallRefusedError,
     HeldPendingSave,
+    OutcomeWriteRefusedError,
     PruneResult,
     StateDeclaration,
     StateDeclarationSaved,
@@ -28,11 +30,23 @@ _SUBJECT = StateSubject(target_kind="tool", target_name="probe", kind="thread", 
 
 def test_a_commit_result_carries_the_provisional_results_and_the_pending_save():
     result = UnitCommitResult(
-        results=[ApplyResult(applied=True, data={"a": 1}, seq=1.0)], outbox_id="17", deferred_calls=2
+        results=[ApplyResult(applied=True, data={"a": 1}, seq=1.0)],
+        outbox_id="17",
+        deferred_calls=2,
+        outcome_writes=3,
+        outcome_calls=1,
     )
     assert result.outbox_id == "17"
     assert result.deferred_calls == 2
-    assert UnitCommitResult().model_dump() == {"results": [], "outbox_id": None, "deferred_calls": 0}
+    assert result.outcome_writes == 3
+    assert result.outcome_calls == 1
+    assert UnitCommitResult().model_dump() == {
+        "results": [],
+        "outbox_id": None,
+        "deferred_calls": 0,
+        "outcome_writes": 0,
+        "outcome_calls": 0,
+    }
 
 
 def test_a_commit_result_refuses_an_unknown_key():
@@ -70,6 +84,7 @@ def test_a_saved_declaration_carries_the_declaration_and_its_held_saves():
         (StatePendingSaveFailedError("held", save_id="17"), ErrorKind.CONFLICT),
         (StatePendingSaveTimeoutError("slow", save_id="17"), ErrorKind.UNAVAILABLE),
         (DeferredCallRefusedError("bad"), ErrorKind.BAD_INPUT),
+        (OutcomeWriteRefusedError("no reply"), ErrorKind.BAD_INPUT),
     ],
 )
 def test_the_pending_save_errors_stamp_their_kind(exc: Exception, kind: ErrorKind):
@@ -84,9 +99,11 @@ def test_a_pending_save_error_names_its_save_on_extra(cls: type[StatesError]):
     assert str(exc) == "subject x has a failed pending save 17"
 
 
-def test_a_state_unit_defers_calls():
+def test_a_state_unit_defers_calls_and_holds_writes_for_the_outcome():
     class _Unit:
-        async def stage(self, writes: list[Any]) -> list[ApplyResult]:  # pragma: no cover - shape only
+        async def stage(
+            self, writes: list[Any], *, on_outcome: Sequence[Any] = ()
+        ) -> list[ApplyResult]:  # pragma: no cover - shape only
             return []
 
         async def commit(self) -> UnitCommitResult:  # pragma: no cover
@@ -95,10 +112,12 @@ def test_a_state_unit_defers_calls():
         async def discard(self) -> None:  # pragma: no cover
             return None
 
-        def savepoint(self) -> Any:  # pragma: no cover
-            raise AssertionError
-
         async def defer_call(
+            self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None
+        ) -> None:  # pragma: no cover
+            return None
+
+        async def defer_call_on_outcome(
             self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None
         ) -> None:  # pragma: no cover
             return None
@@ -112,9 +131,6 @@ def test_a_state_unit_defers_calls():
 
         async def discard(self) -> None:  # pragma: no cover
             return None
-
-        def savepoint(self) -> Any:  # pragma: no cover
-            raise AssertionError
 
     assert isinstance(_Unit(), StateUnit)
     assert not isinstance(_NoDefer(), StateUnit)

@@ -150,7 +150,7 @@ async def test_a_pass_applies_the_due_rows_runs_the_due_calls_and_sets_the_gauge
             return [3]
 
         async def outbox_status_counts(self) -> list[tuple[str, int, datetime | None]]:
-            return [("failed", 4, oldest), ("calls", 1, datetime.now(UTC))]
+            return [("failed", 4, oldest), ("calls", 1, datetime.now(UTC)), ("awaiting_outcome", 2, None)]
 
     service = SimpleNamespace(_store=_Store())
     applied: list[int] = []
@@ -170,6 +170,7 @@ async def test_a_pass_applies_the_due_rows_runs_the_due_calls_and_sets_the_gauge
     assert called == [3]
     metrics = outbox_metrics()
     assert metrics.rows.labels("failed")._value.get() == 4
+    assert metrics.rows.labels("awaiting_outcome")._value.get() == 2
     assert metrics.rows.labels("pending")._value.get() == 0
     assert metrics.oldest_age_seconds._value.get() >= 120
 
@@ -188,6 +189,40 @@ async def test_a_pass_over_an_empty_outbox_reports_no_age(monkeypatch: pytest.Mo
     monkeypatch.setattr(sweep_mod, "live_states_service", lambda: SimpleNamespace(_store=_Store()))
     await sweep_mod.sweep_pass()
     assert outbox_metrics().oldest_age_seconds._value.get() == 0.0
+
+
+def _status_counts_store(counts: list[tuple[str, int, datetime | None]]) -> SimpleNamespace:
+    class _Store:
+        async def outbox_due_pending(self, limit: int) -> list[int]:
+            return []
+
+        async def outbox_due_calls(self, limit: int) -> list[int]:
+            return []
+
+        async def outbox_status_counts(self) -> list[tuple[str, int, datetime | None]]:
+            return counts
+
+    return SimpleNamespace(_store=_Store())
+
+
+async def test_rows_held_for_their_turns_reply_report_no_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A held row is not yet applicable, so the store reports no age for it.
+    service = _status_counts_store([("parked", 1, None), ("awaiting_outcome", 1, None)])
+    monkeypatch.setattr(sweep_mod, "live_states_service", lambda: service)
+    await sweep_mod.sweep_pass()
+    metrics = outbox_metrics()
+    assert metrics.oldest_age_seconds._value.get() == 0.0
+    assert metrics.rows.labels("parked")._value.get() == 1
+    assert metrics.rows.labels("awaiting_outcome")._value.get() == 1
+
+
+async def test_an_old_pending_row_beside_held_rows_still_reports_its_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    pending_since = datetime.now(UTC) - timedelta(seconds=120)
+    service = _status_counts_store([("parked", 1, None), ("awaiting_outcome", 1, None), ("pending", 1, pending_since)])
+    monkeypatch.setattr(sweep_mod, "live_states_service", lambda: service)
+    await sweep_mod.sweep_pass()
+    age = outbox_metrics().oldest_age_seconds._value.get()
+    assert 120 <= age < 3600
 
 
 def test_the_live_service_is_the_built_apps_and_none_is_built_is_loud(monkeypatch: pytest.MonkeyPatch) -> None:

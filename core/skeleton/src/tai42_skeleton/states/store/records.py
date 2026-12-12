@@ -11,6 +11,7 @@ from tai42_kit.clients.impl.postgres import read_connection
 
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.models import OutboxPending
+from tai42_skeleton.states.outbox.predicates import own_turn, unapplied_for
 
 from .base import _StoreBase
 from .connection import _pool, _settings
@@ -28,7 +29,7 @@ class _RecordReadStore(_StoreBase):
         No alias row ⇒ the subject IS its own canonical. Target scope never changes across a fold.
         ``check_outbox`` (a caller on its own pooled connection) folds the pending-save check into the
         same statement and raises :class:`OutboxPending` when the subject's record has an unapplied
-        pending save; a transaction-threaded caller passes ``False``.
+        pending save not held for the ambient turn; a transaction-threaded caller passes ``False``.
         """
         if not check_outbox:
             await cur.execute(
@@ -40,14 +41,14 @@ class _RecordReadStore(_StoreBase):
             return (subject.kind, subject.key) if row is None else (row["canonical_kind"], row["canonical_key"])
         keys = [record_key(state, subject)]
         await cur.execute(
-            "SELECT a.canonical_kind, a.canonical_key, EXISTS (SELECT 1 FROM state_outbox o "
-            "WHERE o.record_keys && %(keys)s::text[] "
-            "AND (o.status = 'pending' OR (o.status = 'failed' AND o.records_applied_at IS NULL))) AS outbox_pending "
+            "SELECT a.canonical_kind, a.canonical_key, EXISTS (SELECT 1 FROM state_outbox "  # noqa: S608 constant status predicates, no input
+            f"WHERE record_keys && %(keys)s::text[] AND {unapplied_for('%(turn)s::text')}) AS outbox_pending "
             "FROM (SELECT 1) AS one LEFT JOIN state_subject_aliases a "
             "ON a.state = %(state)s AND a.target_kind = %(tk)s AND a.target_name = %(tn)s "
             "AND a.alias_kind = %(kind)s AND a.alias_key = %(key)s",
             {
                 "keys": keys,
+                "turn": own_turn(),
                 "state": state,
                 "tk": subject.target_kind,
                 "tn": subject.target_name,

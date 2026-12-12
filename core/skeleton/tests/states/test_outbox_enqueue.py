@@ -210,24 +210,6 @@ async def test_a_calls_only_row_starts_in_calls_and_takes_the_defer_call_run_id(
     assert held_back == [(1, False, True)]
 
 
-async def test_a_savepoint_rollback_drops_the_calls_staged_inside_it(
-    svc: StatesService, pg: FakeStatesPg, held_back: list, probe: _ProbeKind
-) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await unit.defer_call("kept", {})
-
-        async def _failing_child() -> None:
-            async with unit.savepoint():
-                await unit.defer_call("dropped", {})
-                raise RuntimeError("child")
-
-        with pytest.raises(RuntimeError, match="child"):
-            await _failing_child()
-        result = await unit.commit()
-    assert [c["target"] for c in pg.outbox[int(result.outbox_id or 0)]["calls"]] == ["kept"]
-
-
 async def test_a_discard_drops_the_calls(
     svc: StatesService, pg: FakeStatesPg, held_back: list, probe: _ProbeKind
 ) -> None:

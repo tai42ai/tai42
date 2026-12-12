@@ -301,6 +301,10 @@ class ConversationRecord(BaseModel):
     # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
     # left pending. Admin read door only; the caller read door withholds it.
     target_action: TargetAction | None = None
+    # ``True`` on the intake record of a turn whose visit left the target parked: the turn's reply is
+    # the record of the run's later answer (the resuming turn's, or the park's completion record),
+    # never this one. Admin read door only.
+    reply_pending: bool = False
     # The target the record's turn belongs to: the route's target on every turn that set
     # ``target_action``, the parked turn's target on a late completion record, which makes that
     # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
@@ -568,8 +572,9 @@ class ConversationRecord(BaseModel):
         """An operator record names who sent it, and its kind and outcome fit what produced it.
 
         A hand send (``operator_send``) is always an ``answered`` message. A completion record (a
-        parked turn's late reply) carries the ``inbound_kind`` of the turn it answers, and an
-        ``error`` outcome when the parked run failed.
+        parked turn's late reply) carries the ``inbound_kind`` of the turn it answers, an ``error``
+        outcome when the parked run failed, and a designed silence (no answer status on the channel
+        door, ``silent`` on the api door) when the run's reply maps to none.
         """
         if self.operator_send and self.inbound_kind != "message":
             raise ValueError("an operator hand send is a message send, never an event")
@@ -577,8 +582,10 @@ class ConversationRecord(BaseModel):
             raise ValueError(
                 f"an operator record is always answered when sent by hand, got answer_status {self.answer_status!r}"
             )
-        if not self.operator_send and self.answer_status not in ("answered", "error"):
-            raise ValueError(f"a completion record is answered or error, got answer_status {self.answer_status!r}")
+        if not self.operator_send and self.answer_status not in ("answered", "error", "silent", None):
+            raise ValueError(
+                f"a completion record is answered, error or silent, got answer_status {self.answer_status!r}"
+            )
         if not (self.caller_principal or "").strip():
             raise ValueError("an operator record must name the operator that sent it in caller_principal")
 

@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 
     from tai42_contract.interactions.door_contract import ResumeItem, TakeItem
     from tai42_contract.states.binding import StateBinding
-    from tai42_contract.tools.invocation import ResultCheck
 
 # The lifecycle status a parked entry shows: a pending ask, an answered ask whose continuation is
 # resuming, or a resolved run's waiting outcome (a clean finish or a stored failure).
@@ -273,7 +272,6 @@ class Visit(Protocol):
         state_binding: StateBinding | None = None,
         receives_outcome: bool = True,
         on_act: Callable[[VisitAct], Awaitable[None]] | None = None,
-        result_check: ResultCheck | None = None,
     ) -> VisitOutcome:
         """Run the visit for one door and return its :class:`VisitOutcome`.
 
@@ -286,9 +284,7 @@ class Visit(Protocol):
         inline (a route, a holder run, ``resume_parked``, a direct run) or has no receiver (a hook,
         a schedule), which decides where the platform delivers a resumed run's terminal.
         ``on_act`` is awaited at each point where the visit acts, as :class:`VisitAct` states;
-        ``None`` (the default) asks for no notice. ``result_check`` is the door's declared
-        :class:`~tai42_contract.tools.ResultCheck` over the result the run hands back, deposited
-        around ``start`` and around an inline resume (a live receiver only); ``None`` declares none.
+        ``None`` (the default) asks for no notice.
         """
         ...
 

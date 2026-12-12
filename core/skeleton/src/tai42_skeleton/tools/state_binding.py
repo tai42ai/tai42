@@ -273,15 +273,15 @@ async def _attach_update_writes(
     *,
     idempotency_scope: str | None,
     base_index: int,
-) -> list[StateBatchWrite]:
+) -> list[tuple[StateBatchWrite, bool]]:
     """Build one engaged attach's ``updates`` into its write set over the tool ``output``.
 
-    The subject's record is read ONCE and every custom update authors ``$record`` against that one
-    snapshot. A deferred apply (``idempotency_scope`` set) keys each author-op-id-less write on
-    ``<scope>:<index>`` — its position in the whole binding's write set — so a redelivery replays the
-    same ops idempotently.
+    Each write is paired with whether its update applies on the reply's outcome. The subject's record
+    is read ONCE and every custom update authors ``$record`` against that one snapshot. A deferred
+    apply (``idempotency_scope`` set) keys each author-op-id-less write on ``<scope>:<index>`` — its
+    position in the whole binding's write set — so a redelivery replays the same ops idempotently.
     """
-    writes: list[StateBatchWrite] = []
+    writes: list[tuple[StateBatchWrite, bool]] = []
     record_data: dict[str, Any] | None = None
     for update in attach.updates:
         op_id = await _resolve_op_id(app, attach.state, update.op_id, arguments, output)
@@ -293,16 +293,15 @@ async def _attach_update_writes(
                 adapted = await run_jq_first(adapter, output, variables={"input": arguments})
             else:
                 adapted = arguments
-            writes.append(
-                StateBatchWrite(
-                    state=attach.state,
-                    subject=subject,
-                    template_jq=update.template_jq,
-                    input=adapted,
-                    op_id=op_id,
-                    origin=WriteOrigin(consumer="template_jq", meta={"template_jq": update.template_jq}),
-                )
+            write = StateBatchWrite(
+                state=attach.state,
+                subject=subject,
+                template_jq=update.template_jq,
+                input=adapted,
+                op_id=op_id,
+                origin=WriteOrigin(consumer="template_jq", meta={"template_jq": update.template_jq}),
             )
+            writes.append((write, update.on == "outcome"))
             continue
         if update.jq is None:
             raise AssertionError
@@ -316,15 +315,14 @@ async def _attach_update_writes(
                 f"state binding custom update jq for state {attach.state!r} must return an op batch "
                 f"(a list), got {type(ops).__name__}"
             )
-        writes.append(
-            StateBatchWrite(
-                state=attach.state,
-                subject=subject,
-                ops=ops,
-                op_id=op_id,
-                origin=WriteOrigin(consumer=f"door:{door_id}"),
-            )
+        write = StateBatchWrite(
+            state=attach.state,
+            subject=subject,
+            ops=ops,
+            op_id=op_id,
+            origin=WriteOrigin(consumer=f"door:{door_id}"),
         )
+        writes.append((write, update.on == "outcome"))
     return writes
 
 
@@ -357,9 +355,14 @@ async def apply_binding_updates(
     While a states unit of work is bound to the caller's scope the write set STAGES into it rather
     than landing in the store — so these binding writes read back within the scope and roll back
     with a discard, exactly as the facet's own read seam serves a bound unit; with no unit open the
-    set is staged into a fresh unit bound for the staging and enqueued as one pending save
-    (:meth:`StatesService.enqueue_batch`), applied after the caller returns, before any later
-    reader of its subjects reads.
+    set is staged into a fresh unit and committed as one pending save, applied after the caller
+    returns, before any later reader of its subjects reads.
+
+    An update with ``on: "outcome"`` is held by the unit for the conversation turn's reply
+    (``on_outcome`` of :meth:`~tai42_contract.states.StateUnit.stage`) instead of staged: it applies
+    when the reply reaches its first announced delivery status, with that status on its input. The
+    staged and held updates are one write set, all or nothing. Off a conversation turn it is refused
+    loudly.
 
     ``idempotency_scope`` makes a DEFERRED apply (a parked run's updates applied at its real
     terminal) land exactly once under at-least-once delivery: every item that carries no author
@@ -367,7 +370,7 @@ async def apply_binding_updates(
     the same ops the ledger already recorded (``ON CONFLICT DO NOTHING``). The live apply passes
     ``None`` (one dispatch, one apply) and is unchanged.
     """
-    items: list[StateBatchWrite] = []
+    items: list[tuple[StateBatchWrite, bool]] = []
     for attach in binding.states:
         if not await _scope_engaged(app, attach, arguments):
             continue
@@ -384,8 +387,15 @@ async def apply_binding_updates(
                 base_index=len(items),
             )
         )
+    on_result = [write for write, held in items if not held]
+    on_outcome = [write for write, held in items if held]
     unit = current_state_unit()
     if unit is not None:
-        await unit.stage(items)
+        if items:
+            await unit.stage(on_result, on_outcome=on_outcome)
+    elif not on_outcome:
+        await app.states.enqueue_batch(on_result)
     else:
-        await app.states.enqueue_batch(items)
+        async with app.states.open_unit() as fresh:
+            await fresh.stage(on_result, on_outcome=on_outcome)
+            await fresh.commit()

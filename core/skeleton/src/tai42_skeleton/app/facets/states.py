@@ -44,7 +44,7 @@ if TYPE_CHECKING:
         WritesPage,
     )
 
-    from tai42_skeleton.states.outbox.models import OutboxRow
+    from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
     from tai42_skeleton.states.service.pending_saves import RetryOutcome
     from tai42_skeleton.states.service.template_jq import ResolvedProgram
 
@@ -236,9 +236,9 @@ class StatesFacet(_Facet):
 
     # -- pending saves (skeleton-only operator doors, off the ``AppStates`` protocol) --
     async def list_pending_saves(
-        self, *, status: Literal["outstanding", "failed"] | None, limit: int, before: int | None
+        self, *, status: PendingSavesFilter | None, limit: int, before: int | None
     ) -> tuple[list[OutboxRow], dict[str, int]]:
-        """One page of outstanding pending saves newest first, and the per-status row counts."""
+        """One page of outstanding pending saves and the row counts per status."""
         return await self._app._states_service.list_pending_saves(status=status, limit=limit, before=before)
 
     async def get_pending_save(self, row_id: int) -> OutboxRow | None:
@@ -250,7 +250,7 @@ class StatesFacet(_Facet):
         return await self._app._states_service.retry_pending_save(row_id)
 
     async def discard_pending_save(self, row_id: int, *, principal: str | None) -> OutboxRow | None:
-        """Drop the failed save ``row_id`` for good; ``None`` when it is not failed."""
+        """Drop the failed save, or the one awaiting its reply's outcome, ``row_id`` for good; ``None`` when neither."""
         return await self._app._states_service.discard_pending_save(row_id, principal=principal)
 
     async def restore_aliases(self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin) -> None:

@@ -10,6 +10,8 @@ from tai42_contract.states import (
     StateSubject,
 )
 
+from tai42_skeleton.states.outbox.models import RowStatus
+
 
 class StatePendingSaveSubject(BaseModel):
     """One subject a pending save writes, under its ``state``."""
@@ -28,13 +30,18 @@ class StatePendingSaveCall(BaseModel):
 class StatePendingSave(BaseModel):
     """One outstanding pending state save, without its record data or call arguments.
 
-    ``status`` is ``pending`` (records not yet applied), ``calls`` (records applied, calls queued),
-    ``running`` (a call is running) or ``failed`` (held until an operator retries or discards it;
-    ``failed_phase`` says which part failed).
+    ``status`` is ``awaiting_outcome`` (writes and calls a conversation turn holds until its reply
+    reaches its first announced delivery status; an operator may discard it), ``parked`` (what a
+    turn that parked held, waiting for the resumed turn's reply and holding nothing up meanwhile; an
+    operator may discard it), ``pending`` (records not yet applied), ``calls`` (records applied,
+    calls queued), ``running`` (a call is running) or ``failed`` (held until an operator retries or
+    discards it; ``failed_phase`` says which part failed). ``landed_status`` is the delivery status
+    a held save was released with, ``null`` for any other save.
     """
 
     id: str
-    status: Literal["pending", "calls", "running", "failed"]
+    status: RowStatus
+    landed_status: str | None
     run_id: str | None
     states: list[str]
     subjects: list[StatePendingSaveSubject]
@@ -47,15 +54,18 @@ class StatePendingSave(BaseModel):
 
 
 class StatePendingSavesPage(BaseModel):
-    """One page of pending saves, newest first, with the totals of every outstanding and every failed save.
+    """One page of pending saves, newest first, with the totals of every outstanding, failed, awaiting and parked save.
 
-    ``next_cursor`` is the cursor the next page reads from, ``null`` on the last page.
+    ``outstanding`` counts every save, the failed, awaiting and parked ones included. ``next_cursor`` is the
+    cursor the next page reads from, ``null`` on the last page.
     """
 
     items: list[StatePendingSave]
     next_cursor: str | None
     outstanding: int
     failed: int
+    awaiting_outcome: int
+    parked: int
 
 
 class StatePendingSaveRetried(BaseModel):

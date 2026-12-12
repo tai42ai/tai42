@@ -16,10 +16,8 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
-    DeliveryAddress,
     validate_reply_text,
 )
-from tai42_contract.tools import ResultCheck, ResultRefused
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
@@ -35,7 +33,6 @@ from tai42_skeleton.conversations.turn.outcome import (
     _ResolvedOutcome,
     _SilentOutcome,
     _tool_error,
-    outcome_check,
 )
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
@@ -204,40 +201,6 @@ def _resumed_tool_failure(exc: Exception) -> str:
     return f"mapping the resumed tool result failed: {exc!r}"
 
 
-def tool_completion_check(delivery: DeliveryAddress) -> ResultCheck | None:
-    """The check :func:`deliver_tool_completion` applies to a successful terminal fired to ``delivery``.
-
-    The check refuses exactly what the completion's mapping refuses, with the same text: the
-    terminal maps through the pinned route's reply_expr against the rebuilt ``$turn``
-    (:func:`_resumed_tool_parts`), and a failed rebuild or mapping is a
-    :class:`~tai42_contract.tools.ResultRefused`. Resolving the routes and reading the originating
-    record are not the result's to refuse: they raise as they do in the delivery (a route that no
-    longer exists is a :class:`CompletionDeliveryError`). ``None`` for an address with no thread,
-    whose completion delivers nothing.
-    """
-    thread_id = delivery.thread_id
-    if not thread_id:
-        return None
-    context = delivery.context or {}
-
-    async def check(result: Any, /) -> None:
-        route, client_address, mapping_route = await _tool_mapping_routes(thread_id, context.get("route_name"))
-        parked = await _parked_turn(context.get("message_id"))
-        try:
-            await _resumed_tool_parts(
-                result,
-                mapping_route=mapping_route,
-                delivery_route=route,
-                client_address=client_address,
-                target=("tool", context["target_name"]),
-                parked=parked,
-            )
-        except Exception as exc:
-            raise ResultRefused(_resumed_tool_failure(exc)) from exc
-
-    return check
-
-
 async def _resumed_agent_outcome(
     value: Any,
     *,
@@ -266,34 +229,6 @@ async def _resumed_agent_outcome(
             )
             return _tool_error(f"mapping the resumed agent result failed: {exc!r}")
     return await agent_terminal_outcome(route, value, turn=turn, parked=[])
-
-
-def agent_completion_check(delivery: DeliveryAddress) -> ResultCheck | None:
-    """The check :func:`deliver_agent_completion` applies to a successful terminal fired to ``delivery``.
-
-    It refuses exactly what the completion's mapping (:func:`_resumed_agent_outcome`) records as a
-    failed outcome, with the same text
-    (:func:`~tai42_skeleton.conversations.turn.outcome.outcome_check`). Resolving the thread and
-    reading the originating record are not the result's to refuse: they raise as they do in the
-    delivery. ``None`` for an address with no thread, whose completion delivers nothing.
-    """
-    thread_id = delivery.thread_id
-    if not thread_id:
-        return None
-    context = delivery.context or {}
-
-    async def mapping(value: Any) -> _SilentOutcome | _ResolvedOutcome | _FailedOutcome:
-        route, client_address = await resolve_completion_target(thread_id)
-        parked = await _parked_turn(context.get("message_id"))
-        return await _resumed_agent_outcome(
-            value,
-            route=route,
-            client_address=client_address,
-            target=("agent", context["target_name"]),
-            parked=parked,
-        )
-
-    return outcome_check(mapping)
 
 
 _TerminalKind = Literal["succeeded", "withdrawn", "failed"]
@@ -378,16 +313,17 @@ async def _mint_completion(
     thread_id: str,
     client_address: str,
     inbound_kind: Literal["message", "event"],
-    outcome: _ResolvedOutcome | _FailedOutcome,
+    outcome: _ResolvedOutcome | _FailedOutcome | _SilentOutcome,
     target: TurnTarget,
 ) -> dict[str, str | None]:
     """Mint a completion's outcome as its record keyed by ``completion_id`` and hand it to delivery.
 
     The record carries the outcome fields a live turn's record carries (:func:`_outcome_fields` on
-    the delivery ``route`` and who sent the turn): an answer, or a failure with its detail kept on
-    the record and the line :func:`failure_line` owes. A failure owed no line (a turn the
-    participant did not send, failed with no reply) sends nothing — terminal ``silent`` on the
-    channel door, an ``error`` marker with no answer on the api door. Once the record is written, a
+    the delivery ``route`` and who sent the turn): an answer, a designed silence, or a failure with
+    its detail kept on the record and the line :func:`failure_line` owes. A designed silence and a
+    failure owed no line (a turn the participant did not send, failed with no reply) send nothing —
+    terminal ``silent`` on the channel door, a ``silent`` or ``error`` marker with no answer on the
+    api door. Once the record is written, a
     failure is announced (:func:`announce_failed_turn`: the ERROR log for a failure owed no line, the
     ``conversations_turn_failed`` event for every failure). Every record but a terminal ``silent``
     one goes to the delivery machine.
@@ -525,15 +461,11 @@ async def deliver_agent_completion(
     route, client_address = await resolve_completion_target(thread_id)
     target: TurnTarget = ("agent", target_name)
     parked = await _parked_turn(message_id)
-    outcome: _ResolvedOutcome | _FailedOutcome
+    outcome: _ResolvedOutcome | _FailedOutcome | _SilentOutcome
     if kind == "succeeded":
         mapped = await _resumed_agent_outcome(
             result, route=route, client_address=client_address, target=target, parked=parked
         )
-        if isinstance(mapped, _SilentOutcome):
-            # A designed silent outcome delivers nothing; it re-maps to the same null on a
-            # redelivery, so it anchors no record.
-            return {"message_id": None}
         outcome = mapped
     else:
         # A non-success terminal: the record keeps the run's detail, and the line is the target's
@@ -595,8 +527,8 @@ async def deliver_tool_completion(
     rather than as an unstamped fire; an explicit ``None`` on the wire is read as unstamped. A
     ``reply_expr`` the terminal cannot be mapped through is a failed outcome the same way rather
     than crashing the resumer. A success whose reply maps to null/blank is a designed
-    silent outcome: nothing is delivered and — being naturally idempotent (a redelivered fire
-    re-maps the same result to the same null) — it anchors no record.
+    silent outcome: nothing is delivered, and its record is minted like every other outcome's, so
+    the turn's outcome lands.
 
     ``route_name`` pins the ORIGINATING route the park started under, bound at park time. The
     reply is mapped through THAT route's ``reply_expr`` — not the route the thread's newest
@@ -611,11 +543,10 @@ async def deliver_tool_completion(
     record is keyed by it, so a redelivered fire finds the record already committed and is a
     benign no-op (as far as the store makes it — the record write is a best-effort HSET, so this
     read-then-write is the caller-side dedupe, not a store-enforced uniqueness constraint).
-    Returns ``{"message_id": completion_id}`` for the minted (or already minted) record, or
-    ``{"message_id": None}`` for a silent outcome. Generic: it knows nothing of the parking tool,
-    only the route contract and the opaque context it reverses. A vanished originating route
-    raises :class:`CompletionDeliveryError` loudly so the resumer's at-least-once seam retains and
-    retries rather than dropping the outcome.
+    Returns ``{"message_id": completion_id}`` for the minted (or already minted) record. Generic:
+    it knows nothing of the parking tool, only the route contract and the opaque context it
+    reverses. A vanished originating route raises :class:`CompletionDeliveryError` loudly so the
+    resumer's at-least-once seam retains and retries rather than dropping the outcome.
 
     The two halves of the fire's address are guarded differently ON PURPOSE — the same doctrine
     :func:`deliver_agent_completion` states. A missing ``completion_id`` RAISES: it is the
@@ -666,7 +597,7 @@ async def deliver_tool_completion(
     route, client_address, mapping_route = await _tool_mapping_routes(thread_id, route_name)
     target: TurnTarget = ("tool", target_name)
     parked = await _parked_turn(message_id)
-    outcome: _ResolvedOutcome | _FailedOutcome
+    outcome: _ResolvedOutcome | _FailedOutcome | _SilentOutcome
     if kind == "succeeded":
         try:
             parts = await _resumed_tool_parts(
@@ -691,11 +622,7 @@ async def deliver_tool_completion(
         else:
             # A resumed tool reply carries the same ordered-parts shape a live tool turn does
             # (null/blank → silent, a string → one message, an array → ordered messages).
-            if parts is None:
-                # A designed silent outcome delivers nothing; it re-maps to the same null on a
-                # redelivery, so it needs no idempotency record.
-                return {"message_id": None}
-            outcome = _ResolvedOutcome(parts=parts)
+            outcome = _SilentOutcome() if parts is None else _ResolvedOutcome(parts=parts)
     else:
         # A non-success terminal: the route carries no error mapping, so the record keeps the run's
         # detail and the line is the target's reply when the failure carries one, else what the

@@ -182,6 +182,9 @@ class RecordWriteMixin(RecordStoreBase):
         A record in a route-keyed thread stamps its writer on the thread in the same step, route
         gone or not: the person the target's index names for its door (:func:`persons.thread_door`
         of ``route``, the route the writer holds), or the door itself while nobody holds it.
+
+        A record this call created in ``pending_delivery`` arms what its turn held for its reply
+        before the call returns, so before the reply can be sent.
         """
         if route.route_name != record.route_name:
             raise ValueError(
@@ -246,19 +249,22 @@ class RecordWriteMixin(RecordStoreBase):
                 record.route_name,
                 record.message_id,
             )
+        if record.delivery_status is DeliveryStatus.PENDING_DELIVERY:
+            await self._announce_completed(record)
         return owner
 
     async def complete_turn(self, record: ConversationRecord) -> int:
         """Move an intake record from ``accepted`` to ``pending_delivery`` carrying its turn's outcome.
 
         Returns 1 transitioned, 0 no longer at intake, -1 gone. Guarded on the current status, so a late
-        turn and a re-drive cannot both write an outcome.
+        turn and a re-drive cannot both write an outcome. A transition arms what the turn held for its
+        reply before the reply can be sent.
         """
         if record.delivery_status is not DeliveryStatus.PENDING_DELIVERY:
             raise ValueError(f"complete_turn writes a pending_delivery record, got {record.delivery_status.value!r}")
         keys = self._record_keys(record.message_id, DeliveryStatus.PENDING_DELIVERY, record)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            code = int(
                 await eval_script(
                     r,
                     _COMPLETE_TURN_LUA,
@@ -271,6 +277,9 @@ class RecordWriteMixin(RecordStoreBase):
                     record.thread_id,
                 )
             )
+        if code == 1:
+            await self._announce_completed(record)
+        return code
 
     async def complete_record(self, record: ConversationRecord) -> int:
         """Move an intake record to the completed ``record``'s outcome by the transition its status takes.

@@ -34,10 +34,10 @@ from tai42_contract.interactions import (
     RunTerminalFailed,
     SuspendedInteraction,
 )
-from tai42_contract.states import SubjectCandidates
+from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
 
-from tai42_skeleton.interactions import authorization, giveup_delivery
+from tai42_skeleton.interactions import authorization, giveup_delivery, park_turn_writes
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
@@ -110,6 +110,8 @@ async def _drive(
     candidates: SubjectCandidates | None = None,
     receives_outcome: bool = False,
     ticket: bool = True,
+    park_context: StateContext | None = None,
+    resumer_context: StateContext | None = None,
 ) -> Any:
     # A receiver-less drive runs under the continuation-due ticket the answer claim wrote with it;
     # ``ticket=False`` models a ticket the kill seam revoked while the resume drove.
@@ -124,7 +126,8 @@ async def _drive(
         answer={"a": 1},
         reply_to_medium_message_id=None,
         params=None,
-        park_context=None,
+        park_context=park_context,
+        resumer_context=resumer_context,
         park_asked_by=("main",),
         delivery=delivery,
         run_delivery_id=run_delivery_id,
@@ -467,6 +470,83 @@ async def test_resume_buffered_delivers_nothing(wired, monkeypatch):
     )
     assert isinstance(result, ResumeBuffered)
     assert not any(c["key"] == "deliver_tool" for c in tools.calls)
+
+
+# --- a re-park parks what the resumed turn held for its reply ---------------------------------
+
+
+@pytest.fixture
+def parks(monkeypatch) -> list[str | None]:
+    parked: list[str | None] = []
+
+    async def _park(turn_id: str | None) -> int:
+        parked.append(turn_id)
+        return 1
+
+    monkeypatch.setattr(park_turn_writes, "park_outcome_writes", _park)
+    return parked
+
+
+def _turn_context(turn_id: str = "t-1") -> StateContext:
+    return StateContext(
+        door="conversation",
+        candidates=SubjectCandidates(target_kind="tool", target_name="tool-a", by_kind={"person": "p1"}),
+        turn_id=turn_id,
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [SuspendedInteraction(interaction_id="iid-2"), ResumeBuffered(remaining_ids=["iid-3"])],
+    ids=["re-park", "buffered"],
+)
+async def test_a_receiverless_repark_parks_the_park_turns_held_writes(wired, monkeypatch, parks, step):
+    # No record lands for a receiver-less re-park, so nothing else would park what the drive held.
+    _wire_tools(monkeypatch, {"resume_tool": lambda _a: step})
+    result = await _drive(wired, tool="resume_tool", delivery=None, park_context=_turn_context())
+    assert result == step
+    assert parks == ["t-1"]
+    assert not await _due_present(wired, "iid-1")
+
+
+async def test_a_live_receivers_repark_parks_nothing_here(wired, monkeypatch, parks):
+    # The live receiver's own turn lands its record reply-pending, and that landing parks.
+    _wire_tools(monkeypatch, {"resume_tool": lambda _a: SuspendedInteraction(interaction_id="iid-2")})
+    await _drive(
+        wired,
+        tool="resume_tool",
+        delivery=None,
+        receives_outcome=True,
+        park_context=_turn_context(),
+        resumer_context=_turn_context(),
+    )
+    assert parks == []
+
+
+async def test_a_receiverless_terminal_parks_nothing(wired, monkeypatch, parks):
+    _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"status": "success"}, "deliver_tool": lambda a: None})
+    await _drive(
+        wired,
+        tool="resume_tool",
+        delivery=DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1"),
+        park_context=_turn_context(),
+    )
+    assert parks == []
+
+
+async def test_a_failed_park_at_a_repark_is_logged_and_the_due_record_still_cleared(wired, monkeypatch, caplog):
+    async def _park(turn_id: str | None) -> int:
+        raise ConnectionError("states store down")
+
+    monkeypatch.setattr(park_turn_writes, "park_outcome_writes", _park)
+    _wire_tools(monkeypatch, {"resume_tool": lambda _a: SuspendedInteraction(interaction_id="iid-2")})
+    with caplog.at_level(logging.ERROR, logger=park_turn_writes.__name__):
+        result = await _drive(wired, tool="resume_tool", delivery=None, park_context=_turn_context())
+    assert isinstance(result, SuspendedInteraction)
+    [entry] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "turn t-1" in entry.getMessage()
+    assert entry.exc_info is not None
+    assert not await _due_present(wired, "iid-1")
 
 
 # --- a receiver-less terminal is delivered only while the resume's ticket stands ----------
@@ -837,3 +917,99 @@ async def test_a_stored_address_lacking_its_thread_fails_to_decode_loudly(wired)
         await wired.store.claim_continuation_retry(
             wired.fake, "iid-old", datetime.now(UTC) + timedelta(hours=2), 1000, 1000
         )
+
+
+# --- a run taken down in flight finishes what its park turn held for its reply unmade -----------
+
+
+@pytest.fixture
+def finished(monkeypatch) -> list[str]:
+    turns: list[str] = []
+
+    async def _finish(turn_id: str) -> int:
+        turns.append(turn_id)
+        return 1
+
+    monkeypatch.setattr(park_turn_writes, "finish_outcome_writes_unmade", _finish)
+    return turns
+
+
+def _taken_down(_a):
+    from tai42_contract.interactions import ParkRunTakenDownError
+
+    raise ParkRunTakenDownError("resume refused: its run was taken down")
+
+
+async def test_a_receiverless_drive_refused_as_taken_down_finishes_the_park_turn_unmade(wired, monkeypatch, finished):
+    # The run ends with no reply, and the drive may have held writes under the turn after the kill
+    # finished it.
+    tools = _wire_tools(monkeypatch, {"resume_tool": _taken_down, "deliver_tool": lambda a: None})
+    address = DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+
+    result = await _drive(wired, tool="resume_tool", delivery=address, park_context=_turn_context("t-3"))
+
+    assert result is NO_RUN_RESULT
+    assert finished == ["t-3"]
+    assert not any(c["key"] == "deliver_tool" for c in tools.calls)
+
+
+async def test_a_live_receivers_taken_down_drive_finishes_nothing_here(wired, monkeypatch, finished):
+    from tai42_contract.interactions import ParkRunTakenDownError
+
+    # The live receiver's own turn lands its record and settles what it held.
+    _wire_tools(monkeypatch, {"resume_tool": _taken_down})
+    await _seed_due(wired, "iid-1")
+    with pytest.raises(ParkRunTakenDownError):
+        await _drive(
+            wired,
+            tool="resume_tool",
+            delivery=None,
+            receives_outcome=True,
+            park_context=_turn_context(),
+            resumer_context=_turn_context(),
+        )
+    assert finished == []
+
+
+@pytest.mark.parametrize("terminal", ["success", "failed"])
+async def test_a_terminal_of_a_run_killed_mid_drive_finishes_the_park_turn_unmade(
+    wired, monkeypatch, finished, terminal
+):
+    def _resume(_a):
+        if terminal == "failed":
+            raise RunTerminalFailed({"aborted": True})
+        return {"status": "success"}
+
+    tools = _wire_tools(monkeypatch, {"resume_tool": _resume, "deliver_tool": lambda a: None})
+    # The kill revoked the ticket and marked the run taken down while the resume drove.
+    await wired.fake.set(wired.store.run_killed_key("rd-1"), "cancelled")
+    address = DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+
+    result = await _drive(wired, tool="resume_tool", delivery=address, ticket=False, park_context=_turn_context("t-8"))
+
+    assert result is NO_RUN_RESULT
+    assert finished == ["t-8"]
+    assert not any(c["key"] == "deliver_tool" for c in tools.calls)
+
+
+async def test_a_lapped_redelivery_finds_the_ticket_gone_and_finishes_nothing(wired, monkeypatch, finished):
+    # Another drive of the same resume delivered and cleared the ticket: its reply settles the turn.
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"status": "success"}, "deliver_tool": lambda a: None})
+    address = DeliveryAddress(tool="deliver_tool", context=None, thread_id="t1")
+
+    result = await _drive(wired, tool="resume_tool", delivery=address, ticket=False, park_context=_turn_context())
+
+    assert result is NO_RUN_RESULT
+    assert finished == []
+    assert not any(c["key"] == "deliver_tool" for c in tools.calls)
+
+
+async def test_a_failed_finish_of_a_taken_down_drive_raises(wired, monkeypatch):
+    async def _finish(turn_id: str) -> int:
+        raise ConnectionError("states store down")
+
+    monkeypatch.setattr(park_turn_writes, "finish_outcome_writes_unmade", _finish)
+    _wire_tools(monkeypatch, {"resume_tool": _taken_down})
+
+    with pytest.raises(ConnectionError):
+        await _drive(wired, tool="resume_tool", delivery=None, park_context=_turn_context())

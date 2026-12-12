@@ -2,7 +2,8 @@
 
 Read side: a record read or write that meets an unapplied save on its subject applies it first
 (help-along) and runs again; a failed save raises :class:`StatePendingSaveFailedError`, never a
-timeout. The whole-state scans raise on, skip or count the held saves, and the conversation
+timeout. A save awaiting its reply's outcome is waited for until the outcome releases it, bounded
+by the drain's deadline. The whole-state scans raise on, skip or count the held saves, and the conversation
 reset's forget drains a target. Run side: every run entry waits for the outstanding saves of its door's candidate
 subjects — their records AND their deferred calls — unless the same task already drained them;
 inside a deferred call a drain skips exactly the saves whose calls wait on that call's save.
@@ -32,6 +33,7 @@ from .apply import apply_row
 from .keys import subject_keys_of, target_key
 from .metrics import outbox_metrics
 from .models import OutboxPending, OutboxRow, RowApply
+from .target_lines import save_under_target_line
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.service.base import _StatesServiceBase
@@ -76,16 +78,44 @@ def _timed_out(key: str, save_id: int) -> StatePendingSaveTimeoutError:
     )
 
 
+def _holder(outcome: RowApply) -> int:
+    if outcome.held_by is None:
+        raise AssertionError("a held or awaiting apply names the save that holds it")
+    return outcome.held_by
+
+
 def _raise_unfinished(key: str, row_id: int, outcome: RowApply) -> None:
     """Raise what a reader reads when its help-along could not apply row ``row_id``."""
+    if outcome.outcome == "awaiting":
+        raise _timed_out(key, _holder(outcome))
     if outcome.outcome == "held":
-        if outcome.held_by is None:
-            raise AssertionError("a held apply names the failed save that holds it")
-        raise _held_behind(key, row_id, outcome.held_by)
+        raise _held_behind(key, row_id, _holder(outcome))
     if outcome.outcome == "failed":
         raise _failed(key, row_id) from outcome.error
     if outcome.outcome in ("contended", "retry"):
         raise _timed_out(key, row_id) from outcome.error
+
+
+async def _released(service: _StatesServiceBase, row_id: int, deadline: float) -> bool:
+    """Wait until row ``row_id`` no longer awaits its reply's outcome; ``False`` when the deadline passes first."""
+    while True:
+        status = await service._store.outbox_status(row_id)
+        if status is None or status[0] != "awaiting_outcome":
+            return True
+        if monotonic() >= deadline:
+            return False
+        await asyncio.sleep(states_settings().outbox_drain_poll_seconds)
+
+
+async def _apply_when_released(service: _StatesServiceBase, row_id: int, deadline: float) -> RowApply:
+    """Apply row ``row_id``'s records, waiting out each save awaiting its reply's outcome that holds it.
+
+    An ``awaiting`` answer comes back only once the deadline has passed.
+    """
+    while True:
+        outcome = await apply_row(service, row_id, deadline=deadline)
+        if outcome.outcome != "awaiting" or not await _released(service, _holder(outcome), deadline):
+            return outcome
 
 
 # -- the read side ----------------------------------------------------------
@@ -123,9 +153,7 @@ async def drain_records(service: _StatesServiceBase, keys: Sequence[str], deadli
     for row_id, status in await service._store.outbox_unapplied_on_records(keys):
         if status == "failed":
             raise _failed(key, row_id)
-        outcome = await apply_row(service, row_id, deadline=deadline)
-        if outcome.outcome not in ("applied", "not_pending"):
-            _raise_unfinished(key, row_id, outcome)
+        await _help_along(service, row_id, key, deadline)
 
 
 def _held_save(row: OutboxRow, state: str, held_by: int) -> HeldPendingSave:
@@ -141,10 +169,11 @@ async def drain_state_rows(
 ) -> list[tuple[HeldPendingSave, OutboxRow]]:
     """Apply every row with unapplied records writing ``state``; meet each held save per ``held``.
 
-    ``raise`` raises on the first held save naming the failed save that holds it; ``skip`` collects
-    them and logs a WARNING naming them (the scan proceeds over committed records); ``count``
-    collects them for the caller. A row whose help-along apply fails here is collected as held by
-    itself.
+    A save awaiting its reply's outcome, or held behind one, is waited for until the deadline and
+    is held past it. ``raise`` raises on the first held save naming the save that holds it;
+    ``skip`` collects them and logs a WARNING naming them (the scan proceeds over committed
+    records); ``count`` collects them for the caller. A row whose help-along apply fails here is
+    collected as held by itself.
     """
     out: list[tuple[HeldPendingSave, OutboxRow]] = []
     for row in await service._store.outbox_unapplied_on_state(state):
@@ -153,11 +182,13 @@ async def drain_state_rows(
         if row.status == "failed":
             held_by = row.id
         else:
-            outcome = await apply_row(service, row.id, deadline=deadline)
+            outcome = await _apply_when_released(service, row.id, deadline)
             if outcome.outcome in ("applied", "not_pending"):
                 continue
             if outcome.outcome in ("contended", "retry"):
                 raise _timed_out(key, row.id) from outcome.error
+            if outcome.outcome == "awaiting" and held == "raise":
+                raise _timed_out(key, _holder(outcome))
             held_by = outcome.held_by if outcome.held_by is not None else row.id
         if held == "raise":
             if held_by == row.id:
@@ -167,7 +198,7 @@ async def drain_state_rows(
     if held == "skip" and out:
         subjects = held_subjects([h for h, _ in out])
         logger.warning(
-            "states: %s on state %r skipped %d subject(s) held by failed pending save(s) %s: %s",
+            "states: %s on state %r skipped %d subject(s) held by pending save(s) %s: %s",
             scan,
             state,
             len(subjects),
@@ -335,13 +366,16 @@ async def _finish_row(
     deadline: float,
     applying: _ApplyingSave | None,
 ) -> None:
-    """Wait for one outstanding row: apply its records, then wait for its calls."""
+    """Wait for one outstanding row: apply its records, then wait for its calls.
+
+    A row that parked while the wait ran is no longer outstanding: nothing waits on it.
+    """
     if status == "failed":
         raise _failed(key, row_id)
-    if status == "pending":
+    if status in ("pending", "awaiting_outcome"):
         await _help_along(service, row_id, key, deadline)
         now = await service._store.outbox_status(row_id)
-        if now is None:
+        if now is None or now[0] == "parked":
             return
         if now[0] == "failed":
             raise _failed(key, row_id)
@@ -359,7 +393,8 @@ async def _wait_calls(
     """Wait until row ``row_id``'s calls finish; ``True`` when its chain waits on the applying save (skipped).
 
     The row's calls run only once no older outstanding row shares one of its subjects; each such
-    blocker is applied (pending), waited for (calls), or raised on (failed), down the chain.
+    blocker is applied (pending, or once released when awaiting its reply's outcome), waited for
+    (calls), or raised on (failed), down the chain.
     """
     while True:
         if applying is not None and _waits_on(applying, row_id, row_keys):
@@ -378,7 +413,7 @@ async def _wait_calls(
             return True
         if blocker_status == "failed":
             raise _failed(key, blocker_id)
-        if blocker_status == "pending":
+        if blocker_status in ("pending", "awaiting_outcome"):
             await _help_along(service, blocker_id, key, deadline)
             continue
         if await _wait_calls(service, blocker_id, blocker_keys, key, deadline, applying):
@@ -387,7 +422,7 @@ async def _wait_calls(
 
 async def _help_along(service: _StatesServiceBase, row_id: int, key: str, deadline: float) -> None:
     """Apply row ``row_id``'s records for a waiting reader; what cannot be applied raises."""
-    outcome = await apply_row(service, row_id, deadline=deadline)
+    outcome = await _apply_when_released(service, row_id, deadline)
     if outcome.outcome not in ("applied", "not_pending"):
         _raise_unfinished(key, row_id, outcome)
 
@@ -409,46 +444,51 @@ async def _poll_unblocked(service: _StatesServiceBase, row_id: int, key: str, de
 
 
 async def drain_target(service: _StatesServiceBase, target_kind: str, target_name: str, deadline: float) -> list[str]:
-    """Finish every outstanding save under one conversation target; the lines naming those that cannot finish.
+    """Finish every save not yet finished under one conversation target; the lines naming those that cannot finish.
 
-    A pending save is applied; a failed one, or one held behind a failed one, is named; a save
-    still running its deferred calls is waited for until the deadline, then named.
+    A pending save is applied, once released when it or a save it is held behind awaits its
+    reply's outcome; a failed one, or one held behind a failed one, is named; a save still awaiting
+    its outcome or running its deferred calls is waited for until the deadline, then named. A parked
+    save waits on a later execution of its turn, so it is named at once.
     """
     applying = await _live_scope(service, _applying_save.get())
-    store = service._store
-    poll = states_settings().outbox_drain_poll_seconds
-    lines: list[str] = []
+    target = target_key(target_kind, target_name)
     where = f"target {target_kind}/{target_name}"
-    for row_id, status, row_keys, _targets in await store.outbox_outstanding_on_targets(
-        [target_key(target_kind, target_name)]
-    ):
+    lines: list[str] = []
+    for row_id, status, row_keys, _targets in await service._store.outbox_outstanding_on_targets([target]):
         if applying is not None and (row_id == applying.save_id or _waits_on(applying, row_id, row_keys)):
             continue
-        current: str | None = status
-        if current == "pending":
-            outcome = await apply_row(service, row_id, deadline=deadline)
-            if outcome.outcome == "held":
-                lines.append(_held_line(outcome.held_by if outcome.held_by is not None else row_id, where))
-                continue
-            if outcome.outcome == "failed":
-                lines.append(_held_line(row_id, where))
-                continue
-            if outcome.outcome in ("contended", "retry"):
-                raise _timed_out(row_keys[0] if row_keys else target_key(target_kind, target_name), row_id)
-            now = await store.outbox_status(row_id)
-            current = None if now is None else now[0]
-        while current in ("calls", "running"):
-            if monotonic() >= deadline:
-                lines.append(f"pending state save {row_id} under {where} is still running its deferred calls")
-                break
-            await asyncio.sleep(poll)
-            now = await store.outbox_status(row_id)
-            current = None if now is None else now[0]
-        if current == "failed":
-            lines.append(_held_line(row_id, where))
+        line = await _finish_under_target(service, row_id, status, row_keys[0] if row_keys else target, where, deadline)
+        if line is not None:
+            lines.append(line)
     # A failed save and the saves held behind it name the same holder once.
     return list(dict.fromkeys(lines))
 
 
-def _held_line(save_id: int, where: str) -> str:
-    return f"failed pending state save {save_id} holds writes under {where}; an operator must retry or discard it"
+async def _finish_under_target(
+    service: _StatesServiceBase, row_id: int, status: str, key: str, where: str, deadline: float
+) -> str | None:
+    """Finish one save under a target; the line naming it when it cannot finish by the deadline."""
+    store = service._store
+    current: str | None = status
+    if current == "parked":
+        return save_under_target_line(row_id, current, where)
+    if current in ("pending", "awaiting_outcome"):
+        outcome = await _apply_when_released(service, row_id, deadline)
+        if outcome.outcome == "awaiting":
+            return save_under_target_line(_holder(outcome), "awaiting_outcome", where)
+        if outcome.outcome == "held":
+            return save_under_target_line(_holder(outcome), "failed", where)
+        if outcome.outcome == "failed":
+            return save_under_target_line(row_id, "failed", where)
+        if outcome.outcome in ("contended", "retry"):
+            raise _timed_out(key, row_id)
+        now = await store.outbox_status(row_id)
+        current = None if now is None else now[0]
+    while current in ("calls", "running"):
+        if monotonic() >= deadline:
+            return save_under_target_line(row_id, current, where)
+        await asyncio.sleep(states_settings().outbox_drain_poll_seconds)
+        now = await store.outbox_status(row_id)
+        current = None if now is None else now[0]
+    return save_under_target_line(row_id, current, where) if current == "failed" else None

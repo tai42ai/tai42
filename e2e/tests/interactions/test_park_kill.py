@@ -51,6 +51,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 
@@ -212,8 +213,8 @@ async def _open_held_route_and_park(
     stack: TaiStack, token: str, uniq: Callable[[str], str], *, tag: str, multichannel: bool = False
 ) -> tuple[WebChatClient, str, dict[str, Any]]:
     """Create a web tool route onto ``held_route_park``, open its chat page, and drive one turn that
-    parks a ``to="caller"`` ask silently. Returns the web client, the route name, and the park record
-    (which carries the interaction id and the turn's subject)."""
+    parks a ``to="caller"`` ask silently, and wait for that turn to land. Returns the web client, the
+    route name, and the park record (which carries the interaction id and the turn's subject)."""
     api = _api(stack, token)
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
@@ -254,7 +255,25 @@ async def _open_held_route_and_park(
         return json.loads(records[0]) if records else None
 
     park = await wait_for_async(_parked, deadline=25.0, message="the route turn never parked a caller ask")
+    await _await_turn_landed(api, route_name, park["subject"]["by_kind"]["thread"])
     return web, route_name, park
+
+
+async def _await_turn_landed(api: ApiClient, route_name: str, thread_id: str) -> None:
+    """Wait until no record of the thread is still ``accepted``: the parked turn has landed.
+
+    The tool records its park mid-turn, before the turn lands; a thread or person teardown refuses a
+    thread whose turn is still in flight, so a teardown waits for this.
+    """
+
+    async def _landed() -> bool | None:
+        transcript = await api.get(
+            f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id, 'page_size': 200})}"
+        )
+        items = transcript["items"]
+        return True if items and all(item["delivery_status"] != "accepted" for item in items) else None
+
+    await wait_for_async(_landed, deadline=25.0, message=f"the parked turn on thread {thread_id!r} never landed")
 
 
 async def _assert_door_failed_once(web: WebChatClient, *, deadline: float = 40.0) -> None:
@@ -309,8 +328,6 @@ async def test_thread_delete_tears_down_a_route_parked_caller_ask(
     thread_id = subj["by_kind"]["thread"]
 
     # Forget the thread the ask parked under: the door kills the whole run of every ask on it.
-    from urllib.parse import urlencode
-
     await _api(stack, token).delete(f"/api/conversations/{route_name}/thread?{urlencode({'thread_id': thread_id})}")
 
     await _await_route_subject_cleared(stack, token, _thread_subject(subj))
@@ -483,8 +500,6 @@ async def test_thread_delete_leaves_no_agents_driver_state(
     await web.frames(until=_out_carrying(question), deadline=60.0)
 
     thread_id = await _await_route_thread(_api(stack, token), route_name)
-    from urllib.parse import urlencode
-
     await _api(stack, token).delete(f"/api/conversations/{route_name}/thread?{urlencode({'thread_id': thread_id})}")
 
     # The whole-run kill tears the agents driver's park index down and delivers the run's

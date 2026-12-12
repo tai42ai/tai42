@@ -36,7 +36,6 @@ from tai42_skeleton.conversations.turn.outcome import (
     _terminal_failure,
     _tool_error,
     _ToolOutcome,
-    outcome_check,
 )
 from tai42_skeleton.conversations.turn.tool_turn import _tool_payload, mapped_reply
 from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
@@ -140,14 +139,15 @@ async def _agent_outcome_of_visit(
 
     ``result`` → the finished run's value mapped by :func:`agent_terminal_outcome`; ``none`` (the
     drive ended with no terminal event) → the same mapping over :data:`NO_TERMINAL_VALUE`; ``asks`` → the
-    caller asks mapped through ``reply_expr`` or silent; ``parked`` (a user ask) → silent, its
-    answer delivered out of band. A mapping fault is the turn's error outcome, never a raise.
+    caller asks mapped through ``reply_expr`` or silent; ``parked`` (a user ask) → silent with its
+    reply pending, the reply delivered when the parked run resumes. A mapping fault is the turn's
+    error outcome, never a raise.
     """
     if outcome.kind == "asks":
         asks = parked_entries_for_jq(outcome.asks)
         return await _agent_asks_outcome(route, asks, turn=turn, parked=parked)
     if outcome.kind == "parked":
-        return _SilentOutcome()
+        return _SilentOutcome(reply_pending=True)
     value = outcome.result if outcome.kind == "result" else NO_TERMINAL_VALUE
     return await agent_terminal_outcome(route, value, turn=turn, parked=parked)
 
@@ -219,9 +219,6 @@ async def _run_agent_turn(
     )
     parked = parked_entries_for_jq(await list_parked())
     turn = cast("dict[str, object]", payload["turn"])
-    # The route's check of the run's value: it refuses what the turn would fail on, before the door
-    # binding's updates (live start, live resume) or deferred updates (detached resume) apply.
-    result_check = outcome_check(partial(agent_terminal_outcome, route, turn=turn, parked=parked))
     try:
         contract = await evaluate_door_contract(route, payload, parked)
     except Exception as exc:
@@ -262,10 +259,10 @@ async def _run_agent_turn(
         # ambient frame; the visit-validated ``extras`` argument is unused here. The door run applies
         # the route's state binding around the drive, under the turn's budget: its injections write
         # the run input before it maps to the agent's kwargs, and its updates apply over the run's
-        # value after a clean terminal the route's check accepted.
+        # value after a clean terminal.
         async with (
             live_caller_turn(),
-            door_run(accessors._app(), state_binding, start_input, route.target_name, result_check) as run,
+            door_run(accessors._app(), state_binding, start_input, route.target_name) as run,
         ):
             run_kwargs = _agent_run_kwargs(agent, start_input)
             # FAIL FAST where the run's tool set is EXACT: the per-call set the input carries, else
@@ -313,7 +310,6 @@ async def _run_agent_turn(
                             extras=contract.extras,
                             receives_outcome=True,
                             on_act=acts.notice,
-                            result_check=result_check,
                         )
                 finally:
                     reset_park_completion(completion_token)

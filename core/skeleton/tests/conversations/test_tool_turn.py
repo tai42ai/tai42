@@ -405,7 +405,7 @@ async def test_a_returned_value_maps_through_reply_expr_regardless_of_any_status
 async def test_tool_target_suspended_interaction_ends_the_turn_silently(env, monkeypatch):
     # A tool that async-parks the caller returns the generic SuspendedInteraction
     # sentinel; the turn recognizes it by TYPE (never a reply_expr mapping) and ends
-    # silently — the parked continuation resumes work out of band.
+    # silently with its reply pending — the parked continuation's answer is the turn's reply.
     from tai42_contract.interactions import SuspendedInteraction
 
     channel = FakeChannel()
@@ -429,6 +429,7 @@ async def test_tool_target_suspended_interaction_ends_the_turn_silently(env, mon
     assert record.delivery_status is DeliveryStatus.SILENT
     assert record.answer is None
     assert record.answer_status is None
+    assert record.reply_pending is True
     assert channel.sends == []
 
 

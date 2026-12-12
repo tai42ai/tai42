@@ -160,6 +160,15 @@ async def _until(predicate: Callable[[], bool], timeout: float = 2.0) -> None:
         await asyncio.sleep(0.005)
 
 
+async def _until_indexed(lua_env: LuaEnv, provider_message_id: str, timeout: float = 2.0) -> None:
+    """Wait until the sender indexed ``provider_message_id``: a provider reports only on an id it handed back."""
+    deadline = time.monotonic() + timeout
+    while await lua_env.store.resolve_outbound(_CHANNEL, provider_message_id) is None:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{provider_message_id} was never indexed")
+        await asyncio.sleep(0.005)
+
+
 async def _receipt(provider_message_id: str, status: DeliveryReceipt = DeliveryReceipt.DELIVERED, errors=None):
     await delivery_module.record_delivery_status(_CHANNEL, provider_message_id, status, errors=errors)
 
@@ -208,6 +217,7 @@ async def test_a_failed_receipt_for_the_previous_part_stops_the_answer_and_fails
     with caplog.at_level(logging.ERROR):
         task = await _start_delivery(lua_env, _parts_record("m-failed", _parts("first", "second", "third")))
         await _until(lambda: channel.sends == ["first"])
+        await _until_indexed(lua_env, "w1-1")
         await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
         await asyncio.wait_for(task, 2)
 
@@ -262,6 +272,7 @@ async def test_the_next_part_waits_on_its_own_previous_part_whatever_the_partici
     store = lua_env.store
     task = await _start_delivery(lua_env, _parts_record("m-own", _parts("first", "second", "third")))
     await _until(lambda: channel.sends == ["first"])
+    await _until_indexed(lua_env, "w1-1")
     await _receipt("w1-1")
     await _until(lambda: channel.sends == ["first", "second"])
 

@@ -9,7 +9,14 @@ from pydantic import ValidationError
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.hooks import HookRegister
 from tai42_contract.presets.models import PresetBody, PresetSeed
-from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateUpdate, binding_template_refs
+from tai42_contract.states import (
+    OUTCOME_STATUS_KEY,
+    StateAttach,
+    StateBinding,
+    StateInjection,
+    StateUpdate,
+    binding_template_refs,
+)
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolInvocation
 
@@ -112,6 +119,24 @@ def test_update_sets_exactly_one_source_and_custom_has_no_adapter() -> None:
         StateUpdate(template_jq="a", jq=TemplatedText(content="."))
     with pytest.raises(ValidationError, match="no 'adapter'"):
         StateUpdate(jq=TemplatedText(content="[]"), adapter=TemplatedText(content="{x: .output}"))
+
+
+def test_update_applies_on_the_result_unless_it_names_the_outcome() -> None:
+    assert StateUpdate(template_jq="a").on == "result"
+    update = StateUpdate.model_validate({"template_jq": "a", "on": "outcome"})
+    assert update.on == "outcome"
+    with pytest.raises(ValidationError):
+        StateUpdate.model_validate({"template_jq": "a", "on": "later"})
+
+
+def test_an_outcome_update_names_a_template_program() -> None:
+    # The platform completes the program's input object with the outcome; a custom jq has no input to complete.
+    with pytest.raises(ValidationError, match="'on': 'outcome'"):
+        StateUpdate(jq=TemplatedText(content="[]"), on="outcome")
+
+
+def test_the_outcome_key_is_the_platforms_name_for_the_delivery_status() -> None:
+    assert OUTCOME_STATUS_KEY == "status"
 
 
 def test_attach_refuses_a_bad_state_name() -> None:

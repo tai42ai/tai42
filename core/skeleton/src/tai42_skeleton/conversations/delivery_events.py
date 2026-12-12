@@ -13,6 +13,7 @@ __all__ = [
     "DELIVERY_STATUS_CHANGED_EVENT_TOPIC",
     "announce_delivery_status",
     "delivery_status_payload",
+    "turn_id_of",
     "unreadable_payload",
 ]
 
@@ -30,13 +31,20 @@ ANNOUNCED_STATUSES: Final = TERMINAL_STATUSES | {DeliveryStatus.PROVISIONAL}
 UNREADABLE_ERROR: Final = "the stored record is unreadable"
 
 
+def turn_id_of(record: ConversationRecord) -> str | None:
+    """The id of the turn whose reply ``record`` is, as the target that ran the turn knows it.
+
+    A client record's own ``message_id``; on every other record its ``turn_message_id`` — a park
+    completion's originating turn, a send made inside a turn to that turn's own participant — and
+    ``None`` on an operator hand-send, a send outside a turn and a completion bound to no turn.
+    """
+    return record.message_id if record.origin == "client" else record.turn_message_id
+
+
 def delivery_status_payload(record: ConversationRecord) -> dict[str, Any]:
     """The event payload for ``record`` as stored after the landing write.
 
-    ``turn_message_id`` is the id of the turn whose reply this message is — what the target that ran
-    the turn knows as its turn id: a client record's own ``message_id``, a park completion's
-    originating turn, a send made inside a turn to that turn's own participant; ``None`` on an
-    operator hand-send, a send outside a turn, and a completion bound to no turn. ``person_id`` is the
+    ``turn_message_id`` is the id of the turn whose reply this message is (:func:`turn_id_of`). ``person_id`` is the
     linked person a person thread names, else ``None``. ``provider_message_ids`` flattens
     ``record.sends``.
     """
@@ -51,7 +59,7 @@ def delivery_status_payload(record: ConversationRecord) -> dict[str, Any]:
         "client_address": record.client_address,
         "origin": record.origin,
         "sent_by": record.sent_by,
-        "turn_message_id": record.message_id if record.origin == "client" else record.turn_message_id,
+        "turn_message_id": turn_id_of(record),
         "inbound_kind": record.inbound_kind,
         "status": record.delivery_status.value,
         "provider_message_ids": [pid for sent in record.sends for pid in sent.provider_message_ids],

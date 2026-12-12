@@ -2,10 +2,8 @@
 
 The live start, the live resume and the detached completion of an agent turn read the same run
 value and map it through the same rules: :func:`agent_terminal_outcome` reduces whatever it is
-given (:func:`agent_run_value`) before it maps, so the check a door declares over the run's result
-(:func:`~tai42_skeleton.conversations.turn.outcome.outcome_check` of :func:`agent_terminal_outcome`)
-refuses exactly what the turn then fails on, whichever door hands it the value, and the reply it
-produces is the one the check accepted.
+given (:func:`agent_run_value`) before it maps, so whichever door hands it the value, the turn
+answers or fails on it the same way.
 """
 
 from __future__ import annotations
@@ -43,7 +41,7 @@ NO_TERMINAL_VALUE = ""
 def agent_run_value(terminal: Any) -> Any:
     """The drive's terminal as the value a run of the agent's tool returns on every other door.
 
-    A door binding's updates, the door's result check and the turn's reply all read it, so ``.`` is
+    A door binding's updates and the turn's reply both read it, so ``.`` is
     the same whichever door ran the agent — live here, or a parked run's resumed terminal, which
     ``run_tool`` reduced: the run's value (a message final → its text; a structured final → its
     data; a typed non-fatal outcome as it is) goes through the same tool-result reduction

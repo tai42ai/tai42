@@ -1,6 +1,6 @@
 """The ``origin`` field on a conversation record: a ``client`` record answers a non-blank
 inbound; an ``operator`` record carries no inbound and names its sender (a hand send is always
-answered, a completion record is answered or error); ``origin`` is published in the caller-safe view.
+answered, a completion record is answered, error or silent); ``origin`` is published in the caller-safe view.
 """
 
 from __future__ import annotations
@@ -83,15 +83,38 @@ def test_client_record_refuses_empty_inbound_attachments():
         _record(inbound_attachments=[])
 
 
-def test_a_completion_record_is_answered_or_error():
-    with pytest.raises(ValueError, match="a completion record is answered or error"):
+def test_a_completion_record_is_answered_error_or_silent():
+    with pytest.raises(ValueError, match="a completion record is answered, error or silent"):
         _record(
             origin="operator",
             inbound_text="",
             caller_principal="op-1",
-            answer_status="silent",
+            answer_status="merged",
             answer=None,
+            successor_id="m2",
         )
+
+
+def test_a_designed_silent_completion_record_is_valid_on_both_doors():
+    channel = _record(
+        origin="operator",
+        inbound_text="",
+        caller_principal="op-1",
+        answer_status=None,
+        answer=None,
+        delivery_status=DeliveryStatus.SILENT,
+    )
+    api = _record(
+        origin="operator",
+        door="api",
+        channel=None,
+        our_identity=None,
+        inbound_text="",
+        caller_principal="op-1",
+        answer_status="silent",
+        answer=None,
+    )
+    assert (channel.answer_status, api.answer_status) == (None, "silent")
 
 
 def test_operator_record_requires_the_sending_principal():

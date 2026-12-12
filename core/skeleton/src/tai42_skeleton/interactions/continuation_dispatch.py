@@ -121,6 +121,7 @@ def _spawn_detached_delivery(
             reply_to_medium_message_id=reply_to_medium_message_id,
             params=params,
             park_context=park_context,
+            resumer_context=None,
             park_asked_by=park_asked_by,
             caller_ask_landing=caller_ask_landing,
             chain_keys=chain_keys,

@@ -198,6 +198,7 @@ class _StoreReaperDues(_StoreKeys):
             recipient=fields.get("recipient"),
             sender_identity=fields.get("sender_identity"),
             continuation_tool=fields.get("continuation_tool"),
+            turn_id=fields.get("turn_id"),
         )
 
     async def due_untaken_outcomes(self, r: Redis, now: datetime, horizon_seconds: int) -> list[str]:
