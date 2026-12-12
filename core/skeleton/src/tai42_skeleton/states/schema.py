@@ -88,7 +88,7 @@ def check_document_rules(schema: Any, *, subject: str) -> None:
 def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
     """``root``'s subschemas and every node a ``#/…`` pointer ref among them reaches, each once.
 
-    ``root``'s subschemas (:func:`_subschemas`), closed over the target of every ``#/…`` pointer
+    ``root``'s subschemas (:func:`subschemas`), closed over the target of every ``#/…`` pointer
     ref among them (an absolute ref is not followed): jsonschema evaluates a pointer's target as a
     schema wherever it sits (under an unknown or a data keyword too) and follows the refs inside
     it, so the target's subschemas join the set, to a fixpoint (a node already in the set is not
@@ -97,7 +97,7 @@ def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
     which ``root``'s own ``check_schema`` does not cover — is checked once as a draft 2020-12
     schema, so the walk stays linear in the schema's size and its ref count.
     """
-    checked = {id(node) for node in _subschemas(root)}
+    checked = {id(node) for node in subschemas(root)}
     seen: dict[int, dict[str, Any]] = {}
 
     def visit(node: Any) -> None:
@@ -109,7 +109,7 @@ def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
             target = _resolve_pointer(root, ref)
             if id(target) not in seen and id(target) not in checked:
                 _check_pointer_target(ref, target)
-                checked.update(id(sub) for sub in _subschemas(target))
+                checked.update(id(sub) for sub in subschemas(target))
             visit(target)
         for child in DRAFT202012.subresources_of(node):
             visit(child)
@@ -153,7 +153,7 @@ def _check_pointer_target(ref: str, target: Any) -> None:
         ) from exc
 
 
-def _subschemas(schema: Any):
+def subschemas(schema: Any):
     """Yield ``schema`` and every subschema within it, as draft 2020-12 itself locates them.
 
     The positions come from the ``referencing`` library's draft 2020-12 specification — the
@@ -165,7 +165,7 @@ def _subschemas(schema: Any):
         return
     yield schema
     for child in DRAFT202012.subresources_of(schema):
-        yield from _subschemas(child)
+        yield from subschemas(child)
 
 
 def iter_refs(node: Any):
@@ -259,6 +259,7 @@ __all__ = [
     "is_narrowing",
     "iter_refs",
     "schema_nodes",
+    "subschemas",
     "validate_document",
     "validate_schema",
 ]
