@@ -214,3 +214,33 @@ async def test_a_give_up_delivers_a_typed_outcome_as_the_json_a_drive_delivers(w
     (fire,) = [call["arguments"] for call in tools.calls if call["key"] == "door_address"]
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == {"type": "recursion_limit_final", "final": True, "limit": 7, "steps": None}
+
+
+async def test_a_detached_resume_keeps_the_park_turns_held_writes_where_they_are(wired, monkeypatch, tools, states):
+    # Only a live resume from another turn moves the held writes; a detached resume runs under the
+    # park's own turn, so the park turn's record of the run's answer settles them.
+    from tai42_skeleton.interactions import park_turn_writes
+    from tai42_skeleton.states.outbox import outcome as outcome_module
+
+    moved: list[tuple[str, str]] = []
+
+    async def _rekey(from_turn: str, to_turn: str) -> int:
+        moved.append((from_turn, to_turn))
+        return 0
+
+    monkeypatch.setattr(outcome_module, "rekey_outcome_writes", _rekey)
+    monkeypatch.setattr(park_turn_writes, "rekey_outcome_writes", _rekey)
+    monkeypatch.setattr(continuation_module, "_run_continuation", _terminal_stub({"ok": 7}))
+    await _seed_ticket(wired, "iid-p")
+    request = _parked_request(None).model_copy(
+        update={"continuation_state_context": _PARK_CONTEXT.model_copy(update={"turn_id": "t-park"})}
+    )
+    response = InteractionResponse(
+        interaction_id="iid-p", answer="go", answered_by="u-1", answered_at=datetime.now(UTC)
+    )
+
+    continuation_dispatch_module.dispatch_continuation(wired.store, request, "fp-1", response)
+    await _drain()
+
+    _assert_applied_once_and_delivered(states, tools)
+    assert moved == []

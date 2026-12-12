@@ -18,7 +18,6 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
 )
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import result_refused_outcome
 from tai42_kit.utils import render as door_contract_module
 from tests._helpers import AddressingChannel
 from tests.agent._memoryless import MemorylessTestAgent
@@ -49,7 +48,6 @@ from tai42_skeleton.conversations.turn import record as turn_record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.agent_reply import EMPTY_ANSWER_ERROR
-from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
 from .conftest import NO_REPLY_WINDOW, NO_UNSEEN, FakeManager, _connected, _settle, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -637,8 +635,7 @@ async def test_agent_drain_empty_stream_is_an_empty_answer_error(env, monkeypatc
     error = _failed(
         await agent_turn_module._run_agent_turn(route, "hi", "bridge:x:y", "+client", **_agent_turn_args(route))
     )
-    # The door run's check refuses the empty answer: the run's failed terminal carries the refusal.
-    assert error == failed_outcome_detail(result_refused_outcome(EMPTY_ANSWER_ERROR))
+    assert error == EMPTY_ANSWER_ERROR
 
 
 async def test_agent_turn_for_an_unregistered_agent_is_an_error(env, monkeypatch):

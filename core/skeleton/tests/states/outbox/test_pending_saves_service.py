@@ -7,6 +7,7 @@ import logging
 import pytest
 
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
+from tai42_skeleton.states.outbox.models import OutboxRow
 from tai42_skeleton.states.service import pending_saves as pending_mod
 
 from .conftest import OutboxBed, execute
@@ -66,7 +67,7 @@ async def test_the_outstanding_filter_lists_every_save_not_yet_applied_failed_on
 async def test_get_answers_the_save_or_none(bed: OutboxBed) -> None:
     row_id = await bed.enqueue(bed.write(bed.subject(), [{"op": "set", "path": ["n"], "value": 1}]))
     row = await bed.svc.get_pending_save(row_id)
-    assert row is not None
+    assert isinstance(row, OutboxRow)
     assert row.status == "pending"
     assert row.states == [bed.state]
     await execute("DELETE FROM state_outbox WHERE id = %s", (row_id,))
@@ -79,6 +80,23 @@ async def test_a_retry_of_a_save_that_is_not_failed_requeues_nothing(bed: Outbox
     assert outcome.requeued is False
     assert outcome.row is None
     assert await bed.status(row_id) == "pending"
+
+
+async def test_a_retried_saves_apply_latency_counts_from_its_retry(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A save failed for good two days ago; the operator's retry makes it applicable again now.
+    row_id = await bed.enqueue(bed.write(bed.subject(), [{"op": "set", "path": ["n"], "value": 1}]))
+    await bed.fail(row_id)
+    await execute(
+        "UPDATE state_outbox SET applicable_at = clock_timestamp() - interval '2 days' WHERE id = %s", (row_id,)
+    )
+    latencies: list[float] = []
+    monkeypatch.setattr(outbox_metrics().apply_latency_seconds, "observe", latencies.append)
+    outcome = await bed.svc.retry_pending_save(row_id)
+    assert outcome.requeued is True
+    assert len(latencies) == 1
+    assert latencies[0] < 60
 
 
 async def test_a_discard_drops_a_failed_save_for_good_and_tells_the_operators(

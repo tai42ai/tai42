@@ -8,9 +8,8 @@ op-idempotency ledger, the guard filter). Off the serving loop — as here — t
 save's records inline before it returns. Covers: a refused apply lands nothing and holds its
 subjects; a staged batch commits once; a re-staged ``op_id`` in a later unit answers
 ``applied=False``; discard vs commit; a read after a staged update sees the staged value (the
-``read`` door and a template program); a nested savepoint failure rolls back only its own
-writes; a staged/applied divergence is reported by the applier; an unresolved unit is discarded at
-teardown.
+``read`` door and a template program); a staged/applied divergence is reported by the applier; an
+unresolved unit is discarded at teardown.
 """
 
 from __future__ import annotations
@@ -301,44 +300,6 @@ async def test_an_apply_whose_ledger_moved_reports_the_divergence(
     assert view.data == {"n": 9}  # the replay found k1 in the ledger and wrote nothing
 
 
-async def test_savepoint_failure_rolls_back_only_its_own_writes(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await unit.stage([_write(_subject(), [_set("n", 1)])])
-
-        async def _failing_child() -> None:
-            async with unit.savepoint():
-                await unit.stage([_write(_subject(), [_set("note", "child")])])
-                mid = await svc.read("notes", _subject())
-                assert mid is not None
-                assert mid.data == {"n": 1, "note": "child"}
-                raise RuntimeError("child failed")
-
-        with pytest.raises(RuntimeError, match="child failed"):
-            await _failing_child()
-        # The child's delta is gone; the parent's write survives.
-        after = await svc.read("notes", _subject())
-        assert after is not None
-        assert after.data == {"n": 1}
-        result = await unit.commit()
-    assert [r.applied for r in result.results] == [True]
-    view = await svc.read("notes", _subject())
-    assert view is not None
-    assert view.data == {"n": 1}
-
-
-async def test_savepoint_success_keeps_its_writes(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await unit.stage([_write(_subject(), [_set("n", 1)])])
-        async with unit.savepoint():
-            await unit.stage([_write(_subject(), [_set("note", "kept")])])
-        await unit.commit()
-    view = await svc.read("notes", _subject())
-    assert view is not None
-    assert view.data == {"n": 1, "note": "kept"}
-
-
 async def test_stage_empty_ops_is_not_applied(svc: StatesService) -> None:
     await svc.put_declaration(_decl())
     async with svc.open_unit() as unit:
@@ -357,9 +318,6 @@ async def test_a_closed_unit_raises_the_typed_closed_error(svc: StatesService, c
             await unit.stage([_write(_subject(), [_set("n", 2)])])
         with pytest.raises(StateUnitClosedError, match=message):
             await unit.stage_replace("notes", _subject(), {"n": 2}, _ORIGIN)
-        with pytest.raises(StateUnitClosedError, match=message):
-            async with unit.savepoint():
-                pass
         with pytest.raises(StateUnitClosedError, match=message):
             await unit.commit()
         with pytest.raises(StateUnitClosedError, match=message):

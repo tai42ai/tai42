@@ -18,46 +18,10 @@ its lifetime, so a detached continuation stays attributed to the invoked tool.
 from __future__ import annotations
 
 from contextvars import ContextVar, Token
-from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, InstanceOf
+from pydantic import BaseModel, ConfigDict
 
 from tai42_contract.states.binding import StateBinding
-
-
-class ResultRefused(Exception):  # noqa: N818 (a control-flow signal, not an *Error condition)
-    """A run's result does not meet the shape the door declared for it.
-
-    Raised by a :class:`ResultCheck`. ``reason`` is the door's own text, opaque to the runtime that
-    applies the check: it carries it as the run's failure and never reads it.
-    """
-
-    def __init__(self, reason: str) -> None:
-        """Carry the door's ``reason`` for refusing the result."""
-        super().__init__(reason)
-        self.reason = reason
-
-
-@runtime_checkable
-class ResultCheck(Protocol):
-    """A door's declared check of the result a run it started hands back.
-
-    Awaited with the run's result value; returns nothing when the result meets the door's declared
-    shape and raises :class:`ResultRefused` when it does not.
-    """
-
-    async def __call__(self, result: Any, /) -> None:
-        """Check ``result``; raise :class:`ResultRefused` when it does not meet the declared shape."""
-        ...
-
-
-def result_refused_outcome(reason: str) -> dict[str, Any]:
-    """The opaque FAILED outcome of a run whose door's :class:`ResultCheck` refused its result.
-
-    Carried on :class:`~tai42_contract.interactions.RunTerminalFailed` and recorded whole; it holds
-    the door's refusal text.
-    """
-    return {"tai42:result_refused": True, "reason": reason}
 
 
 class ToolInvocation(BaseModel):
@@ -72,17 +36,12 @@ class ToolInvocation(BaseModel):
     which carries it forward across its own re-deposit and merges it with the
     dispatched preset's own binding before applying it around the run. The contract
     interprets nothing about it — a logic-free carrier.
-
-    ``result_check`` is the OPTIONAL :class:`ResultCheck` a door may declare when it initiates
-    a run; the executing runtime applies it to the run's result before it commits any staged
-    write. The contract interprets nothing about it either.
     """
 
     model_config = ConfigDict(frozen=True)
 
     tool_name: str
     state_binding: StateBinding | None = None
-    result_check: InstanceOf[ResultCheck] | None = None
 
 
 _current_tool_invocation: ContextVar[ToolInvocation | None] = ContextVar("tai42_current_tool_invocation", default=None)
@@ -112,11 +71,8 @@ def reset_current_tool_invocation(token: Token[ToolInvocation | None]) -> None:
 
 
 __all__ = [
-    "ResultCheck",
-    "ResultRefused",
     "ToolInvocation",
     "current_tool_invocation",
     "reset_current_tool_invocation",
-    "result_refused_outcome",
     "set_current_tool_invocation",
 ]

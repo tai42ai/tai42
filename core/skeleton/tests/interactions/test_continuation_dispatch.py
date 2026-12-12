@@ -437,7 +437,6 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
         reply_to_medium_message_id,
         params,
         mark_detached=True,
-        result_check=None,
     ):
         started.set()
         await release.wait()
@@ -568,7 +567,6 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
         reply_to_medium_message_id,
         params,
         mark_detached=True,
-        result_check=None,
     ):
         await release.wait()
         return SuspendedInteraction(interaction_id=interaction_id)

@@ -355,7 +355,7 @@ class AppStates(Protocol):
         served from (read-your-writes within the scope, the store's committed document to every
         other scope). The caller ``commit``s or ``discard``s the unit; a unit left unresolved when
         the block exits (a clean exit or a raised exception) is discarded at teardown and the
-        discard is logged. Nested runs join the outermost unit through :meth:`StateUnit.savepoint`.
+        discard is logged.
         """
         ...
 

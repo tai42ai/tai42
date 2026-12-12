@@ -1220,7 +1220,6 @@ async def test_async_park_callback_door_answerable_through_the_retention_horizon
         reply_to_medium_message_id,
         params,
         mark_detached=True,
-        result_check=None,
     ):
         resumed.append(answer)
         return SuspendedInteraction(interaction_id=interaction_id)

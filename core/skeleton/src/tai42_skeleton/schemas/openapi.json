@@ -4821,6 +4821,11 @@
             "default": null,
             "title": "Provider Message Id"
           },
+          "reply_pending": {
+            "default": false,
+            "title": "Reply Pending",
+            "type": "boolean"
+          },
           "route_missing": {
             "default": false,
             "title": "Route Missing",
@@ -18058,7 +18063,7 @@
         "type": "object"
       },
       "StatePendingSave": {
-        "description": "One outstanding pending state save, without its record data or call arguments.\n\n``status`` is ``pending`` (records not yet applied), ``calls`` (records applied, calls queued),\n``running`` (a call is running) or ``failed`` (held until an operator retries or discards it;\n``failed_phase`` says which part failed).",
+        "description": "One outstanding pending state save, without its record data or call arguments.\n\n``status`` is ``awaiting_outcome`` (writes and calls a conversation turn holds until its reply\nreaches its first announced delivery status; an operator may discard it), ``parked`` (what a\nturn that parked held, waiting for the resumed turn's reply and holding nothing up meanwhile; an\noperator may discard it), ``pending`` (records not yet applied), ``calls`` (records applied,\ncalls queued), ``running`` (a call is running) or ``failed`` (held until an operator retries or\ndiscards it; ``failed_phase`` says which part failed). ``landed_status`` is the delivery status\na held save was released with, ``null`` for any other save.",
         "properties": {
           "attempts": {
             "title": "Attempts",
@@ -18107,6 +18112,17 @@
             "title": "Id",
             "type": "string"
           },
+          "landed_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Landed Status"
+          },
           "last_error": {
             "anyOf": [
               {
@@ -18138,6 +18154,8 @@
           },
           "status": {
             "enum": [
+              "awaiting_outcome",
+              "parked",
               "pending",
               "calls",
               "running",
@@ -18157,6 +18175,7 @@
         "required": [
           "id",
           "status",
+          "landed_status",
           "run_id",
           "states",
           "subjects",
@@ -18260,8 +18279,12 @@
         "type": "object"
       },
       "StatePendingSavesPage": {
-        "description": "One page of pending saves, newest first, with the totals of every outstanding and every failed save.\n\n``next_cursor`` is the cursor the next page reads from, ``null`` on the last page.",
+        "description": "One page of pending saves, newest first, with the totals of every outstanding, failed, awaiting and parked save.\n\n``outstanding`` counts every save, the failed, awaiting and parked ones included. ``next_cursor`` is the\ncursor the next page reads from, ``null`` on the last page.",
         "properties": {
+          "awaiting_outcome": {
+            "title": "Awaiting Outcome",
+            "type": "integer"
+          },
           "failed": {
             "title": "Failed",
             "type": "integer"
@@ -18287,13 +18310,19 @@
           "outstanding": {
             "title": "Outstanding",
             "type": "integer"
+          },
+          "parked": {
+            "title": "Parked",
+            "type": "integer"
           }
         },
         "required": [
           "items",
           "next_cursor",
           "outstanding",
-          "failed"
+          "failed",
+          "awaiting_outcome",
+          "parked"
         ],
         "title": "StatePendingSavesPage",
         "type": "object"
@@ -18919,7 +18948,7 @@
       },
       "StateUpdate-Input": {
         "additionalProperties": false,
-        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression. Frozen.",
+        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression.\n\n``on`` says when the update applies. ``result`` (the default) applies it over the run's result\nafter a clean terminal. ``outcome`` holds it until the conversation turn's reply reaches its\nfirst announced delivery status, then applies it with that status set on the program's input\nobject under :data:`OUTCOME_STATUS_KEY`; it names a ``template_jq`` program, and its input must\nbe an object that does not carry that key itself. Frozen.",
         "properties": {
           "adapter": {
             "anyOf": [
@@ -18985,6 +19014,15 @@
                 }
               ]
             }
+          },
+          "on": {
+            "default": "result",
+            "enum": [
+              "result",
+              "outcome"
+            ],
+            "title": "On",
+            "type": "string"
           },
           "op_id": {
             "anyOf": [
@@ -19033,7 +19071,7 @@
       },
       "StateUpdate-Output": {
         "additionalProperties": false,
-        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression. Frozen.",
+        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression.\n\n``on`` says when the update applies. ``result`` (the default) applies it over the run's result\nafter a clean terminal. ``outcome`` holds it until the conversation turn's reply reaches its\nfirst announced delivery status, then applies it with that status set on the program's input\nobject under :data:`OUTCOME_STATUS_KEY`; it names a ``template_jq`` program, and its input must\nbe an object that does not carry that key itself. Frozen.",
         "properties": {
           "adapter": {
             "anyOf": [
@@ -19099,6 +19137,15 @@
                 }
               ]
             }
+          },
+          "on": {
+            "default": "result",
+            "enum": [
+              "result",
+              "outcome"
+            ],
+            "title": "On",
+            "type": "string"
           },
           "op_id": {
             "anyOf": [
@@ -38693,7 +38740,7 @@
     },
     "/api/state-pending-saves": {
       "get": {
-        "description": "Outstanding pending state saves newest first, with the outstanding and failed totals.\n\n``status`` ``failed`` lists the failed saves only; ``outstanding`` (or none) lists every save\nstill outstanding. A page holds at most ``limit`` saves; ``cursor`` continues from a page's\n``next_cursor``.",
+        "description": "Outstanding pending state saves newest first, with the outstanding, failed, awaiting-outcome and parked totals.\n\n``status`` ``failed`` lists the failed saves only; ``awaiting_outcome`` the saves holding what\nconversation turns hold until their replies reach their first announced delivery status;\n``parked`` the saves holding what turns that parked held, which wait for the resumed turn's reply\nand hold nothing up meanwhile; ``outstanding`` (or none) every save still outstanding. A page\nholds at most ``limit`` rows; ``cursor`` continues from a page's ``next_cursor``.",
         "operationId": "get_api_state_pending_saves",
         "responses": {
           "200": {
@@ -38758,7 +38805,7 @@
     },
     "/api/state-pending-saves/{id}": {
       "delete": {
-        "description": "Drop a failed pending save for good: its record writes and deferred calls are never applied.",
+        "description": "Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.\n\nThe dropped save is never applied.",
         "operationId": "delete_api_state_pending_saves_id",
         "parameters": [
           {
@@ -38845,7 +38892,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Discard a failed pending state save",
+        "summary": "Discard a failed pending state save or one held for a reply's outcome",
         "tags": [
           "states"
         ],

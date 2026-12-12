@@ -75,6 +75,59 @@ async def e2e_tool_target_park(
     RPUSHes the parked interaction id onto ``e2e:rec:tool_target_park:{marker}`` (so a spec that
     minted ``marker`` reads back which interaction this turn parked on, and that the turn ran to
     the park at all — the silent turn's completion barrier)."""
+    return await _park_on_ask(
+        marker,
+        channel=channel,
+        recipient=recipient,
+        answer_format=answer_format,
+        schema=schema,
+        on_expiry=on_expiry,
+        on_mismatch=on_mismatch,
+    )
+
+
+@tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
+async def e2e_tool_target_hold_and_park(marker: str, state: str, program: str) -> object:
+    """Hold a ``program`` write on ``state`` for the turn's reply, then park as ``e2e_tool_target_park`` does.
+
+    The write hands ``program`` the input ``{"label": "asked"}`` on the turn's thread subject; it is
+    held in one committed unit until the turn's reply reaches its first announced delivery status,
+    which then joins the input as ``status``. The turn lands with its reply pending, so the held
+    write waits for the reply the answer's resume sends.
+    """
+    from tai42_contract.states.models import StateBatchWrite, StateSubject, WriteOrigin
+    from tai42_kit.utils.state_context import current_state_context
+
+    context = current_state_context()
+    if context is None or context.turn_id is None or "thread" not in context.candidates.by_kind:
+        raise RuntimeError("e2e_tool_target_hold_and_park ran outside a conversation turn on a thread")
+    candidates = context.candidates
+    subject = StateSubject(
+        target_kind=candidates.target_kind,
+        target_name=candidates.target_name,
+        kind="thread",
+        key=candidates.by_kind["thread"],
+    )
+    write = StateBatchWrite(
+        state=state, subject=subject, template_jq=program, input={"label": "asked"}, origin=WriteOrigin(consumer="e2e")
+    )
+    async with tai42_app.states.open_unit() as unit:
+        await unit.stage([], on_outcome=[write])
+        await unit.commit()
+    return await _park_on_ask(marker)
+
+
+async def _park_on_ask(
+    marker: str,
+    *,
+    channel: str | None = None,
+    recipient: str | None = None,
+    answer_format: str = "text",
+    schema: dict[str, Any] | None = None,
+    on_expiry: str = "kill",
+    on_mismatch: str = "retry",
+) -> object:
+    """Park on ``ask`` with ``e2e_tool_target_deliver`` as the resume continuation; record the park under ``marker``."""
     from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
     from typing import cast
@@ -89,7 +142,7 @@ async def e2e_tool_target_park(
     # means the door wired none — fail loud rather than park with no path back.
     address = get_park_completion()
     if address.tool is None or address.thread_id is None or "route_name" not in (address.context or {}):
-        raise RuntimeError("e2e_tool_target_park ran with no park-completion binding from the conversation door")
+        raise RuntimeError("the tool-target park ran with no park-completion binding from the conversation door")
 
     with driving_as(continuation="e2e_tool_target_deliver"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=_TOOL_TARGET_PARK_EXPIRY_SECONDS)

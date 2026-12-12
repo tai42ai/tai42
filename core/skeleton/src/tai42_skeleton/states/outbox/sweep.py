@@ -19,11 +19,11 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 from .apply import apply_row, in_flight_tasks, run_calls
 from .drain import live_states_service
 from .metrics import outbox_metrics
+from .models import ROW_STATUSES
 
 logger = logging.getLogger(__name__)
 
 _BATCH = 100
-_STATUSES = ("pending", "calls", "running", "failed")
 
 _sweep_task: asyncio.Task[None] | None = None
 
@@ -36,7 +36,7 @@ async def sweep_pass() -> None:
         await apply_row(service, row_id)
     for row_id in await store.outbox_due_calls(_BATCH):
         await run_calls(service, row_id)
-    counts: dict[str, tuple[int, datetime | None]] = dict.fromkeys(_STATUSES, (0, None))
+    counts: dict[str, tuple[int, datetime | None]] = dict.fromkeys(ROW_STATUSES, (0, None))
     for status, rows, oldest in await store.outbox_status_counts():
         counts[status] = (rows, oldest)
     metrics = outbox_metrics()

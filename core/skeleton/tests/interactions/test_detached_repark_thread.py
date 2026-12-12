@@ -71,6 +71,7 @@ async def _drive_detached(wired, address: DeliveryAddress) -> None:
         reply_to_medium_message_id=None,
         params=None,
         park_context=None,
+        resumer_context=None,
         park_asked_by=("probe_driver",),
         delivery=address,
         run_delivery_id="run-1",

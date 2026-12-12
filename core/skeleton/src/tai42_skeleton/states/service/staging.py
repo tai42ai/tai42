@@ -108,6 +108,8 @@ def staged_from_outbox(
         staged = by_subject.get(_subject_id(state, subject))
         if staged is None:
             raise ValueError(f"the outbox row names no subject entry for state {state!r} subject {subject}")
+        if item.ledger is None or item.row is None or item.provisional is None:
+            raise ValueError(f"the outbox item for state {state!r} subject {subject} carries no stage record")
         writes.append(write)
         records.append(
             StagedItemRecord(

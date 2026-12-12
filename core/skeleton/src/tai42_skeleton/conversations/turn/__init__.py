@@ -22,10 +22,8 @@ from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 from tai42_skeleton.conversations.turn.completion_delivery import (
     COMPLETION_TOOL_NAME,
     DELIVER_TOOL_COMPLETION_NAME,
-    agent_completion_check,
     deliver_agent_completion,
     deliver_tool_completion,
-    tool_completion_check,
 )
 from tai42_skeleton.conversations.turn.errors import (
     CompletionDeliveryError,
@@ -56,12 +54,10 @@ __all__ = [
     "ThreadNotFoundError",
     "UnauthenticatedApiCallerError",
     "accept",
-    "agent_completion_check",
     "deliver_agent_completion",
     "deliver_tool_completion",
     "operator_send",
     "redrive_accepted",
     "submit_api_message",
     "submit_event",
-    "tool_completion_check",
 ]

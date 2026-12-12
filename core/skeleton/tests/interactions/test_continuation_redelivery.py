@@ -63,7 +63,6 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
         reply_to_medium_message_id,
         params,
         mark_detached=True,
-        result_check=None,
     ):
         attempts["n"] += 1
         if attempts["n"] == 1:

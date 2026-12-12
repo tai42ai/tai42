@@ -14,18 +14,19 @@ A write door (``replace``/``apply``, and ``merge`` through ``apply``) that runs 
 ambient unit STAGES into it rather than touching the store, exactly as the read seam serves staged
 subjects — so a step's writes read back within the scope and roll back with a discard. A
 ``conn``-threaded write always goes to the store. ``defer_call`` stages a call to run after the
-unit's writes apply.
+unit's writes apply. ``stage``'s ``on_outcome`` writes, all or nothing with the batch it projects,
+and ``defer_call_on_outcome``'s calls are held until the conversation turn's reply reaches its first
+announced delivery status (:mod:`tai42_skeleton.states.service.outcome_hold`).
 
 ``commit`` writes every staged write and deferred call durably as ONE pending save
 (:mod:`tai42_skeleton.states.outbox`) and returns the provisional results; the save is applied
-after the caller returns through :meth:`StatesService._commit_writes`: per subject, the already
+after the caller returns through :meth:`StatesService._commit_writes`; what is held for the
+outcome is written in the same transaction, as a row awaiting it. Per subject, the already
 validated projected document is written under a compare-and-set on the base ``seq`` and the
 declaration ``version`` it was staged under; a moved base, a moved version or a ledger conflict
 replays that subject's writes through the store's apply path instead, validated once per staged
 batch. ``discard`` drops the staging. A unit neither committed nor discarded when its scope ends
-is discarded at teardown and the discard is logged. A savepoint nests: writes and calls staged
-inside it are kept on a clean exit and dropped on an exception, only the child's staging rolling
-back.
+is discarded at teardown and the discard is logged.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from tai42_skeleton.states.paths import apply_ops as apply_path_ops
 from tai42_skeleton.states.paths import partition_guarded, validate_op
 from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.service.base import _StatesServiceBase
+from tai42_skeleton.states.service.outcome_hold import OutcomeHold
 from tai42_skeleton.states.service.staging import StagedItemRecord, StagedReplace, outbox_item
 from tai42_skeleton.states.store.trace import _refuse_composing_shape, guard_skip_rows, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.writes import ProjectedWrite
@@ -90,8 +92,9 @@ class _StateUnit:
 
     Holds the ordered staged writes with their stage records, the per-subject projected document
     and its provisional sequence, the base committed views read once per touched subject, the
-    per-state apply context (declaration version, subject kinds, entry), and the ``op_id`` set that
-    makes a staged replay answer ``applied=False``. Not thread-safe: one unit belongs to one scope,
+    per-state apply context (declaration version, subject kinds, entry), the ``op_id`` set that
+    makes a staged replay answer ``applied=False``, the deferred calls and the writes held for the
+    reply's outcome. Not thread-safe: one unit belongs to one scope,
     driven from one task.
     """
 
@@ -107,6 +110,7 @@ class _StateUnit:
         self._last_seq = 0.0
         self._batches = 0
         self._calls: list[OutboxCall] = []
+        self._outcome = OutcomeHold(service)
         self._closed = False
 
     # -- lifecycle guards ----------------------------------------------------
@@ -137,8 +141,14 @@ class _StateUnit:
         }
 
     # -- staging -------------------------------------------------------------
-    async def stage(self, writes: list[StateBatchWrite]) -> list[ApplyResult]:
-        """Project ``writes`` as one batch; validate each touched subject's document once; all or nothing."""
+    async def stage(
+        self, writes: list[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
+    ) -> list[ApplyResult]:
+        """Project ``writes`` as one batch and hold ``on_outcome`` for the turn's reply; all or nothing.
+
+        Each touched subject's document is validated once. The hold runs last and changes nothing
+        until every held write is validated, so a refused hold leaves only the projection to roll back.
+        """
         self._ensure_open()
         snapshot = self._snapshot()
         batch = self._next_batch()
@@ -155,6 +165,8 @@ class _StateUnit:
             for key, (state, subject) in touched.items():
                 _version, _kinds, entry = await self._apply_context(state)
                 validate_document(entry.validator, self._projected[key], where=_subject_where(state, subject))
+            if on_outcome:
+                await self._outcome.hold(list(on_outcome), self._apply_context)
         except BaseException:
             self._restore(snapshot)
             raise
@@ -315,12 +327,21 @@ class _StateUnit:
         """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
 
         The registered ``tool`` call kind captures it with the caller's identity, state context,
-        run attribution and trace; it is dropped with the unit on discard and with a savepoint on
-        its rollback.
+        run attribution and trace; it is dropped with the unit on discard.
         """
         self._ensure_open()
         payload = await deferred_call_kind("tool").capture(tool, arguments)
         self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload, run_id=run_id))
+
+    # -- calls held for the reply's outcome ----------------------------------
+    async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None) -> None:
+        """Capture a call of ``tool`` with ``arguments`` to run when this turn's reply reaches its first status.
+
+        That status is handed in the arguments under ``status``. Captured as :meth:`defer_call`
+        captures; dropped with the unit on discard; written at commit, in the pending save's transaction.
+        """
+        self._ensure_open()
+        await self._outcome.hold_call(tool, arguments, run_id=run_id)
 
     # -- commit / discard ----------------------------------------------------
     def pending_save(self) -> tuple[list[OutboxItem], list[OutboxSubject], list[OutboxCall], list[ApplyResult]]:
@@ -347,13 +368,22 @@ class _StateUnit:
         from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_pending_save
 
         items, subjects, calls, provisional = self.pending_save()
-        row_id = await insert_pending_save(self._service, items, subjects, calls)
+        held = self._outcome.sets
+        outcome_writes = self._outcome.write_count()
+        outcome_calls = self._outcome.call_count()
+        row_id = await insert_pending_save(self._service, items, subjects, calls, held=held)
         self._closed = True
         self._clear()
         if row_id is None:
-            return UnitCommitResult(results=provisional)
+            return UnitCommitResult(results=provisional, outcome_writes=outcome_writes, outcome_calls=outcome_calls)
         await dispatch_pending_save(self._service, row_id, has_records=bool(items), has_calls=bool(calls))
-        return UnitCommitResult(results=provisional, outbox_id=str(row_id), deferred_calls=len(calls))
+        return UnitCommitResult(
+            results=provisional,
+            outbox_id=str(row_id),
+            deferred_calls=len(calls),
+            outcome_writes=outcome_writes,
+            outcome_calls=outcome_calls,
+        )
 
     async def discard(self) -> None:
         self._ensure_open()
@@ -372,32 +402,29 @@ class _StateUnit:
         )
         if self._calls:
             logger.warning("states unit of work: %d deferred call(s) dropped with it", len(self._calls))
+        if self._outcome.write_count() or self._outcome.call_count():
+            logger.warning(
+                "states unit of work: %d write(s) and %d call(s) held for the reply's outcome dropped with it",
+                self._outcome.write_count(),
+                self._outcome.call_count(),
+            )
         self._clear()
 
     def _clear(self) -> None:
         self._calls.clear()
+        self._outcome.clear()
         self._staged.clear()
         self._records.clear()
         self._staged_op_ids.clear()
         self._projected.clear()
         self._proj_seq.clear()
 
-    # -- savepoint -----------------------------------------------------------
-    @asynccontextmanager
-    async def savepoint(self) -> AsyncIterator[None]:
-        self._ensure_open()
-        snapshot = self._snapshot()
-        try:
-            yield
-        except BaseException:
-            self._restore(snapshot)
-            raise
-
+    # -- refused-batch rollback ----------------------------------------------
     def _snapshot(self) -> dict[str, Any]:
+        """The staging a refused batch rolls back to."""
         return {
             "staged": len(self._staged),
             "records": len(self._records),
-            "calls": len(self._calls),
             "projected": dict(self._projected),
             "proj_seq": dict(self._proj_seq),
             "op_ids": set(self._staged_op_ids),
@@ -409,7 +436,6 @@ class _StateUnit:
     def _restore(self, snapshot: dict[str, Any]) -> None:
         del self._staged[snapshot["staged"] :]
         del self._records[snapshot["records"] :]
-        del self._calls[snapshot["calls"] :]
         self._projected = snapshot["projected"]
         self._proj_seq = snapshot["proj_seq"]
         self._staged_op_ids = snapshot["op_ids"]

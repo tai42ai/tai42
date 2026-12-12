@@ -2,24 +2,20 @@
 
 A turn resolves to exactly one of a silent no-reply, an answered reply, a failure, or a
 yield to a newer turn; these are the shapes plus the helpers that build an answer part, the
-client-safe error text, the line a failed turn delivers, the serialized form of an agent's
-structured final, and a turn's mapping read as the declared check of its run's result.
+client-safe error text, the line a failed turn delivers, and the serialized form of an agent's
+structured final.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Literal
 
 from tai42_contract.conversations import AnswerPart, ConversationRoute, ReplyTexts, joined_answer_text
 from tai42_contract.interactions import RunTerminalFailed
-from tai42_contract.tools import ResultCheck, ResultRefused
 
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
 
 # Client-safe text for a failed turn; the internal detail goes to the record's ``error``.
 _ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
@@ -41,14 +37,11 @@ class _SilentOutcome:
     On the channel door nothing is ever sent (terminal ``silent``); on the api door an explicit
     silent marker is delivered through the durable machine.
 
-    ``note`` is an OPTIONAL internal detail (recorded, never delivered) that names WHY the
-    turn is silent when that is worth keeping — set for a turn that went silent because the
-    run PAUSED with its reply still pending, so the record reads as not-yet-answered rather
-    than a plain designed no-reply. ``None`` for an ordinary silent outcome, which records no
-    detail.
+    ``reply_pending`` is ``True`` for a turn that went silent because its visit left the target
+    parked: the turn's reply is the record of the run's later answer, not this one.
     """
 
-    note: str | None = None
+    reply_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -171,22 +164,6 @@ def _terminal_failure(exc: RunTerminalFailed) -> _FailedOutcome:
     :func:`failed_outcome_detail`, never read key by key.
     """
     return _FailedOutcome(error=failed_outcome_detail(exc.outcome), reply=exc.reply)
-
-
-def outcome_check(mapping: Callable[[Any], Awaitable[_ToolOutcome]]) -> ResultCheck:
-    """A turn's ``mapping`` of its run's result, read as the door's declared check of that result.
-
-    The check refuses exactly what the mapping turns into a failed outcome, with the failure's
-    ``error`` text as the :class:`~tai42_contract.tools.ResultRefused` reason, so a result the turn
-    would fail on is refused before anything commits it.
-    """
-
-    async def check(result: Any, /) -> None:
-        outcome = await mapping(result)
-        if isinstance(outcome, _FailedOutcome):
-            raise ResultRefused(outcome.error)
-
-    return check
 
 
 def _pairing_reply(text: str) -> _ResolvedOutcome:

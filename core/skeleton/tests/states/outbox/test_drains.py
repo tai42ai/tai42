@@ -25,9 +25,10 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.states.db import STATES_COMPONENT
+from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.keys import record_key
 
-from .conftest import OutboxBed, execute, set_states_env
+from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, set_states_env
 
 pytestmark = pytest.mark.integration
 
@@ -153,7 +154,7 @@ async def test_the_skipping_scans_serve_committed_data_and_name_the_held_saves(
     held_ids = {(h["save_id"], h["held_by"]) for h in page["held"]}
     assert held_ids == {(str(failed), str(failed)), (str(held), str(failed))}
     assert found["held"] == page["held"] == stats["held"]
-    assert f"list_subjects on state {bed.state!r} skipped 2 subject(s) held by failed pending save(s) ['{failed}']" in (
+    assert f"list_subjects on state {bed.state!r} skipped 2 subject(s) held by pending save(s) ['{failed}']" in (
         caplog.text
     )
 
@@ -305,6 +306,57 @@ async def test_a_save_enqueued_between_the_drain_and_the_guard_refuses_the_re_de
 async def _message_of(bed: OutboxBed) -> str:
     rows = await execute("SELECT id FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (bed.state,))
     return str([r[0] for r in rows])
+
+
+# -- a save awaiting its reply's outcome -----------------------------------------------------------
+
+
+async def test_a_read_waits_for_a_held_outcome_and_serves_its_mark_once_released(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_POLL_SECONDS="0.02")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    reader = asyncio.create_task(marks.svc.read(marks.state, marks.subject()))
+    await asyncio.sleep(0.2)
+    assert not reader.done()
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    record = await asyncio.wait_for(reader, 5)
+    assert record is not None
+    assert record.data == {"m": {"note": "asked:delivered", "n": 1}}
+
+
+async def test_a_read_on_a_held_outcome_past_the_deadline_times_out_naming_it(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    with pytest.raises(StatePendingSaveTimeoutError, match=f"pending save {row} after 0.3s"):
+        await marks.svc.read(marks.state, marks.subject())
+
+
+async def test_a_skipping_scan_names_a_save_still_awaiting_its_outcome_past_the_deadline(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    page = await marks.svc.list_subjects(marks.state)
+    assert [(h["save_id"], h["held_by"]) for h in page["held"]] == [(str(row), str(row))]
+
+
+async def test_the_target_drain_names_a_save_still_awaiting_its_outcome_past_the_deadline(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    lines = await marks.svc.drain_target_saves("tool", "relay")
+    assert lines == [f"pending state save {row} under target tool/relay is still awaiting its reply's outcome"]
 
 
 # -- the target drain (the conversation reset's forget) --------------------------------------------

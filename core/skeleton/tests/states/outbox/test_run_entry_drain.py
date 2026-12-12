@@ -18,10 +18,11 @@ from tai42_contract.states.models import StateContext, SubjectCandidates
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
 
-from .conftest import OutboxBed, execute, set_states_env
+from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
 pytestmark = pytest.mark.integration
 
@@ -193,3 +194,87 @@ async def test_a_running_call_past_the_deadline_times_out_naming_it(
     with _door("A"), pytest.raises(StatePendingSaveTimeoutError, match=f"still has pending save {row} after 0.3s"):
         async with run_entry_drain():
             pass
+
+
+# -- a save awaiting its reply's outcome -----------------------------------------------------------
+
+
+async def _awaiting_row(marks: OutboxBed) -> tuple[str, int]:
+    """A turn holding one mark for its reply's outcome, and its awaiting row's id."""
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    return turn, row
+
+
+async def test_the_entry_waits_for_a_held_outcome_and_reads_its_mark_once_released(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_POLL_SECONDS="0.02")
+    turn, _row = await _awaiting_row(marks)
+    seen: list[Any] = []
+
+    async def _enter() -> None:
+        with on_turn(None, door="api"):
+            async with run_entry_drain():
+                seen.append(await marks.svc.read(marks.state, marks.subject()))
+
+    waiter = asyncio.create_task(_enter())
+    await asyncio.sleep(0.2)
+    assert seen == []
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    await asyncio.wait_for(waiter, 5)
+    assert [record.data for record in seen] == [{"m": {"note": "asked:delivered", "n": 1}}]
+
+
+async def test_a_held_outcome_past_the_deadline_times_out_naming_it(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    _turn, row = await _awaiting_row(marks)
+    with on_turn(None, door="api"), pytest.raises(StatePendingSaveTimeoutError, match=f"pending save {row} after 0.3s"):
+        async with run_entry_drain():
+            pytest.fail("the body must not run before the outcome")
+
+
+async def test_a_waiting_entry_enters_at_once_when_the_held_turn_parks(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="30", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.02")
+    turn, _row = await _awaiting_row(marks)
+    seen: list[Any] = []
+
+    async def _enter() -> None:
+        with on_turn(None, door="api"):
+            async with run_entry_drain():
+                seen.append(await marks.svc.read(marks.state, marks.subject()))
+
+    waiter = asyncio.create_task(_enter())
+    await asyncio.sleep(0.2)
+    assert seen == []
+    # The holding turn lands with its reply pending: what it held parks and holds up nothing.
+    assert await outcome_mod.park_outcome_writes(turn) == 1
+    await asyncio.wait_for(waiter, 5)
+    assert seen == [None]
+
+
+async def test_a_waiting_entry_raises_at_once_when_the_released_save_fails(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="30", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.02")
+    turn, row = await _awaiting_row(marks)
+
+    async def _enter() -> None:
+        with on_turn(None, door="api"):
+            async with run_entry_drain():
+                pytest.fail("the body must not run on a failed save")
+
+    waiter = asyncio.create_task(_enter())
+    await asyncio.sleep(0.2)
+    # The program the held write names is gone by the time the outcome lands: its apply fails.
+    template = (await marks.svc.served_declaration(marks.state))["attachments"][0]["template"]
+    await marks.svc.detach(marks.state, template)
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    with pytest.raises(StatePendingSaveFailedError) as raised:
+        await asyncio.wait_for(waiter, 5)
+    assert raised.value.extra == {"save_id": str(row)}

@@ -19,7 +19,8 @@ Per kill, in order:
   returns. A raise here propagates to the door;
 * the revoke of every OTHER park of the run, read off the run index (``run_members``), the same
   way — so every park of the run is revoked before any driver is told;
-* the completion of each revoked park's kill-due record: every key of it — the park id and each
+* the completion of each revoked park's kill-due record: what its park turn held for the run's
+  reply finished unmade (the run ends without one); every key of it — the park id and each
   chained-call key of its lineage — fired once through the kit kill seam (``fire_park_killed``),
   where each driver ends the step that key belongs to and resumes and notifies nobody;
   then the run's single terminal delivered through the platform ladder (``_deliver_terminal``),
@@ -46,6 +47,7 @@ from tai42_kit.interactions.park_kill import ParkKillNotReadyError, fire_park_ki
 
 from tai42_skeleton.channels.withdraw import withdraw_channel_delivery
 from tai42_skeleton.interactions.continuation import _deliver_terminal
+from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_ANY, InteractionStore, KillDue, PruneResult
 
@@ -128,6 +130,7 @@ async def _revoke(
         recipient=target.recipient,
         sender_identity=target.sender_identity,
         continuation_tool=target.continuation_tool,
+        turn_id=target.turn_id,
         # A generous TTL backstop; the record's own ``deadline_ms`` (one horizon out) governs the
         # reaper's give-up while the record still stands, so ``run_delivery_id`` is readable then.
         kill_due_ttl=2 * horizon,
@@ -161,20 +164,24 @@ async def _revoke(
         recipient=target.recipient,
         sender_identity=target.sender_identity,
         continuation_tool=target.continuation_tool,
+        turn_id=target.turn_id,
     )
     return result, due
 
 
 async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired: set[str]) -> None:
-    """Fire every key of ``due`` not yet in ``fired``, deliver the run's terminal, clear the record.
+    """Finish the park turn's held writes, fire every key of ``due`` not yet in ``fired``, deliver, clear.
 
-    The keys are the park id (fired with its ``continuation_tool``, so the driver that binds it
-    must own it) and each chained-call key of its lineage, nearest ancestor first (fired with no
-    tool: some parking driver must own it). A key joins ``fired`` only once every handler
-    returned, so a pass never fires a key twice and a raise leaves it to the redelivery. The
-    terminal is keyed by the run's ``completion_id``, so it lands once across every record of the
-    run. A raise propagates and the record stands.
+    The killed run ends without a reply, so what its park turn held for that reply is finished
+    unmade (:func:`finish_turn_writes_unmade`) before any driver is told: a teardown that never
+    completes leaves no held write behind. The keys are the park id (fired with its
+    ``continuation_tool``, so the driver that binds it must own it) and each chained-call key of
+    its lineage, nearest ancestor first (fired with no tool: some parking driver must own it). A
+    key joins ``fired`` only once every handler returned, so a pass never fires a key twice and a
+    raise leaves it to the redelivery. The terminal is keyed by the run's ``completion_id``, so it
+    lands once across every record of the run. A raise propagates and the record stands.
     """
+    await finish_turn_writes_unmade(due.turn_id)
     for key in (due.interaction_id, *reversed(due.chain_keys)):
         if key in fired:
             continue

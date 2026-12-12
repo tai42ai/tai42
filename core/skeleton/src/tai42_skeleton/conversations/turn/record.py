@@ -64,6 +64,7 @@ def _new_record(
     target_kind: ConversationTargetKind | None = None,
     target_name: str | None = None,
     unseen_pending: list[str] | None = None,
+    reply_pending: bool = False,
 ) -> ConversationRecord:
     """A freshly minted record for one accepted message, in the state its door commits it to.
 
@@ -110,6 +111,7 @@ def _new_record(
         target_kind=target_kind,
         target_name=target_name,
         unseen_pending=unseen_pending,
+        reply_pending=reply_pending,
         provider_message_id=provider_message_id,
         inbound_text=inbound_text,
         inbound_form=inbound_form,
@@ -172,6 +174,7 @@ def _nothing_sent_fields(
     channel_answer_status: AnswerStatus | None,
     api_answer_status: AnswerStatus,
     detail: str | None,
+    reply_pending: bool,
 ) -> dict[str, Any]:
     """The outcome fields of a turn that sends the participant no text, per door.
 
@@ -179,7 +182,8 @@ def _nothing_sent_fields(
     sent. The API door sits at ``pending_delivery`` carrying ``api_answer_status``: the same durable
     machine an answer takes delivers it as a marker with no answer (a signed callback when the
     route declares one, else terminal-readable for the poll door). ``detail`` is the internal
-    detail kept in the record's ``error`` field, never sent.
+    detail kept in the record's ``error`` field, never sent. ``reply_pending`` marks a turn whose
+    reply is a later record's (:attr:`~tai42_skeleton.conversations.models.ConversationRecord.reply_pending`).
     """
     if door == "channel":
         answer_status, delivery_status = channel_answer_status, DeliveryStatus.SILENT
@@ -191,6 +195,7 @@ def _nothing_sent_fields(
         "answer_parts": None,
         "error": detail,
         "delivery_status": delivery_status,
+        "reply_pending": reply_pending,
     }
 
 
@@ -208,13 +213,13 @@ def _outcome_fields(
 
     The one seam every completed turn takes — a live turn, a re-driven stranded one and a parked
     turn's late completion alike. An answer goes to ``pending_delivery``. A silent outcome (a
-    designed no-reply; ``note`` the optional internal reason, such as a paused run's pending reply)
-    sends nothing. A failed outcome is ``error`` with its detail kept on the record; the line it
-    delivers is :func:`failure_line` on ``route`` and who sent the turn (``inbound_kind``) — a line
-    goes to ``pending_delivery`` behind any leading parts, and no line sends nothing exactly as a
-    silent outcome does (an ``error`` marker with no answer on the api door). ``target_action``
-    states what the turn's visit did with the route's target (``None`` where that is not known or
-    the record is not a turn); the turn's facts follow (:func:`_turn_fields`).
+    designed no-reply, or a parked target's reply still pending) sends nothing. A failed outcome is
+    ``error`` with its detail kept on the record; the line it delivers is :func:`failure_line` on
+    ``route`` and who sent the turn (``inbound_kind``) — a line goes to ``pending_delivery`` behind
+    any leading parts, and no line sends nothing exactly as a silent outcome does (an ``error``
+    marker with no answer on the api door). ``target_action`` states what the turn's visit did with
+    the route's target (``None`` where that is not known or the record is not a turn); the turn's
+    facts follow (:func:`_turn_fields`).
     """
     return _outcome_text_fields(door, outcome, route, inbound_kind=inbound_kind) | _turn_fields(
         target_action, target, unseen_pending
@@ -247,14 +252,24 @@ def _outcome_text_fields(
 ) -> dict[str, Any]:
     """The answer and delivery fields of :func:`_outcome_fields`, per outcome kind."""
     if isinstance(outcome, _SilentOutcome):
-        return _nothing_sent_fields(door, channel_answer_status=None, api_answer_status="silent", detail=outcome.note)
+        return _nothing_sent_fields(
+            door,
+            channel_answer_status=None,
+            api_answer_status="silent",
+            detail=None,
+            reply_pending=outcome.reply_pending,
+        )
     if isinstance(outcome, _FailedOutcome):
         line = failure_line(route, outcome, inbound_kind=inbound_kind)
         if line is None:
             if outcome.leading_parts:
                 raise RuntimeError("conversations: a failure that owes no line carries parts to deliver ahead of it")
             return _nothing_sent_fields(
-                door, channel_answer_status="error", api_answer_status="error", detail=outcome.error
+                door,
+                channel_answer_status="error",
+                api_answer_status="error",
+                detail=outcome.error,
+                reply_pending=False,
             )
         return _line_fields([*outcome.leading_parts, _text_part(line)], outcome.error)
     return _line_fields(outcome.parts, None)

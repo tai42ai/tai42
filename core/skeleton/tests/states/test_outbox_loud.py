@@ -44,8 +44,11 @@ def _failed_row() -> OutboxRow:
         last_error="ValueValidationError: refused",
         failed_phase="records",
         created_at=datetime.now(UTC),
+        applicable_at=datetime.now(UTC),
         records_applied_at=None,
         failed_at=datetime.now(UTC),
+        turn_id=None,
+        landed_status=None,
     )
 
 

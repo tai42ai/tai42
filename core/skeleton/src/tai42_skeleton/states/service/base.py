@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from psycopg import AsyncConnection
     from tai42_contract.states.consumer_seams import AttachReconciler
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     )
     from .rendered import RenderedEntry, RenderedTemplates
     from .staging import StagedItemRecord, StagedReplace
+    from .template_jq import ResolvedProgram
     from .unit import _StateUnit
 
 
@@ -230,6 +231,16 @@ class _StatesServiceBase:
         validate: bool = True,
         admit_erasing: bool = False,
     ) -> TemplateJqApplyResult: ...
+
+    async def _resolve_template_jq(
+        self,
+        state: str,
+        version: int,
+        name: str,
+        *,
+        purpose: Literal["input", "update"],
+        declared: Collection[str] = (),
+    ) -> ResolvedProgram: ...
 
     async def _resolve_template_jq_ops(
         self,

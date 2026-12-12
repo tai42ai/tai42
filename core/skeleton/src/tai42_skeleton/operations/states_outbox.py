@@ -1,13 +1,14 @@
 """The operator doors over the states pending-save outbox: list, retry, discard.
 
 A failed pending save holds its subjects (every reader and run entry on them is refused) until an
-operator retries it — after repairing its cause — or discards it. Shared by the HTTP routes, the
-CLI and the MCP projection.
+operator retries it — after repairing its cause — or discards it. A save holding what a
+conversation turn holds for its reply's outcome is listed while it awaits it and may be discarded.
+Shared by the HTTP routes, the CLI and the MCP projection.
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal, NoReturn
+from typing import Any, NoReturn
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import (
@@ -26,7 +27,7 @@ from tai42_skeleton.operations.response_models.states_outbox import (
     StatePendingSaveSubject,
 )
 from tai42_skeleton.operations.states import _states_door
-from tai42_skeleton.states.outbox.models import OutboxRow
+from tai42_skeleton.states.outbox.models import PENDING_SAVES_FILTERS, OutboxRow, PendingSavesFilter
 
 _MAX_LIMIT = 200
 
@@ -45,14 +46,26 @@ def _row_id(value: str) -> int:
     return row_id
 
 
+def _written_subjects(row: OutboxRow) -> list[StatePendingSaveSubject]:
+    """The subjects a save writes: its staged subjects, else the subjects of the writes it holds."""
+    if row.subjects:
+        return [StatePendingSaveSubject(state=s.state, subject=s.canonical) for s in row.subjects]
+    return [
+        StatePendingSaveSubject(state=item.write.state, subject=item.write.subject)
+        for item in row.records
+        if item.write is not None
+    ]
+
+
 def pending_save_view(row: OutboxRow) -> dict[str, Any]:
     """A pending save as the doors serve it: no record data, no call arguments."""
     return StatePendingSave(
         id=str(row.id),
         status=row.status,
+        landed_status=row.landed_status,
         run_id=row.run_id,
         states=list(row.states),
-        subjects=[StatePendingSaveSubject(state=s.state, subject=s.canonical) for s in row.subjects],
+        subjects=_written_subjects(row),
         calls=[StatePendingSaveCall(kind=c.kind, target=c.target) for c in row.calls],
         attempts=row.attempts,
         last_error=row.last_error,
@@ -63,11 +76,15 @@ def pending_save_view(row: OutboxRow) -> dict[str, Any]:
 
 
 async def _failed_or_raise(row_id: int) -> NoReturn:
-    """Raise the door's refusal for a save that is not failed: 404 when gone, 409 otherwise."""
+    """Raise the door's refusal for a save the action does not take: 404 when gone, 409 otherwise."""
     with _states_door():
         current = await _states().get_pending_save(row_id)
     if current is None:
         raise NotFoundError(f"no pending save {row_id}")
+    if current.status == "awaiting_outcome":
+        raise ConflictError(f"pending save {row_id} holds writes awaiting a reply's outcome; it is not failed")
+    if current.status == "parked":
+        raise ConflictError(f"pending save {row_id} holds writes of a parked turn; it is not failed")
     raise ConflictError(f"pending save {row_id} is not failed")
 
 
@@ -78,16 +95,21 @@ async def _failed_or_raise(row_id: int) -> NoReturn:
     response_model=StatePendingSavesPage,
 )
 async def list_state_pending_saves(
-    status: Literal["outstanding", "failed"] | None = None, limit: int = 50, cursor: str | None = None
+    status: PendingSavesFilter | None = None,
+    limit: int = 50,
+    cursor: str | None = None,
 ) -> dict[str, Any]:
-    """Outstanding pending state saves newest first, with the outstanding and failed totals.
+    """Outstanding pending state saves newest first, with the outstanding, failed, awaiting-outcome and parked totals.
 
-    ``status`` ``failed`` lists the failed saves only; ``outstanding`` (or none) lists every save
-    still outstanding. A page holds at most ``limit`` saves; ``cursor`` continues from a page's
-    ``next_cursor``.
+    ``status`` ``failed`` lists the failed saves only; ``awaiting_outcome`` the saves holding what
+    conversation turns hold until their replies reach their first announced delivery status;
+    ``parked`` the saves holding what turns that parked held, which wait for the resumed turn's reply
+    and hold nothing up meanwhile; ``outstanding`` (or none) every save still outstanding. A page
+    holds at most ``limit`` rows; ``cursor`` continues from a page's ``next_cursor``.
     """
-    if status not in (None, "outstanding", "failed"):
-        raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
+    if status is not None and status not in PENDING_SAVES_FILTERS:
+        *head, last = (repr(name) for name in PENDING_SAVES_FILTERS)
+        raise ValidationRejectedError(f"status is {', '.join(head)} or {last}, got {status!r}")
     if not 1 <= limit <= _MAX_LIMIT:
         raise ValidationRejectedError(f"limit is between 1 and {_MAX_LIMIT}, got {limit}")
     before = None if cursor is None else _row_id(cursor)
@@ -98,6 +120,8 @@ async def list_state_pending_saves(
         "next_cursor": str(rows[-1].id) if len(rows) == limit else None,
         "outstanding": sum(counts.values()),
         "failed": counts.get("failed", 0),
+        "awaiting_outcome": counts.get("awaiting_outcome", 0),
+        "parked": counts.get("parked", 0),
     }
 
 
@@ -125,14 +149,17 @@ async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - t
 
 
 @operation(
-    summary="Discard a failed pending state save",
+    summary="Discard a failed pending state save or one held for a reply's outcome",
     tags=["states"],
     destructive=True,
     errors=[NotSupportedError, ValidationRejectedError, NotFoundError, ConflictError],
     response_model=StatePendingSaveDiscarded,
 )
 async def discard_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
-    """Drop a failed pending save for good: its record writes and deferred calls are never applied."""
+    """Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.
+
+    The dropped save is never applied.
+    """
     from tai42_skeleton.access_control.user import request_identity
 
     row_id = _row_id(id)
