@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.settings import EnvReader
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.versioning.store as store_module
@@ -38,6 +40,7 @@ from tai42_skeleton.app.bus import (
 )
 from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import presets as preset_ops
@@ -1735,7 +1738,11 @@ class _RecordingBus:
         return None
 
     async def census(self) -> list[WorkerRow]:
-        return [self._row]
+        return [self._row.model_copy(update={"env_readers": published_env_readers().digest})]
+
+    async def env_readers(self, digests: Sequence[str]) -> dict[str, tuple[EnvReader, ...]]:
+        own = published_env_readers()
+        return {own.digest: own.readers} if own.digest in digests else {}
 
     async def validate_targets(self, targets: Any) -> None:
         return None

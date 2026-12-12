@@ -188,18 +188,19 @@ def _tool_call_positions(
     yield Position(field_path, PositionKind.TOOL_CALL, fault)
 
 
-def _model_positions(model: type[BaseModel], path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
+def _model_positions(model: type[BaseModel], path: str, seen: frozenset[type[BaseModel]]) -> Iterator[Position]:
     if model.model_config.get("extra") == "allow":
         yield Position(path, PositionKind.UNREADABLE, _OPEN_MODEL)
     if model in seen:
         return
-    seen.add(model)
     fields = _model_field_annotations(model)
     for name in fields:
-        yield from _field_positions(fields, name, path, seen)
+        yield from _field_positions(fields, name, path, seen | {model})
 
 
-def _field_positions(fields: Mapping[str, Any], name: str, path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
+def _field_positions(
+    fields: Mapping[str, Any], name: str, path: str, seen: frozenset[type[BaseModel]]
+) -> Iterator[Position]:
     annotation = fields[name]
     inner, marker = _split_marker(annotation)
     field_path = _joined_path(path, name)
@@ -208,7 +209,9 @@ def _field_positions(fields: Mapping[str, Any], name: str, path: str, seen: set[
     return _tool_call_positions(fields, inner, marker, field_path)
 
 
-def _generic_positions(origin: Any, args: tuple[Any, ...], path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
+def _generic_positions(
+    origin: Any, args: tuple[Any, ...], path: str, seen: frozenset[type[BaseModel]]
+) -> Iterator[Position]:
     if origin is Annotated:
         if any(isinstance(meta, ToolKwargsOf) for meta in args[1:]):
             yield Position(path, PositionKind.TOOL_CALL, _OFF_FIELD)
@@ -229,7 +232,7 @@ def _generic_positions(origin: Any, args: tuple[Any, ...], path: str, seen: set[
         yield Position(path, PositionKind.NOT_READ, _UNREAD_KIND)
 
 
-def _type_positions(annotation: type, path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
+def _type_positions(annotation: type, path: str, seen: frozenset[type[BaseModel]]) -> Iterator[Position]:
     if annotation in _SEQUENCE_ORIGINS or annotation in _MAPPING_ORIGINS:
         yield from _generic_positions(annotation, (), path, seen)
     elif issubclass(annotation, TemplatedText):
@@ -240,7 +243,7 @@ def _type_positions(annotation: type, path: str, seen: set[type[BaseModel]]) -> 
         yield Position(path, PositionKind.NOT_READ, _UNREAD_KIND)
 
 
-def _positions(annotation: Any, path: str, seen: set[type[BaseModel]]) -> Iterator[Position]:
+def _positions(annotation: Any, path: str, seen: frozenset[type[BaseModel]]) -> Iterator[Position]:
     if annotation is Any or annotation is object or annotation is Json or annotation is JsonValue:
         yield Position(path, PositionKind.UNREADABLE, _UNTYPED)
         return
@@ -266,7 +269,7 @@ def stored_ref_positions(annotation: Any, path: str) -> Iterator[Position]:
     _, marker = _split_marker(annotation)
     if marker is not None:
         return iter((Position(path, PositionKind.TOOL_CALL, _LONE_PAIR),))
-    return _positions(annotation, path, set())
+    return _positions(annotation, path, frozenset())
 
 
 def field_positions(fields: Mapping[str, Any], name: str, path: str) -> Iterator[Position]:
@@ -275,7 +278,7 @@ def field_positions(fields: Mapping[str, Any], name: str, path: str) -> Iterator
     ``path`` is the record's; a tool call the field declares is at the field's path, its tool the
     sibling field its mark names.
     """
-    return _field_positions(fields, name, path, set())
+    return _field_positions(fields, name, path, frozenset())
 
 
 def field_names_stored_refs(fields: Mapping[str, Any], name: str) -> bool:

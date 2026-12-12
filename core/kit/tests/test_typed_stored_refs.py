@@ -68,6 +68,11 @@ class _Outer(BaseModel):
     items: list[_Inner] = Field(default_factory=list)
 
 
+class _Siblings(BaseModel):
+    first: _Inner
+    second: _Inner
+
+
 class _Node(BaseModel):
     text: TemplatedText | None = None
     children: list[_Node] = Field(default_factory=list)
@@ -104,7 +109,8 @@ def _positions(annotation: Any) -> list[Position]:
         (dict[str, TemplatedText], [Position("f.*", _TEXT)]),
         (Mapping[str, TemplatedText], [Position("f.*", _TEXT)]),
         (_Scalars, [Position("f.prompt", _TEXT)]),
-        (_Outer, [Position("f.inner.prompt", _TEXT)]),
+        (_Outer, [Position("f.inner.prompt", _TEXT), Position("f.items[].prompt", _TEXT)]),
+        (_Siblings, [Position("f.first.prompt", _TEXT), Position("f.second.prompt", _TEXT)]),
         (_Node, [Position("f.text", _TEXT)]),
         (RootModel[list[TemplatedText]], [Position("f.root[]", _TEXT)]),
         (_Call, [Position("f.expr", _TEXT), Position("f.tool_kwargs", _CALL)]),
@@ -127,6 +133,7 @@ def _positions(annotation: Any) -> list[Position]:
         "mapping",
         "model-beside-scalars",
         "nested-model",
+        "model-reused-in-siblings",
         "recursive-model",
         "root-model",
         "tool-call",
