@@ -312,7 +312,7 @@ async def test_a_write_in_a_left_chat_cleared_during_the_erase_goes_with_the_nex
         await ops.delete_conversation_thread(LINE.route_name, thread)
     assert await standing_records(world, ids) == []
     late = await world.record(f"{Q}-late", LINE, thread, Q1)
-    paused.go.set()
+    paused.release()
 
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
 
@@ -325,7 +325,7 @@ async def test_a_write_in_a_left_chat_the_other_writer_still_holds_keeps_its_wri
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     late = await world.record(f"{Q}-late", LINE, thread, Q1)
-    paused.go.set()
+    paused.release()
 
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
 
@@ -349,7 +349,7 @@ async def test_a_chat_the_other_writers_erase_cleared_during_a_refused_erase_sta
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     assert (await ops.delete_conversation_person(X))["erased"] is True
-    paused.go.set()
+    paused.release()
 
     with pytest.raises(UnavailableError):
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -442,7 +442,7 @@ async def test_a_foreign_write_between_the_check_and_the_hold_leaves_the_thread(
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     await world.lua_env.manager.put_route(LINE_I2)
     x_chat = await world.record(f"{X}-in-1", LINE_I2, thread, Q1, our_identity=I2)
-    paused.go.set()
+    paused.release()
 
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
@@ -470,7 +470,7 @@ async def test_a_foreign_write_before_the_check_leaves_the_thread_and_inside_the
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     await world.lua_env.manager.put_route(LINE_I2)
     x_chat = await world.record(f"{X}-in-1", LINE_I2, thread, Q1, our_identity=I2)
-    paused.go.set()
+    paused.release()
 
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
@@ -524,7 +524,7 @@ async def test_a_write_after_the_drop_by_the_person_being_erased_goes_with_the_n
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
     await asyncio.wait_for(dropped.reached.wait(), WAIT_TIMEOUT_S)
     late = await world.record(f"{P}-late", LINE, thread, P1)
-    dropped.go.set()
+    dropped.release()
     await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert await standing_records(world, [*p_ids, late]) == [late]

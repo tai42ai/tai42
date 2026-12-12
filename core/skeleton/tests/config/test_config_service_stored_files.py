@@ -321,9 +321,8 @@ async def test_a_lowering_raced_against_the_write_waits_for_its_persist_and_is_r
     service = ConfigService.from_app()
     pause = _pause_at_revalidation(monkeypatch, service)
 
-    race = await race_lowering(door(service), pause, lambda: lower_to_private("x/everyone"))
+    race = await race_lowering(door(service), pause, files, "x/everyone")
 
-    assert race.lowering_waited
     assert isinstance(race.lowered, ConflictError)
     assert str(race.lowered).startswith(_UNSHARE_REFUSED)
     assert served.env[PROMPT_ENV] == _EVERYONE

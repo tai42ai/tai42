@@ -9,7 +9,7 @@ from collections.abc import Coroutine
 from typing import Any
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
 from tai42_skeleton.app.admission import Admission
 from tai42_skeleton.app.epoch import Epoch
@@ -132,7 +132,7 @@ async def test_a_holder_cancelled_inside_the_span_still_exits_it() -> None:
             await asyncio.Event().wait()
 
     task = asyncio.create_task(hold())
-    await _reached(inside)
+    await wait_reached(inside, "the holder inside the span")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -143,19 +143,11 @@ async def _cancelled_again_while_exiting(task: asyncio.Task[None], span: _Span) 
     """Wait for the span's exit to start on its thread, cancel ``task`` again, and check it waits for the exit."""
     assert await asyncio.to_thread(span.exiting.wait, WAIT_TIMEOUT_S)
     task.cancel()
-    for _ in range(5):
-        await asyncio.sleep(0)
+    # The cancel lands on the loop's next step; the holder keeps waiting for its exit.
+    await asyncio.sleep(0)
     assert not task.done(), "the holder returned while the span's exit was still running"
     assert not span.exited.is_set()
     span.release_exit.set()
-
-
-async def _reached(event: asyncio.Event) -> None:
-    """Wait for ``event``; fail the test when it is not set within the bound."""
-    try:
-        await asyncio.wait_for(event.wait(), WAIT_TIMEOUT_S)
-    except TimeoutError:
-        pytest.fail("the holder never got inside the span")
 
 
 def _holder_inside_the_span(span: _Span) -> tuple[asyncio.Task[None], asyncio.Event]:
@@ -173,7 +165,7 @@ async def test_a_second_cancel_during_the_exit_returns_only_once_the_span_is_out
     span = _Span(hold_exit=True)
     span.release.set()
     task, inside = _holder_inside_the_span(span)
-    await _reached(inside)
+    await wait_reached(inside, "the holder inside the span")
     task.cancel()
     await _cancelled_again_while_exiting(task, span)
     with pytest.raises(asyncio.CancelledError):
@@ -186,7 +178,7 @@ async def test_an_error_exiting_the_span_propagates_through_a_second_cancel() ->
     span = _Span(hold_exit=True, exit_error=OSError("releasing the span failed"))
     span.release.set()
     task, inside = _holder_inside_the_span(span)
-    await _reached(inside)
+    await wait_reached(inside, "the holder inside the span")
     task.cancel()
     await _cancelled_again_while_exiting(task, span)
     with pytest.raises(OSError, match="releasing the span failed") as raised:
@@ -293,7 +285,7 @@ def test_loop_teardown_waits_for_the_exit_and_delivers_its_error() -> None:
         _release_the_exit_on_a_cancel_during_it(span)
         task, inside = _holder_inside_the_span(span)
         holders.append(task)
-        await _reached(inside)
+        await wait_reached(inside, "the holder inside the span")
         task.cancel()
         assert await asyncio.to_thread(span.exiting.wait, WAIT_TIMEOUT_S)
         # Returning now tears the loop down, cancelling every task still running, while the

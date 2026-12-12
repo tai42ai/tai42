@@ -22,7 +22,7 @@ from tai42_contract.conversations import ChannelConversationRoute, ConversationR
 from tai42_kit.clients.impl.redis import KitAsyncPubSub
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import UnknownOwnedSettingError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until, wait_reached
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
@@ -74,18 +74,26 @@ class _Clock:
     def __init__(self, refresh_seconds: float) -> None:
         self._refresh = refresh_seconds
         self._beats: _aio.Queue[None] = _aio.Queue()
+        # Set while the heartbeat waits for its next tick; cleared as it takes one.
+        self.heartbeat_asleep = _aio.Event()
 
     async def sleep(self, delay: float) -> None:
         if delay == self._refresh:
+            self.heartbeat_asleep.set()
             await self._beats.get()
         else:
             await _aio.sleep(0)
 
     async def beat(self) -> None:
-        """Grant exactly one heartbeat refresh and let it run to completion."""
-        await self._beats.put(None)
-        for _ in range(10):
-            await _aio.sleep(0)
+        """Hand the heartbeat waiting for its tick exactly one; the caller awaits the refresh's outcome."""
+        await wait_reached(self.heartbeat_asleep, "the heartbeat asleep for its refresh")
+        self.heartbeat_asleep.clear()
+        self._beats.put_nowait(None)
+
+    async def refreshed(self) -> None:
+        """One :meth:`beat`, returned once the heartbeat waits for its next tick again: the refresh ran."""
+        await self.beat()
+        await wait_reached(self.heartbeat_asleep, "the heartbeat asleep for its refresh")
 
 
 class _FakeMonotonic:
@@ -221,7 +229,7 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
     key = source().keyspace.thread_lease_key(_THREAD)
     for _ in range(3):
         fake.advance(1.2)
-        await clock.beat()
+        await clock.refreshed()
         assert await worker_b._lease._try_acquire(key, "sibling") == 2000
         assert not b_in.is_set()
 
@@ -302,7 +310,7 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
     # One second in: the refresh raises, but the lease is still under its full TTL, so the
     # holder logs and retries — it does NOT self-cancel.
     mono.advance(1.0)
-    await clock.beat()
+    await clock.refreshed()
     assert not ta.done()
 
     # The lease's TTL lapses and a second worker adopts the free key via SET NX and completes.

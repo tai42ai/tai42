@@ -131,14 +131,6 @@ class WriteLockWorld:
         )
 
 
-async def wait_reached(event: asyncio.Event, what: str) -> None:
-    """Wait for ``event``; fail the test when it is not set within ``WAIT_TIMEOUT_S``."""
-    try:
-        await asyncio.wait_for(event.wait(), WAIT_TIMEOUT_S)
-    except TimeoutError:
-        pytest.fail(f"{what} was never reached")
-
-
 def write_doors(world: WriteLockWorld, service: ConfigService) -> dict[str, Callable[[], Awaitable[Any]]]:
     async def prepare(_stored: dict[str, str]) -> tuple[dict[str, str], Callable[[dict[str, Any]], None]]:
         return {"SEC": "s"}, set_secret_marker

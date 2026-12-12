@@ -14,7 +14,9 @@ import json
 import signal
 import sys
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -33,7 +35,6 @@ from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.serve_exit import arm_serve_exit
 
-from .._coroutine_running import turn_the_loop
 from ._served_app import (
     ADMIN_KEY,
     IGNORE_UNCLOSED_SSE_READER,
@@ -262,6 +263,19 @@ class _RecordingServer(uvicorn.Server):
         self.exits.append(sig)
 
 
+def _published_entry(monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> asyncio.Event:
+    """Wrap the awaitable ``owner.name`` so its entry sets the returned event; the call itself is unchanged."""
+    entered = asyncio.Event()
+    wrapped = getattr(owner, name)
+
+    async def published(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        return await wrapped(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, published)
+    return entered
+
+
 def _started_server(*listeners: asyncio.Server) -> uvicorn.Server:
     """A started uvicorn server whose listeners are ``listeners`` (none: it accepts no connection)."""
     server = uvicorn.Server(uvicorn.Config(app=_unserved_app))
@@ -294,8 +308,6 @@ async def test_the_first_signal_observes_the_stop_once_and_starts_the_drain_once
     signal.raise_signal(first)
     signal.raise_signal(then)
     await asyncio.wait_for(drained.wait(), REQUEST_TIMEOUT_S)
-    for _ in range(5):
-        await asyncio.sleep(0)
 
     assert server.exits == [first, first, then]
     # The first signal, either one, is the stop's start: the worker observes it once, and the
@@ -436,11 +448,16 @@ async def test_the_drain_waits_for_every_deferred_retire_tail_before_ending_the_
 
     running_tail = asyncio.create_task(tail())
     monkeypatch.setattr(serve_exit, "current_epoch_or_none", lambda: None)
-    monkeypatch.setattr(serve_exit, "deferred_retires", lambda: frozenset(t for t in [running_tail] if not t.done()))
+    tails_read = asyncio.Event()
+
+    def deferred_retires() -> frozenset[asyncio.Task[None]]:
+        tails_read.set()
+        return frozenset(t for t in [running_tail] if not t.done())
+
+    monkeypatch.setattr(serve_exit, "deferred_retires", deferred_retires)
 
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await asyncio.wait_for(tails_read.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -485,8 +502,18 @@ async def test_the_drain_lets_a_reload_in_progress_turn_over_before_ending_the_s
 
     reloading = asyncio.create_task(reload())
     await asyncio.wait_for(held.wait(), REQUEST_TIMEOUT_S)
+    synchronizing = asyncio.Event()
+    synchronized = reload_gate.synchronized
+
+    @asynccontextmanager
+    async def published_synchronized() -> AsyncIterator[None]:
+        synchronizing.set()
+        async with synchronized():
+            yield
+
+    monkeypatch.setattr(reload_gate, "synchronized", published_synchronized)
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await turn_the_loop()
+    await asyncio.wait_for(synchronizing.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -501,16 +528,18 @@ async def test_the_drain_waits_on_a_generation_swapped_in_while_it_waited_on_the
 ) -> None:
     previous = Epoch(number=1)
     previous.admit()
+    awaiting_previous = _published_entry(monkeypatch, previous, "wait_answered")
     monkeypatch.setattr(epoch_mod, "_current", previous)
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await turn_the_loop()
+    await asyncio.wait_for(awaiting_previous.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
 
     swapped_in = Epoch(number=2)
     swapped_in.admit()
+    awaiting_swapped_in = _published_entry(monkeypatch, swapped_in, "wait_answered")
     epoch_mod._current = swapped_in
     previous.release()
-    await turn_the_loop()
+    await asyncio.wait_for(awaiting_swapped_in.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -538,9 +567,12 @@ async def test_the_drain_waits_for_an_in_process_run_of_the_serving_generation_b
     monkeypatch.setattr(epoch_mod, "_current", Epoch(number=3))
     release = asyncio.Event()
     run = _enrolled_run(monkeypatch, release, epoch=3)
+    from tai42_skeleton.operations import tool_runs
+
+    awaiting_runs = _published_entry(monkeypatch, tool_runs, "wait_supervisors")
 
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await turn_the_loop()
+    await asyncio.wait_for(awaiting_runs.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 

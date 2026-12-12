@@ -125,7 +125,7 @@ async def test_an_inbound_written_before_the_mark_refuses_the_erase_and_gives_th
     accepted = await intake_module.accept(
         "twilio", _IDENTITY, _ADDRESS, _ADDRESS, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
     )
-    marking.go.set()
+    marking.release()
 
     with pytest.raises(ConflictError, match="has a turn in flight"):
         await erase
@@ -216,7 +216,7 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
         ),
         route=other_route,
     )
-    marking.go.set()
+    marking.release()
 
     assert (await erase)["erased"] is True
 

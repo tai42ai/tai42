@@ -20,10 +20,8 @@ from tai42_skeleton.interactions.helper import rekey_park_subjects
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import ConflictError
 
-from .conftest import (
-    Pause,
-    pause_call,
-)
+from .._fakes.configuration_race import Pause
+from .conftest import pause_call
 from .linked_erase import (
     LINE,
     LINE_B,
@@ -208,7 +206,7 @@ async def _q_call_paused_after_its_pointer_read(world, monkeypatch) -> tuple[asy
     reading = pause_call(
         monkeypatch, world.persons, "read_for_erase", after=True, when=lambda person_id: person_id == Q
     )
-    marking.go.set()
+    marking.release()
     await asyncio.wait_for(reading.reached.wait(), WAIT_TIMEOUT_S)
     return call, reading
 
@@ -225,7 +223,7 @@ async def test_an_erase_waits_out_a_delete_person_call_holding_an_absorbed_threa
     await asyncio.wait_for(holding.reached.wait(), WAIT_TIMEOUT_S)
     await asyncio.sleep(0.2)
     assert not erase.done()
-    reading.go.set()
+    reading.release()
 
     with pytest.raises(ConflictError) as refused:
         await asyncio.wait_for(q_call, WAIT_TIMEOUT_S)
@@ -257,7 +255,7 @@ async def test_an_erase_behind_a_delete_person_call_past_the_bound_is_the_503_wi
     assert refused.value.status == 503
     assert await world.redis.exists(world.settings.keyspace.person_erasing_key(P)) == 0
     assert await world.persons.get_by_id(P) is not None
-    reading.go.set()
+    reading.release()
     with pytest.raises(ConflictError):
         await asyncio.wait_for(q_call, WAIT_TIMEOUT_S)
 
@@ -281,7 +279,7 @@ async def test_a_redeems_park_rekey_during_the_survivors_erase_leaves_no_park(wo
     await asyncio.wait_for(cancelling.reached.wait(), WAIT_TIMEOUT_S)
 
     await rekey_park_subjects([("person", P, S), ("thread", person_thread_id(P), person_thread_id(S))])
-    cancelling.go.set()
+    cancelling.release()
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
     assert (result["erased"], result["absorbed_person_ids"]) == (True, [P])

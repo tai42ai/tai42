@@ -26,6 +26,7 @@ __all__ = [
     "poll_until",
     "poll_until_blocking",
     "run_on_virtual_clock",
+    "wait_reached",
 ]
 
 # The seconds at which a timed wait for something the test caused fails. Such a wait returns as soon
@@ -57,6 +58,18 @@ async def poll_until(predicate: Callable[[], bool | Awaitable[bool]]) -> None:
     """
     if not await condition_holds_within_bound(predicate):
         raise AssertionError(f"condition not met within {WAIT_TIMEOUT_S}s")
+
+
+async def wait_reached(event: asyncio.Event, what: str) -> None:
+    """Wait for ``event``; raise when ``WAIT_TIMEOUT_S`` passes first, naming ``what`` never happened.
+
+    Raises:
+        AssertionError: ``event`` was not set within ``WAIT_TIMEOUT_S``.
+    """
+    try:
+        await asyncio.wait_for(event.wait(), WAIT_TIMEOUT_S)
+    except TimeoutError:
+        raise AssertionError(f"{what} was never reached within {WAIT_TIMEOUT_S}s") from None
 
 
 def poll_until_blocking(predicate: Callable[[], bool]) -> None:

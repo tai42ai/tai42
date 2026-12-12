@@ -585,7 +585,7 @@ async def test_a_write_inside_a_thread_delete_goes_with_it(
     await asyncio.wait_for(dropping.reached.wait(), WAIT_TIMEOUT_S)
     await _i2_inbound("PID-R")
     assert await thread_writers(world, thread) == {R}
-    dropping.go.set()
+    dropping.release()
     await deleted
     assert await thread_writers(world, thread) == set()
 
@@ -690,7 +690,7 @@ async def test_a_thread_a_fresh_person_continued_after_an_unlink_is_left(
         n_ids.append(await _n_inbound("PID-N"))
         assert [intake.thread_id for intake in scheduled] == [q_thread]
         assert await world.lua_env.store.thread_has_live_intake(q_thread)
-        cleared.go.set()
+        cleared.release()
         result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
     else:
         result = await ops.delete_conversation_person(P)
@@ -916,7 +916,7 @@ async def test_a_thread_another_person_wrote_in_before_the_link_is_left(
         i2_chat = await _i2_inbound("PID-I2")
         await answer_newest_turn(world, scheduled)
         assert (await world.link(Q, P)).person_id == P
-        marking.go.set()
+        marking.release()
         result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
         first, after_the_mark, _before_the_final_step = reads
         assert first.absorbed_ids == []

@@ -16,10 +16,9 @@ from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
-from .._coroutine_running import turn_the_loop
-from ._write_lock_world import WriteLockWorld, wait_reached
+from ._write_lock_world import WriteLockWorld
 
 _JOB_SPAN_WAIT = 60.0
 
@@ -44,15 +43,20 @@ async def test_a_jobs_profile_apply_does_not_wait_on_a_job_queued_behind_its_wri
         async with fork_gate.job_span_async(timeout=_JOB_SPAN_WAIT):
             return await world.apply_profile(world.service(), {"M_PICK": "m_b"}, world.build(entered=build_entered))
 
+    write_span_open = asyncio.Event()
+
     async def write_job() -> Any:
         async with fork_gate.job_span_async(timeout=_JOB_SPAN_WAIT):
+            write_span_open.set()
             return await world.service().apply_env_change({"OTHER": "v"})
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         profile = asyncio.create_task(profile_job())
         await wait_reached(holds_the_exclusion, "the profile apply's write exclusion")
         write = asyncio.create_task(write_job())
-        await turn_the_loop(50)
+        await wait_reached(write_span_open, "the write's job span")
+        # The write's span parks as the write waits on the exclusion: the profile's is the one span left open.
+        await poll_until(lambda: fork_gate.live_spans == 1)
         write_queued.set()
 
         await asyncio.wait_for(build_entered.wait(), WAIT_TIMEOUT_S)

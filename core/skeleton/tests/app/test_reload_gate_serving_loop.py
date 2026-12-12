@@ -152,8 +152,7 @@ def test_a_caller_cancelled_before_the_body_starts_returns_once_the_body_is_canc
         assert await asyncio.to_thread(handed.wait, WAIT_TIMEOUT_S)
         task.cancel()
         # The caller's cancel reaches its wait for the body's end, which the held loop keeps pending.
-        for _ in range(3):
-            await asyncio.sleep(0)
+        await asyncio.sleep(0)
         assert not task.done()
         release_serving.set()
         with pytest.raises(asyncio.CancelledError):

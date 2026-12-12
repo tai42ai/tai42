@@ -24,6 +24,7 @@ from tai42_contract.states import StateContext
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.interactions import visit as visit_module
@@ -35,6 +36,7 @@ from tai42_skeleton.routers.tool_runs_settings import tool_runs_settings
 from tai42_skeleton.states.context import state_context
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.configuration_race import Pause
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis, _FakePipeline
 from .._interactions_store import configure_interactions_store
@@ -62,8 +64,8 @@ class _Tools:
 
 
 @pytest.fixture
-async def gate() -> asyncio.Future[None]:
-    return asyncio.get_running_loop().create_future()
+def gate() -> Pause:
+    return Pause()
 
 
 @pytest.fixture
@@ -102,12 +104,12 @@ def tools(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
 
 
 @pytest.fixture
-def parked_at(monkeypatch: pytest.MonkeyPatch, gate: asyncio.Future[None]) -> Callable[..., None]:
+def parked_at(monkeypatch: pytest.MonkeyPatch, gate: Pause) -> Callable[..., None]:
     """Replace ``owner.name`` with a coroutine that waits on the gate, then returns ``value``."""
 
     def _park(owner: object, name: str, value: Any = None) -> None:
         async def _parked(*args: Any, **kwargs: Any) -> Any:
-            await gate
+            await gate()
             return value
 
         monkeypatch.setattr(owner, name, _parked)
@@ -123,21 +125,19 @@ async def _drain_supervisors() -> None:
 
 async def _held_while_parked(
     door: Callable[[], Coroutine[Any, Any, Any]],
-    gate: asyncio.Future[None],
+    gate: Pause,
     caplog: pytest.LogCaptureFixture,
 ) -> list[Any]:
     """Run ``door`` until the run parks on ``gate``, retire the settings generation, sweep, then finish it."""
     task = asyncio.create_task(door())
-    for _ in range(20):
-        await asyncio.sleep(0)
-    assert not task.done(), task.exception() if task.done() else None
+    await wait_reached(gate.reached, "the run parked on the gate")
     try:
         retired = advance_client_epoch()
         reset_all_settings()
         with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
             held = [h for h in sweep_stale_settings(retired) if h.settings_type.endswith(_HELD_TYPES)]
     finally:
-        gate.set_result(None)
+        gate.release()
         with suppress(Exception):
             await task
         await _drain_supervisors()
@@ -170,7 +170,7 @@ async def _fire() -> None:
 async def test_a_run_suspended_in_its_tool_holds_no_retired_settings(
     tools: _Tools,
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     door: Callable[[], Coroutine[Any, Any, Any]],
 ) -> None:
@@ -182,7 +182,7 @@ async def test_a_run_suspended_in_its_tool_holds_no_retired_settings(
 async def test_a_run_suspended_on_its_terminal_write_holds_no_retired_settings(
     tools: _Tools,
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     door: Callable[[], Coroutine[Any, Any, Any]],
 ) -> None:
@@ -195,7 +195,7 @@ async def _re_drive() -> None:
 
 
 async def test_a_crash_resume_re_drive_suspended_reading_the_tool_registration_holds_no_retired_settings(
-    tools: _Tools, caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None], parked_at: Callable[..., None]
+    tools: _Tools, caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     # Only a crash-resume eligible record reads the tool's registration for its flag; a hook
     # fire's record is never eligible.
@@ -207,7 +207,7 @@ async def test_a_crash_resume_re_drive_suspended_reading_the_tool_registration_h
 async def test_a_run_suspended_creating_its_record_holds_no_retired_settings(
     tools: _Tools,
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     door: Callable[[], Coroutine[Any, Any, Any]],
 ) -> None:
@@ -226,7 +226,7 @@ async def test_a_run_suspended_creating_its_record_holds_no_retired_settings(
 async def test_a_tool_run_read_suspended_on_the_store_holds_no_retired_settings(
     tools: _Tools,
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     door: Callable[[], Coroutine[Any, Any, Any]],
     first_await: str,

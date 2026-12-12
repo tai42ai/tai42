@@ -175,7 +175,7 @@ async def test_a_write_inside_the_clearing_is_cleared_with_the_thread(world, mon
     await world.lua_env.manager.put_route(LINE_I2)
     m_write = await world.record(f"{M}-in-1", LINE_I2, thread, Q1, our_identity=I2)
     assert await thread_writers(world, thread) == {Q, M}
-    dropping.go.set()
+    dropping.release()
 
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
@@ -285,7 +285,7 @@ async def test_a_refusal_after_one_route_thread_was_cleared_keeps_that_clearing(
         "twilio", LINE_IDENTITY, Q1, Q1, "hi", "PID-W2", medium_message_id="m-PID-W2", reply_to_medium_message_id=None
     )
     assert [intake.thread_id for intake in scheduled] == [relay]
-    reached.go.set()
+    reached.release()
 
     with pytest.raises(ConflictError):
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -318,7 +318,7 @@ async def test_a_turns_state_in_a_thread_written_after_its_clearing_is_kept(worl
     await world.seed(person(M, channel_address(LINE_I2, Q1)), state=False)
     m_write = await world.record(f"{M}-in-1", LINE_I2, thread, Q1, our_identity=I2)
     world.thread_state(thread)
-    final.go.set()
+    final.release()
 
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
@@ -390,7 +390,7 @@ async def test_a_write_after_the_drop_stays_recorded(world, monkeypatch, cleared
         await world.lua_env.manager.put_route(LINE_I2)
         await world.seed(person(R, channel_address(LINE_I2, Q1)), state=False)
     late = await world.record(f"{writer}-late", route, thread, Q1, our_identity=our_identity)
-    dropped.go.set()
+    dropped.release()
     await asyncio.wait_for(clearing, WAIT_TIMEOUT_S)
 
     assert await thread_writers(world, thread) == {writer}
@@ -418,7 +418,7 @@ async def test_a_write_after_a_thread_deletes_drop_is_wiped_by_its_writers_own_e
     clearing = asyncio.ensure_future(ops.delete_conversation_thread(LINE.route_name, thread))
     await asyncio.wait_for(dropped.reached.wait(), WAIT_TIMEOUT_S)
     late = await world.record(f"{Q}-late", LINE, thread, Q1)
-    dropped.go.set()
+    dropped.release()
     await asyncio.wait_for(clearing, WAIT_TIMEOUT_S)
     assert await thread_writers(world, thread) == {Q}
 
@@ -513,7 +513,7 @@ async def test_a_live_intake_in_a_thread_continued_after_the_read_is_no_409(
     )
     assert [intake.thread_id for intake in scheduled] == [thread]
     assert await thread_writers(world, thread) == {Q, R}
-    clearing.go.set()
+    clearing.release()
 
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
@@ -581,7 +581,7 @@ async def test_a_live_intake_after_the_early_check_is_a_409_before_the_hold(
     )
     assert [intake.thread_id for intake in scheduled] == [thread]
     assert await thread_writers(world, thread) == {Q, P}
-    clearing.go.set()
+    clearing.release()
 
     with pytest.raises(ConflictError, match=re.escape(_in_flight_message(thread))):
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -614,7 +614,7 @@ async def test_a_live_intake_after_the_check_before_the_hold_is_the_409_under_it
         "twilio", LINE_IDENTITY, Q1, Q1, "hi", "PID-Q9", medium_message_id="m-PID-Q9", reply_to_medium_message_id=None
     )
     assert [intake.thread_id for intake in scheduled] == [thread]
-    held.go.set()
+    held.release()
 
     with pytest.raises(ConflictError, match=re.escape(_in_flight_message(thread))):
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -652,7 +652,7 @@ async def test_a_send_in_the_erase_window_is_deleted_and_a_message_after_the_dro
     held = await world.held_send(Q1)
     begun = await world.lua_env.store.get_record(held.message_id)
     assert (begun.thread_id, begun.delivery_status) == (thread, DeliveryStatus.SENDING)
-    before_drop.go.set()
+    before_drop.release()
     await asyncio.wait_for(after_drop.reached.wait(), WAIT_TIMEOUT_S)
     await held.answer(Q1, LINE_IDENTITY)
     assert await world.lua_env.store.get_record(held.message_id) is None
@@ -661,7 +661,7 @@ async def test_a_send_in_the_erase_window_is_deleted_and_a_message_after_the_dro
         "twilio", LINE_IDENTITY, Q1, Q1, "hi", "PID-Q4", medium_message_id="m-PID-Q4", reply_to_medium_message_id=None
     )
     assert [intake.thread_id for intake in scheduled] == [thread]
-    after_drop.go.set()
+    after_drop.release()
 
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 

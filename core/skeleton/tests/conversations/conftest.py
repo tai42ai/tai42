@@ -84,6 +84,7 @@ from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.configuration_race import Pause
 from .._fakes.in_process_compute_pool import InProcessComputePool
 from .._fakes.ownership_check import admit_every_use
 from .._fakes.recording_storage import MappedStorage
@@ -1171,18 +1172,6 @@ class RaisingGatedChannel(GatedChannel):
         raise ChannelDeliveryError("the medium refused the send", retryable=False)
 
 
-class Pause:
-    """A point an awaited call stops at: ``reached`` is set there and the call waits on ``go``."""
-
-    def __init__(self) -> None:
-        self.reached = asyncio.Event()
-        self.go = asyncio.Event()
-
-    async def hold(self) -> None:
-        self.reached.set()
-        await self.go.wait()
-
-
 def pause_call(monkeypatch, owner: Any, name: str, *, after: bool = False, when=None) -> Pause:
     """Stop the next call of ``owner.name`` matching ``when`` before it runs, or ``after`` it returned.
 
@@ -1194,10 +1183,10 @@ def pause_call(monkeypatch, owner: Any, name: str, *, after: bool = False, when=
     async def _paused(*args, **kwargs):
         stops = not pause.reached.is_set() and (when is None or when(*args, **kwargs))
         if stops and not after:
-            await pause.hold()
+            await pause()
         result = await original(*args, **kwargs)
         if stops and after:
-            await pause.hold()
+            await pause()
         return result
 
     monkeypatch.setattr(owner, name, _paused)

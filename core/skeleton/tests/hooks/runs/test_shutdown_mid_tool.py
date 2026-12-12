@@ -14,7 +14,6 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 
-from ..._coroutine_running import turn_the_loop
 from ..._fakes.hanging_call import hang_signalling
 from .conftest import (
     blocked,
@@ -122,5 +121,4 @@ async def test_an_attempt_blocked_inside_a_resumed_continuation_fails(
     )
     assert await real_world.status("i1") == "answered"
     assert [n for n in notices if run_id in n]
-    await turn_the_loop()
     assert (await held_run(manager, run_id)).status == "failed"

@@ -26,7 +26,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.types import ASGIApp
 from tai42_contract.sub_mcp import RouteConfig
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import sub_mcp_app as sub_mcp_app_module
@@ -689,12 +689,29 @@ def _gated_tools(gate: asyncio.Event, gated_name: str):
     """A fake ``tools`` whose ``get_tool`` parks on ``gate`` for one tool name (the
     build that must be superseded), passing every other name straight through."""
 
+    tools = SimpleNamespace(parked=asyncio.Event())
+
     async def get_tool(name: str) -> str:
         if name == gated_name:
+            tools.parked.set()
             await gate.wait()
         return name
 
-    return SimpleNamespace(get_tool=get_tool)
+    tools.get_tool = get_tool
+    return tools
+
+
+class _PublishingLock(asyncio.Lock):
+    """An ``asyncio.Lock`` publishing its first contended acquire: ``waiting`` is set as a holder parks behind it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting = asyncio.Event()
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.waiting.set()
+        return await super().acquire()
 
 
 async def test_replace_during_build_serves_newest_and_closes_stale(monkeypatch):
@@ -710,8 +727,7 @@ async def test_replace_during_build_serves_newest_and_closes_stale(monkeypatch):
     await r.bind_route("svc", ["old"], transport="http")
     build_task = asyncio.create_task(r._get_or_build_app("svc"))
     # Let the build reach the parked get_tool("old").
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
 
     # REPLACE the live slug while the build is parked.
     await r.bind_route("svc", ["new"], transport="http")
@@ -745,8 +761,7 @@ async def test_unregister_during_build_returns_none_and_closes_orphan(monkeypatc
 
     await r.bind_route("svc", ["old"], transport="http")
     build_task = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
 
     await r.unregister_sub_mcp_app("svc")
     gate.set()
@@ -769,8 +784,7 @@ async def test_reset_then_reregister_during_build_does_not_cache_stale(monkeypat
 
     await r.bind_route("svc", ["old"], transport="http")
     build_task = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
 
     r.reset()
     await r.bind_route("svc", ["new"], transport="http")
@@ -850,15 +864,14 @@ async def test_concurrent_build_waiter_returns_the_cached_app(monkeypatch):
     gate = asyncio.Event()
     r = _router()
     r._owner_loop = asyncio.get_running_loop()
+    r._build_lock = _PublishingLock()
     r._app.tools = _gated_tools(gate, "t")
 
     await r.bind_route("svc", ["t"], transport="http")
     first = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
     second = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._build_lock.waiting, "the second build parked on the build lock")
 
     gate.set()
     a, b = await asyncio.gather(first, second)
@@ -873,15 +886,14 @@ async def test_build_lock_waiter_returns_none_when_slug_unregistered(monkeypatch
     gate = asyncio.Event()
     r = _router()
     r._owner_loop = asyncio.get_running_loop()
+    r._build_lock = _PublishingLock()
     r._app.tools = _gated_tools(gate, "t")
 
     await r.bind_route("svc", ["t"], transport="http")
     first = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
     second = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._build_lock.waiting, "the second build parked on the build lock")
 
     await r.unregister_sub_mcp_app("svc")
     gate.set()

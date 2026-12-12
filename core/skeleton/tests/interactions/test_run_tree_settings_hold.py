@@ -26,9 +26,11 @@ from tai42_contract.interactions import ResumeItem, SuspendedInteraction, TakeIt
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
+from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
 from tests._ask_delivery import delivery_window
 from tests._fakes.addressing_channels import AddressingChannel
+from tests._fakes.configuration_race import Pause
 
 from tai42_skeleton.app import tool_rename_referees as referees_module
 from tai42_skeleton.channels import notifications_sink as notifications_sink_module
@@ -70,17 +72,17 @@ def _entry(status: str) -> dict[str, Any]:
 
 
 @pytest.fixture
-async def gate() -> asyncio.Future[None]:
-    return asyncio.get_running_loop().create_future()
+def gate() -> Pause:
+    return Pause()
 
 
 @pytest.fixture
-def parked_at(monkeypatch: pytest.MonkeyPatch, gate: asyncio.Future[None]) -> Callable[..., None]:
+def parked_at(monkeypatch: pytest.MonkeyPatch, gate: Pause) -> Callable[..., None]:
     """Replace ``owner.name`` with a coroutine that waits on the gate, then returns ``value``."""
 
     def _park(owner: object, name: str, value: Any = None) -> None:
         async def _parked(*args: Any, **kwargs: Any) -> Any:
-            await gate
+            await gate()
             return value
 
         monkeypatch.setattr(owner, name, _parked, raising=False)
@@ -125,21 +127,19 @@ def real_accessor(monkeypatch: pytest.MonkeyPatch, fake_client_ctx) -> None:
 
 async def _held_while_parked(
     door: Callable[[], Coroutine[Any, Any, Any]],
-    gate: asyncio.Future[None],
+    gate: Pause,
     caplog: pytest.LogCaptureFixture,
 ) -> list[Any]:
     """Run ``door`` until it parks on ``gate``, retire the settings generation, sweep, then finish it."""
     task = asyncio.create_task(door())
-    for _ in range(10):
-        await asyncio.sleep(0)
-    assert not task.done(), task.exception() if task.done() else None
+    await wait_reached(gate.reached, "the door parked on the gate")
     try:
         retired = advance_client_epoch()
         reset_all_settings()
         with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
             held = [h for h in sweep_stale_settings(retired) if h.settings_type.endswith(_HELD_TYPES)]
     finally:
-        gate.set_result(None)
+        gate.release()
         with suppress(Exception):
             await task
     return held
@@ -166,17 +166,17 @@ def _visit(**kwargs: Any) -> Callable[[], Coroutine[Any, Any, Any]]:
 
 
 async def test_a_visit_suspended_in_its_start_holds_no_retired_settings(
-    caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None]
+    caplog: pytest.LogCaptureFixture, gate: Pause
 ) -> None:
     async def _start(extras: Any) -> str:
-        await gate
+        await gate()
         return "done"
 
     _assert_nothing_held(await _held_while_parked(_visit(start=_start), gate, caplog), caplog)
 
 
 async def test_a_visit_suspended_on_its_parked_list_read_holds_no_retired_settings(
-    caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None], parked_at: Callable[..., None]
+    caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     parked_at(InteractionStore, "list_parked_for", [])
     held = await _held_while_parked(_visit(cancel=["i-1"]), gate, caplog)
@@ -185,7 +185,7 @@ async def test_a_visit_suspended_on_its_parked_list_read_holds_no_retired_settin
 
 async def test_a_visit_suspended_in_a_cancel_holds_no_retired_settings(
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     returning: Callable[..., None],
 ) -> None:
@@ -197,7 +197,7 @@ async def test_a_visit_suspended_in_a_cancel_holds_no_retired_settings(
 
 async def test_a_visit_suspended_in_a_take_holds_no_retired_settings(
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     returning: Callable[..., None],
 ) -> None:
@@ -209,7 +209,7 @@ async def test_a_visit_suspended_in_a_take_holds_no_retired_settings(
 
 async def test_a_visit_suspended_in_a_resume_holds_no_retired_settings(
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     returning: Callable[..., None],
 ) -> None:
@@ -220,7 +220,7 @@ async def test_a_visit_suspended_in_a_resume_holds_no_retired_settings(
 
 
 async def test_a_visit_suspended_normalising_a_caller_park_holds_no_retired_settings(
-    caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None], parked_at: Callable[..., None]
+    caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     parked_at(InteractionStore, "list_parked_for", [])
 
@@ -231,7 +231,7 @@ async def test_a_visit_suspended_normalising_a_caller_park_holds_no_retired_sett
 
 
 async def test_normalise_started_suspended_on_the_store_holds_no_retired_settings(
-    caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None], parked_at: Callable[..., None]
+    caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     parked_at(InteractionStore, "list_parked_for", [])
     sentinel = SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"], caller_interaction_ids=["i-1"])
@@ -244,7 +244,7 @@ async def test_normalise_started_suspended_on_the_store_holds_no_retired_setting
 
 
 async def test_list_parked_for_suspended_on_the_store_holds_no_retired_settings(
-    caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None], parked_at: Callable[..., None]
+    caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     parked_at(InteractionStore, "list_parked_for", [])
 
@@ -264,7 +264,7 @@ def _sync_ask() -> Callable[[], Coroutine[Any, Any, Any]]:
 
 
 async def test_a_sync_ask_suspended_persisting_its_question_holds_no_retired_settings(
-    caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None], parked_at: Callable[..., None]
+    caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     parked_at(InteractionStore, "reserve_open_slot", False)
     _assert_nothing_held(await _held_while_parked(_sync_ask(), gate, caplog), caplog)
@@ -272,7 +272,7 @@ async def test_a_sync_ask_suspended_persisting_its_question_holds_no_retired_set
 
 async def test_a_sync_ask_suspended_waiting_for_its_answer_holds_no_retired_settings(
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     returning: Callable[..., None],
 ) -> None:
@@ -285,7 +285,7 @@ async def test_a_sync_ask_suspended_waiting_for_its_answer_holds_no_retired_sett
 
 async def test_a_sync_ask_suspended_pruning_its_question_holds_no_retired_settings(
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     returning: Callable[..., None],
 ) -> None:
@@ -297,11 +297,11 @@ async def test_a_sync_ask_suspended_pruning_its_question_holds_no_retired_settin
 
 
 async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_settings(
-    caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None]
+    caplog: pytest.LogCaptureFixture, gate: Pause
 ) -> None:
     class _ParkedChannel(AddressingChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-            await gate
+            await gate()
             return self.outcome(delivery, [])
 
     async def _door() -> None:
@@ -426,7 +426,7 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
 )
 async def test_an_interactions_coroutine_suspended_on_the_store_holds_no_retired_settings(
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     parked_at: Callable[..., None],
     door: Callable[[], Coroutine[Any, Any, Any]],
     owner: object,

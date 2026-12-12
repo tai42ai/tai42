@@ -13,13 +13,13 @@ import logging
 import pytest
 from tai42_contract.template import TemplatedText
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.hooks import cache
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 
-from ..._coroutine_running import turn_the_loop
 from .conftest import blocked, get_run, held_run, hook
 
 _REAL_MANAGER = runtime.manager
@@ -174,13 +174,14 @@ async def test_a_lowered_limit_bounds_the_old_and_the_new_attempts_together(
     monkeypatch.setenv("HOOKS_MAX_WORKERS", "1")
     reset_all_settings()
     await _accept(current_manager(), "t", 2)
-    await turn_the_loop()
+    await poll_until(lambda: len(runtime._WAITERS) == 1)
     assert not gauge.started[2].is_set()
-    assert len(runtime._WAITERS) == 1
 
     gauge.gates[0].set()
-    await turn_the_loop()
+    # The first attempt ended and gave its slot back; under the lowered limit the third still waits.
+    await poll_until(lambda: runtime._SLOTS_IN_USE == 1)
     assert not gauge.started[2].is_set()
+    assert len(runtime._WAITERS) == 1
 
     gauge.old_done = True
     gauge.gates[1].set()
@@ -208,8 +209,7 @@ async def test_a_raised_limit_admits_a_new_attempt_at_once_and_the_waiting_one_a
     await _accept(manager, "t", 0)
     await gauge.started[0].wait()
     await _accept(manager, "t", 1)
-    await turn_the_loop()
-    assert len(runtime._WAITERS) == 1
+    await poll_until(lambda: len(runtime._WAITERS) == 1)
 
     monkeypatch.setenv("HOOKS_MAX_WORKERS", "3")
     reset_all_settings()
@@ -240,8 +240,7 @@ async def test_a_cancelled_waiter_leaves_the_line_and_takes_no_slot(
     await _accept(manager, "t", 0)
     await gauge.started[0].wait()
     waiting = await _accept(manager, "t", 1)
-    await turn_the_loop()
-    assert len(runtime._WAITERS) == 1
+    await poll_until(lambda: len(runtime._WAITERS) == 1)
 
     task = runtime._ATTEMPTS[waiting]
     task.cancel()

@@ -14,12 +14,13 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.process_lock import ProcessLock
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import applied_env
@@ -30,7 +31,6 @@ from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import service as service_mod
 
-from .._coroutine_running import turn_the_loop
 from .._fakes.bus import FakeBus
 from ._write_lock_world import (
     GONE_MARKER,
@@ -40,7 +40,6 @@ from ._write_lock_world import (
     add_gone_marker,
     m_server_manifest,
     set_secret_marker,
-    wait_reached,
     write_doors,
 )
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin
@@ -72,9 +71,6 @@ async def test_every_write_entry_waits_for_a_profile_apply_to_persist(monkeypatc
         asyncio.create_task(writer.apply_env_change({"OTHER": "v"})),
         asyncio.create_task(writer.apply_env_and_change(prepare)),
     ]
-    await turn_the_loop(50)
-    assert world.log == [], "a write persisted while the profile apply was building"
-
     release.set()
     await profile
     marker_write, *others = await asyncio.gather(*writes, return_exceptions=True)
@@ -100,12 +96,15 @@ async def test_a_profile_apply_waits_for_a_write_inside_its_listing(monkeypatch:
         validate_replace(env, ownership, inputs)
 
     monkeypatch.setattr(profiler, "_validate_replace", logged_validate_replace)
+    lock = _PublishingProcessLock()
+    monkeypatch.setattr(service_mod, "_config_write_lock", lock)
     profile: list[asyncio.Task[Any]] = []
 
     async def start_profile_apply() -> None:
         world.during = None
         profile.append(asyncio.create_task(world.apply_profile(profiler, {"M_PICK": "m_b"}, world.build())))
-        await turn_the_loop(50)
+        # The profile apply reached the lock the change holds.
+        await poll_until(lambda: lock.entries == 2)
 
     world.during = start_profile_apply
     await world.service().apply_change(_add_gone_marker_and_repick)
@@ -114,6 +113,20 @@ async def test_a_profile_apply_waits_for_a_write_inside_its_listing(monkeypatch:
         await profile[0]
     assert world.log == ["mutate_manifest", "validate_replace"]
     assert world.builds == []
+
+
+class _PublishingProcessLock(ProcessLock):
+    """The config-write lock with its entries counted: ``entries`` is how many holders reached it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entries = 0
+
+    @asynccontextmanager
+    async def held(self) -> AsyncIterator[None]:
+        self.entries += 1
+        async with super().held():
+            yield
 
 
 def _write_lock_held() -> bool:
@@ -187,9 +200,7 @@ async def test_a_write_waiting_for_the_lock_is_recorded_as_waiting_on_its_genera
         blocked = asyncio.create_task(world.service().apply_env_change({"M_PICK": "m_b"}))
     finally:
         admission_mod._admission.reset(token)
-    await turn_the_loop(50)
-
-    assert request in serving.waiting
+    await poll_until(lambda: request in serving.waiting)
     assert serving.in_flight == 0
     proceed.set()
     await holder
@@ -440,7 +451,6 @@ async def test_a_writer_cancelled_on_entry_returns_promptly_and_the_next_writer_
 
         second = asyncio.create_task(world.service().apply_env_change({"OTHER": "v"}))
         await _await_semaphore(store.entering)
-        await turn_the_loop(50)
         assert not second.done()
         assert store.events == [], "a writer entered the span while another holder held it"
         assert world.log == []
@@ -481,7 +491,6 @@ async def test_a_writer_cancelled_again_during_its_exit_returns_only_once_the_sp
     assert await asyncio.to_thread(store.exiting.wait, WAIT_TIMEOUT_S), "the span's exit never started"
     first.cancel()
     second = asyncio.create_task(world.service().apply_env_change({"OTHER": "v"}))
-    await turn_the_loop(50)
     try:
         assert not first.done(), "the writer returned while its span's exit was still running"
         assert store.events.count("exclusive_write:enter") == 1

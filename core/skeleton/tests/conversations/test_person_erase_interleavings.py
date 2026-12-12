@@ -185,7 +185,7 @@ async def test_two_overlapping_erases_of_both_writers_wipe_their_chat_wherever_t
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
 
     second_result = await ops.delete_conversation_person(second)
-    paused.go.set()
+    paused.release()
     first_result = await asyncio.wait_for(first_erase, WAIT_TIMEOUT_S)
 
     assert (first_result["erased"], second_result["erased"]) == (True, True)
@@ -206,8 +206,8 @@ async def test_three_overlapping_erases_of_every_writer_wipe_their_chat_in_every
     await asyncio.wait_for(two.reached.wait(), WAIT_TIMEOUT_S)
 
     results = [await ops.delete_conversation_person(third)]
-    one.go.set()
-    two.go.set()
+    one.release()
+    two.release()
     results.append(await asyncio.wait_for(first_erase, WAIT_TIMEOUT_S))
     results.append(await asyncio.wait_for(second_erase, WAIT_TIMEOUT_S))
 
@@ -235,7 +235,7 @@ async def test_a_write_into_a_chat_the_erase_left_goes_with_the_other_writers_er
     assert await _writer(world, late) == Q
 
     x_result = await ops.delete_conversation_person(X)
-    paused.go.set()
+    paused.release()
     q_result = await asyncio.wait_for(q_erase, WAIT_TIMEOUT_S)
 
     assert (q_result["erased"], x_result["erased"]) == (True, True)
@@ -258,7 +258,7 @@ async def test_a_write_inside_the_drop_is_cleared_with_the_thread(
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
     await asyncio.wait_for(dropping.reached.wait(), WAIT_TIMEOUT_S)
     late = await _late(world, monkeypatch, scheduled, write, thread)
-    dropping.go.set()
+    dropping.release()
 
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
 
@@ -281,7 +281,7 @@ async def _a_write_after_the_drop(world: World, monkeypatch, scheduled, point: s
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     late = await _late(world, monkeypatch, scheduled, write, thread)
-    paused.go.set()
+    paused.release()
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert await standing_records(world, [late]) == [late]
     assert await _writer(world, late) == Q
@@ -418,7 +418,7 @@ async def test_a_refusal_under_a_hold_keeps_the_chat_the_other_writers_erase_wip
     await intake_module.accept(
         "twilio", LINE_IDENTITY, Z1, Z1, "hi", "PID-Z1", medium_message_id="m-PID-Z1", reply_to_medium_message_id=None
     )
-    held.go.set()
+    held.release()
 
     with pytest.raises(ConflictError, match=re.escape(own)):
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -456,7 +456,7 @@ async def test_a_link_of_the_other_writer_during_the_erase_leaves_the_chat_to_th
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     assert (await world.link(X, Y)).person_id == Y
-    paused.go.set()
+    paused.release()
 
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert await standing_records(world, ids) == ids
@@ -475,7 +475,7 @@ async def test_an_unlink_of_the_other_writers_address_during_the_erase_leaves_th
     erase = asyncio.ensure_future(ops.delete_conversation_person(Q))
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
     fresh = await world.persons.detach(X, door="channel:twilio", our_identity=I2, address=Q1)
-    paused.go.set()
+    paused.release()
 
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert await standing_records(world, ids) == ids
@@ -500,7 +500,7 @@ async def test_a_thread_delete_during_the_erase_clears_the_chat_with_it(world, m
     await asyncio.wait_for(paused.reached.wait(), WAIT_TIMEOUT_S)
 
     await ops.delete_conversation_thread(LINE.route_name, thread)
-    paused.go.set()
+    paused.release()
 
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert await standing_records(world, ids) == []

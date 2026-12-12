@@ -59,8 +59,6 @@ async def test_a_supervised_run_leaving_its_recorded_wait_is_drained_by_the_defe
             await asyncio.sleep(0)
     await bus_delivered_reload(drain_deadline=0.05)
     [tail] = epoch_retire_mod.deferred_retires()
-    for _ in range(20):
-        await asyncio.sleep(0)
     assert log == [], "the retire drained or closed under a run in a recorded wait"
     job_done.set()
     async with asyncio.timeout(WAIT_TIMEOUT_S):

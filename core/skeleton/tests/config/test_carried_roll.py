@@ -24,7 +24,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 from tai42_kit.utils.run_bound import bounded_run
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
@@ -38,7 +38,6 @@ from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, Recycl
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
 from tai42_skeleton.config import roll_handoff, roll_holds
 
-from .._coroutine_running import turn_the_loop
 from .._fakes.bus import FakeBus
 from .._fakes.hanging_call import hang_signalling
 from .._worker_bus import enable_bus
@@ -123,7 +122,6 @@ async def test_the_member_answers_holds_the_roll_until_released_and_departs_last
 
     assert answer == {"carrying": _CHANGE}
     # Answered, and held: the roll waits for the run's release, the member's exit held for the change.
-    await turn_the_loop()
     assert seen == []
     assert bus.exit_deferred == _CHANGE
     assert lifecycle._release_carried_roll(_ROLL, _CHANGE) == {"started": _CHANGE}
@@ -225,7 +223,6 @@ async def test_shutdown_cancels_a_held_roll_gives_its_exit_hold_back_and_logs_it
 
     await lifecycle.accept_carried_roll(_op(writer_keys=[_KEY]), answers_within=None)
     # The answer was given and the roll is held, waiting for a release that has not come.
-    await turn_the_loop()
     assert bus.exit_deferred == _CHANGE
     with caplog.at_level(logging.ERROR):
         await lifecycle._cancel_bus_subscription()
@@ -280,7 +277,6 @@ async def test_an_acceptance_cancelled_once_the_holds_are_taken_keeps_the_roll_a
         callers.append(asyncio.create_task(lifecycle.carry_roll(op)))
         with pytest.raises(asyncio.CancelledError):
             await callers[0]
-        await turn_the_loop()
         assert op.roll in lifecycle._held_rolls
         assert lifecycle._release_carried_roll(op.roll, op.change) == {"started": _CHANGE}
         await _carried(lifecycle)
@@ -512,9 +508,8 @@ async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is
         callers[0].get_loop().call_soon_threadsafe(callers[0].cancel)
         job_loop_may_run.set()
         await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
-        await turn_the_loop()
         assert ends == ["cancelled"]
-        assert roll.released.is_set()
+        await wait_reached(roll.released, "the roll's release on the serving loop")
         await _carried(lifecycle)
 
     assert seen == [_CHANGE]
@@ -766,7 +761,6 @@ async def test_a_carry_op_failed_by_a_post_apply_handler_after_the_member_took_t
                     addressed=None,
                 )
             # The member holds the roll until the run ended.
-            await turn_the_loop()
             assert seen == []
         await _carried(lifecycle)
 
@@ -834,9 +828,8 @@ async def test_only_the_bus_door_arms_a_deadline_on_the_held_roll(
     else:
         lifecycle.bind_serving_loop()
         await lifecycle.carry_roll(op)
-    await turn_the_loop()
+    await poll_until(lambda: armed == [deadline])
 
-    assert armed == [deadline]
     lifecycle._release_carried_roll(op.roll, op.change)
     await _carried(lifecycle)
 
@@ -854,12 +847,14 @@ async def test_an_in_process_release_of_a_roll_no_longer_held_is_logged_on_the_s
     lifecycle, _bus = member
     lifecycle.bind_serving_loop()
 
+    def errors() -> list[str]:
+        return [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+
     with caplog.at_level(logging.ERROR):
         lifecycle.release_carried_roll("roll-9", _CHANGE)
-        await turn_the_loop()
+        await poll_until(lambda: errors() != [])
 
-    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
-    assert messages == [_NO_ROLL_HELD]
+    assert errors() == [_NO_ROLL_HELD]
 
 
 async def test_an_in_process_release_on_a_worker_with_no_serving_loop_raises(

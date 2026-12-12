@@ -141,7 +141,7 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
 
     erase, walked, row = await _erase_paused_before_its_row_delete(lua_env, monkeypatch)
     await walked.reached.wait()
-    begin.go.set()
+    begin.release()
     await channel.entered.wait()
     [begun] = await send_records(lua_env)
     assert begun.thread_id == _PERSON_THREAD
@@ -151,7 +151,7 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
         None,
         "",
     )
-    walked.go.set()
+    walked.release()
     await row.reached.wait()
 
     with caplog.at_level(logging.WARNING):
@@ -161,7 +161,7 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
                 await send
         else:
             assert await send == ["out-1"]
-    row.go.set()
+    row.release()
 
     settings = lua_env.store.settings
     if ends == "raise":
@@ -205,7 +205,7 @@ async def test_a_send_begun_after_the_mark_into_the_persons_route_thread_is_wipe
     [record] = await send_records(lua_env)
     assert record.thread_id == _OWN_THREAD
     assert await lua_env.redis.hget(lua_env.store.settings.keyspace.record_key(record.message_id), "writer") == _PERSON
-    marked.go.set()
+    marked.release()
     result = await erase
     assert (result["erased"], result["removed"]) == (True, 1)
     assert await send_records(lua_env) == []
@@ -239,8 +239,8 @@ async def test_a_stranded_send_begun_in_the_person_thread_after_the_walk_is_dele
         updated_at=now,
     )
     await lua_env.store.begin_send_record(stranded, route=route, settle_deadline=now + 60)
-    walked.go.set()
-    row.go.set()
+    walked.release()
+    row.release()
     assert (await erase)["erased"] is True
 
     await past_deadline(lua_env, "stranded-1")
@@ -270,7 +270,7 @@ async def _refused_while_the_erase_walks(lua_env: LuaEnv, monkeypatch, door, rou
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
     await walked.reached.wait()
     before = await _record_ids(lua_env)
-    held.go.set()
+    held.release()
     with pytest.raises(PersonThreadClosedError, match=_PERSON_THREAD):
         await accepted
     assert await _record_ids(lua_env) == before
@@ -309,7 +309,7 @@ async def test_a_channel_inbound_created_after_the_walk_is_refused_and_a_resend_
     [intake] = scheduled
     assert intake.message_id == resent
     assert intake.thread_id == _OWN_THREAD
-    walked.go.set()
+    walked.release()
     with pytest.raises(ConflictError, match=_unvisited(_OWN_THREAD)):
         await erase
     assert (await lua_env.store.get_record(resent)).thread_id == _OWN_THREAD
@@ -337,7 +337,7 @@ async def test_an_api_message_created_after_the_walk_is_refused(lua_env, monkeyp
 
     erase, walked = await _refused_while_the_erase_walks(lua_env, monkeypatch, _message, "chat")
     assert scheduled == []
-    walked.go.set()
+    walked.release()
     assert (await erase)["erased"] is True
     await _assert_erased(lua_env, person, "line", "chat")
 
@@ -379,6 +379,6 @@ async def test_an_event_by_thread_id_created_after_the_walk_is_refused(
     erase, walked = await _refused_while_the_erase_walks(lua_env, monkeypatch, _event, "tool-line")
     assert await lua_env.redis.exists(lua_env.store.settings.keyspace.event_dedupe_key("tool-line", "evt-1")) == 0
     assert scheduled == []
-    walked.go.set()
+    walked.release()
     assert (await erase)["erased"] is True
     await _assert_erased(lua_env, person, "tool-line")

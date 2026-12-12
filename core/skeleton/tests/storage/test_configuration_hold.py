@@ -22,7 +22,7 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import ReferenceHolder, TemplateRef
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_skeleton.access_control.roles as roles_module
 import tai42_skeleton.access_control.store as ac_store_module
@@ -35,7 +35,6 @@ from tai42_skeleton.operations import templates as templates_ops
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.tools import holder_kinds
 
-from .._coroutine_running import turn_the_loop
 from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import CALLER, bound_caller, level_route
@@ -516,11 +515,10 @@ async def test_a_delete_racing_a_configuration_write_naming_the_file_waits_and_i
     write = _configuration_write(kind, monkeypatch, configurations)
     async with write.hold():
         deleting = asyncio.ensure_future(delete())
-        await turn_the_loop(50)
-        waited = not deleting.done()
+        await poll_until(lambda: files.waiting[NAMED] == 1)
+        assert not deleting.done()
         write.land()
     (outcome,) = await asyncio.gather(deleting, return_exceptions=True)
-    assert waited
     assert isinstance(outcome, ConflictError)
     assert str(outcome) == f"{head} — held by:\n{write.line}\nremove those references first"
     assert NAMED in files.records
@@ -561,12 +559,11 @@ async def test_a_configuration_write_racing_the_delete_of_the_file_it_names_wait
     deleting = asyncio.ensure_future(delete())
     await asyncio.wait_for(pause.reached.wait(), timeout=WAIT_TIMEOUT_S)
     writing = asyncio.ensure_future(configuration_write())
-    await turn_the_loop(50)
-    waited = not writing.done()
+    await poll_until(lambda: files.waiting[NAMED] == 1)
+    assert not writing.done()
     pause.release()
     await deleting
     (outcome,) = await asyncio.gather(writing, return_exceptions=True)
-    assert waited
     assert isinstance(outcome, ValueError)
     assert (
         str(outcome)

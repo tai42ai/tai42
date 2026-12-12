@@ -61,6 +61,28 @@ def server(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeServer:
     return fake_server
 
 
+class _SettledWaits:
+    """Publishes each entry of the bus's wait for its deferred exits to settle: ``entries`` counts them."""
+
+    def __init__(self, bus: WorkerBus) -> None:
+        self.entries = 0
+        self._changed = asyncio.Event()
+        settled = bus.deferred_exits_settled
+
+        async def published() -> None:
+            self.entries += 1
+            self._changed.set()
+            await settled()
+
+        bus.deferred_exits_settled = published  # type: ignore[method-assign]
+
+    async def entered(self, count: int) -> None:
+        """Return once the wait has been entered ``count`` times."""
+        while self.entries < count:
+            self._changed.clear()
+            await asyncio.wait_for(self._changed.wait(), WAIT_TIMEOUT_S)
+
+
 async def _member_bus(
     server: fakeredis.FakeServer, kind: WorkerKind = WorkerKind.backend, *, drain: float | None = None
 ) -> WorkerBus:
@@ -472,9 +494,9 @@ async def test_a_member_departing_waits_for_every_other_held_change_then_exits_o
     own = bus.defer_exit("the first change")
     other = bus.defer_exit("the second change")
 
+    waits = _SettledWaits(bus)
     leaving = asyncio.create_task(depart(bus, "the writer's own restart", [own]))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await waits.entered(1)
 
     # The second change still serves its roll and its reply: nothing is signalled or marked yet.
     assert not leaving.done()
@@ -497,14 +519,14 @@ async def test_a_change_holding_the_exit_as_the_last_other_one_is_released_keeps
     bus = await _member_bus(server)
     other = bus.defer_exit("the first change")
 
+    waits = _SettledWaits(bus)
     leaving = asyncio.create_task(depart(bus, "the writer's own restart"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await waits.entered(1)
     # The last held change is answered, and in the same step a new change holds the exit.
     bus.release_deferred_exit(other)
     newer = bus.defer_exit("the second change")
-    for _ in range(5):
-        await asyncio.sleep(0)
+    # The departure woke, found the exit held again and waits again.
+    await waits.entered(2)
 
     assert not leaving.done()
     assert kills == []

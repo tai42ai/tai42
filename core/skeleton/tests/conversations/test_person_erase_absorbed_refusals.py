@@ -147,7 +147,7 @@ async def test_a_link_landing_just_before_the_mark_is_erased_with_the_person(wor
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
     await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
     assert (await world.link(Q, P)).person_id == P
-    marking.go.set()
+    marking.release()
 
     result = await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
 
@@ -170,7 +170,7 @@ async def test_a_person_merged_away_before_its_mark_is_refused_and_its_survivor_
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
     await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
     assert (await world.link(P, S)).person_id == S
-    marking.go.set()
+    marking.release()
 
     with pytest.raises(ConflictError) as refused:
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -246,7 +246,7 @@ async def test_a_turn_live_in_an_absorbed_thread_after_the_early_checks_refuses_
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
     await asyncio.wait_for(clearing.reached.wait(), WAIT_TIMEOUT_S)
     await _taken(world, pending, lease)
-    clearing.go.set()
+    clearing.release()
 
     with pytest.raises(ConflictError, match=re.escape(_in_flight(R))):
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -398,7 +398,7 @@ async def test_a_turn_live_in_an_absorbed_thread_after_the_early_check_gives_the
     erase = asyncio.ensure_future(ops.delete_conversation_person(P))
     await asyncio.wait_for(marking.reached.wait(), WAIT_TIMEOUT_S)
     await _taken(world, pending, lease)
-    marking.go.set()
+    marking.release()
 
     with pytest.raises(ConflictError) as refused:
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)
@@ -529,7 +529,7 @@ async def test_a_turn_waiting_for_the_gate_on_an_absorbed_thread_is_the_503_then
 
     await poll_until(_turn_holds_the_lock)
     assert not ran.is_set()
-    clearing.go.set()
+    clearing.release()
 
     with pytest.raises(ThreadBusyError, match=re.escape(person_thread_id(Q))):
         await asyncio.wait_for(erase, WAIT_TIMEOUT_S)

@@ -16,7 +16,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.data import run_jq_first
 from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
@@ -876,9 +876,8 @@ async def test_a_lowering_raced_against_a_rollback_waits_for_its_commit_and_is_r
     _share_acl(held_files, "*")
     pause = _pause_at_rollback(monkeypatch, mem)
 
-    race = await race_lowering(roles_ops.rollback_role("gated", 2), pause, lambda: lower_to_private("jq/acl"))
+    race = await race_lowering(roles_ops.rollback_role("gated", 2), pause, held_files, "jq/acl")
 
-    assert race.lowering_waited
     assert isinstance(race.lowered, ConflictError)
     assert str(race.lowered).startswith(_UNSHARE_REFUSED)
     assert (await role_store().get_active_body("gated"))["condition"] == {"id": "jq/acl"}
@@ -981,10 +980,10 @@ async def test_a_lowering_raced_against_a_restore_waits_for_its_commit_and_is_re
     race = await race_lowering(
         import_versioned_documents({"documents": [doc], "versions": [version]}),
         pause,
-        lambda: lower_to_private("jq/acl"),
+        held_files,
+        "jq/acl",
     )
 
-    assert race.lowering_waited
     assert race.written.errors == []
     assert isinstance(race.lowered, ConflictError)
     assert str(race.lowered).startswith(_UNSHARE_REFUSED)
@@ -1087,9 +1086,8 @@ async def test_a_lowering_raced_against_an_assignment_waits_for_its_commit_and_i
     await _role_naming_the_file(mem, monkeypatch, held_files, "gated")
     pause = _pause_at_policy_write(monkeypatch)
 
-    race = await race_lowering(apply_role("bob", "gated"), pause, lambda: lower_to_private("jq/acl"))
+    race = await race_lowering(apply_role("bob", "gated"), pause, held_files, "jq/acl")
 
-    assert race.lowering_waited
     assert isinstance(race.lowered, ConflictError)
     assert str(race.lowered).startswith(_UNSHARE_REFUSED)
     assert "- principal 'bob' names 'jq/acl' at condition" in str(race.lowered)
@@ -1201,15 +1199,12 @@ async def test_an_assignment_cancelled_while_it_waits_for_the_hold_writes_nothin
     holding = held_files.held(["jq/acl"])
     await holding.__aenter__()
     assigning = asyncio.ensure_future(apply_role("bob", "gated"))
-    for _ in range(50):
-        await asyncio.sleep(0)
-    waited = not assigning.done()
+    await poll_until(lambda: held_files.waiting["jq/acl"] == 1)
     assigning.cancel()
     with pytest.raises(asyncio.CancelledError):
         await assigning
     await holding.__aexit__(None, None, None)
 
-    assert waited
     assert pg.policy_body("bob") is None
     assert not held_files._locks["jq/acl"].locked()
 
@@ -1377,15 +1372,12 @@ async def test_a_create_cancelled_while_it_waits_for_the_hold_writes_nothing_and
     holding = held_files.held(["jq/acl"])
     await holding.__aenter__()
     creating = asyncio.ensure_future(_create_bob())
-    for _ in range(50):
-        await asyncio.sleep(0)
-    waited = not creating.done()
+    await poll_until(lambda: held_files.waiting["jq/acl"] == 1)
     creating.cancel()
     with pytest.raises(asyncio.CancelledError):
         await creating
     await holding.__aexit__(None, None, None)
 
-    assert waited
     assert _nothing_written(pg)
     assert not held_files._locks["jq/acl"].locked()
 

@@ -1,4 +1,4 @@
-"""Run a coroutine body from a synchronous test, and let the event loop turn."""
+"""Run a coroutine body from a synchronous test."""
 
 from __future__ import annotations
 
@@ -16,9 +16,3 @@ def run_within(context: AbstractAsyncContextManager[Any], body: Callable[[], Awa
             await body()
 
     asyncio.run(_run())
-
-
-async def turn_the_loop(turns: int = 20) -> None:
-    """Let the event loop run ``turns`` turns, so the tasks already started run up to their next real wait."""
-    for _ in range(turns):
-        await asyncio.sleep(0)

@@ -116,7 +116,7 @@ async def test_a_state_write_on_the_person_after_its_state_erase_is_refused_and_
 
     with pytest.raises(PersonErasingError):
         await _write(kind)
-    cleared.go.set()
+    cleared.release()
 
     assert (await erase)["erased"] is True
     assert _row(_PERSON) not in states_pg.records
@@ -146,7 +146,7 @@ async def test_a_unit_staged_before_the_mark_and_committed_after_it_writes_no_pe
             await unit.commit()
 
     assert states_pg.outbox == {}
-    marked.go.set()
+    marked.release()
     assert (await erase)["erased"] is True
     assert _row(_PERSON) not in states_pg.records
 
@@ -254,7 +254,7 @@ async def test_an_erase_of_a_person_a_link_absorbs_before_its_mark_is_refused_an
     assert merged.person_id == _OTHER
     index = await lua_env.redis.hgetall(lua_env.store.settings.keyspace.person_index_key("agent", "echo"))
     records = sorted(states_pg.records)
-    marking.go.set()
+    marking.release()
 
     with pytest.raises(ConflictError) as refused:
         await erase

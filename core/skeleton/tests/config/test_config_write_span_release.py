@@ -242,8 +242,8 @@ async def test_a_writer_cancelled_while_its_span_fails_to_release_stays_cancelle
         writer = asyncio.create_task(world.service(admin=admin, bus=bus).apply_env_change({"OTHER": "v"}))
         assert await asyncio.to_thread(store.exiting.wait, WAIT_TIMEOUT_S), "the span's exit never started"
         writer.cancel()
-        for _ in range(50):
-            await asyncio.sleep(0)
+        # The cancel lands on the loop's next step; the writer keeps waiting for its span's exit.
+        await asyncio.sleep(0)
         assert not writer.done(), "the writer returned while its span's exit was still running"
         store.release_exit.set()
         with pytest.raises(asyncio.CancelledError):

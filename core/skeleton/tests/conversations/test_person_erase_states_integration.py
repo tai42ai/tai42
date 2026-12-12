@@ -240,7 +240,7 @@ async def test_a_pending_save_whose_base_moved_is_replayed_by_the_erase_drain_an
     marked = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing", after=True)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
     await asyncio.wait_for(marked.reached.wait(), WAIT_TIMEOUT_S)
-    marked.go.set()
+    marked.release()
 
     assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert replays == [kind]

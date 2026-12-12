@@ -19,6 +19,7 @@ from tai42_kit.time_testing import (
     poll_until,
     poll_until_blocking,
     run_on_virtual_clock,
+    wait_reached,
 )
 
 
@@ -48,6 +49,20 @@ async def test_poll_until_raises_when_the_bound_passes_first(monkeypatch: pytest
     monkeypatch.setattr(time_testing, "WAIT_TIMEOUT_S", 0.05)
     with pytest.raises(AssertionError, match=r"^condition not met within 0\.05s$"):
         await poll_until(lambda: False)
+
+
+async def test_wait_reached_returns_once_the_event_is_set() -> None:
+    reached = asyncio.Event()
+    asyncio.get_running_loop().call_soon(reached.set)
+    await wait_reached(reached, "the stand-in's park")
+
+
+async def test_wait_reached_raises_naming_what_was_never_reached_when_the_bound_passes_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time_testing, "WAIT_TIMEOUT_S", 0.05)
+    with pytest.raises(AssertionError, match=r"^the stand-in's park was never reached within 0\.05s$"):
+        await wait_reached(asyncio.Event(), "the stand-in's park")
 
 
 def test_poll_until_blocking_returns_once_another_thread_makes_the_predicate_hold() -> None:

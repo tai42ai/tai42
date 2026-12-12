@@ -25,7 +25,6 @@ from tai42_skeleton.app.epoch import Epoch, current_epoch
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 
-from .._coroutine_running import turn_the_loop
 from .._fakes.fork_gate_exclusive import ExclusiveForkGateHolder
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_stored_file_ownership
@@ -103,9 +102,9 @@ async def test_a_supervised_run_waiting_on_a_held_record_is_left_out_of_the_reti
             raise
 
     run = supervised(_unshare)
-    await turn_the_loop()
+    await poll_until(lambda: records.waiting[FILE] == 1)
     await bus_delivered_reload(drain_deadline=0.05)
-    await turn_the_loop()
+    assert run.cancelling() == 0, "the retire cancelled a run waiting on the records lock"
     assert log == [], "the retire drained or closed under a run waiting on the records lock"
     await elsewhere.let_go()
     await asyncio.wait_for(asyncio.gather(run, return_exceptions=True), WAIT_TIMEOUT_S)
@@ -141,9 +140,8 @@ async def test_a_request_waiting_on_a_held_record_leaves_the_in_flight_count_unt
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
     request, entered, release = _served_hold(boot, lambda: stored_file_ownership().held([FILE]))
-    await turn_the_loop()
+    await poll_until(lambda: bool(boot.waiting))
     assert boot.in_flight == 0, "a request waiting on the records lock is counted in flight"
-    assert boot.waiting
     await elsewhere.let_go()
     await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
     assert boot.in_flight == 1
@@ -162,9 +160,8 @@ async def test_a_configuration_hold_waiting_behind_another_hold_is_recorded_the_
     await elsewhere.take()
     named = [("setting S", [TemplateRef(id=FILE, site="value")])]
     request, entered, release = _served_hold(boot, lambda: hold_files_shared_with_everyone(named, ValueError))
-    await turn_the_loop()
+    await poll_until(lambda: bool(boot.waiting))
     assert boot.in_flight == 0
-    assert boot.waiting
     await elsewhere.let_go()
     await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
     assert boot.in_flight == 1
@@ -180,9 +177,8 @@ async def test_a_claim_waiting_on_a_held_record_is_recorded_the_same(records: Me
     await elsewhere.take()
     claim = StoredFileOwnership(owner="y")
     request, entered, release = _served_hold(boot, lambda: stored_file_ownership().claim_or_hold(FILE, claim))
-    await turn_the_loop()
+    await poll_until(lambda: bool(boot.waiting))
     assert boot.in_flight == 0
-    assert boot.waiting
     await elsewhere.let_go()
     await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
     assert boot.in_flight == 1
@@ -305,7 +301,7 @@ async def test_a_waiter_with_no_admission_and_no_run_records_nothing(records: Me
             entered.set()
 
     task = asyncio.create_task(_delete_from_a_command_line())
-    await turn_the_loop()
+    await poll_until(lambda: records.waiting[FILE] == 1)
     assert not boot.engaged
     await elsewhere.let_go()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)

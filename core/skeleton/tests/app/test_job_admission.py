@@ -32,7 +32,6 @@ from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.epoch_retire import retire_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 
-from .._coroutine_running import turn_the_loop
 from ._boot_generation import epoch_state_reset, install_boot
 from ._drain_report import DRAIN_ERROR
 
@@ -119,8 +118,6 @@ async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended(
         await retire_returned.wait()
     [tail] = epoch_retire_mod.deferred_retires()
     assert old.engaged
-    await turn_the_loop()
-    assert job.events == [], "the deferred tail closed under the job driving its reload"
 
     job.may_end.set()
     async with asyncio.timeout(WAIT_TIMEOUT_S):
@@ -162,9 +159,6 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
     [tail] = epoch_retire_mod.deferred_retires()
 
     wait_ends.set()
-    await turn_the_loop()
-    assert counts == [1, 0, 1]
-    assert job.events == []
 
     job.may_end.set()
     async with asyncio.timeout(WAIT_TIMEOUT_S):

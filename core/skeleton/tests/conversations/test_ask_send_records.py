@@ -25,6 +25,7 @@ from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, Chann
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, ResumeItem
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
 from tests._fakes.addressing_channels import AddressingChannel
 
@@ -288,6 +289,20 @@ async def test_an_ask_with_a_timed_out_attempt_and_no_success_ends_outcome_unkno
     assert any(record.message_id in message and "may have received" in message for message in caplog.messages)
 
 
+class _PublishedSleep:
+    """The delivery module's ``asyncio`` whose ``sleep`` publishes its entry: ``entered`` is set as a backoff begins."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+
+    async def sleep(self, delay: float) -> None:
+        self.entered.set()
+        await asyncio.sleep(delay)
+
+    def __getattr__(self, name: str):
+        return getattr(asyncio, name)
+
+
 async def _cancel(task: asyncio.Task, until) -> None:
     await until()
     task.cancel()
@@ -317,21 +332,13 @@ async def test_a_cancellation_in_the_backoff_ends_by_the_attempt_history(
 ):
     slow = interactions.settings.model_copy(update={"delivery_retry_backoff_seconds": 30})
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: slow)
-    attempted = asyncio.Event()
-
-    async def during(call):
-        attempted.set()
-
-    channel = _AskChannel(first, "ok", during=during)
+    channel = _AskChannel(first, "ok")
+    backoff = _PublishedSleep()
+    monkeypatch.setattr(ask_delivery, "asyncio", backoff)
     task = asyncio.ensure_future(_ask(lua_env, interactions, channel, seconds=600))
 
-    async def in_the_backoff():
-        await attempted.wait()
-        for _ in range(20):
-            await asyncio.sleep(0)
-
     with caplog.at_level(logging.WARNING):
-        await _cancel(task, in_the_backoff)
+        await _cancel(task, lambda: wait_reached(backoff.entered, "the ask's retry backoff"))
 
     assert channel.calls == 1
     record = await _the_record(lua_env)

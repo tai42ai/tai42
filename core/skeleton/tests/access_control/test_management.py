@@ -523,9 +523,8 @@ async def test_a_lowering_raced_against_a_principal_policy_write_waits_for_it_an
     _record_acl(lowering, "*")
     pause = _pause_at(monkeypatch, owner(), write, pg)
 
-    race = await race_lowering(door(pg), pause, lambda: lower_to_private("jq/acl"))
+    race = await race_lowering(door(pg), pause, lowering, "jq/acl")
 
-    assert race.lowering_waited
     assert isinstance(race.lowered, ConflictError)
     assert str(race.lowered).startswith(_UNSHARE_REFUSED)
     assert pg.policy("p1")["condition"] == {"id": "jq/acl"}

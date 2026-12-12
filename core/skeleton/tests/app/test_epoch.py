@@ -873,8 +873,6 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.05,
             )
-        for _ in range(20):
-            await asyncio.sleep(0)
         assert log == [], "the retire closed (or let run) before the lock was released"
     finally:
         let_go.set()
@@ -974,8 +972,6 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
             drain_deadline=0.05,
         )
     [tail] = epoch_retire_mod.deferred_retires()
-    for _ in range(20):
-        await asyncio.sleep(0)
     assert log == [], "the retire drained or closed the client pools under a request in a recorded wait"
     job_done.set()
     async with asyncio.timeout(WAIT_TIMEOUT_S):
