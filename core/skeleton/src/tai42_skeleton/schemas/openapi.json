@@ -1920,7 +1920,7 @@
         "type": "object"
       },
       "AttachAck": {
-        "description": "A template-attach confirmation — the ``state`` and ``template`` attached.\n\n``held`` names the saves held by a failed pending save whose subjects were read over their committed records.",
+        "description": "A template-attach confirmation — the ``state`` and ``template`` attached.\n\n``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their\ncommitted records.",
         "properties": {
           "attached": {
             "title": "Attached",
@@ -1947,7 +1947,7 @@
         "type": "object"
       },
       "AttachUpdateAck": {
-        "description": "An attachment-declarations update confirmation — the ``state`` and ``template`` updated.\n\n``held`` names the saves held by a failed pending save whose subjects were read over their committed records.",
+        "description": "An attachment-declarations update confirmation — the ``state`` and ``template`` updated.\n\n``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their\ncommitted records.",
         "properties": {
           "state": {
             "title": "State",
@@ -6859,7 +6859,7 @@
       },
       "HeldPendingSave": {
         "additionalProperties": false,
-        "description": "One outstanding save whose subjects are held by a failed save.\n\n``save_id`` names the held save, ``held_by`` the failed save holding it (equal to ``save_id``\nfor the failed save itself), and ``subjects`` the subjects it writes. Frozen.",
+        "description": "One outstanding save whose subjects are held, by a failed save or one awaiting a reply's outcome.\n\nA save is held when it has failed, when it awaits its reply's outcome past the deadline the scan\nwaits, or when it is held behind an older save that did either. ``save_id`` names the held save,\n``held_by`` the save holding it (equal to ``save_id`` for a save that holds its subjects itself),\nand ``subjects`` the subjects it writes. Frozen.",
         "properties": {
           "held_by": {
             "title": "Held By",
@@ -6885,7 +6885,7 @@
         "type": "object"
       },
       "HeldPendingSaveList": {
-        "description": "The saves held by a failed pending save that a door read past or was accepted beside.\n\nEach names the held save, the failed save holding it, and the subjects it writes.",
+        "description": "The saves held by a failed save or by a reply's outcome that a door read past or was accepted beside.\n\nEach names the held save, the save holding it, and the subjects it writes.",
         "items": {
           "$ref": "#/components/schemas/HeldPendingSave"
         },
@@ -13863,7 +13863,7 @@
         "type": "object"
       },
       "PruneResult": {
-        "description": "The ``prune_state_retention`` report.\n\n``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its\nhorizon); ``held`` names the saves held by a failed pending save whose subjects kept their records.",
+        "description": "The ``prune_state_retention`` report.\n\n``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its\nhorizon); ``held`` names the saves held by a failed save or by a reply's outcome whose subjects kept their\nrecords.",
         "properties": {
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList"
@@ -13984,7 +13984,7 @@
       },
       "RecordCheckPage": {
         "additionalProperties": false,
-        "description": "One keyset page of a state's records checked against its current effective schema.\n\n``checked`` is how many records the page read; ``items`` are ONLY the records that do not fit\n(each a :class:`~tai42_contract.states.RecordCheckItem`), so a fully-fitting page has an empty\n``items`` and a non-zero ``checked``. ``next_cursor`` is the cursor the next page reads from\n(``None`` on the last page), paging like ``list_subjects``/``search``; ``held`` names the saves\nheld by a failed pending save whose subjects the page did not read over their uncommitted\nwrites. Beside :class:`PruneResult` and :class:`StateDeclarationSaved`: a scan answer that\nnames the held saves it skipped.",
+        "description": "One keyset page of a state's records checked against its current effective schema.\n\n``checked`` is how many records the page read; ``items`` are ONLY the records that do not fit\n(each a :class:`~tai42_contract.states.RecordCheckItem`), so a fully-fitting page has an empty\n``items`` and a non-zero ``checked``. ``next_cursor`` is the cursor the next page reads from\n(``None`` on the last page), paging like ``list_subjects``/``search``; ``held`` names the held\nsaves (:class:`HeldPendingSave`) whose subjects the page did not read over their uncommitted\nwrites. Beside :class:`PruneResult` and :class:`StateDeclarationSaved`: a scan answer that\nnames the held saves it skipped.",
         "properties": {
           "checked": {
             "title": "Checked",
@@ -18413,7 +18413,7 @@
         "properties": {
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList",
-            "description": "Saves held by a failed pending save: their subjects are matched on their last applied data."
+            "description": "Saves held by a failed save or by a reply's outcome: their subjects are matched on their last applied data."
           },
           "matches": {
             "items": {
@@ -18450,7 +18450,7 @@
           },
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList",
-            "description": "Saves held by a failed pending save; the counts are over committed records and exclude them."
+            "description": "Saves held by a failed save or by a reply's outcome; the counts are over committed records and exclude them."
           },
           "per_field": {
             "additionalProperties": {
@@ -18538,7 +18538,7 @@
         "properties": {
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList",
-            "description": "Saves held by a failed pending save: their subjects show their last applied data."
+            "description": "Saves held by a failed save or by a reply's outcome: their subjects show their last applied data."
           },
           "next_cursor": {
             "anyOf": [
@@ -38996,7 +38996,7 @@
     },
     "/api/state-retention/prune": {
       "post": {
-        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nReturns the per-state deleted counts and the saves held by a failed save whose records it kept.",
+        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nReturns the per-state deleted counts and the saves held by a failed save or by a\nreply's outcome whose records it kept.",
         "operationId": "post_api_state_retention_prune",
         "responses": {
           "200": {
@@ -39582,7 +39582,7 @@
         ]
       },
       "put": {
-        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present only additive schema changes are accepted — a narrowing is refused\nwhile records exist. The state's pending saves are applied first; a save held by a failed\nsave counts as records present and an accepted re-declare names it in ``held``.",
+        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present only additive schema changes are accepted — a narrowing is refused\nwhile records exist. The state's pending saves are applied first; a save held by a failed\nsave or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.",
         "operationId": "put_api_states_name",
         "parameters": [
           {
@@ -40330,7 +40330,7 @@
     },
     "/api/states/{name}/records/check": {
       "get": {
-        "description": "A keyset page of the stored records that do NOT fit the state's current effective schema.\n\n``checked`` reports how many records the page read; ``items`` are only the misfits, each with\nevery reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the\nsaves held by a failed pending save that the page skipped.",
+        "description": "A keyset page of the stored records that do NOT fit the state's current effective schema.\n\n``checked`` reports how many records the page read; ``items`` are only the misfits, each with\nevery reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the\nsaves held by a failed save or by a reply's outcome that the page skipped.",
         "operationId": "get_api_states_name_records_check",
         "parameters": [
           {

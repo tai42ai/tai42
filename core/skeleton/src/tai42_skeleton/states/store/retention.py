@@ -39,7 +39,8 @@ class _RetentionStore:
 
         Effective retention is the state's own ``retention_days`` when set, else
         the global default; ``NULL`` keeps records forever. A record named by ``held_record_keys``
-        (the record keys of saves held by a failed save) is kept. Returns ``{state: rows_deleted}``.
+        (the record keys of saves held by a failed save or by a reply's outcome)
+        is kept. Returns ``{state: rows_deleted}``.
         """
         held = [json.loads(key) for key in held_record_keys]
         async with (

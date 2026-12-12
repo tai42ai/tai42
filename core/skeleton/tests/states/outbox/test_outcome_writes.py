@@ -9,10 +9,11 @@ the operator door while it awaits the outcome. Calls held the same way run with 
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Any
 
 import pytest
-from tai42_contract.states import OutcomeWriteRefusedError
+from tai42_contract.states import AttachBody, OutcomeWriteRefusedError, StateTemplateDocument
 from tai42_contract.states.errors import DeferredCallRefusedError, StatePendingSaveFailedError, ValueValidationError
 from tai42_contract.states.models import (
     StateBatchWrite,
@@ -188,6 +189,41 @@ async def test_a_write_the_outcome_cannot_complete_is_refused_and_nothing_is_hel
             result = await unit.commit()
     # All or nothing: the refused call held none of its writes.
     assert result.outcome_writes == 1
+
+
+async def test_a_write_whose_program_declares_params_but_not_status_is_refused_and_nothing_is_held(
+    marks: OutboxBed,
+) -> None:
+    template = f"tp-{uuid.uuid4().hex[:12]}"
+    await marks.svc.put_template(
+        StateTemplateDocument.model_validate(
+            {
+                "name": template,
+                "schema": {"type": "object", "properties": {"tag": {"type": "string"}}},
+                "template_jq": {
+                    "tag": {
+                        "purpose": "update",
+                        "params": ["label"],
+                        "writes": [["tag"]],
+                        "jq": {"content": '[{op: "set", path: ["tag"], value: $input.label}]'},
+                    },
+                },
+            }
+        ),
+        replace=False,
+    )
+    try:
+        await marks.svc.attach(marks.state, template, AttachBody(path=["t"]))
+        tag = mark_write(marks).model_copy(update={"template_jq": "tag"})
+        with on_turn(new_turn()):
+            async with marks.svc.open_unit() as unit:
+                with pytest.raises(OutcomeWriteRefusedError, match=r"declares params \['label'\] but not 'status'"):
+                    await unit.stage([], on_outcome=[tag])
+                result = await unit.commit()
+        assert result.outcome_writes == 0
+    finally:
+        await execute("DELETE FROM state_attachments WHERE state = %s AND template = %s", (marks.state, template))
+        await execute("DELETE FROM state_templates WHERE name = %s", (template,))
 
 
 # -- a write set staging some writes and holding the rest -----------------------------------------

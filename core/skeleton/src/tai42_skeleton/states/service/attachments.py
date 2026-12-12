@@ -206,7 +206,7 @@ class _AttachmentMixin(_StatesServiceBase):
         ``skip_reconcilers`` (backup restore only) runs the validators but not the
         reconcilers — a restored attachment is a snapshot, not a re-attach. The state's pending
         saves are applied first; the validators and reconcilers read the committed records of the
-        subjects held by a failed save, and the held saves are returned. The admission and the
+        subjects held by a failed save or by a reply's outcome, and the held saves are returned. The admission and the
         write run under the attachments lock, so what the validators judge cannot change before
         the write.
         """
@@ -298,7 +298,7 @@ class _AttachmentMixin(_StatesServiceBase):
         and the write share ONE transaction. ``options`` is a per-operation directive
         passed to the reconcilers, never stored. ``skip_reconcilers`` (backup restore only)
         runs the validators but not the reconcilers. The state's pending saves are applied first;
-        the saves held by a failed save are returned. Runs under the attachments lock.
+        the saves held by a failed save or by a reply's outcome are returned. Runs under the attachments lock.
         """
         self._ensure_available()
         declarations = dict(declarations or {})

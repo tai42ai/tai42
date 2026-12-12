@@ -62,7 +62,10 @@ def outbox_metrics() -> OutboxMetrics:
                 divergences=Counter(
                     "tai42_state_outbox_divergences", "Pending state saves whose apply diverged from the projection."
                 ),
-                discarded=Counter("tai42_state_outbox_discarded", "Failed pending state saves discarded."),
+                discarded=Counter(
+                    "tai42_state_outbox_discarded",
+                    "Pending state saves discarded: failed ones and ones held for their reply.",
+                ),
                 retried=Counter("tai42_state_outbox_retried", "Failed pending state saves retried."),
                 lock_waits=Counter(
                     "tai42_state_outbox_lock_waits", "Applies that found a subject lock held past the lock timeout."
