@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.connections import connect_oauth, connections_of, connector_directory, vendor_app_path
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import DECLARED_CONNECTOR, KEYED_CONNECTOR
 from tai42_e2e.marketplace_installed import installed_refs
@@ -47,11 +47,6 @@ pytestmark = pytest.mark.needs(
 )
 
 
-async def _status(api: ApiClient, method: str, path: str, json_body: Any = None) -> tuple[int, Any]:
-    response = await api.request_raw(method, path, json=json_body)
-    return response.status_code, response.json()
-
-
 async def _call_text(
     stack: TaiStack, tool: str, arguments: dict[str, Any], *, auth: str | None = None
 ) -> tuple[bool, str]:
@@ -68,8 +63,8 @@ async def _refused_as_not_installed(api: ApiClient, connection_id: str, connecto
     """Each act on the connection answers ``400 connector <id> is not installed``."""
     bodies: dict[str, Any] = {"reconnect": {}, "share": {"with": "*"}, "unshare": None}
     for act in acts:
-        status, refused = await _status(api, "POST", f"/api/connections/{connection_id}/{act}", bodies[act])
-        assert (status, refused["error"]) == (400, f"connector {connector_id} is not installed"), (act, refused)
+        status, refused = await refusal_of(api, "POST", f"/api/connections/{connection_id}/{act}", json=bodies[act])
+        assert (status, refused) == (400, f"connector {connector_id} is not installed"), (act, refused)
 
 
 async def test_the_look_up_persists_nothing_and_the_install_creates_the_item(
@@ -104,8 +99,8 @@ async def test_the_look_up_persists_nothing_and_the_install_creates_the_item(
         ({**body, "version": "1.0.0"}, "version is not taken with address"),
     ):
         for path in ("/api/marketplace/install", "/api/marketplace/install/preview"):
-            status, refused = await _status(api, "POST", path, refused_body)
-            assert (status, refused["error"]) == (400, error), (path, refused_body, refused)
+            status, refused = await refusal_of(api, "POST", path, json=refused_body)
+            assert (status, refused) == (400, error), (path, refused_body, refused)
 
     installed = await api.post("/api/marketplace/install", json=body)
     assert installed["ref"] == name, installed
@@ -146,8 +141,8 @@ async def test_the_vendor_app_of_a_discovered_and_a_declared_sign_in(
         discovery = await api.get(f"{path}/discovery")
         assert discovery["authorization_servers"] == listed, discovery
         assert discovery["redirect_uri"], discovery
-        status, missing = await _status(api, "GET", path)
-        assert (status, missing["error"]) == (404, f"connector {connector} of {item} has no vendor app"), missing
+        status, missing = await refusal_of(api, "GET", path)
+        assert (status, missing) == (404, f"connector {connector} of {item} has no vendor app"), missing
 
         body: dict[str, Any] = {"client_id": f"{connector}-app", "client_secret": "SENTINEL-vendor-secret"}
         if issuer is not None:
@@ -161,7 +156,7 @@ async def test_the_vendor_app_of_a_discovered_and_a_declared_sign_in(
 
         removed = await api.delete(path)
         assert removed == got, removed
-        status, missing = await _status(api, "GET", path)
+        status, missing = await refusal_of(api, "GET", path)
         assert status == 404, missing
 
     # The declared sign-in has no server to ask: nothing is set and nothing is granted without a vendor app.
@@ -169,10 +164,10 @@ async def test_the_vendor_app_of_a_discovered_and_a_declared_sign_in(
         "client_set"
     ] is False
 
-    status, refused = await _status(api, "GET", vendor_app_path("no_such_item", "no_such_connector"))
-    assert (status, refused["error"]) == (404, "no installed item no_such_item ships connector no_such_connector")
-    status, refused = await _status(api, "GET", vendor_app_path(KEYED_CONNECTOR, KEYED_CONNECTOR))
-    assert (status, refused["error"]) == (
+    status, refused = await refusal_of(api, "GET", vendor_app_path("no_such_item", "no_such_connector"))
+    assert (status, refused) == (404, "no installed item no_such_item ships connector no_such_connector")
+    status, refused = await refusal_of(api, "GET", vendor_app_path(KEYED_CONNECTOR, KEYED_CONNECTOR))
+    assert (status, refused) == (
         400,
         f"connector {KEYED_CONNECTOR} takes no vendor app: none of its ways is oauth",
     ), refused
@@ -194,8 +189,8 @@ async def test_the_uninstall_refuses_a_connected_connection_and_leaves_an_errore
     shared = await api.post(f"/api/connections/{connection_id}/share", json={"with": "*"})
     assert shared == _sharing(connection_id, "shared"), shared
 
-    status, refused = await _status(api, "POST", "/api/marketplace/uninstall", {"ref": name})
-    assert (status, refused["error"]) == (
+    status, refused = await refusal_of(api, "POST", "/api/marketplace/uninstall", json={"ref": name})
+    assert (status, refused) == (
         409,
         f"connector {name} has 1 connection(s) in use; disconnect them first",
     ), refused
@@ -218,9 +213,11 @@ async def test_the_uninstall_refuses_a_connected_connection_and_leaves_an_errore
     is_error, text = await _call_text(stack, "e2e_resolve_connection", {"connector_id": name})
     assert is_error, text
     assert f"connector {name} is not installed" in text, text
-    status, taken = await _status(api, "POST", "/api/marketplace/install", {"address": server.mcp_url, "name": name})
+    status, taken = await refusal_of(
+        api, "POST", "/api/marketplace/install", json={"address": server.mcp_url, "name": name}
+    )
     assert status == 409, taken
-    assert "connection record(s) are still stored under this name" in taken["error"], taken
+    assert "connection record(s) are still stored under this name" in taken, taken
 
     # The shared one shared again changes nothing; its unshare and its reconnect are refused.
     again = await api.post(f"/api/connections/{connection_id}/share", json={"with": "*"})

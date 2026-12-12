@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.connections import disconnect_all, start_connect
-from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import CHANNEL_CONNECTOR, TOOL_CONNECTOR, WIDGETS_CONNECTOR
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
@@ -68,11 +68,6 @@ async def _connections_on_runs(api: ApiClient) -> list[dict[str, Any]]:
     return [entry for row in await listed(api) for entry in row.get("connections") or []]
 
 
-async def _status(api: ApiClient, method: str, path: str, body: dict[str, Any]) -> tuple[int, str]:
-    response = await api.request_raw(method, path, json=body)
-    return response.status_code, response.json().get("error", "")
-
-
 async def test_a_tool_is_handed_the_callers_connection_else_the_shared_one(connections_stack: TaiStack) -> None:
     stack = connections_stack
     api = stack.api(port=stack.port_a)
@@ -89,8 +84,8 @@ async def test_a_tool_is_handed_the_callers_connection_else_the_shared_one(conne
     }
     # The run's row records the connection the call used.
     assert {"connection_id": first["connection_id"], "shared": False} in await _connections_on_runs(api)
-    assert await _status(
-        api, "POST", "/api/connections/start", {"connector_id": TOOL_CONNECTOR, "fields": {"token": "x"}}
+    assert await refusal_of(
+        api, "POST", "/api/connections/start", json={"connector_id": TOOL_CONNECTOR, "fields": {"token": "x"}}
     ) == (409, f"you already have a connection for {TOOL_CONNECTOR}; reconnect or disconnect it")
 
     # Shared, the first leaves the caller's private slot free.
