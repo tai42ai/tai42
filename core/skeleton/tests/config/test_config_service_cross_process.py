@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import poll_until_blocking
 from tests.config._config_service_children import (
     marker_on_the_dropped_key,
     profile_dropping_a_key,
@@ -115,14 +115,14 @@ def test_a_marker_written_by_one_worker_during_another_workers_profile_apply_is_
         marker_waiting.set()
         profile_outcome = _outcome(profile_out, "the profile worker", deadline)
         marker_outcome = _outcome(marker_out, "the marker worker", deadline)
-        profile.join(WAIT_TIMEOUT_S)
-        marker.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not profile.is_alive())
+        poll_until_blocking(lambda: not marker.is_alive())
         assert (profile.exitcode, marker.exitcode) == (0, 0)
     finally:
         for proc in (profile, marker):
             if proc.is_alive():
                 proc.kill()
-                proc.join()
+                poll_until_blocking(lambda proc=proc: not proc.is_alive())
 
     assert profile_outcome == "persisted"
     assert marker_outcome.startswith("refused (profile persisted first: True)"), marker_outcome

@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data.json_schema_util import (
     InvalidJsonSchemaError,
     JsonSchemaValidationError,
@@ -125,7 +126,7 @@ def schema_server():
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}", asked
     server.shutdown()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
     server.server_close()
 
 

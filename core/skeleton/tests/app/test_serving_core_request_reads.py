@@ -14,6 +14,7 @@ import contextvars
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import epoch_defaults, instance
 from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
@@ -101,7 +102,7 @@ def test_a_task_born_in_the_build_reads_its_generation_once_swapped_in(monkeypat
     born: dict[str, Any] = {}
 
     async def _long_lived() -> Any:
-        await release.wait()
+        await park_until(release)
         return app._serving_core
 
     async def _build_serving_app(epoch: Epoch) -> Any:

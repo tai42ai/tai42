@@ -10,6 +10,7 @@ import asyncio
 
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
@@ -41,7 +42,7 @@ async def test_an_unflagged_tool_blocked_past_the_grace_fails(backend, world, ho
     world.tools.behave["probe"] = blocked(gate, started)
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await started.wait()
+    await wait_reached(started, "the tool's start")
     await stop_hook_runs_sweep()
 
     run = await get_run(manager, run_id)
@@ -69,7 +70,7 @@ async def test_a_flagged_tool_blocked_past_the_grace_is_released_and_replayed(
     evaluations = record_evaluated_contracts(monkeypatch)
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await started.wait()
+    await wait_reached(started, "the tool's start")
     await stop_hook_runs_sweep()
 
     run = await get_run(manager, run_id)
@@ -108,7 +109,7 @@ async def test_an_attempt_blocked_inside_a_resumed_continuation_fails(
     monkeypatch.setattr(visit_module, "drive_and_deliver", hang_signalling(entered))
 
     [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
-    await entered.wait()
+    await wait_reached(entered, "the resumed continuation's entry")
     await stop_hook_runs_sweep()
 
     run = await get_run(manager, run_id)

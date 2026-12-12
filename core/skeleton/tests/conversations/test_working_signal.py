@@ -9,7 +9,7 @@ import math
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -297,7 +297,7 @@ async def test_stop_cancels_a_running_loop_and_the_clear_fires(monkeypatch):
 
     async def _parking_sleep(delay: float) -> None:
         reached_sleep.set()
-        await release.wait()
+        await park_until(release)
 
     monkeypatch.setattr(asyncio, "sleep", _parking_sleep)
     rec = record()

@@ -22,6 +22,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.shared.exceptions import McpError
+from tai42_kit.time_testing import wait_reached
 from tests.app import _reload_drive_state
 
 from tai42_skeleton.app.epoch import Epoch, current_epoch
@@ -207,7 +208,7 @@ async def test_a_session_call_in_flight_is_drained_before_its_session_ends(
         async with reload_drive_door_url(monkeypatch, door) as url, _sse_session(url) as sse:
             boot = current_epoch()
             held = asyncio.create_task(sse.session.call_tool("held_call", {}))
-            await state.held_started.wait()
+            await wait_reached(state.held_started, "the held call's start")
             assert await in_flight_settled_at(1) == 1, "the session's call is not counted against the drain"
             reload = asyncio.create_task(reload_from_outside_any_session())
             await _swapped_from(boot)
@@ -232,7 +233,7 @@ async def test_a_session_call_outliving_the_budget_is_reported_and_its_client_re
         async with reload_drive_door_url(monkeypatch, door) as url, _sse_session(url) as sse:
             boot = current_epoch()
             held = asyncio.create_task(sse.session.call_tool("held_call", {}))
-            await state.held_started.wait()
+            await wait_reached(state.held_started, "the held call's start")
             await reload_from_outside_any_session()
             assert drain_errors(caplog) == [f"epoch {boot.number} retire: 1 unit(s) of work {DRAIN_ERROR}"]
             with pytest.raises(McpError, match="Connection closed"):

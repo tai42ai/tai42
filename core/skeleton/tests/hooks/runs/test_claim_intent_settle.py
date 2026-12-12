@@ -13,6 +13,7 @@ import logging
 import pytest
 from tai42_contract.interactions import VisitAct
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.models import ClaimIntent
@@ -564,7 +565,7 @@ async def test_a_store_fault_freeing_a_cancelled_attempt_is_logged_and_the_cance
 
     [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
     [attempt] = [task for task in asyncio.all_tasks() if task.get_name() == f"tai-hook-run-{run_id}"]
-    await claiming.wait()
+    await wait_reached(claiming, "the attempt's claim")
     await stop_hook_runs_sweep()
 
     assert attempt.cancelled()

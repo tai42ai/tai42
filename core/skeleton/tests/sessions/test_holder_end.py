@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds.events import FinalMessage, MessageDeltaEvent, MessageFinalEvent, MessageText
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.actor import held as held_module
@@ -96,7 +96,7 @@ def _failing_on_a_lease_read_that_hangs(
     ``reading`` and never returns."""
 
     async def drain_failing() -> None:
-        await ends.wait()
+        await park_until(ends)
         raise RuntimeError("drain failed")
 
     async def lease_read_hanging() -> bool:
@@ -204,7 +204,7 @@ class _Gate:
 
     async def passed(self) -> None:
         self.entered.set()
-        await self.opened.wait()
+        await park_until(self.opened)
 
 
 class _Write:
@@ -289,11 +289,7 @@ def _kind_emit(holder: Holder, event: Any, *, engine_turn: bool) -> Callable[[],
 
 async def _first_of(task: asyncio.Task[Any], event: asyncio.Event) -> None:
     """Return once ``task`` is done or ``event`` is set."""
-    setting = asyncio.ensure_future(event.wait())
-    try:
-        await asyncio.wait_for(asyncio.wait({task, setting}, return_when=asyncio.FIRST_COMPLETED), WAIT_TIMEOUT_S)
-    finally:
-        setting.cancel()
+    await poll_until(lambda: task.done() or event.is_set())
 
 
 class _GatedAct:

@@ -37,6 +37,7 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.conformance_harness import conformance_spec, held_runtime, moved_clock, overridden_settings
 
+from tai42_e2e import wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 from tai42_e2e_fixtures.sandbox_switches import (
     HELD_TRANSFER_FILE,
@@ -155,7 +156,7 @@ async def test_every_session_s_compute_is_listed_and_the_destroy_of_one_ends_its
 async def test_a_compute_whose_holder_is_gone_lists_nothing_and_its_directory_is_removed(fake_sandbox: Any) -> None:
     holder = subprocess.Popen(["true"])
     identity = ComputeHolder(pid=holder.pid, start_time=_start_time(holder.pid))
-    holder.wait()
+    holder.wait(timeout=10)
     leftover = os.path.join(fake_sandbox.root, ".compute", "crashed.0123")
     os.makedirs(leftover)
     await write_compute_record(
@@ -325,9 +326,12 @@ async def test_an_image_switch_holds_the_create_after_its_counted_ones_until_the
     await first.destroy(remove_workspace=False)
     assert not act_held(fake_sandbox.root, "held-one")
     second = asyncio.ensure_future(fake_sandbox.create_session(spec))
-    while not act_held(fake_sandbox.root, "held-one"):
+
+    async def create_held() -> bool:
         assert not second.done(), "the held create ended before the test released it"
-        await asyncio.sleep(0.05)  # noqa: TID251 — the test reads the provider's mark of its held create
+        return act_held(fake_sandbox.root, "held-one")
+
+    await wait_for_async(create_held, deadline=10.0, interval=0.05, message="the provider never marked its held create")
     assert not second.done()
     release_held(fake_sandbox.root, "held-one")
     session = await asyncio.wait_for(second, timeout=10)
@@ -415,9 +419,12 @@ async def _released_read_session(fake_sandbox: Any, tag: str) -> Any:
 
 async def _held_read(fake_sandbox: Any, session: Any, tag: str) -> asyncio.Future[bytes]:
     reading = asyncio.ensure_future(session.get_file(HELD_TRANSFER_FILE))
-    while not act_held(fake_sandbox.root, tag):
+
+    async def read_held() -> bool:
         assert not reading.done(), "the held read ended before the test released it"
-        await asyncio.sleep(0.05)  # noqa: TID251 — the test reads the provider's mark of its held read
+        return act_held(fake_sandbox.root, tag)
+
+    await wait_for_async(read_held, deadline=10.0, interval=0.05, message="the provider never marked its held read")
     return reading
 
 

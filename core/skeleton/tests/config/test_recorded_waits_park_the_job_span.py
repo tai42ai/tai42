@@ -15,7 +15,7 @@ import pytest
 from tai42_kit.fork_gate import SPAN_WAIT_THREAD, fork_gate
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.process_testing import a_thread_named
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app.reload_gate import GateParty, hold_recorded, hold_recorded_blocking
 
@@ -65,7 +65,7 @@ class _HeldElsewhere:
 
     async def _hold(self) -> None:
         async with self._lock.held():
-            await self._let_go.wait()
+            await park_until(self._let_go)
 
     async def take(self) -> None:
         self._holder = asyncio.create_task(self._hold())

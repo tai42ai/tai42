@@ -545,10 +545,9 @@ def test_a_serving_loop_that_ends_with_a_childs_job_in_flight_ends_that_job_and_
                     outcome = in_flight.result()
                 finally:
                     os.close(end)
-            serving_thread.join(WAIT_TIMEOUT_S)
+            poll_until_blocking(lambda: not serving_thread.is_alive())
             return {
                 "child": outcome,
-                "serving_thread_ended": not serving_thread.is_alive(),
                 "loop_closed": loops[0].is_closed(),
                 "tasks_pending": sum(not task.done() for task in asyncio.all_tasks(loops[0])),
             }
@@ -557,7 +556,6 @@ def test_a_serving_loop_that_ends_with_a_childs_job_in_flight_ends_that_job_and_
 
     assert in_forked_process(body) == {
         "child": f"ComputePoolUnavailableError: {_no_result_for(_HELD_JOB)}",
-        "serving_thread_ended": True,
         "loop_closed": True,
         "tasks_pending": 0,
     }
@@ -638,8 +636,7 @@ def _fork_from_another_thread(forks: list[int], pid_to: int | None = None) -> th
 
 def _ended(thread: threading.Thread) -> None:
     """Wait for ``thread`` to end, within the wait bound."""
-    thread.join(WAIT_TIMEOUT_S)
-    assert not thread.is_alive(), f"{thread.name} did not end within {WAIT_TIMEOUT_S}s"
+    poll_until_blocking(lambda: not thread.is_alive())
 
 
 def _paused_pid_read_from(pids: int) -> int:

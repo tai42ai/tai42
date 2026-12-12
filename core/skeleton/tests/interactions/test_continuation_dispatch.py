@@ -21,7 +21,7 @@ from redis.asyncio import Redis
 from tai42_contract.access_control import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, SuspendedInteraction
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -438,7 +438,7 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
         params,
     ):
         started.set()
-        await release.wait()
+        await park_until(release)
         return SuspendedInteraction(interaction_id=interaction_id)
 
     record_frame_binds(monkeypatch)
@@ -450,7 +450,7 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
         "fp-1",
         InteractionResponse(interaction_id="gc1", answer="answer", answered_by="u-1", answered_at=datetime.now(UTC)),
     )
-    await started.wait()
+    await wait_reached(started, "the continuation's start")
     assert any(t.get_name() == "interaction-continuation-gc1" for t in continuation_dispatch_module._CONTINUATION_TASKS)
     release.set()
     await await_continuation_tasks()
@@ -563,7 +563,7 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
         reply_to_medium_message_id,
         params,
     ):
-        await release.wait()
+        await park_until(release)
         return SuspendedInteraction(interaction_id=interaction_id)
 
     record_frame_binds(monkeypatch)

@@ -20,6 +20,7 @@ import pytest
 pytest.importorskip("langgraph")
 
 from tai42_kit.llm import embedding, models
+from tai42_kit.time_testing import poll_until_blocking
 
 # google-genai (the google provider's client) subclasses ``aiohttp.ClientSession`` for its async
 # session (``class AiohttpClientSession`` in ``google/genai/_api_client.py``), which aiohttp deprecates
@@ -145,7 +146,7 @@ class _Stub:
     def close(self) -> None:
         self._server.shutdown()
         self._server.server_close()
-        self._thread.join()
+        poll_until_blocking(lambda: not self._thread.is_alive())
 
 
 @pytest.fixture

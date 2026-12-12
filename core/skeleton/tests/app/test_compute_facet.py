@@ -12,6 +12,7 @@ import asyncio
 import httpx
 import pytest
 from tai42_kit.process_testing import loop_serves_while_a_descendant_computes, until_a_descendant_computes
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.app.instance import app
 
@@ -41,7 +42,7 @@ async def test_a_gil_holding_job_leaves_the_serving_loop_serving(monkeypatch: py
             assert await loop_serves_while_a_descendant_computes(job)
         finally:
             job.cancel()
-            await asyncio.wait([job])
+            await poll_until(job.done)
 
 
 @pytest.mark.usefixtures("as_the_platform")
@@ -60,7 +61,7 @@ async def test_health_answers_while_a_compute_job_runs(monkeypatch: pytest.Monke
             still_running = not job.done()
         finally:
             job.cancel()
-            await asyncio.wait([job])
+            await poll_until(job.done)
 
     assert response.status_code == 200
     assert response.text == "OK"

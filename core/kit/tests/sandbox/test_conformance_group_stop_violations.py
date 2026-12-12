@@ -23,6 +23,7 @@ from tai42_kit.sandbox.conformance_group_stop import (
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
+from tai42_kit.time_testing import park_until
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -110,7 +111,7 @@ class _NotesHolderHandle(FakeExecHandle):
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
         yield SandboxStreamChunk(stream="stdout", data=bytes(self._buffer))
-        await self._ended.wait()
+        await park_until(self._ended)
         timeout = SandboxExecTimeoutError(
             timeout_seconds=self._timeout_seconds, stdout_len=len(self._buffer), stderr_len=0
         )
@@ -142,7 +143,7 @@ class _KillEndsWithoutExitHandle(FakeExecHandle):
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
         yield SandboxStreamChunk(stream="stdout", data=bytes(self._buffer))
-        await self._ended.wait()
+        await park_until(self._ended)
 
 
 def _session_running(handle_cls: type[FakeExecHandle]) -> type[FakeSandboxSession]:

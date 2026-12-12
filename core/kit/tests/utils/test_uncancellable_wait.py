@@ -7,7 +7,7 @@ import asyncio
 import anyio
 import pytest
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, wait_reached
 from tai42_kit.utils.uncancellable_wait import (
     finish_after_failure,
     finish_through_cancellation,
@@ -73,7 +73,7 @@ async def test_a_wait_a_plain_cancel_reaches_again_and_again_still_runs_the_work
     release = asyncio.Event()
 
     async def _held() -> str:
-        await release.wait()
+        await park_until(release)
         return "finished"
 
     task = asyncio.ensure_future(_held())
@@ -94,7 +94,7 @@ async def test_a_wait_never_cancels_the_work_it_waits_on() -> None:
     work = _Work(steps=2)
     task = asyncio.ensure_future(work.run())
     waiter = asyncio.ensure_future(wait_through_cancellation(task))
-    await work.started.wait()
+    await wait_reached(work.started, "the work's start")
     waiter.cancel()
 
     await waiter
@@ -163,7 +163,7 @@ async def test_a_finish_after_a_cancellation_runs_the_work_through_further_cance
         await finish_after_failure(_fails_after(work), landed, timeout_seconds=5, what="the end")
 
     finishing = asyncio.ensure_future(_after())
-    await work.started.wait()
+    await wait_reached(work.started, "the work's start")
     finishing.cancel()
 
     with pytest.raises(asyncio.CancelledError) as raised:
@@ -193,7 +193,7 @@ async def test_a_finish_after_an_error_raises_a_cancellation_met_during_the_work
     failed = RuntimeError("the create failed")
 
     async def _held() -> None:
-        await release.wait()
+        await park_until(release)
 
     finishing = asyncio.ensure_future(finish_after_failure(_held(), failed, timeout_seconds=5, what="the end"))
     await asyncio.sleep(0)

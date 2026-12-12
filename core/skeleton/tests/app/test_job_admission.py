@@ -22,7 +22,7 @@ from tai42_contract.app import tai42_app
 from tai42_kit.backend.job_run import dispatched_job
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
@@ -77,11 +77,11 @@ async def test_a_retire_waits_for_a_job_on_the_serving_loop_before_closing_its_r
     async def _run() -> None:
         async with dispatched_job(budget=60):
             await job.cache_resource()
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
-    await job.cached.wait()
+    await wait_reached(job.cached, "the job's cached resource")
     assert old.in_flight == 1
 
     retired = advance_client_epoch()
@@ -110,7 +110,7 @@ async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended(
                 assert old.driving == {current_admission()}
                 await retire_epoch(old, advance_client_epoch(), 0.5)
                 retire_returned.set()
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
@@ -143,13 +143,13 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
             async with tai42_app.lifecycle.waiting_on_fleet_work():
                 counts.append(old.in_flight)
                 in_wait.set()
-                await wait_ends.wait()
+                await park_until(wait_ends)
             counts.append(old.in_flight)
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
-    await in_wait.wait()
+    await wait_reached(in_wait, "the job's recorded wait")
     assert old.waiting == set(records)
     assert records != [None]
 
@@ -193,7 +193,7 @@ async def test_a_job_on_another_event_loop_records_nothing() -> None:
     # A job loop of its own on a worker thread of its own, as a backend running each job off the serving loop has.
     thread = threading.Thread(target=lambda: asyncio.run(_on_its_own_loop()))
     thread.start()
-    await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
+    await poll_until(lambda: not thread.is_alive())
     assert seen == [(None, 0)]
     assert old.in_flight == 0
 
@@ -218,11 +218,11 @@ async def test_a_job_past_the_drain_budget_is_logged_and_the_retire_proceeds(
     async def _run() -> None:
         with tai42_app.lifecycle.admitted_job():
             await job.cache_resource()
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
-    await job.cached.wait()
+    await wait_reached(job.cached, "the job's cached resource")
     with caplog.at_level(logging.ERROR, logger=epoch_mod.__name__):
         async with asyncio.timeout(WAIT_TIMEOUT_S):
             await retire_epoch(old, advance_client_epoch(), 0.05)

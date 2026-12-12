@@ -28,7 +28,7 @@ from tai42_contract.states.models import (
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import StatesFacet
@@ -134,7 +134,7 @@ def _held_admit_and_settles(monkeypatch, svc) -> tuple[list[str], asyncio.Event,
         await real_admit(subject, admit_erasing=admit_erasing)
         if not admitted.is_set():
             admitted.set()
-            await release.wait()
+            await park_until(release)
 
     async def _settle_spy(subject, *, timeout_seconds):
         order.append("settling")
@@ -297,7 +297,7 @@ async def test_a_write_through_an_alias_resolved_before_the_erase_is_refused_aft
         canonical = await real_resolve(cur, state_name, subject, check_outbox=check_outbox)
         if subject == _aliased_thread() and not resolved.is_set():
             resolved.set()
-            await release.wait()
+            await park_until(release)
         return canonical
 
     monkeypatch.setattr(svc._store, "_resolve_subject", _held_resolve)

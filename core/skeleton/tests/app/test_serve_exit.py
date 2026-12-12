@@ -26,6 +26,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.types import TextContent
 from sse_starlette.sse import AppStatus
+from tai42_kit.time_testing import park_until, poll_until
 from uvicorn.server import HANDLED_SIGNALS
 
 from tai42_skeleton.app import epoch as epoch_mod
@@ -151,7 +152,7 @@ async def test_a_request_accepted_before_uvicorn_stops_accepting_is_answered(
 
         async def held_tick(counter: int) -> bool:
             if running.server.should_exit:
-                await accepting.wait()
+                await park_until(accepting)
             return await tick(counter)
 
         monkeypatch.setattr(running.server, "on_tick", held_tick)
@@ -444,7 +445,7 @@ async def test_the_drain_waits_for_every_deferred_retire_tail_before_ending_the_
     release = asyncio.Event()
 
     async def tail() -> None:
-        await release.wait()
+        await park_until(release)
 
     running_tail = asyncio.create_task(tail())
     monkeypatch.setattr(serve_exit, "current_epoch_or_none", lambda: None)
@@ -476,7 +477,7 @@ async def test_a_failed_drain_is_logged_and_leaves_the_streams_to_the_shutdown_c
 
     serve_exit._start_drain(_started_server())
     (task,) = serve_exit._drains
-    await asyncio.wait([task])
+    await poll_until(task.done)
     await asyncio.sleep(0)
 
     assert serve_exit._drains == set()
@@ -498,7 +499,7 @@ async def test_the_drain_lets_a_reload_in_progress_turn_over_before_ending_the_s
     async def reload() -> None:
         async with reload_gate.driving():
             held.set()
-            await turn_over.wait()
+            await park_until(turn_over)
 
     reloading = asyncio.create_task(reload())
     await asyncio.wait_for(held.wait(), REQUEST_TIMEOUT_S)
@@ -553,7 +554,7 @@ def _enrolled_run(monkeypatch: pytest.MonkeyPatch, release: asyncio.Event, *, ep
     from tai42_skeleton.operations.tool_runs import supervisor
 
     async def run() -> None:
-        await release.wait()
+        await park_until(release)
 
     task = asyncio.create_task(run())
     monkeypatch.setattr(supervisor, "_SUPERVISORS", {task})

@@ -21,7 +21,7 @@ from tai42_contract.interactions import (
     set_park_completion,
 )
 from tai42_contract.tools import RunDelivery, run_delivery
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 from tests._fakes.addressing_channels import DeliverOnlyChannel
 from tests._interactions_store import await_add_event
 
@@ -207,7 +207,7 @@ async def test_a_cancelled_sync_ask_withdraws_its_question(wired, calls, in_run,
 
     monkeypatch.setattr(wired.fake, "blpop", hang_signalling(waiting))
     task = asyncio.create_task(ask("proceed?", timeout=30))
-    await waiting.wait()
+    await wait_reached(waiting, "the ask's wait")
     await cancel_and_wait(task)
 
     interaction_id = calls[0][2]

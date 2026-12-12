@@ -15,7 +15,7 @@ import os
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import epoch_retire
 from tai42_skeleton.app.epoch import Epoch, _outside_any_request
@@ -82,7 +82,7 @@ async def test_a_task_the_serving_app_step_starts_is_not_the_work_of_the_job_tha
     later = asyncio.Event()
 
     async def outlives() -> int:
-        await later.wait()
+        await park_until(later)
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             return fork_gate.live_spans
 
@@ -105,7 +105,7 @@ async def test_the_deferred_retire_tail_of_a_rebuild_a_job_drove_is_not_that_job
     seen: dict[str, int] = {}
 
     async def tail(old: Epoch, retired: int, budget: float) -> None:
-        await later.wait()
+        await park_until(later)
         async with fork_gate.parked_span(timeout=WAIT_TIMEOUT_S):
             seen["parked"] = fork_gate.live_spans
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):

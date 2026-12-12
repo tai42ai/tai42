@@ -20,7 +20,7 @@ import threading
 import pytest
 
 from tai42_kit.signals import STOP_SIGNALS, SignalChain, signal_chain
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 
 def _sigterm_installed() -> bool:
@@ -226,7 +226,7 @@ async def test_add_from_a_second_live_loop_raises() -> None:
     thread = threading.Thread(target=_other_loop, name="second-loop")
     thread.start()
     try:
-        await asyncio.to_thread(thread.join)
+        await poll_until(lambda: not thread.is_alive())
     finally:
         sub.cancel()
 

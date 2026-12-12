@@ -30,7 +30,7 @@ from fastmcp.exceptions import ToolError
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, ReloadGate, reload_gate
@@ -209,7 +209,7 @@ async def test_two_jobs_running_a_reimporting_reload_at_once_do_not_hold_each_ot
 
     async def second_job() -> None:
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
-            await first_holds_the_lock.wait()
+            await wait_reached(first_holds_the_lock, "the first job's hold of the reload lock")
             await gate.run(lambda: body("second"), reimports=True)
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
@@ -268,7 +268,7 @@ async def test_the_gate_excludes_holders_on_two_loops_in_two_threads() -> None:
 
     threads = [_on_a_loop_of_its_own(first), _on_a_loop_of_its_own(second)]
     for thread, _ in threads:
-        await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
+        await poll_until(lambda thread=thread: not thread.is_alive())
     assert [errors for _, errors in threads] == [[], []]
     assert seen_reloading == [True]
     (first_start, first_end), (second_start, _) = windows
@@ -302,7 +302,7 @@ async def test_a_second_loop_touching_the_gate_keeps_the_first_loops_hold() -> N
         assert order == []
         order.append("first holder released")
     await asyncio.wait_for(second, WAIT_TIMEOUT_S)
-    await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
+    await poll_until(lambda: not thread.is_alive())
     assert errors == []
     assert order[0] == "first holder released"
     assert sorted(order[1:]) == ["other loop held", "second holder held"]
@@ -345,7 +345,7 @@ async def test_a_job_on_its_own_loop_running_a_reimporting_reload_beside_another
         await poll_until(lambda: fork_gate.live_spans == 1)  # the second job's span is open
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             await asyncio.wait_for(gate.run(lambda: body("first"), reimports=True), WAIT_TIMEOUT_S)
-        await asyncio.to_thread(second.join, WAIT_TIMEOUT_S)
+        await poll_until(lambda: not second.is_alive())
 
     assert errors == []
     _, first_ended = windows["first"]
@@ -381,7 +381,7 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
     async def job() -> None:
         async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            await lock_held.wait()
+            await wait_reached(lock_held, "the reload lock's hold")
             try:
                 if stop == "timeout":
                     async with asyncio.timeout(_QUEUED_JOB_TIMEOUT_S):
@@ -393,7 +393,7 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         queued = asyncio.create_task(job())
-        await span_open.wait()
+        await wait_reached(span_open, "the job's span")
         reload = asyncio.create_task(gate.run(body, reimports=True))
         await poll_until(lambda: gate.reloading)
         lock_held.set()
@@ -660,7 +660,7 @@ async def test_driving_records_the_request_as_waiting_then_driving_until_it_fini
         async with reload_gate.driving():
             inside.set()
         after_gate.set()
-        await finish.wait()
+        await park_until(finish)
 
     async with reload_gate.synchronized():
         request = served_request(epoch, _body)
@@ -671,11 +671,11 @@ async def test_driving_records_the_request_as_waiting_then_driving_until_it_fini
         assert (len(epoch.waiting), epoch.driving, epoch.in_flight) == (1, set(), 0)
         # The holder only synchronizes: it applies no reload.
         assert not reload_gate.reloading
-    await inside.wait()
+    await wait_reached(inside, "the body")
     (state,) = epoch.driving
     # Driving: out of the in-flight count, no longer waiting.
     assert (epoch.waiting, epoch.in_flight, state.slot_released) == (set(), 0, True)
-    await after_gate.wait()
+    await wait_reached(after_gate, "the request past the gate")
     assert epoch.driving == {state}, "a driver stays recorded after the gated body until its request ends"
     assert not reload_gate.reloading
     finish.set()
@@ -693,7 +693,7 @@ async def test_synchronized_records_the_request_as_waiting_only_while_it_waits()
     async def _body() -> None:
         async with reload_gate.synchronized():
             inside.set()
-            await finish.wait()
+            await park_until(finish)
 
     async with reload_gate.synchronized():
         request = served_request(epoch, _body)
@@ -702,7 +702,7 @@ async def test_synchronized_records_the_request_as_waiting_only_while_it_waits()
                 await asyncio.sleep(0)
         # Waiting: out of the in-flight count while it cannot move.
         assert epoch.in_flight == 0
-    await inside.wait()
+    await wait_reached(inside, "the body")
     # Holding the gate as a pass-through: ordinary in-flight work again.
     assert (epoch.waiting, epoch.driving, epoch.in_flight) == (set(), set(), 1)
     finish.set()

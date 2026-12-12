@@ -64,6 +64,8 @@ from importlib.machinery import ModuleSpec
 from pathlib import Path
 from typing import Any
 
+from tai42_kit.time_testing import poll_until_blocking
+
 DEFAULT_PACKAGE = "tai42_skeleton"
 UNBOUND_HANDLE_MODULE = "tai42_contract/app/handle.py"
 
@@ -595,7 +597,7 @@ def _warm(dependencies: list[str], refused: set[str], import_timeout: float) -> 
                 )
     finally:
         done.set()
-        guard.join()
+        poll_until_blocking(lambda: not guard.is_alive())
         sys.meta_path.remove(announcer)
         announcer.unwrap()
         sys.meta_path.remove(refuser)

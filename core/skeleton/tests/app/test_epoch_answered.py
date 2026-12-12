@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 
+from tai42_kit.time_testing import park_until
+
 from tai42_skeleton.app.epoch import Epoch
 
 from ._served_app import REQUEST_TIMEOUT_S
@@ -29,7 +31,7 @@ async def test_wait_answered_waits_for_a_counted_request_to_be_released() -> Non
 async def test_wait_answered_waits_for_a_driver_of_a_gated_body_to_finish() -> None:
     epoch = Epoch(number=1)
     finish = asyncio.Event()
-    driver = asyncio.create_task(finish.wait())
+    driver = asyncio.create_task(park_until(finish))
     epoch.driving_tasks.add(driver)
     waiter = asyncio.create_task(epoch.wait_answered())
     await asyncio.sleep(0)
@@ -44,7 +46,7 @@ async def test_wait_answered_waits_for_a_driver_of_a_gated_body_to_finish() -> N
 async def test_wait_answered_waits_for_work_waiting_on_a_recorded_lock_to_stop_waiting() -> None:
     epoch = Epoch(number=1)
     stop = asyncio.Event()
-    queued = asyncio.create_task(stop.wait())
+    queued = asyncio.create_task(park_until(stop))
     epoch.begin_task_wait(queued)
     waiter = asyncio.create_task(epoch.wait_answered())
     await asyncio.sleep(0)

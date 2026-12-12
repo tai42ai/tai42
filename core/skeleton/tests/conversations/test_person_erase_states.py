@@ -16,6 +16,7 @@ from tai42_contract.conversations import PersonAddress, TargetConversationConfig
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states.errors import SubjectRefusedError
 from tai42_contract.states.models import StateBatchWrite, StateSubject, WriteOrigin
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -112,7 +113,7 @@ async def test_a_state_write_on_the_person_after_its_state_erase_is_refused_and_
     await _standing(lua_env, states_pg, _PERSON, _OTHER)
     cleared = pause_call(monkeypatch, threads_delete_module, "_erase_person_state", after=True)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await cleared.reached.wait()
+    await wait_reached(cleared.reached, "the state erase")
 
     with pytest.raises(PersonErasingError):
         await _write(kind)
@@ -140,7 +141,7 @@ async def test_a_unit_staged_before_the_mark_and_committed_after_it_writes_no_pe
             ]
         )
         erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-        await marked.reached.wait()
+        await wait_reached(marked.reached, "the erase's mark")
 
         with pytest.raises(PersonErasingError):
             await unit.commit()
@@ -249,7 +250,7 @@ async def test_an_erase_of_a_person_a_link_absorbs_before_its_mark_is_refused_an
     persons = lua_env.manager.persons
     marking = pause_call(monkeypatch, persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await marking.reached.wait()
+    await wait_reached(marking.reached, "the erase's mark")
     merged = await persons.merge(_PERSON, _OTHER)
     assert merged.person_id == _OTHER
     index = await lua_env.redis.hgetall(lua_env.store.settings.keyspace.person_index_key("agent", "echo"))

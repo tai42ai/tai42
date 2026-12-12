@@ -27,7 +27,7 @@ from tai42_contract.hooks import HookParams
 from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.detached_util import in_detached_run
 
 from tai42_skeleton.authz.execution import bind_execution_identity
@@ -69,7 +69,7 @@ class _Tools:
         self.calls.append((name, tool_input, offload_sync))
         self.detached_seen.append(in_detached_run())
         if self._gate is not None:
-            await self._gate.wait()
+            await park_until(self._gate)
         if name in self._raise_for:
             raise RuntimeError("boom")
         return {"ok": True}

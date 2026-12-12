@@ -7,6 +7,7 @@ import asyncio
 
 import pytest
 from tai42_contract.connectors.providers import SubServiceDescriptor
+from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.providers import registry
@@ -111,7 +112,7 @@ async def test_patch_interleaved_writers_loser_raises_instead_of_clobbering(harn
             # First writer pauses between its load and its persist so the
             # second writer can commit in that window.
             loser_loaded.set()
-            await loser_may_persist.wait()
+            await park_until(loser_may_persist)
         return result
 
     monkeypatch.setattr(cs_mod, "load_record_with_blob", gated_load)
@@ -124,7 +125,7 @@ async def test_patch_interleaved_writers_loser_raises_instead_of_clobbering(harn
             origin=ORIGIN,
         )
     )
-    await loser_loaded.wait()
+    await wait_reached(loser_loaded, "the loser's load")
 
     winner = await patch_sub_services(
         connection_id=CID,

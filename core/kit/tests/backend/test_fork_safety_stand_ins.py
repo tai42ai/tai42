@@ -15,7 +15,7 @@ from tai42_kit.backend.fork_safety_testing import (
     started_daemon_thread,
     unshared_compute_pool,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import poll_until_blocking
 
 
 def test_unshared_compute_pool_shares_nothing_in_the_block_alone() -> None:
@@ -44,6 +44,6 @@ def test_reimport_module_puts_a_fresh_module_in_place() -> None:
 def test_started_daemon_thread_runs_its_target() -> None:
     ran = threading.Event()
     thread = started_daemon_thread(ran.set)
-    thread.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not thread.is_alive())
     assert thread.daemon is True
     assert ran.is_set()

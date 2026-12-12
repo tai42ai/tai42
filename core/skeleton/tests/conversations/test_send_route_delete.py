@@ -16,6 +16,7 @@ import time
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
 from tai42_contract.conversations import DeliveryReceipt
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -65,7 +66,7 @@ async def _send(lua_env: LuaEnv, monkeypatch, end: str, *, delete: bool) -> Conv
         task = asyncio.ensure_future(
             notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
         )
-        await channel.entered.wait()
+        await wait_reached(channel.entered, "the send entering the channel")
         if delete:
             await ops.delete_conversation_route("line")
         channel.release.set()

@@ -18,7 +18,7 @@ import pytest
 
 from tai42_kit.backend import SharedLoop
 from tai42_kit.backend.testing import sleep_then
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 _MARK: contextvars.ContextVar[str | None] = contextvars.ContextVar("_MARK", default=None)
 
@@ -33,7 +33,7 @@ def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
         yield loop
     finally:
         loop.call_soon_threadsafe(loop.stop)
-        thread.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not thread.is_alive())
         loop.close()
 
 
@@ -79,7 +79,7 @@ def test_jobs_at_once_overlap_on_the_shared_loop(host_loop: asyncio.AbstractEven
     for job in jobs:
         job.start()
     for job in jobs:
-        job.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda job=job: not job.is_alive())
 
     assert outcomes == {0: 0, 1: 1}, "the two jobs ran one after the other"
 
@@ -116,7 +116,7 @@ def test_a_job_whose_task_the_host_cancels_raises_the_cancel(host_loop: asyncio.
     canceller.start()
     with pytest.raises(concurrent.futures.CancelledError):
         SharedLoop(host_loop).run(_held())
-    canceller.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not canceller.is_alive())
 
 
 class _Kill(BaseException):

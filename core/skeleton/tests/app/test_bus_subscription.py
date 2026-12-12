@@ -38,7 +38,7 @@ from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.storage import ObjectStat, Storage
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 import tai42_skeleton.app.bus as bus_package
 from tai42_skeleton.app.bus import (
@@ -644,7 +644,7 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             winding_down.set()
-            await wound_down.wait()
+            await park_until(wound_down)
             raise
 
     recorded_teardown = _noting_the_step(steps, "teardown_resources", app._teardown_resources)
@@ -660,7 +660,7 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
             await asyncio.Event().wait()
 
     main_task = asyncio.create_task(serve_until_stopped())
-    serving_waiter = asyncio.create_task(serving.wait())
+    serving_waiter = asyncio.create_task(wait_reached(serving, "the worker serving"))
     try:
         async with asyncio.timeout(WAIT_TIMEOUT_S):
             await asyncio.wait({serving_waiter, main_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -1420,7 +1420,7 @@ async def test_the_shutdown_leaves_no_join_running_from_a_resync_that_finishes_d
         await asyncio.Event().wait()
 
     async def a_subscription_mid_resync() -> None:
-        await resync_may_finish.wait()
+        await park_until(resync_may_finish)
         m._spawn_join(dict(_CLEAN_JOIN))
         await asyncio.Event().wait()
 
@@ -1754,7 +1754,7 @@ class _HeldJoinBus(_JoinBus):
         *,
         expected_at_start: dict[str, int] | None = None,
     ) -> FleetResult:
-        await self.release.wait()
+        await park_until(self.release)
         return await super().publish(op, targets, local, expected_at_start=expected_at_start)
 
 

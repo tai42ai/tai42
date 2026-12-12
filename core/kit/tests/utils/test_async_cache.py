@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from cachetools import TTLCache
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils import async_cache
 from tai42_kit.utils.async_cache import AsyncCache
 
@@ -49,7 +49,7 @@ async def test_concurrent_callers_of_one_key_share_one_load() -> None:
 
     async def load() -> str:
         started.append("a")
-        await release.wait()
+        await park_until(release)
         return "value-a"
 
     callers = [asyncio.create_task(cache.get_or_load("a", load)) for _ in range(3)]
@@ -92,7 +92,7 @@ async def test_a_raising_load_keeps_nothing_and_raises_in_every_waiter() -> None
 
     async def failing() -> str:
         attempts.append("a")
-        await release.wait()
+        await park_until(release)
         raise RuntimeError("load failed")
 
     callers = [asyncio.create_task(cache.get_or_load("a", failing)) for _ in range(2)]
@@ -186,7 +186,7 @@ async def test_a_load_in_flight_across_a_drop_answers_its_callers_and_keeps_noth
 
     async def stale() -> str:
         reads.append("stale")
-        await release.wait()
+        await park_until(release)
         return "stale"
 
     before = asyncio.create_task(cache.get_or_load("a", stale))
@@ -214,7 +214,7 @@ async def test_evict_drops_every_match_and_stops_their_loads_when_a_match_expire
     release = asyncio.Event()
 
     async def in_flight() -> str:
-        await release.wait()
+        await park_until(release)
         return "in-flight"
 
     joined = asyncio.create_task(cache.get_or_load("c", in_flight))
@@ -263,7 +263,7 @@ def test_callers_on_two_loops_in_flight_together_each_get_the_value() -> None:
     cache: AsyncCache[tuple[str, int], str] = AsyncCache(maxsize=8, ttl=60)
     first_started = threading.Event()
     second_called = threading.Event()
-    both_landed = threading.Barrier(2, timeout=WAIT_TIMEOUT_S)
+    both_landed = threading.Barrier(2)
     loads: list[str] = []
 
     async def load() -> str:
@@ -277,7 +277,7 @@ def test_callers_on_two_loops_in_flight_together_each_get_the_value() -> None:
         if signal is not None:
             signal.set()
         landed = await cache.get_or_load(("u1", 0), load)
-        await asyncio.to_thread(both_landed.wait)
+        await asyncio.to_thread(both_landed.wait, WAIT_TIMEOUT_S)
         return landed, await cache.get_or_load(("u1", 0), load)
 
     with ThreadPoolExecutor(max_workers=2) as pool:

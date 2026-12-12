@@ -34,7 +34,7 @@ class _Clock:
 def _dead_pid() -> int:
     """The pid of a child that has exited and been reaped."""
     child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait()
+    child.wait(WAIT_TIMEOUT_S)
     return child.pid
 
 
@@ -252,7 +252,7 @@ def test_concurrent_reports_leave_one_coherent_file(tmp_path: Path) -> None:
     errors: list[BaseException] = []
 
     def _report() -> None:
-        start.wait()
+        start.wait(WAIT_TIMEOUT_S)
         try:
             for _ in range(50):
                 writer.report(next_within=1e-9)
@@ -262,8 +262,7 @@ def test_concurrent_reports_leave_one_coherent_file(tmp_path: Path) -> None:
     threads = [threading.Thread(target=_report) for _ in range(8)]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    poll_until_blocking(lambda: not any(thread.is_alive() for thread in threads))
 
     assert errors == []
     assert path.read_text().startswith(f"{os.getpid()}\n")
@@ -324,7 +323,7 @@ def test_two_processes_claiming_one_file_at_once_leave_one_owner(tmp_path: Path,
         child.start()
     results = sorted(outcomes.get(timeout=WAIT_TIMEOUT_S) for _ in children)
     for child in children:
-        child.join(timeout=WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda child=child: not child.is_alive())
 
     assert results[0] == "claimed", results
     assert results[1].startswith(f"refused: liveness file {path} is owned by live process "), results

@@ -34,7 +34,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.session import PathEntry
-from tai42_kit.time_testing import in_virtual_time, poll_until
+from tai42_kit.time_testing import in_virtual_time, poll_until, wait_reached
 
 from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
 
@@ -322,7 +322,7 @@ async def test_a_one_shot_exec_its_session_s_destroy_ends_raises_a_sandbox_error
 
     monkeypatch.setattr(held_runtime(session), "exec", running_until_ended)
     caller = asyncio.create_task(session.exec(["true"], timeout_seconds=60))
-    await started.wait()
+    await wait_reached(started, "the exec's start")
 
     await sandbox.destroy_session(session.id)
 

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import current_applying_save, outbox_apply_scope, run_entry_drain
@@ -191,14 +191,14 @@ async def test_a_task_that_outlives_its_deferred_call_ignores_the_inherited_scop
 
     async def _outliving_child() -> None:
         started.set()
-        await release.wait()
+        await park_until(release)
         with _door("A"):
             async with run_entry_drain():
                 seen.append(await bed.status(newer))
 
     with outbox_apply_scope(saving, frozenset({_key("A")}), "me"):
         child = asyncio.create_task(_outliving_child())
-        await started.wait()
+        await wait_reached(started, "the outliving child's start")
     assert current_applying_save() is None  # the scope ended with the call
     finisher = None
     if lapse == "deleted":

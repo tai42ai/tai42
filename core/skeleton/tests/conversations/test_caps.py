@@ -12,7 +12,7 @@ from tai42_contract.conversations import ThreadQueueOverflowError
 from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until, wait_reached
 
 from tai42_skeleton.app.retired_generations import certify_retired_generation
 from tai42_skeleton.conversations import caps as caps_module
@@ -216,7 +216,7 @@ async def test_distinct_threads_run_concurrently(monkeypatch):
             count += 1
             if count == 2:
                 both_in.set()
-            await both_in.wait()
+            await wait_reached(both_in, "both runs inside")
 
     await asyncio.wait_for(asyncio.gather(run("a"), run("b")), timeout=WAIT_TIMEOUT_S)
     assert count == 2
@@ -644,7 +644,7 @@ async def test_hold_thread_behind_a_held_lock_refuses_at_its_bound_and_gives_its
     release = asyncio.Event()
 
     holder_task = asyncio.create_task(hold_thread_turn(caps, "t", held, release))
-    await held.wait()
+    await wait_reached(held, "the held turn")
 
     with pytest.raises(ThreadBusyError, match="busy with an in-flight turn"):
         async with caps.hold_thread("t", acquire_timeout_seconds=0.05):

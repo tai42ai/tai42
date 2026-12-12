@@ -1,4 +1,4 @@
-"""Structural gates: the leaf rule (kit imports only tai42_contract), and no test bounds time on the host clock."""
+"""Structural gates: the leaf rule (kit imports only tai42_contract), and no test breaks the host-time rule."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import ast
 from pathlib import Path
 
 import tai42_kit
-from tai42_kit.time_testing import literal_host_time_bounds
+from tai42_kit.time_testing import host_time_breaks
 
 _SRC = Path(tai42_kit.__path__[0])
 
@@ -30,5 +30,6 @@ def test_leaf_rule_imports_only_tai_contract():
     assert not offenders, offenders
 
 
-def test_no_test_bounds_a_wait_or_a_duration_on_the_host_clock_with_a_number_written_out():
-    assert literal_host_time_bounds(Path(__file__).parent) == []
+def test_no_test_waits_without_a_bound_or_bounds_time_on_the_host_clock_with_a_number():
+    """No test waits with no bound, nor bounds a wait or a duration on the host clock with a number written out."""
+    assert host_time_breaks(Path(__file__).parent) == []

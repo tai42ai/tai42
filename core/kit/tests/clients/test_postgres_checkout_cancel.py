@@ -19,7 +19,7 @@ pytest.importorskip("psycopg")
 pytest.importorskip("psycopg_pool")
 
 from tai42_kit.clients.impl import postgres as pg_mod
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 _DSN = "postgresql://u@h/db"
 
@@ -48,7 +48,7 @@ class _FakeConn:
         gate, in_check = _FakeConn.gate, _FakeConn.in_check
         if gate is not None and in_check is not None and not in_check.is_set():
             in_check.set()
-            await gate.wait()
+            await park_until(gate)
         elif _FakeConn.fail_after_park:
             raise RuntimeError("the server is unreachable")
 
@@ -154,7 +154,7 @@ async def test_a_cancel_handled_before_the_checkout_still_gets_a_connection(pool
             outcome["conn"] = conn
 
     task = asyncio.create_task(checkout())
-    await started.wait()
+    await wait_reached(started, "the checkout's start")
     task.cancel()
     await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 

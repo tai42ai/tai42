@@ -19,6 +19,7 @@ from tai42_kit.conversations.inbound_claim import (
     release_inbound_delivery,
     settle_inbound_delivery,
 )
+from tai42_kit.time_testing import wait_reached
 
 KEY = "test:inbound:delivery-1"
 WINDOW = 3_600
@@ -168,7 +169,7 @@ async def test_settle_releases_the_delivery_on_cancellation(redis: Any) -> None:
             await asyncio.Event().wait()
 
     task = asyncio.create_task(handle())
-    await entered.wait()
+    await wait_reached(entered, "the handler's entry")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

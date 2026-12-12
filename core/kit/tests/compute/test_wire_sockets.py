@@ -236,7 +236,7 @@ def fresh_interpreter() -> Iterator[Callable[..., subprocess.CompletedProcess[st
             stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
+            stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
             pytest.fail(f"the script did not finish within {WAIT_TIMEOUT_S} s:\n{stdout}\n{stderr}")
         return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 

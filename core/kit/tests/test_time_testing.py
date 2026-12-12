@@ -1,5 +1,5 @@
-"""The time helpers for tests: a wait polls to one bound, the virtual clock jumps to its timers, and the
-check finds every wait or duration a number written out bounds on the host clock."""
+"""The time helpers for tests: a wait polls to one bound, a stand-in parks by name, the virtual clock jumps to its
+timers, and the check finds every wait with no bound and every wait or duration a number bounds on the host clock."""
 
 from __future__ import annotations
 
@@ -14,8 +14,10 @@ from tai42_kit import time_testing
 from tai42_kit.time_testing import (
     VirtualClockEventLoop,
     condition_holds_within_bound,
+    host_time_breaks,
     in_virtual_time,
-    literal_host_time_bounds,
+    park_until,
+    park_until_blocking,
     poll_until,
     poll_until_blocking,
     run_on_virtual_clock,
@@ -71,6 +73,22 @@ def test_poll_until_blocking_returns_once_another_thread_makes_the_predicate_hol
     setter.start()
     poll_until_blocking(flag.is_set)
     setter.join(time_testing.WAIT_TIMEOUT_S)
+
+
+async def test_park_until_returns_once_released() -> None:
+    released = asyncio.Event()
+    parked = asyncio.ensure_future(park_until(released))
+    await asyncio.sleep(0)
+    assert not parked.done()
+    released.set()
+    await asyncio.wait_for(parked, time_testing.WAIT_TIMEOUT_S)
+
+
+def test_park_until_blocking_returns_once_another_thread_releases_it() -> None:
+    released = threading.Event()
+    threading.Timer(0.01, released.set).start()
+    park_until_blocking(released)
+    assert released.is_set()
 
 
 def test_poll_until_blocking_raises_when_the_bound_passes_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,9 +147,9 @@ def test_in_virtual_time_puts_the_time_module_s_clocks_on_the_loop_and_restores_
     assert (time.time, time.monotonic) == (host_time, host_monotonic)
 
 
-def _bounds_in(tmp_path: Path, source: str) -> list[str]:
+def _breaks_in(tmp_path: Path, source: str) -> list[str]:
     (tmp_path / "case.py").write_text(source)
-    return literal_host_time_bounds(tmp_path)
+    return host_time_breaks(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -156,12 +174,12 @@ def _bounds_in(tmp_path: Path, source: str) -> list[str]:
 )
 def test_each_wait_or_duration_a_number_bounds_on_the_host_clock_is_found(tmp_path: Path, line: str) -> None:
     source = f"async def case(future, thread, event, process, job, tasks, loop, started):\n    {line}\n"
-    assert _bounds_in(tmp_path, source) == ["case.py:2"]
+    assert _breaks_in(tmp_path, source) == ["case.py:2"]
 
 
 def test_an_elapsed_time_named_first_and_compared_after_is_found(tmp_path: Path) -> None:
     source = "def case(started):\n    elapsed = time.monotonic() - started\n    assert elapsed < 1.0\n"
-    assert _bounds_in(tmp_path, source) == ["case.py:3"]
+    assert _breaks_in(tmp_path, source) == ["case.py:3"]
 
 
 def test_a_deadline_the_test_reads_the_clock_against_is_found(tmp_path: Path) -> None:
@@ -171,7 +189,7 @@ def test_a_deadline_the_test_reads_the_clock_against_is_found(tmp_path: Path) ->
         "    while not done() and time.monotonic() < deadline:\n"
         "        time.sleep(0.01)\n"
     )
-    assert _bounds_in(tmp_path, source) == ["case.py:2"]
+    assert _breaks_in(tmp_path, source) == ["case.py:2"]
 
 
 @pytest.mark.parametrize(
@@ -179,9 +197,7 @@ def test_a_deadline_the_test_reads_the_clock_against_is_found(tmp_path: Path) ->
     [
         "future.result(WAIT_TIMEOUT_S)",
         "event.wait(0)",
-        "event.wait()",
         "', '.join(names)",
-        "process.communicate(b'input')",
         "assert time.monotonic() - started >= 0.5",
         "assert elapsed_by_name < 1.0",
         "store.write(deadline=time.time() + 60)",
@@ -195,7 +211,7 @@ def test_a_named_bound_a_lower_bound_a_time_given_the_product_and_a_sleep_are_no
     tmp_path: Path, line: str
 ) -> None:
     source = f"def case(future, event, names, process, started, store, expiry, pool, job):\n    {line}\n"
-    assert _bounds_in(tmp_path, source) == []
+    assert _breaks_in(tmp_path, source) == []
 
 
 def test_a_test_on_the_virtual_clock_is_not_found_and_its_host_clock_twin_is(tmp_path: Path) -> None:
@@ -214,11 +230,151 @@ def test_a_test_on_the_virtual_clock_is_not_found_and_its_host_clock_twin_is(tmp
         "    await asyncio.wait_for(job(), 0.2)\n"
         "    assert loop.time() - started < 1\n"
     )
-    assert _bounds_in(tmp_path, source) == ["case.py:12", "case.py:13"]
+    assert _breaks_in(tmp_path, source) == ["case.py:12", "case.py:13"]
 
 
 def test_the_sites_name_each_file_under_the_root_and_its_line(tmp_path: Path) -> None:
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "first.py").write_text("def a(f):\n    f.result(1)\n")
     (tmp_path / "second.py").write_text("\n\ndef b(t):\n    t.join(1)\n")
-    assert literal_host_time_bounds(tmp_path) == ["pkg/first.py:2", "second.py:4"]
+    assert host_time_breaks(tmp_path) == ["pkg/first.py:2", "second.py:4"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "await event.wait()",
+        "event.wait()",
+        "asyncio.ensure_future(event.wait())",
+        "thread.join()",
+        "process.communicate()",
+        "await asyncio.wait(tasks)",
+        "while not done():\n        await asyncio.sleep(0.01)",
+        "while True:\n        if done():\n            return\n        time.sleep(0.01)",
+        "for _ in range(20):\n        if done():\n            break\n        await asyncio.sleep(0.1)",
+    ],
+)
+def test_each_wait_with_no_bound_is_found(tmp_path: Path, body: str) -> None:
+    source = f"async def case(event, thread, process, tasks, done):\n    {body}\n"
+    assert _breaks_in(tmp_path, source) == ["case.py:2"]
+
+
+def test_a_poll_in_a_function_that_reads_no_clock_is_found(tmp_path: Path) -> None:
+    source = (
+        "async def until_written(path):\n"
+        "    while not path.exists():\n"
+        "        await asyncio.sleep(0.01)\n"
+        "\n"
+        "async def case(path):\n"
+        "    await asyncio.wait_for(until_written(path), WAIT_TIMEOUT_S)\n"
+    )
+    assert _breaks_in(tmp_path, source) == ["case.py:2"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'await wait_reached(event, "x")',
+        "await park_until(event)",
+        "park_until_blocking(event)",
+        "await asyncio.Event().wait()",
+        "await asyncio.wait_for(event.wait(), WAIT_TIMEOUT_S)",
+        "future.result()",
+        "while not stop.is_set():\n        items.append(1)\n        await asyncio.sleep(0)",
+        "for _ in range(3):\n        await asyncio.sleep(0)",
+        "deadline = time.monotonic() + WAIT_TIMEOUT_S\n"
+        "    while not done():\n"
+        "        assert time.monotonic() < deadline, 'not in time'\n"
+        "        await asyncio.sleep(0.01)",
+        "async with asyncio.timeout(WAIT_TIMEOUT_S):\n        while not done():\n            await asyncio.sleep(0.01)",
+    ],
+)
+def test_a_named_wait_a_fresh_event_a_bounded_wait_a_done_read_and_a_loop_that_waits_for_nothing_are_not_found(
+    tmp_path: Path, body: str
+) -> None:
+    source = f"async def case(event, tasks, future, stop, items, done):\n    {body}\n"
+    assert _breaks_in(tmp_path, source) == []
+
+
+def test_a_wait_with_no_bound_on_the_virtual_clock_is_not_found(tmp_path: Path) -> None:
+    source = "@in_virtual_time\nasync def case(event):\n    await event.wait()\n"
+    assert _breaks_in(tmp_path, source) == []
+
+
+def test_an_override_delegating_to_its_parent_s_method_of_the_same_name_is_not_a_wait(tmp_path: Path) -> None:
+    source = "class P(Base):\n    def wait(self) -> None:\n        super().wait()\n"
+    assert _breaks_in(tmp_path, source) == []
+
+
+def test_a_parent_s_wait_called_from_a_method_of_another_name_is_found(tmp_path: Path) -> None:
+    source = "class P(Base):\n    def stop(self) -> None:\n        super().join()\n"
+    assert _breaks_in(tmp_path, source) == ["case.py:3"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "thread.join()",
+        "asyncio.ensure_future(event.wait())",
+        "while not done():\n            time.sleep(0.01)",
+    ],
+)
+def test_a_wait_a_timeout_block_cannot_end_is_found(tmp_path: Path, body: str) -> None:
+    source = f"async def case(thread, event, done):\n    async with asyncio.timeout(WAIT_TIMEOUT_S):\n        {body}\n"
+    assert _breaks_in(tmp_path, source) == ["case.py:3"]
+
+
+@pytest.mark.parametrize("body", ["await event.wait()", "await asyncio.gather(event.wait(), other.wait())"])
+def test_a_wait_a_timeout_block_ends_is_not_found(tmp_path: Path, body: str) -> None:
+    source = f"async def case(event, other):\n    async with asyncio.timeout(WAIT_TIMEOUT_S):\n        {body}\n"
+    assert _breaks_in(tmp_path, source) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "await asyncio.to_thread(thread.join)",
+        "await asyncio.to_thread(event.wait, 0.5)",
+        "loop.run_in_executor(None, event.wait)",
+    ],
+)
+def test_a_wait_handed_to_a_thread_by_reference_is_read_as_that_wait(tmp_path: Path, line: str) -> None:
+    source = f"async def case(thread, event, loop):\n    {line}\n"
+    assert _breaks_in(tmp_path, source) == ["case.py:2"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["await asyncio.to_thread(event.wait, WAIT_TIMEOUT_S)", "await asyncio.to_thread(poll_until_blocking, predicate)"],
+)
+def test_a_wait_handed_to_a_thread_with_a_named_bound_or_a_named_form_is_not_found(tmp_path: Path, line: str) -> None:
+    source = f"async def case(event, predicate):\n    {line}\n"
+    assert _breaks_in(tmp_path, source) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "thread.join(WAIT_TIMEOUT_S)",
+        "thread.join(timeout=WAIT_TIMEOUT_S)",
+        "await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)",
+        "await asyncio.wait(tasks, timeout=WAIT_TIMEOUT_S)",
+        "await asyncio.wait(tasks, timeout=bound)",
+    ],
+)
+def test_a_wait_that_returns_silently_at_the_bound_is_found(tmp_path: Path, body: str) -> None:
+    source = f"async def case(thread, tasks, bound):\n    {body}\n"
+    assert _breaks_in(tmp_path, source) == ["case.py:2"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "poll_until_blocking(lambda: not thread.is_alive())",
+        "done, pending = await asyncio.wait(tasks, timeout=WAIT_TIMEOUT_S)",
+        "event.wait(WAIT_TIMEOUT_S)",
+    ],
+)
+def test_a_poll_a_read_asyncio_wait_and_a_thrown_away_wait_are_not_found(tmp_path: Path, body: str) -> None:
+    source = f"async def case(thread, tasks, event):\n    {body}\n"
+    assert _breaks_in(tmp_path, source) == []

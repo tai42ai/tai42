@@ -17,7 +17,7 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
     TurnSupersededError,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -914,7 +914,7 @@ class _BlockingAssistant:
 
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         return f"echo: {arguments['message']}"
 
 

@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelNotification
 from tai42_contract.conversations import PersonAddress, TargetConversationConfig
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -121,7 +122,7 @@ async def test_an_inbound_written_before_the_mark_refuses_the_erase_and_gives_th
     monkeypatch.setattr(intake_module, "_schedule_turn", _schedule)
     marking = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await marking.reached.wait()
+    await wait_reached(marking.reached, "the erase's mark")
     accepted = await intake_module.accept(
         "twilio", _IDENTITY, _ADDRESS, _ADDRESS, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
     )
@@ -192,7 +193,7 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
     await lua_env.seed_person(other)
     marking = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await marking.reached.wait()
+    await wait_reached(marking.reached, "the erase's mark")
 
     survivor = await lua_env.manager.persons.merge(other.person_id, _PERSON)
     assert survivor.person_id == _PERSON

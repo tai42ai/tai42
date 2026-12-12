@@ -15,6 +15,7 @@ import pytest
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.db import skeleton_entry
@@ -93,7 +94,7 @@ async def test_a_second_write_of_one_person_waits_for_the_first(person: str) -> 
             order.append("first")
 
     async def second() -> None:
-        await first_holds.wait()
+        await wait_reached(first_holds, "the first write's hold")
         async with store.held(person) as held:
             order.append("second")
             assert held.override == PersonLimitsOverride(max_agents=3)

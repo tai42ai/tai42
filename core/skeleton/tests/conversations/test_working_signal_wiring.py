@@ -14,7 +14,7 @@ import time
 
 import pytest
 from tai42_contract.conversations import channel_door
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
@@ -146,7 +146,7 @@ class _ToolAwaitingTheIndicator(EchoTool):
         self._channel = channel
 
     async def answer(self, message: str) -> str:
-        await self._channel.asserted.wait()
+        await park_until(self._channel.asserted)
         return await super().answer(message)
 
 
@@ -182,11 +182,11 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(conversatio
         caps.reserve_thread_slot("other-thread")
         async with caps.run_reserved("other-thread"):
             holding.set()
-            await release.wait()
+            await park_until(release)
 
     other = asyncio.create_task(_other_threads_turn())
     try:
-        await holding.wait()
+        await wait_reached(holding, "the other thread's turn")
         message_id = await _accept_hi()
         await poll_until(lambda: bool(caps._gate._waiters))
         assert len(caps._gate._waiters) == 1  # the turn stands at the gate

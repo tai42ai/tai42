@@ -40,6 +40,7 @@ from tai42_contract.tools import (
     set_current_tool_invocation,
 )
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
@@ -300,7 +301,7 @@ async def test_answer_copies_deferred_binding_into_the_continuation_due(monkeypa
     release = asyncio.Event()
 
     async def _block(*args, **kwargs):
-        await release.wait()
+        await park_until(release)
         return SuspendedInteraction(interaction_id="d1")
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _block)

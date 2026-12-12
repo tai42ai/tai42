@@ -31,7 +31,7 @@ from tai42_kit.net.fetch_url import PinningTransport
 from tai42_kit.net.request_body import RequestBodyTooLargeError
 from tai42_kit.net.testing import LoopbackServer, loopback_http_server
 from tai42_kit.net.url_guard import UrlGuardError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import poll_until_blocking
 
 from .conftest import enable_url_guard
 
@@ -388,7 +388,7 @@ async def test_an_answer_dropped_mid_header_is_a_transient_url_free_fault(
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(timeout=WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not thread.is_alive())
     exc = ei.value
     assert str(exc) == "media fetch from host '127.0.0.1' failed: RemoteProtocolError"
     assert exc.transient is True

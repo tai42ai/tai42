@@ -18,6 +18,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states import StateContext
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
@@ -84,7 +85,7 @@ async def _recorded() -> None:
 
 async def test_a_drained_supervisor_raises_the_drain_with_its_reason(tools) -> None:
     run = asyncio.create_task(_recorded())
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
     await _supervisor().drain_supervisors(reason="r")
 
     with pytest.raises(_supervisor().ToolRunDrainedError) as raised:
@@ -109,7 +110,7 @@ async def test_a_tool_s_own_cancel_re_raises_a_plain_cancel(tools) -> None:
 
 async def test_a_cancelled_awaiting_task_re_raises_a_plain_cancel_after_the_terminal_write(tools) -> None:
     run = asyncio.create_task(_recorded())
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
     run.cancel()
 
     with pytest.raises(asyncio.CancelledError) as raised:
@@ -126,7 +127,7 @@ async def test_a_supervisor_an_epoch_drain_skipped_carries_no_mark_until_its_own
 
     monkeypatch.setattr(epoch_module, "current_epoch_or_none", lambda: SimpleNamespace(number=3))
     run = asyncio.create_task(_recorded())
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
     [enrolled] = [task for task in _ops()._SUPERVISORS if not task.done()]
 
     await _supervisor().drain_supervisors(epoch=4, reason="another generation retires")
@@ -152,7 +153,7 @@ async def test_a_drained_crash_resume_replay_ends_cancelled_and_logs_no_error(to
         },
     )
     [replay] = [task for task in _ops()._SUPERVISORS if task.get_name() == "tai-crash-resume-r-x"]
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
 
     await _supervisor().drain_supervisors(reason="the server is shutting down")
     await asyncio.gather(replay, return_exceptions=True)

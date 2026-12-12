@@ -37,7 +37,7 @@ from tai42_contract.connectors.providers import (
 )
 from tai42_contract.connectors.store import LiveConnection
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 import tai42_skeleton.connectors.runtime.resolver as resolver_mod
@@ -324,7 +324,7 @@ def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
             asyncio.run_coroutine_threadsafe(_close(), loop).result(WAIT_TIMEOUT_S)
         finally:
             loop.call_soon_threadsafe(loop.stop)
-            thread.join(WAIT_TIMEOUT_S)
+            poll_until_blocking(lambda: not thread.is_alive())
             loop.close()
 
 

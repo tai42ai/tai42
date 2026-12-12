@@ -23,7 +23,7 @@ from tai42_contract.conversations import (
     current_conversation_turn,
 )
 from tai42_contract.template import TemplatedText
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -111,7 +111,7 @@ def _gate_cancel_marker_reads(monkeypatch) -> asyncio.Event:
     real = overlap_module._read_cancel_marker
 
     async def _gated(settings: ConversationsSettings, key: str) -> overlap_module._CancelMarker | None:
-        await gate.wait()
+        await park_until(gate)
         return await real(settings, key)
 
     monkeypatch.setattr(overlap_module, "_read_cancel_marker", _gated)
@@ -438,7 +438,7 @@ class _BlockingTools:
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
         self.calls.append({"key": key, "arguments": arguments})
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         return "ok"
 
 

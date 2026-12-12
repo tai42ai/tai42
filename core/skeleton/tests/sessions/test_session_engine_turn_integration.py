@@ -22,7 +22,7 @@ from tai42_contract.agent_kinds import (
     TurnUsage,
     UsageEvent,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import fork_session, get_session
@@ -160,7 +160,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
 
     async def held_fork(*args: object) -> None:
         forking.set()
-        await fork_released.wait()
+        await park_until(fork_released)
         await fork(*args)  # type: ignore[arg-type]
 
     world.kind.fork = held_fork  # type: ignore[method-assign]
@@ -203,7 +203,7 @@ async def test_an_engine_turn_whose_command_is_read_before_its_wake_is_published
 
     async def held_wake(woken: str, command_id: int) -> None:
         holder.poke()
-        await read.wait()
+        await park_until(read)
         await wake_holder(woken, command_id)
 
     monkeypatch.setattr(holder_module, "pending_commands", read_noted)

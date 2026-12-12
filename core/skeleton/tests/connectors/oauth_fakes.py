@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import poll_until_blocking
 
 
 @dataclass
@@ -169,4 +169,4 @@ def serve() -> Iterator[FakeOAuthServer]:
     finally:
         srv.shutdown()
         srv.server_close()
-        thread.join(timeout=WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not thread.is_alive())

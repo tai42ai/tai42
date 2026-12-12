@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import DeliveryReceipt, Person, TargetConversationConfig
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -326,7 +326,7 @@ async def _start(channel: GatedChannel, recipient: str = _ADDRESS) -> asyncio.Fu
     task = asyncio.ensure_future(
         notify_user(ChannelNotification(message="hello", recipient=recipient), channel="twilio")
     )
-    await channel.entered.wait()
+    await wait_reached(channel.entered, "the send entering the channel")
     return task
 
 
@@ -457,7 +457,7 @@ class _MovingChannel(GatedChannel):
 
     async def notify(self, notification):
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         if self.fail:
             raise ChannelDeliveryError("the medium refused the send", retryable=False)
         if notification.recipient == "@handle":

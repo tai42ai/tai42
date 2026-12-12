@@ -20,6 +20,7 @@ import time
 import pytest
 
 from tai42_kit.backend.reshaped_threads import bind_future_chaining, future_chaining_bound
+from tai42_kit.time_testing import wait_reached
 
 from .preludes import RESHAPING_PRELUDES, run_reshaped
 
@@ -178,7 +179,7 @@ async def test_under_real_threads_a_cancel_from_another_thread_reaches_the_task_
         await asyncio.Event().wait()
 
     submitted = asyncio.run_coroutine_threadsafe(wait_forever(), loop)
-    await started.wait()
+    await wait_reached(started, "the submitted coroutine's start")
     await asyncio.to_thread(submitted.cancel)
 
     with pytest.raises(asyncio.CancelledError):

@@ -22,6 +22,7 @@ import pytest
 import referencing.exceptions
 from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody, StateTemplateDeclarations, StateTemplateParameter
+from tai42_kit.time_testing import poll_until_blocking
 
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.attachments import (
@@ -57,7 +58,7 @@ def hits() -> Iterator[tuple[str, list[str]]]:
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}", asked
     server.shutdown()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
     server.server_close()
 
 

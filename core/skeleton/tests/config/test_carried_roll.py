@@ -24,7 +24,14 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    park_until,
+    park_until_blocking,
+    poll_until,
+    poll_until_blocking,
+    wait_reached,
+)
 from tai42_kit.utils.run_bound import bounded_run
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
@@ -433,7 +440,7 @@ async def test_a_change_in_the_member_off_its_serving_loop_hands_and_releases_th
 
     thread = threading.Thread(target=off_loop)
     thread.start()
-    await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
+    await poll_until(lambda: not thread.is_alive())
     await _carried(lifecycle)
 
     assert answers == [{"carrying": _CHANGE}]
@@ -461,14 +468,14 @@ async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is
 
     def hold_the_job_loop() -> None:
         job_loop_held.set()
-        job_loop_may_run.wait(WAIT_TIMEOUT_S)
+        park_until_blocking(job_loop_may_run)
 
     taken = asyncio.Event()
     released = carried_roll_module._released
 
     async def taking(roll: Any, answers_within: float | None) -> None:
         callers[0].get_loop().call_soon_threadsafe(hold_the_job_loop)
-        job_loop_held.wait(WAIT_TIMEOUT_S)
+        poll_until_blocking(job_loop_held.is_set)
         taken.set()
         await released(roll, answers_within)
 
@@ -500,14 +507,16 @@ async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is
     thread = threading.Thread(target=lambda: asyncio.run(job()))
     with caplog.at_level(logging.INFO):
         thread.start()
-        await asyncio.wait_for(taken.wait(), WAIT_TIMEOUT_S)
-        (roll,) = lifecycle._held_rolls.values()
-        hop = next(task for task in asyncio.all_tasks() - before if task not in lifecycle._carried_roll_tasks)
-        # The acceptance answered; its answer is queued on the held job loop, the cut right behind it.
-        await asyncio.wait({hop})
-        callers[0].get_loop().call_soon_threadsafe(callers[0].cancel)
-        job_loop_may_run.set()
-        await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
+        try:
+            await asyncio.wait_for(taken.wait(), WAIT_TIMEOUT_S)
+            (roll,) = lifecycle._held_rolls.values()
+            hop = next(task for task in asyncio.all_tasks() - before if task not in lifecycle._carried_roll_tasks)
+            # The acceptance answered; its answer is queued on the held job loop, the cut right behind it.
+            await poll_until(hop.done)
+            callers[0].get_loop().call_soon_threadsafe(callers[0].cancel)
+        finally:
+            job_loop_may_run.set()
+        await poll_until(lambda: not thread.is_alive())
         assert ends == ["cancelled"]
         await wait_reached(roll.released, "the roll's release on the serving loop")
         await _carried(lifecycle)
@@ -551,11 +560,11 @@ class _GatedHold:
     async def _hold(self) -> AsyncIterator[None]:
         try:
             self.reached.set()
-            await self.entry_may_pass.wait()
+            await park_until(self.entry_may_pass)
             yield
         finally:
             self.exiting.set()
-            await self.exit_may_run.wait()
+            await park_until(self.exit_may_run)
 
 
 def _released_in_this_process(monkeypatch: pytest.MonkeyPatch, lifecycle: LifecycleWithoutServer) -> asyncio.Event:
@@ -620,7 +629,7 @@ async def test_a_run_on_the_serving_loop_cut_before_the_member_took_the_holds_lo
         caller = asyncio.create_task(change())
         await asyncio.wait_for(gated.reached.wait(), WAIT_TIMEOUT_S)
         caller.cancel()
-        await asyncio.wait({caller}, timeout=WAIT_TIMEOUT_S)
+        await poll_until(caller.done)
         assert caller.cancelled()
         await asyncio.wait_for(processed.wait(), WAIT_TIMEOUT_S)
         gated.exit_may_run.set()
@@ -664,7 +673,7 @@ async def test_a_run_off_the_serving_loop_cut_before_the_member_took_the_holds_l
         callers[0].get_loop().call_soon_threadsafe(callers[0].cancel)
         await asyncio.wait_for(processed.wait(), WAIT_TIMEOUT_S)
         gated.exit_may_run.set()
-        await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
+        await poll_until(lambda: not thread.is_alive())
         assert ends == ["cancelled"]
         await _carried_tasks_ended(lifecycle)
 
@@ -786,7 +795,7 @@ async def test_a_bus_door_roll_with_no_release_by_answers_within_starts_with_an_
 
     async def orchestrate(_bus: Any, **_kwargs: Any) -> RecycleReport:
         rolling.set()
-        await may_end.wait()
+        await park_until(may_end)
         return _recycled()
 
     monkeypatch.setattr(carried_roll_module, "orchestrate_recycle", orchestrate)

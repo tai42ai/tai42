@@ -19,7 +19,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, Progre
 
 from tai42_kit.backend import DRAIN_MARGIN_SECONDS, ManagedBackend
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until
 
 from .fakes import (
     FakeApp,
@@ -292,7 +292,7 @@ async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_si
             try:
                 self._enter_body()
                 body_started.set()
-                threading.Event().wait(timeout=WAIT_TIMEOUT_S)
+                park_until_blocking(threading.Event())
             except KeyboardInterrupt:
                 cls.interrupted = True
             self._leave_body()
@@ -310,7 +310,7 @@ async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_si
         sender = threading.Thread(target=_interrupt_once_the_body_runs, name="interrupt-sender")
         sender.start()
         await _SchedulerBackend().launch(["scheduler"])
-        sender.join()
+        await poll_until(lambda: not sender.is_alive())
 
         runtime = _InterruptibleScheduler.latest
         assert runtime is not None

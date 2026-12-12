@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 from tai42_contract.storage import Storage
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.storage.provider_records import (
@@ -212,7 +212,7 @@ async def test_a_block_s_locks_leave_the_store_whichever_way_it_ends(provider: S
             await asyncio.Event().wait()
 
     parked = asyncio.create_task(_parked())
-    await entered.wait()
+    await wait_reached(entered, "the block's entry")
     waiting = asyncio.create_task(_raising())
     await asyncio.sleep(0)
     assert len(store._locks._locks) == 1
@@ -251,7 +251,7 @@ async def test_a_claim_whose_block_raises_or_is_cancelled_lands_nothing_and_free
     async def _first() -> None:
         async with store.claim_or_hold("a.txt", ALICE):
             entered.set()
-            await fail.wait()
+            await park_until(fail)
             raise ConnectionError("the object write failed")
 
     async def _second() -> dict[str, StoredFileOwnership]:
@@ -259,7 +259,7 @@ async def test_a_claim_whose_block_raises_or_is_cancelled_lands_nothing_and_free
             return dict(claim.records)
 
     first = asyncio.create_task(_first())
-    await entered.wait()
+    await wait_reached(entered, "the first claim's block")
     second = asyncio.create_task(_second())
     await asyncio.sleep(0)
     assert not second.done()

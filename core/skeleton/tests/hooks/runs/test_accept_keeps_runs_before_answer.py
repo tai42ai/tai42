@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+from tai42_kit.time_testing import wait_reached
+
 from .conftest import all_runs, blocked, get_run, hook
 
 
@@ -43,7 +45,7 @@ async def test_runs_are_kept_before_any_tool_runs(backend, world, hook_runs, clo
     assert kept.hook == "a"
     assert kept.topic == "t"
 
-    await started.wait()
+    await wait_reached(started, "the tool's start")
     gate.set()
     await hook_runs.drain()
     assert len(world.tools.calls) == 1

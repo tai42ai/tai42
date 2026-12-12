@@ -8,9 +8,10 @@ reload then retires the generation that served it. The retired generation's serv
 surface (the object every request's ``scope["app"]`` points at) must be collected once
 its bounded holds expire; the failure message names every referrer chain still holding it.
 
-The one hold a generation may keep past that deadline is the MCP SDK's: on an asyncio loop
-the cancelled idle timers of a session it served (:class:`_SdkIdleTimerLoop`). They are the
-only excused referrers, and once the loop drops them the generation must be collected.
+The one hold a generation may keep is the MCP SDK's: on an asyncio loop the cancelled idle
+timers of a session it served (:class:`_SdkIdleTimerLoop`). They are the only excused
+referrers; once they alone hold it, the test makes the loop drop them, and the generation
+must then be collected.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ import uvloop
 from mcp.server import streamable_http_manager
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from sse_starlette import EventSourceResponse
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until_blocking
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
@@ -140,7 +141,7 @@ def _serve_on_a_fresh_thread(
 
     worker = threading.Thread(target=_run, name="served-worker")
     worker.start()
-    worker.join()
+    poll_until_blocking(lambda: not worker.is_alive())
     if raised:
         raise raised[0]
 
@@ -214,15 +215,19 @@ def _chains_to(surface: weakref.ref[object]) -> str:
     return "collected" if alive is None else "\n".join(_referrer_chains(alive))
 
 
-async def _collected_by_the_deadline(surface: weakref.ref[object]) -> bool:
-    deadline = asyncio.get_running_loop().time() + WAIT_TIMEOUT_S
-    while True:
-        gc.collect()
-        if surface() is None:
-            return True
-        if asyncio.get_running_loop().time() >= deadline:
-            return False
-        await asyncio.sleep(0.1)
+def _collected(surface: weakref.ref[object]) -> bool:
+    gc.collect()
+    return surface() is None
+
+
+def _collected_or_held_by_excused_holds_alone(surface: weakref.ref[object]) -> bool:
+    """Whether ``surface`` is collected or, on an SDK idle-timer loop, held by no referrer chain but excused ones."""
+    if _collected(surface):
+        return True
+    alive = surface()
+    return (
+        alive is not None and isinstance(asyncio.get_running_loop(), _SdkIdleTimerLoop) and not _referrer_chains(alive)
+    )
 
 
 def _make_the_loop_purge_its_cancelled_timers() -> None:
@@ -234,16 +239,15 @@ def _make_the_loop_purge_its_cancelled_timers() -> None:
 async def _assert_collected(surface: weakref.ref[object], held_by: str) -> None:
     """Wait for the retired generation's serving surface to be collected; fail naming what still holds it.
 
-    A surface past the deadline with no referrer chain but excused ones must be collected
-    once the loop has dropped its cancelled timers, so a holder the walk cannot see fails too.
+    The surface must come to be collected, or held by excused holds alone; then the loop is made to drop
+    its cancelled timers and the surface must be collected, so a holder the walk cannot see fails too.
     """
-    if await _collected_by_the_deadline(surface):
+    if not await condition_holds_within_bound(lambda: _collected_or_held_by_excused_holds_alone(surface)):
+        raise AssertionError(f"the retired generation that {held_by} is still reachable:\n{_chains_to(surface)}")
+    if surface() is None:
         return
-    chains = _chains_to(surface)
-    if chains or not isinstance(asyncio.get_running_loop(), _SdkIdleTimerLoop):
-        raise AssertionError(f"the retired generation that {held_by} is still reachable:\n{chains}")
     _make_the_loop_purge_its_cancelled_timers()
-    if not await _collected_by_the_deadline(surface):
+    if not await condition_holds_within_bound(lambda: _collected(surface)):
         raise AssertionError(
             f"the retired generation that {held_by} is still reachable with its loop's cancelled timers "
             f"gone, by no referrer chain the walk can see:\n{_chains_to(surface)}"

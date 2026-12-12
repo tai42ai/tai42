@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import park_until
 from tests.app import _reload_drive_state
 
 
@@ -28,7 +29,7 @@ async def drive_reload() -> dict:
     state.drives.append(observed)
     state.driver_swapped.set()
     if state.hold_driver:
-        await state.release_driver.wait()
+        await park_until(state.release_driver)
     return observed
 
 
@@ -37,5 +38,5 @@ async def held_call() -> str:
     """Answer only once the test releases it."""
     state = _reload_drive_state.STATE
     state.held_started.set()
-    await state.release_held.wait()
+    await park_until(state.release_held)
     return "released"

@@ -67,7 +67,7 @@ def sleeper() -> Iterator[subprocess.Popen[bytes]]:
     child = subprocess.Popen(["sleep", "120"])
     yield child
     child.kill()
-    child.wait()
+    child.wait(WAIT_TIMEOUT_S)
 
 
 def _compute_dir(root: Path, name: str = "c1") -> Path:
@@ -114,7 +114,7 @@ def lock_holder(tmp_path: Path) -> Iterator[tuple[Path, subprocess.Popen[bytes]]
     assert holder.stdout.readline() == b"locked\n"
     yield directory, holder
     holder.kill()
-    holder.wait()
+    holder.wait(WAIT_TIMEOUT_S)
     holder.stdout.close()
 
 
@@ -180,7 +180,7 @@ async def test_a_record_naming_a_dead_pid_lists_nothing_and_its_directory_is_rem
         holder=ComputeHolder.of_process(child.pid),
     )
     child.kill()
-    child.wait()
+    child.wait(WAIT_TIMEOUT_S)
 
     with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.host_compute_record"):
         assert await read_standing_computes([directory], end_holder=ends) == []
@@ -206,7 +206,7 @@ async def test_a_record_whose_holder_ended_unreaped_is_dead(tmp_path: Path, ends
         assert await read_standing_computes([directory], end_holder=ends) == []
         assert not directory.exists()
     finally:
-        child.wait()
+        child.wait(WAIT_TIMEOUT_S)
 
 
 async def test_a_record_naming_a_live_pid_with_another_start_time_is_dead(tmp_path: Path, ends: _Ends) -> None:
@@ -377,11 +377,11 @@ async def test_the_lock_is_released_by_a_writer_that_dies_holding_it(tmp_path: P
         await asyncio.sleep(0.2)
         assert not removal.done()
         holder.kill()
-        holder.wait()
+        holder.wait(WAIT_TIMEOUT_S)
         assert await asyncio.wait_for(removal, WAIT_TIMEOUT_S) is True
     finally:
         holder.kill()
-        holder.wait()
+        holder.wait(WAIT_TIMEOUT_S)
         assert holder.stdout is not None
         holder.stdout.close()
     assert not directory.exists()
@@ -463,7 +463,7 @@ async def test_a_removal_whose_holder_end_raises_keeps_the_directory(tmp_path: P
 
 def test_a_process_that_does_not_stand_cannot_hold_a_compute() -> None:
     child = subprocess.Popen(["true"])
-    child.wait()
+    child.wait(WAIT_TIMEOUT_S)
     with pytest.raises(SandboxError, match="does not stand"):
         ComputeHolder.of_process(child.pid)
 
@@ -482,7 +482,7 @@ async def test_a_removal_waiting_on_a_lock_another_process_holds_ends_at_its_can
     assert done
     assert removal.cancelled()
     holder.kill()
-    holder.wait()
+    holder.wait(WAIT_TIMEOUT_S)
     assert _lock_is_free(directory)
     assert (directory / RECORD_NAME).is_file()
 
@@ -527,7 +527,7 @@ async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_end
 def _dead_holder() -> ComputeHolder:
     child = subprocess.Popen(["true"])
     holder = ComputeHolder(pid=child.pid, start_time=stat_start_time(child.pid))
-    child.wait()
+    child.wait(WAIT_TIMEOUT_S)
     return holder
 
 

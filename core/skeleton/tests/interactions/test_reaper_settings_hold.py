@@ -12,14 +12,10 @@ the door finish.
 
 from __future__ import annotations
 
-import asyncio
-import logging
 from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
-from tai42_kit.clients.base import advance_client_epoch
-from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import kill as kill_module
@@ -27,33 +23,14 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import KillTarget
 
+from .._fakes.configuration_race import Pause
 from .._interactions_store import configure_interactions_store
-
-
-async def _held_while_parked(
-    door: Callable[[], Coroutine[Any, Any, Any]],
-    gate: asyncio.Future[None],
-    caplog: pytest.LogCaptureFixture,
-) -> list[Any]:
-    """Run ``door`` until it parks on ``gate``, retire the settings generation, sweep, then finish it."""
-    task = asyncio.create_task(door())
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    assert not task.done()
-    try:
-        retired = advance_client_epoch()
-        reset_all_settings()
-        with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
-            held = [h for h in sweep_stale_settings(retired) if h.settings_type.endswith(".InteractionsSettings")]
-    finally:
-        gate.set_result(None)
-        await task
-    return held
+from .._settings_hold import held_while_parked
 
 
 @pytest.fixture
-async def gate() -> asyncio.Future[None]:
-    return asyncio.get_running_loop().create_future()
+def gate() -> Pause:
+    return Pause()
 
 
 @pytest.fixture
@@ -79,17 +56,17 @@ def real_accessor(monkeypatch: pytest.MonkeyPatch, fake_client_ctx) -> None:
 async def test_a_reaper_pass_suspended_on_the_store_holds_no_retired_settings(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    gate: asyncio.Future[None],
+    gate: Pause,
     door: Callable[[], Coroutine[Any, Any, int]],
     first_store_await: str,
 ) -> None:
     async def _parked(self: InteractionStore, r: Any, *args: Any, **kwargs: Any) -> list[str]:
-        await gate
+        await gate()
         return []
 
     monkeypatch.setattr(InteractionStore, first_store_await, _parked)
 
-    held = await _held_while_parked(door, gate, caplog)
+    held = await held_while_parked(door, gate, caplog, held_types=(".InteractionsSettings",))
 
     assert held == []
     assert "InteractionsSettings" not in caplog.text
@@ -97,13 +74,13 @@ async def test_a_reaper_pass_suspended_on_the_store_holds_no_retired_settings(
 
 @pytest.mark.usefixtures("real_accessor")
 async def test_kill_park_suspended_on_the_kill_enqueue_holds_no_retired_settings(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, gate: asyncio.Future[None]
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, gate: Pause
 ) -> None:
     async def _read_kill_target(self: InteractionStore, r: Any, interaction_id: str) -> KillTarget:
         return KillTarget(kind="park", group_id="g-1", delivery=None, run_delivery_id="d-1", subjects=None)
 
     async def _enqueue_kill(self: InteractionStore, r: Any, *args: Any, **kwargs: Any) -> str:
-        await gate
+        await gate()
         return "gone"
 
     monkeypatch.setattr(InteractionStore, "read_kill_target", _read_kill_target)
@@ -113,7 +90,7 @@ async def test_kill_park_suspended_on_the_kill_enqueue_holds_no_retired_settings
     async def _door() -> str:
         return await kill_module.kill_park(object(), store, "i-1", "g-1", reason="expired")  # type: ignore[arg-type]
 
-    held = await _held_while_parked(_door, gate, caplog)
+    held = await held_while_parked(_door, gate, caplog, held_types=(".InteractionsSettings",))
 
     assert held == []
     assert "InteractionsSettings" not in caplog.text

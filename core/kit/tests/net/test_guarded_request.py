@@ -22,7 +22,7 @@ from tai42_kit.net import (
     guarded_request,
 )
 from tai42_kit.net.url_guard import UrlGuardError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from .conftest import enable_url_guard, record_async_clients
@@ -119,7 +119,7 @@ def server() -> Iterator[_Server]:
     finally:
         srv.shutdown()
         srv.server_close()
-        thread.join(timeout=WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not thread.is_alive())
 
 
 def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:

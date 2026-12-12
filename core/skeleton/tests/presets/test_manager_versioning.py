@@ -10,6 +10,7 @@ from contextlib import nullcontext
 
 import pytest
 from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.monitoring import NoOpWriter
@@ -102,7 +103,7 @@ def test_reload_never_exposes_a_gap_to_a_concurrent_run(versioning_pg: FakeVersi
             stop = asyncio.Event()
 
             async def resolver() -> None:
-                await entered.wait()
+                await wait_reached(entered, "the reload's entry")
                 while not stop.is_set():
                     try:
                         await app.tools.get_tool("wv")

@@ -58,6 +58,7 @@ from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.time_testing import park_until
 
 # The cases of the group-stop checks, each with its own exec and markers.
 _GROUP_STOP_CASES = ("one-shot", "interactive", "kill")
@@ -153,7 +154,7 @@ class FakeExecHandle(SandboxExecHandle):
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
         yield SandboxStreamChunk(stream="stdout", data=bytes(self._buffer))
-        await self._ended.wait()
+        await park_until(self._ended)
         if self._timed_out:
             timeout = SandboxExecTimeoutError(
                 timeout_seconds=self._timeout_seconds, stdout_len=len(self._buffer), stderr_len=0

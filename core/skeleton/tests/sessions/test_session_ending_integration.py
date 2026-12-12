@@ -13,7 +13,7 @@ import pytest
 from tai42_contract.agent_kinds import SessionRuntime, ShutdownResult, TurnRuntime
 from tai42_contract.sessions import AgentTemplateBody
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session, move_session_version, stop_session
@@ -191,7 +191,7 @@ def _shutdown_failing_first(world: SessionWorld, cause: str | None, hold: asynci
         if hold is None:
             await asyncio.sleep(0.2)
         else:
-            await hold.wait()
+            await park_until(hold)
         calls.append("end")
         return ShutdownResult(failure=cause if number == 1 else None)
 

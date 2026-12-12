@@ -10,10 +10,7 @@ import threading
 import pytest
 
 from tai42_kit.thread_wait import _resolve, hold_on_thread, wait_on_thread
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
-
-# Budget for an event that must NOT fire (short: proves non-progress cheaply).
-_STAYS_CLEAR = 0.2
+from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, wait_reached
 
 
 class _Sleeper:
@@ -37,7 +34,7 @@ class _Sleeper:
     def wait(self, stop: threading.Event) -> None:
         with self.cond:
             self.waiting.set()
-            self.cond.wait_for(lambda: self.go_on or stop.is_set(), timeout=WAIT_TIMEOUT_S)
+            self.cond.wait_for(lambda: self.go_on or stop.is_set())
         self.ended.set()
 
 
@@ -45,7 +42,7 @@ async def test_a_wait_on_a_thread_ends_when_the_thread_does_and_the_loop_turns_m
     sleeper = _Sleeper()
     task = asyncio.create_task(wait_on_thread(sleeper.wait, wake=sleeper.wake, name="test-wait"))
     assert await asyncio.to_thread(sleeper.waiting.wait, WAIT_TIMEOUT_S)
-    await asyncio.sleep(_STAYS_CLEAR)
+    await asyncio.sleep(STAYS_CLEAR_S)
     assert not task.done()
     sleeper.release()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -116,7 +113,7 @@ async def test_a_hold_cancelled_in_its_body_is_released_before_the_cancellation_
             await asyncio.Event().wait()
 
     task = asyncio.create_task(hold())
-    await in_body.wait()
+    await wait_reached(in_body, "the hold's body")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, WAIT_TIMEOUT_S)

@@ -15,7 +15,7 @@ from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, Sandbo
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResult
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until, wait_reached
 
 from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
 
@@ -98,7 +98,7 @@ class _QueueExecHandle(SiblingKillExecHandle):
 
     async def _kill_exec(self) -> KillResult:
         self.kills += 1
-        await self.kill_gate.wait()
+        await park_until(self.kill_gate)
         if self.kill_result.outcome is KillOutcome.SIGNALLED and not self.stream_outlives_kill:
             # The signalled group's last output, then its stream's end, arrive after the kill returns.
             asyncio.get_running_loop().call_later(0.01, self._deliver_after_kill)
@@ -423,13 +423,13 @@ async def test_stdin_is_gone_once_the_stream_ends_while_the_exit_status_is_read(
 
     async def slow_status() -> int:
         status_read.set()
-        await release.wait()
+        await park_until(release)
         return 0
 
     handle._exit_status = slow_status  # type: ignore[method-assign]
     handle.messages.put_nowait(None)
     reader = asyncio.ensure_future(drain(handle.output))
-    await status_read.wait()
+    await wait_reached(status_read, "the exit status read")
     with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec stream is closed$"):
         await handle.write_stdin(b"x")
     assert handle.written == []

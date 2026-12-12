@@ -58,7 +58,7 @@ async def test_a_gil_holding_job_leaves_the_loop_serving(pool: ComputePool) -> N
         assert await loop_serves_while_a_descendant_computes(job)
     finally:
         job.cancel()
-        await asyncio.wait([job])
+        await poll_until(job.done)
 
 
 async def test_the_same_job_on_the_loop_leaves_it_no_pass() -> None:

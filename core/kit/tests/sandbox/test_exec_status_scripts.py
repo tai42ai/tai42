@@ -72,27 +72,26 @@ def _wrapped(directory: Path, exec_id: str, *argv: str) -> AbstractAsyncContextM
 
 async def _until_written(path: Path) -> str:
     """The text a process wrote to ``path``, once it has."""
-    while not path.exists() or not path.read_text():
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: path.exists() and bool(path.read_text()))
     return path.read_text()
 
 
+def _gone(pid: int) -> bool:
+    """Whether ``pid`` has exited: no process, or a zombie awaiting its reaper."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
 async def _until_gone(pid: int) -> None:
-    """Wait until ``pid`` has exited: no process, or a zombie awaiting its reaper."""
-    stat = Path(f"/proc/{pid}/stat")
-    while True:
-        try:
-            if stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
-                return
-        except (FileNotFoundError, ProcessLookupError):
-            return
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: _gone(pid))
 
 
 async def test_a_kill_of_a_running_argv_reports_its_killed_status_before_its_finding(tmp_path) -> None:
     started = tmp_path / "started"
     async with _wrapped(tmp_path, "running", "sh", "-c", f"echo $$ > {started}; exec sleep 30") as wrapper:
-        await asyncio.wait_for(_until_written(started), WAIT_TIMEOUT_S)
+        await _until_written(started)
         assert await _run_kill(tmp_path, "running") == _reported(KILL_SIGNALLED, KILLED_EXIT_CODE)
         assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     # The wrapper removed its pidfile and its recorded status. The kill removed its mark, unless
@@ -117,9 +116,9 @@ async def test_a_kill_after_the_argv_exited_reports_the_status_the_argv_ended_wi
     holder = tmp_path / "holder"
     argv = ("sh", "-c", f"{leave} 'echo $$ > {holder}; exec sleep 30' & exit 3")
     async with _wrapped(tmp_path, "exited", *argv) as wrapper:
-        holder_pid = int(await asyncio.wait_for(_until_written(holder), WAIT_TIMEOUT_S))
+        holder_pid = int(await _until_written(holder))
         try:
-            await asyncio.wait_for(_until_gone(int((tmp_path / "tai-exec.exited").read_text())), WAIT_TIMEOUT_S)
+            await _until_gone(int((tmp_path / "tai-exec.exited").read_text()))
             assert await _run_kill(tmp_path, "exited") == _reported(finding, 3)
         finally:
             kill_process(holder_pid)
@@ -138,11 +137,11 @@ async def test_a_kill_reads_the_status_the_wrapper_left_in_its_mark(tmp_path) ->
         (tmp_path / "status").write_text("5\n")
         (tmp_path / "status").rename(mark)
         assert await kill == _reported(KILL_SIGNALLED, 5)
-        assert await proc.wait() == -signal.SIGKILL
+        assert await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S) == -signal.SIGKILL
     finally:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
+        await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S)
     assert not mark.exists()
 
 
@@ -159,11 +158,11 @@ async def test_a_kill_whose_argv_status_never_comes_fails_with_one_line(tmp_path
                 f"the sandbox exec was killed but its exit status was not reported within {STATUS_WAIT_SECONDS:g}s\n"
             ).encode(),
         )
-        assert await proc.wait() == -signal.SIGKILL
+        assert await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S) == -signal.SIGKILL
     finally:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
+        await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S)
 
 
 async def test_a_wrapper_writes_its_argvs_status_into_a_mark_a_kill_left(tmp_path) -> None:
@@ -172,7 +171,7 @@ async def test_a_wrapper_writes_its_argvs_status_into_a_mark_a_kill_left(tmp_pat
     started = tmp_path / "started"
     mark = tmp_path / "tai-exec.late.kill"
     async with _wrapped(tmp_path, "late", "sh", "-c", f"echo $$ > {started}; sleep 0.3; exit 6") as wrapper:
-        await asyncio.wait_for(_until_written(started), WAIT_TIMEOUT_S)
+        await _until_written(started)
         mark.touch()
         assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 6
     assert mark.read_text() == "6\n"

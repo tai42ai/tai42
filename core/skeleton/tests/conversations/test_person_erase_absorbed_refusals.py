@@ -14,7 +14,7 @@ import re
 
 import pytest
 from tai42_contract.errors import UnavailableError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
@@ -429,7 +429,7 @@ async def test_a_turn_holding_an_absorbed_thread_past_the_bound_is_the_503_and_g
         caps.reserve_thread_slot(person_thread_id(Q))
         async with caps.run_reserved(person_thread_id(Q)):
             held.set()
-            await release.wait()
+            await park_until(release)
 
     turn = asyncio.ensure_future(_turn())
     await asyncio.wait_for(held.wait(), WAIT_TIMEOUT_S)

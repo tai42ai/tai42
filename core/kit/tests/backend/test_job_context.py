@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from tai42_kit.backend.job_context import assert_not_in_job, in_job, running_job
+from tai42_kit.time_testing import poll_until_blocking
 
 _REFUSAL = "the_wait cannot wait for another job's result from inside a job: chain it with a callback instead"
 
@@ -54,7 +55,7 @@ def test_a_thread_started_outside_the_job_is_not_in_it():
     with running_job():
         slot = threading.Thread(target=other_slot)
         slot.start()
-        slot.join()
+        poll_until_blocking(lambda: not slot.is_alive())
     assert failures == []
 
 
@@ -70,5 +71,5 @@ def test_in_job_is_false_on_a_thread_started_without_the_jobs_context():
     with running_job():
         slot = threading.Thread(target=lambda: seen.append(in_job()))
         slot.start()
-        slot.join()
+        poll_until_blocking(lambda: not slot.is_alive())
     assert seen == [False]

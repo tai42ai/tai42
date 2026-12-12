@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 
 from tai42_contract.tools import ReferenceHolder
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
@@ -54,7 +54,7 @@ class _InMemoryStorage(InMemoryTextStorage):
         try:
             held = self._held.get(path)
             if held is not None:
-                await held.wait()
+                await park_until(held)
             if path in self.failures:
                 raise self.failures[path]
             if stored is None:

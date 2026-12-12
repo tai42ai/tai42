@@ -23,6 +23,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.delivery import deliver_with_retry
@@ -230,9 +231,9 @@ async def test_a_cancellation_mid_send_prunes_and_its_exit_settles_the_withdrawa
         await asyncio.Event().wait()
 
     task = asyncio.create_task(_deliver(wired, _ScriptedChannel(ledger, [_hangs]), window))
-    await in_send.wait()
+    await wait_reached(in_send, "the send")
     task.cancel()
-    await asyncio.wait([task])
+    await poll_until(task.done)
 
     assert task.cancelled()
     assert ledger == [_settled(window, "withdrawn")]

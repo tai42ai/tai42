@@ -25,6 +25,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.presets import PresetOutputStage, PresetParkStages
 from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -135,7 +136,7 @@ async def test_sibling_preset_calls_each_classify_only_their_own_frame() -> None
         @app.tools.tool(force=True)
         async def sibling_base(tag: str) -> dict[str, Any]:
             """Wait until both siblings are inside their presets, then classify as an ask would."""
-            await barrier.wait()
+            await asyncio.wait_for(barrier.wait(), WAIT_TIMEOUT_S)
             stages = capture_park_stages(())
             return {"tag": tag, "stages": stages.model_dump() if stages is not None else None}
 

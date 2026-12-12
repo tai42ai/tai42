@@ -11,6 +11,7 @@ from psycopg.errors import AdminShutdown
 from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import TraceContext
 from tai42_contract.states.errors import StatePendingSaveFailedError, ValueValidationError
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import loud as loud_mod
@@ -186,7 +187,7 @@ async def test_a_reader_meeting_a_failing_save_on_the_serving_loop_is_refused_be
 
     class _GatedHooks:
         async def on_event(self, *, topic: str, payload: dict[str, Any]) -> None:
-            await gate.wait()
+            await park_until(gate)
             emitted.append(topic)
 
     async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:

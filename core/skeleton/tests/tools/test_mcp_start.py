@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -68,7 +68,7 @@ class _Run:
             if self._released:
                 return
             self._wake = (asyncio.get_running_loop(), event)
-        await event.wait()
+        await park_until(event)
 
     async def __call__(self) -> Any:
         try:
@@ -103,7 +103,7 @@ def _starts_on(loop: asyncio.AbstractEventLoop) -> list[asyncio.Task[Any]]:
 
 async def _delivered(start: asyncio.Task[Any]) -> None:
     """Return once ``start`` has ended and its done-callbacks, the late outcome's delivery among them, have run."""
-    await asyncio.wait([start], timeout=WAIT_TIMEOUT_S)
+    await poll_until(start.done)
     assert start.done()
 
 

@@ -7,7 +7,7 @@ import contextlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 
 class Held:
@@ -23,7 +23,7 @@ class Held:
     async def __call__(self, *args: Any, **kwargs: Any) -> Any:
         if not self.reached.is_set() and (self._when is None or self._when(*args, **kwargs)):
             self.reached.set()
-            await self._go.wait()
+            await park_until(self._go)
         return await self._wrapped(*args, **kwargs)
 
     def release(self) -> None:

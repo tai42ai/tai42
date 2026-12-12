@@ -25,6 +25,7 @@ import pytest
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tool_meta import FolderNameConflictError
+from tai42_kit.time_testing import poll_until, wait_reached
 
 import tai42_skeleton.db.locks as locks_module
 from tai42_skeleton.app import instance
@@ -80,12 +81,7 @@ def seed_locks(monkeypatch) -> FakeAdvisoryLocks:
 
 async def _first_of(*events: asyncio.Event) -> None:
     """Return as soon as ANY of *events* is set."""
-    waiters = [asyncio.ensure_future(event.wait()) for event in events]
-    try:
-        await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        for waiter in waiters:
-            waiter.cancel()
+    await poll_until(lambda: any(event.is_set() for event in events))
 
 
 # -- registry: duplicate-name guard ------------------------------------------
@@ -358,7 +354,7 @@ def test_concurrent_appliers_keep_version_and_overlay(versioning_pg, seed_locks,
             monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", parking_delete_meta)
 
             second = asyncio.create_task(preset_ops._apply_one_seed(seed), name="applier-second")
-            await parked.wait()
+            await wait_reached(parked, "the second applier's park")
             first = asyncio.create_task(preset_ops._apply_one_seed(seed), name="applier-first")
             await first
             first_done.set()

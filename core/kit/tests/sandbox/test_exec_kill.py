@@ -21,6 +21,7 @@ from tai42_kit.sandbox.exec_kill import (
     kill_on_failure,
     within_kill_timeout,
 )
+from tai42_kit.time_testing import park_until, wait_reached
 
 
 def test_a_failed_kill_carries_its_own_output() -> None:
@@ -159,12 +160,12 @@ async def test_a_cancelled_caller_waits_for_the_cleanup_kill_then_raises_its_can
 
     async def kill() -> KillResult:
         started.set()
-        await release.wait()
+        await park_until(release)
         finished.append(True)
         return KillResult(KillOutcome.SIGNALLED)
 
     caller = asyncio.ensure_future(kill_for_failure(kill(), failure, "e1"))
-    await started.wait()
+    await wait_reached(started, "the cleanup kill's start")
     caller.cancel()
     await asyncio.sleep(0)
     caller.cancel()
@@ -184,11 +185,11 @@ async def test_a_cleanup_kill_for_a_cancellation_returns_so_the_caller_re_raises
 
     async def kill() -> KillResult:
         started.set()
-        await release.wait()
+        await park_until(release)
         return KillResult(KillOutcome.SIGNALLED)
 
     caller = asyncio.ensure_future(kill_for_failure(kill(), failure, "e1"))
-    await started.wait()
+    await wait_reached(started, "the cleanup kill's start")
     caller.cancel()
     await asyncio.sleep(0)
     release.set()
@@ -284,7 +285,7 @@ async def test_a_cancelled_call_is_killed_and_its_cancellation_raised() -> None:
             await asyncio.sleep(10)
 
     task = asyncio.ensure_future(call())
-    await started.wait()
+    await wait_reached(started, "the call's start")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -29,6 +29,7 @@ from tai42_kit.settings import (
 )
 from tai42_kit.settings import reader_descriptions as env_readers_mod
 from tai42_kit.settings import registry as settings_registry
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.boot_rules import ConfigInvariantError
@@ -280,7 +281,7 @@ class _RollingBus:
 
     async def env_readers(self, digests: Sequence[str]) -> dict[str, tuple[EnvReader, ...]]:
         if self.held_back in digests:
-            await self.release.wait()
+            await park_until(self.release)
         return {digest: self.bodies[digest] for digest in digests if digest in self.bodies}
 
 

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.single_flight import SingleFlight
 
 
@@ -24,7 +24,7 @@ class _Reads:
     async def read(self) -> str:
         self.started += 1
         try:
-            await self.release.wait()
+            await park_until(self.release)
         except asyncio.CancelledError:
             self.cancelled += 1
             raise

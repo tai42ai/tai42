@@ -26,7 +26,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.types import ASGIApp
 from tai42_contract.sub_mcp import RouteConfig
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, poll_until_blocking, wait_reached
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import sub_mcp_app as sub_mcp_app_module
@@ -362,7 +362,7 @@ async def test_route_mutation_runs_on_a_backend_job_loop():
 
     thread = threading.Thread(target=on_job_loop)
     thread.start()
-    thread.join()
+    await poll_until(lambda: not thread.is_alive())
 
     assert not captured, f"route mutation raised on a backend job loop: {captured}"
     assert "b" in r.routes
@@ -694,7 +694,7 @@ def _gated_tools(gate: asyncio.Event, gated_name: str):
     async def get_tool(name: str) -> str:
         if name == gated_name:
             tools.parked.set()
-            await gate.wait()
+            await park_until(gate)
         return name
 
     tools.get_tool = get_tool
@@ -1020,7 +1020,7 @@ def test_a_replace_register_from_another_loop_awaits_the_close_on_the_owner_loop
         assert "Error shutting down MCP app svc" in caplog.text
     finally:
         owner_loop.call_soon_threadsafe(owner_loop.stop)
-        owner_thread.join(timeout=WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not owner_thread.is_alive())
         owner_loop.close()
 
 
@@ -1043,7 +1043,7 @@ def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
 
     owner_thread = threading.Thread(target=_run_owner, daemon=True)
     owner_thread.start()
-    owner_ready.wait()
+    poll_until_blocking(owner_ready.is_set)
     r._owner_loop = owner_loop
 
     # Register the slug on the owner loop, then record a stale stack whose close
@@ -1069,7 +1069,7 @@ def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
         unpark.result()
 
     owner_loop.call_soon_threadsafe(_park)
-    parked.wait()
+    poll_until_blocking(parked.is_set)
 
     # From a foreign thread, drive reset(): the stale stack's close must be SCHEDULED
     # onto the owner loop, not block-waited.
@@ -1098,11 +1098,11 @@ def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
         # Let the done-callback fire on the owner loop.
         drained = threading.Event()
         owner_loop.call_soon_threadsafe(drained.set)
-        drained.wait(timeout=WAIT_TIMEOUT_S)
+        poll_until_blocking(drained.is_set)
 
     assert closed_on["loop"] is owner_loop  # closed on the loop that entered it
     assert "teardown boom" in caplog.text  # the failure was surfaced, not lost
 
     owner_loop.call_soon_threadsafe(owner_loop.stop)
-    owner_thread.join(timeout=WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not owner_thread.is_alive())
     owner_loop.close()

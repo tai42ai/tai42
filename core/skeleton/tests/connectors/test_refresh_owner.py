@@ -18,7 +18,7 @@ import anyio
 import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -207,7 +207,7 @@ async def _the_held_refresh_runs_on(store: _Store, loop: asyncio.AbstractEventLo
     assert not owned.done()
     store.release.set()
     await _eventually_rotated(store)
-    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.wait([owned], timeout=WAIT_TIMEOUT_S), loop))
+    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(poll_until(owned.done), loop))
     assert owned.done()
     assert not owned.cancelled()
     assert store.writes == 1
@@ -343,7 +343,7 @@ async def test_a_task_whose_only_waiter_left_logs_its_failure(owner_loop, caplog
     waiter_left = threading.Event()
 
     async def _start():
-        await asyncio.to_thread(waiter_left.wait, WAIT_TIMEOUT_S)
+        await asyncio.to_thread(park_until_blocking, waiter_left)
         raise RuntimeError("the slow path broke")
 
     def _failure_logged() -> bool:
@@ -352,9 +352,11 @@ async def test_a_task_whose_only_waiter_left_logs_its_failure(owner_loop, caplog
         )
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.connectors.runtime.refresh_owner"):
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(refresh_owner.run(CID, _start), _CALLER_BUDGET_S)
-        waiter_left.set()
+        try:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(refresh_owner.run(CID, _start), _CALLER_BUDGET_S)
+        finally:
+            waiter_left.set()
         await poll_until(_failure_logged)
 
 
@@ -384,9 +386,7 @@ async def test_aclose_with_a_store_that_never_answers_returns_at_its_bound(
     assert not owned.done()
     assert any(CID in record.message and record.levelno == logging.ERROR for record in caplog.records)
     store.release.set()
-    await asyncio.wrap_future(
-        asyncio.run_coroutine_threadsafe(asyncio.wait([owned], timeout=WAIT_TIMEOUT_S), owner_loop)
-    )
+    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(poll_until(owned.done), owner_loop))
     assert owned.cancelled()
     assert store.writes == 1
 

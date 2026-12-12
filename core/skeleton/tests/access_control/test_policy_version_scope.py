@@ -16,6 +16,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_identity_redis.settings import redis_identity_settings
+from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.access_control import policy_version
@@ -205,11 +206,11 @@ async def test_concurrent_scopes_hold_separate_versions(fake: _CountingRedis) ->
         with policy_version_scope():
             before = await enforcer.current_policy_version()
             first_read.set()
-            await bumped.wait()
+            await wait_reached(bumped, "the version bump")
             return before, await enforcer.current_policy_version()
 
     async def late() -> int:
-        await first_read.wait()
+        await wait_reached(first_read, "the early scope's first read")
         fake._strings[settings.policy_version_key] = "8"
         bumped.set()
         with policy_version_scope():

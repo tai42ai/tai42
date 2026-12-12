@@ -10,6 +10,7 @@ from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
 from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.key_acts import act_under_take
+from tai42_kit.time_testing import wait_reached
 
 from .fakes import FakeSandbox
 from .slowed_call import slowed_call
@@ -30,7 +31,7 @@ async def test_a_cancellation_during_the_abort_carries_the_work_s_error() -> Non
                 ledger, "aborted", taken, failing_work, timeout_seconds=60, what="the act", row_id="", mode="keep"
             )
         )
-        await aborting.wait()
+        await wait_reached(aborting, "the act's abort")
         act.cancel()
         with pytest.raises(asyncio.CancelledError) as raised:
             await act
@@ -52,7 +53,7 @@ async def test_a_cancellation_during_the_release_finishes_the_release_then_is_ra
         act = asyncio.create_task(
             act_under_take(ledger, "released", taken, work, timeout_seconds=60, what="the act", row_id="", mode="keep")
         )
-        await releasing.wait()
+        await wait_reached(releasing, "the act's release")
         act.cancel()
         with pytest.raises(asyncio.CancelledError):
             await act

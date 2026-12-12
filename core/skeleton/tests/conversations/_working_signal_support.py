@@ -12,6 +12,7 @@ from typing import Protocol
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.conversations import channel_door
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import cache as cache_module
@@ -88,7 +89,7 @@ class GatedChannel(CountingChannel):
         self.calls.append((active, recipient, provider_message_id))
         if active and not self.gate.is_set():
             self.entered.set()
-            await self.gate.wait()
+            await park_until(self.gate)
         self.finished.append(active)
 
 
@@ -214,7 +215,7 @@ def install_run_target(monkeypatch, *, gate: asyncio.Event | None = None, fail: 
 
     async def _resolve(thread_id: str):
         if gate is not None:
-            await gate.wait()
+            await park_until(gate)
         if fail:
             raise CompletionDeliveryError(f"no route for {thread_id}")
         return SimpleNamespace(door=channel_door(CHANNEL), our_identity=OUR_IDENTITY), USER_ADDRESS

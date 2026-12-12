@@ -35,6 +35,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import park_until, wait_reached
 from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.db.locks as db_locks
@@ -125,7 +126,7 @@ def race_gates(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RaceGates]:
     async def parking_delete_meta(self, tool_name: str) -> None:
         if _is("applier-second"):
             parked.set()
-            await released.wait()
+            await park_until(released)
         await real_delete_meta(self, tool_name)
 
     def signalling_lock(namespace: int, name: str):
@@ -149,7 +150,7 @@ async def test_concurrent_appliers_keep_version_and_overlay_on_real_postgres(
     the unserialized applier loses."""
     async with instance.app.app_context(_manifest()):
         second = asyncio.create_task(preset_ops._apply_one_seed(real_seed), name="applier-second")
-        await race_gates.parked.wait()
+        await wait_reached(race_gates.parked, "the second applier's park")
         first = asyncio.create_task(preset_ops._apply_one_seed(real_seed), name="applier-first")
         await first
         # The winner is done: an applier that was never serialized behind it may proceed.

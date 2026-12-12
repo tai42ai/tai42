@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 import pytest
 from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.service import ConnectionConflictError
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.providers import registry
@@ -145,7 +146,7 @@ async def test_disconnect_under_lock_blocks_patch_from_stranding(harness, monkey
     monkeypatch.setattr(cs_mod, "connection_lock", serializing_lock)
 
     async def fake_revoke(*, descriptor, resolved, client, token):
-        await gate.wait()  # park disconnect INSIDE the lock until released
+        await park_until(gate)  # park disconnect INSIDE the lock until released
         return oauth_client.RevokeOutcome(outcome="success", http_status=200)
 
     monkeypatch.setattr(oauth_client, "revoke", fake_revoke)

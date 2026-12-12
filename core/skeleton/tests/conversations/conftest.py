@@ -40,7 +40,7 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions.models import MediaKind
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until
 from tai42_kit.utils import render as door_contract_module
 from tai42_kit.utils.data import jq_util
 from tests._fakes.addressing_channels import AddressingChannel
@@ -290,7 +290,7 @@ async def hold_thread_turn(caps: TurnCaps, thread_id: str, holding: asyncio.Even
     caps.reserve_thread_slot(thread_id)
     async with caps.run_reserved(thread_id):
         holding.set()
-        await release.wait()
+        await park_until(release)
 
 
 def store_on_fake_redis[S](
@@ -1159,7 +1159,7 @@ class GatedChannel(FakeChannel):
         self.entered.set()
         if self.during is not None:
             self.seen = await self.during()
-        await self.release.wait()
+        await park_until(self.release)
         return await super().notify(notification)
 
 
@@ -1168,7 +1168,7 @@ class RaisingGatedChannel(GatedChannel):
 
     async def notify(self, notification):
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         raise ChannelDeliveryError("the medium refused the send", retryable=False)
 
 
@@ -1296,26 +1296,29 @@ def _store() -> ConversationRecordStore:
     return ConversationRecordStore(ConversationsSettings())
 
 
+def _unfinished_turn_and_delivery_tasks() -> list[asyncio.Task[Any]]:
+    return [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
+
+
+async def _quiet() -> bool:
+    """Whether no turn or delivery task runs, read again after one yield.
+
+    A task that finished spawns its successor from a done callback, which runs on the next turn of the loop.
+    """
+    if _unfinished_turn_and_delivery_tasks():
+        return False
+    await asyncio.sleep(0)
+    return not _unfinished_turn_and_delivery_tasks()
+
+
 async def _settle() -> None:
     """Let the spawned turn, delivery and grace tasks run to completion.
 
     Raises when a task is still running at ``WAIT_TIMEOUT_S``: the assertions that follow would
     otherwise read a turn that has not run yet.
     """
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    while time.monotonic() < deadline:
-        tasks = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
-        if not tasks:
-            await asyncio.sleep(0)
-            # Recompute after the yield: a task can appear between the two checks, so wait on
-            # the fresh list (asyncio.wait raises on an empty set), and return only when it
-            # is still empty.
-            tasks = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
-            if not tasks:
-                return
-        await asyncio.wait(tasks, timeout=deadline - time.monotonic(), return_when=asyncio.FIRST_COMPLETED)
-    pending = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
-    if pending:
+    if not await condition_holds_within_bound(_quiet):
+        pending = _unfinished_turn_and_delivery_tasks()
         raise AssertionError(
             f"{len(pending)} turn/delivery task(s) still running after {WAIT_TIMEOUT_S}s: "
             f"{[t.get_name() for t in pending]}"
@@ -1418,7 +1421,7 @@ class BlockingTool:
         text = arguments["message"]
         self.calls.append(text)
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         return f"echo: {text}"
 
 

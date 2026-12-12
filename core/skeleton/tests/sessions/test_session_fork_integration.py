@@ -14,7 +14,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError
 from tai42_contract.sessions import ForkedFrom
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
@@ -537,7 +537,7 @@ async def test_a_fork_s_new_hold_cancelled_in_the_step_that_served_it_ends_and_l
     forked = str((await fork_session(source))["id"])
     _, task = await asyncio.wait_for(served.get(), WAIT_TIMEOUT_S)
     await world.until_event(source, "session.forked")
-    await asyncio.wait({task}, timeout=WAIT_TIMEOUT_S)
+    await poll_until(task.done)
     assert task.cancelled()
     (forked_holder,) = forks
     assert forked_holder.held.hold.ended
@@ -564,7 +564,7 @@ async def test_an_input_committed_after_the_drain_read_its_fork_is_answered_queu
         commands = await read_commands(session_id)
         if not fork_read.is_set() and any(command.kind == "fork" for command in commands):
             fork_read.set()
-            await read_released.wait()
+            await park_until(read_released)
         return commands
 
     monkeypatch.setattr(holder_module, "pending_commands", read_held_once_it_holds_the_fork)

@@ -24,6 +24,7 @@ from tai42_contract.conversations import (
     Person,
     TargetConversationConfig,
 )
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import caps as caps_module
@@ -137,12 +138,12 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
     send = asyncio.ensure_future(
         notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     )
-    await begin.reached.wait()
+    await wait_reached(begin.reached, "the send's begin")
 
     erase, walked, row = await _erase_paused_before_its_row_delete(lua_env, monkeypatch)
-    await walked.reached.wait()
+    await wait_reached(walked.reached, "the erase's walk")
     begin.release()
-    await channel.entered.wait()
+    await wait_reached(channel.entered, "the send entering the channel")
     [begun] = await send_records(lua_env)
     assert begun.thread_id == _PERSON_THREAD
     assert await lua_env.redis.hget(
@@ -152,7 +153,7 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
         "",
     )
     walked.release()
-    await row.reached.wait()
+    await wait_reached(row.reached, "the send's row write")
 
     with caplog.at_level(logging.WARNING):
         channel.release.set()
@@ -198,7 +199,7 @@ async def test_a_send_begun_after_the_mark_into_the_persons_route_thread_is_wipe
     install_send_channel(monkeypatch, FakeChannel())
     marked = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing", after=True)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await marked.reached.wait()
+    await wait_reached(marked.reached, "the erase's mark")
 
     await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
 
@@ -220,7 +221,7 @@ async def test_a_stranded_send_begun_in_the_person_thread_after_the_walk_is_dele
     await lua_env.manager.put_route(route)
     person = await _linked_person(lua_env, "line")
     erase, walked, row = await _erase_paused_before_its_row_delete(lua_env, monkeypatch)
-    await walked.reached.wait()
+    await wait_reached(walked.reached, "the erase's walk")
     now = time.time()
     stranded = ConversationRecord(
         message_id="stranded-1",
@@ -265,10 +266,10 @@ async def _refused_while_the_erase_walks(lua_env: LuaEnv, monkeypatch, door, rou
     """
     held = pause_call(monkeypatch, lua_env.store, "create_record")
     accepted = asyncio.ensure_future(door())
-    await held.reached.wait()
+    await wait_reached(held.reached, "the door's held create")
     walked = pause_call(monkeypatch, lua_env.store, "drop_thread", after=True, when=_drops_person_thread_on(route_name))
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await walked.reached.wait()
+    await wait_reached(walked.reached, "the erase's thread drop")
     before = await _record_ids(lua_env)
     held.release()
     with pytest.raises(PersonThreadClosedError, match=_PERSON_THREAD):

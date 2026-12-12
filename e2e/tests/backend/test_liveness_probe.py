@@ -135,7 +135,7 @@ async def _probe(stack: TaiStack, process: str) -> _Verdict:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
-    out, _ = await child.communicate()
+    out, _ = await asyncio.wait_for(child.communicate(), timeout=30.0)
     assert child.returncode is not None
     return _Verdict(child.returncode, out.decode().strip())
 

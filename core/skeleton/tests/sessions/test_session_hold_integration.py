@@ -19,7 +19,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -129,7 +129,7 @@ def _a_command_whose_fenced_write_holds_the_row_through_the_release(
         command_id = await write_command(self, session_id, written, payload)
         if written == kind and not row_held.is_set():
             row_held.set()
-            await commit.wait()
+            await park_until(commit)
         return command_id
 
     async def waited_out(self: held_module.HeldSession, ends_lease: Callable[[writes.SessionWrite], Any]) -> bool:
@@ -138,7 +138,7 @@ def _a_command_whose_fenced_write_holds_the_row_through_the_release(
         return await write_ending_the_lease(self, ends_lease)
 
     async def commit_once_the_release_waits() -> None:
-        await release_waits.wait()
+        await park_until(release_waits)
         commit.set()
 
     async def the_write_holding_the_row(released_id: str) -> None:
@@ -146,7 +146,7 @@ def _a_command_whose_fenced_write_holds_the_row_through_the_release(
         assert holder is not None
         tokens.append(holder.held.token)
         writing.append(asyncio.create_task(write_it()))
-        await row_held.wait()
+        await park_until(row_held)
         committing.append(asyncio.create_task(commit_once_the_release_waits()))
 
     monkeypatch.setattr(writes.SessionWrite, "write_command", write_held_open)
@@ -216,7 +216,7 @@ async def test_a_command_written_as_the_holder_releases_is_taken_up_by_its_sende
         cursor = await execute(self, sql, params)
         if sql == queue_module._RELEASE_SQL and not window.is_set():
             window.set()
-            await commit.wait()
+            await park_until(commit)
         return cursor
 
     monkeypatch.setattr(writes.SessionWrite, "execute", release_held_open)
@@ -769,11 +769,11 @@ def _renewal_held_open_once_armed(monkeypatch: pytest.MonkeyPatch) -> Callable[[
             yield write
             if armed and _in_a_renewal() and not renewing.is_set():
                 renewing.set()
-                await let_go.wait()
+                await park_until(let_go)
 
     async def a_renewal_in_flight() -> None:
         armed.append(True)
-        await renewing.wait()
+        await park_until(renewing)
         asyncio.get_running_loop().call_later(0.3, let_go.set)
 
     monkeypatch.setattr(held_module, "fenced_write", a_renewal_held_open)
@@ -1449,7 +1449,7 @@ def _a_kind_s_failure_written_in_the_release(
     async def a_fail_then_the_release_s_end(released_id: str) -> None:
         holders.append(_HOLDERS[released_id][1])
         failing.append(asyncio.create_task(world.runtime.fail(**LISTENER_LOST)))
-        await asyncio.wait(failing)
+        await poll_until(lambda: all(task.done() for task in failing))
         in_flight.set()
         if release_fails is not None:
             raise release_fails
@@ -1700,7 +1700,7 @@ async def test_a_hold_a_door_takes_cancelled_in_the_step_that_served_it_settles_
     holder = await taken_by_the_next_holder(session_id)
     task = _HOLDERS[session_id][1]
     task.cancel()
-    await asyncio.wait({task}, timeout=WAIT_TIMEOUT_S)
+    await poll_until(task.done)
     assert task.cancelled()
     assert holder.held.hold.ended
 

@@ -31,6 +31,7 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.sandbox.base import SessionSandbox
 from tai42_contract.sandbox.models import PreparedEnvironment
 from tai42_contract.sessions import AgentTemplate, SessionRecord
+from tai42_kit.time_testing import park_until, poll_until
 
 
 class ScriptSettings(BaseModel):
@@ -133,7 +134,7 @@ class ScriptedKind:
         self.runtime = rt
         if not self.hold_start.is_set():
             self.calls.append("start held")
-            await self.hold_start.wait()
+            await park_until(self.hold_start)
         if self.start_raises is not None:
             raise RuntimeError(self.start_raises)
         if self.start_fails is not None:
@@ -145,17 +146,17 @@ class ScriptedKind:
         listener = asyncio.create_task(self._listen(rt, failure))
         self.listeners.append(listener)
         if self.listener_runs_before_the_call_returns:
-            await asyncio.wait({listener})
+            await poll_until(listener.done)
 
     async def _listen(self, rt: SessionRuntime, failure: dict[str, str]) -> None:
-        await self.hold_listener.wait()
+        await park_until(self.hold_listener)
         await rt.fail(**failure)
 
     async def _fail_from_a_task(
         self, rt: SessionRuntime, call: str, failure: tuple[str, str], raises_after: str | None
     ) -> None:
         failing = asyncio.create_task(rt.fail(*failure))
-        await asyncio.wait({failing})
+        await poll_until(failing.done)
         failed = failing.exception()
         self.calls.append(f"{call} fail {'written' if failed is None else type(failed).__name__}")
         if raises_after is not None:
@@ -182,7 +183,7 @@ class ScriptedKind:
                 )
             except TimeoutError:
                 self.bridge_waits_ended.append(call_id)
-        await self.hold_turn.wait()
+        await park_until(self.hold_turn)
         if self.start_work is not None:
             yield BackgroundStartedEvent(frame_id=self._frame(), data=WorkStarted(work_id=self.start_work, label="w"))
         yield MessageFinalEvent(frame_id=self._frame(), data=FinalMessage(text=f"echo: {turn_input.text}"))
@@ -200,7 +201,7 @@ class ScriptedKind:
         self.calls.append(f"fork {turn} from {source.policy.egress}")
         if self.fork_fails_from_a_listener is not None:
             await self._fail_from_a_listener(rt, self.fork_fails_from_a_listener)
-        await self.hold_fork.wait()
+        await park_until(self.hold_fork)
         if self.fork_raises is not None:
             raise RuntimeError(self.fork_raises)
         if self.fork_fails is not None:
@@ -214,7 +215,7 @@ class ScriptedKind:
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
         self.calls.append("shutdown")
-        await self.hold_shutdown.wait()
+        await park_until(self.hold_shutdown)
         return ShutdownResult(failure=self.shutdown_failure)
 
 

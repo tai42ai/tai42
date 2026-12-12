@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from tai42_kit.process_lock import ProcessLock
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, poll_until, wait_reached
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import applied_env
@@ -180,7 +180,7 @@ async def test_a_write_waiting_for_the_lock_is_recorded_as_waiting_on_its_genera
 
     async def held_prepare(_stored: dict[str, str]) -> tuple[dict[str, str], Callable[[dict[str, Any]], None]]:
         holding.set()
-        await proceed.wait()
+        await park_until(proceed)
         return {}, lambda _document: None
 
     holder = asyncio.create_task(world.service().apply_env_and_change(held_prepare))
@@ -418,7 +418,7 @@ class _ForeignHolder:
     def _hold(self) -> None:
         with self._store.span_lock:
             self._holding.set()
-            self.release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(self.release)
 
     def start(self) -> None:
         self._thread.start()
@@ -575,7 +575,7 @@ async def test_two_writers_on_two_loops_in_two_threads_write_one_at_a_time(monke
 
     threads = [on_a_loop_of_its_own(first), on_a_loop_of_its_own(second)]
     for thread in threads:
-        await asyncio.to_thread(thread.join, 30)
+        await poll_until(lambda thread=thread: not thread.is_alive())
     assert errors == []
     assert seen_held == [True]
     assert store.most_past_the_lock == 1

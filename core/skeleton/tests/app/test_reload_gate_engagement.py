@@ -18,7 +18,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tests._fakes.rebuild import no_rebuild
 
 from tai42_skeleton.app.admission import (
@@ -87,7 +87,7 @@ async def test_a_task_outliving_its_supervisor_drives_nothing() -> None:
     go = asyncio.Event()
 
     async def _later() -> None:
-        await go.wait()
+        await park_until(go)
         async with reload_gate.driving():
             pass
 
@@ -116,7 +116,7 @@ async def test_a_request_waiting_on_the_gate_leaves_the_in_flight_count_while_it
     async def _lookup() -> None:
         async with reload_gate.synchronized():
             acquired.set()
-            await release.wait()
+            await park_until(release)
 
     async with reload_gate.synchronized():
         request = served_request(boot, _lookup)
@@ -124,7 +124,7 @@ async def test_a_request_waiting_on_the_gate_leaves_the_in_flight_count_while_it
             while not boot.waiting:
                 await asyncio.sleep(0)
         assert boot.in_flight == 0
-    await acquired.wait()
+    await wait_reached(acquired, "the lookup's acquire")
     assert boot.in_flight == 1
     assert not boot.waiting
     release.set()
@@ -146,7 +146,7 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
     go = asyncio.Event()
 
     async def _lookup() -> None:
-        await go.wait()
+        await park_until(go)
         async with reload_gate.synchronized():
             log.append("waited out")
         log.append("answered")
@@ -187,11 +187,11 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
     leave = asyncio.Event()
 
     async def _ordinary() -> None:
-        await leave.wait()
+        await park_until(leave)
         log.append("answered")
 
     async def _lookup() -> None:
-        await go.wait()
+        await park_until(go)
         async with reload_gate.synchronized():
             log.append("waiter acquired")
 
@@ -289,16 +289,16 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
                 drain_deadline=0.05,
                 ownership=DeploymentOwnership(),
             )
-        await driver_answers.wait()
+        await park_until(driver_answers)
         log.append("driver answered")
 
     async def _other_reload() -> None:
         async with reload_gate.synchronized():
             other_holds.set()
-            await release_other.wait()
+            await park_until(release_other)
 
     async def _late_lookup() -> None:
-        await other_holds.wait()
+        await park_until(other_holds)
         async with reload_gate.synchronized():
             log.append("late waiter acquired")
         log.append("late waiter answered")
@@ -309,7 +309,7 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
     await poll_until(lambda: tail_waits == ["_wait_driving"])
     late = served_request(boot, _late_lookup)
     other = asyncio.create_task(_other_reload())
-    await other_holds.wait()
+    await wait_reached(other_holds, "the other reload's hold")
     async with asyncio.timeout(WAIT_TIMEOUT_S):
         while not boot.waiting:
             await asyncio.sleep(0)
@@ -339,7 +339,7 @@ async def test_two_calls_sharing_one_request_record_wait_on_the_gate_independent
 
     async def _session() -> None:
         waiters.extend(asyncio.create_task(_waiter()) for _ in range(2))
-        await finish.wait()
+        await park_until(finish)
 
     async with reload_gate.synchronized():
         request = served_request(boot, _session)
@@ -383,7 +383,7 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
                 ownership=DeploymentOwnership(),
             )
             swapped.set()
-        await answer.wait()
+        await park_until(answer)
         log.append("driver answered")
 
     async def _session_stream() -> None:
@@ -428,7 +428,7 @@ async def test_a_session_call_driving_a_body_that_does_not_swap_drives_nothing_o
         await asyncio.sleep(0)
         replies.wrote(reply_event(1))
         seen["after"] = (boot.engaged, boot.in_flight)
-        await hold.wait()
+        await park_until(hold)
 
     stream = served_request(boot, _session_stream)
     async with asyncio.timeout(WAIT_TIMEOUT_S):

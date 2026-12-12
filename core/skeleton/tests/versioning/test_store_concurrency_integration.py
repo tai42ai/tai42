@@ -29,7 +29,7 @@ from tai42_contract.versioning.errors import DocumentExistsError
 from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import poll_until, wait_reached
 from tests._store_sql import a_statement_waits_on_a_lock, execute_store_sql
 
 import tai42_skeleton.versioning.store as versioning_store
@@ -77,13 +77,13 @@ async def test_concurrent_editor_reads_committed_body_no_spurious_404(real_store
             await store.get_active_body(kind, name, tx=tx, for_update=True)
             await store.save_version(kind, name, {"gen": 2}, tx=tx)
             lock_held.set()
-            await reader_started.wait()
+            await wait_reached(reader_started, "the second editor's start")
             # The second editor's FOR UPDATE statement blocks on the lock BEFORE this
             # transaction commits — the exact race that trips the JOIN's EvalPlanQual hazard.
             await poll_until(a_statement_waits_on_a_lock)
 
     async def second_editor() -> dict:
-        await lock_held.wait()
+        await wait_reached(lock_held, "the first editor's lock")
         async with store.transaction() as tx:
             reader_started.set()
             # Blocks on the first editor's row lock; unblocks once it commits v2. The fix
@@ -116,13 +116,13 @@ async def test_concurrent_seed_claims_converge_on_the_winner(real_store):
         async with store.transaction() as tx:
             await store.create(kind, name, winner_body, tx=tx)
             claimed.set()
-            await loser_started.wait()
+            await wait_reached(loser_started, "the losing replica's start")
             # The loser's INSERT blocks on this uncommitted index entry BEFORE this
             # transaction commits — the exact concurrent-boot race.
             await poll_until(a_statement_waits_on_a_lock)
 
     async def losing_replica() -> dict:
-        await claimed.wait()
+        await wait_reached(claimed, "the winning replica's claim")
         async with store.transaction() as tx:
             loser_started.set()
             with pytest.raises(DocumentExistsError):

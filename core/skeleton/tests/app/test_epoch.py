@@ -30,7 +30,15 @@ from tai42_kit.settings.cache_registry import (
     settings_cache,
     sweep_stale_settings,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until, run_on_virtual_clock
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    in_virtual_time,
+    park_until,
+    poll_until,
+    poll_until_blocking,
+    run_on_virtual_clock,
+    wait_reached,
+)
 from tests._fakes.rebuild import no_rebuild
 from tests._route_door import TEST_ROUTES_DOOR
 
@@ -58,7 +66,6 @@ from ._admitted_request import served_request
 from ._boot_generation import ClosingSupervisor, SentinelServingApp, epoch_state_reset, install_boot, serve_sentinel
 from ._deferred_retire_tail import deferred_tails_finished
 from ._drain_report import DRAIN_ERROR
-from ._served_app import RELOAD_SWAP_BOUND_S
 
 pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
 
@@ -734,13 +741,11 @@ async def test_reload_over_session_manager_defers_supervisor_close(monkeypatch: 
                 ownership=DeploymentOwnership(),
             )
         swapped.set()
-        await answer.wait()
+        await park_until(answer)
 
     request = served_request(boot, _driver)
     try:
-        swap = asyncio.ensure_future(swapped.wait())
-        await asyncio.wait({swap, request}, timeout=RELOAD_SWAP_BOUND_S, return_when=asyncio.FIRST_COMPLETED)
-        swap.cancel()
+        await poll_until(lambda: swapped.is_set() or request.done())
         assert swapped.is_set(), f"the driven reload did not swap: {request}"
         # Returned with the drain + close deferred to a task still running, not awaited on the
         # driving request...
@@ -853,7 +858,7 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
 
     async def _held_outside_the_generation() -> None:
         async with lock.held():
-            await let_go.wait()
+            await park_until(let_go)
 
     # Held by work that is no request of the boot generation.
     holder = asyncio.create_task(_held_outside_the_generation())
@@ -902,7 +907,7 @@ async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_sever
     async def _waiter() -> None:
         async with tai42_app.lifecycle.waiting_on_fleet_work():
             assert boot.in_flight == 0, "a recorded wait still counts against the drain budget"
-            await job_done.wait()
+            await park_until(job_done)
         log.append("waiter answered")
 
     with caplog.at_level(logging.ERROR):
@@ -956,7 +961,7 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
 
     async def _waiter() -> None:
         async with recorded_wait():
-            await job_done.wait()
+            await park_until(job_done)
         log.append("waiter answered")
 
     request = served_request(boot, _waiter)
@@ -1038,7 +1043,7 @@ async def test_a_pass_through_waiter_is_ordinary_work_once_the_gate_turns_over(
     async def _lookup() -> None:
         async with reload_gate.synchronized():
             log.append("waited the reload out")
-        await release.wait()
+        await park_until(release)
         log.append("answered")
 
     with caplog.at_level(logging.ERROR):
@@ -1200,7 +1205,7 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
             ownership=DeploymentOwnership(),
         )
     )
-    await built.wait()
+    await wait_reached(built, "the new generation's build")
     reload.cancel()
     with pytest.raises(asyncio.CancelledError):
         await reload
@@ -1525,7 +1530,7 @@ async def test_a_surface_collected_on_another_thread_is_certified_on_the_serving
 
     collector = threading.Thread(target=held.clear)
     collector.start()
-    collector.join()
+    poll_until_blocking(lambda: not collector.is_alive())
     assert [generation.surface_alive for generation in _pending(retired)] == [False]
     await asyncio.sleep(0)
     assert _pending(retired) == []
@@ -1619,14 +1624,14 @@ async def _door_reload_with_a_concurrent_request(
                 ownership=DeploymentOwnership(),
             )
         swapped.set()
-        await driver_answers.wait()
+        await park_until(driver_answers)
         order.append("driver answered")
 
     request = asyncio.create_task(_concurrent_request())
     await asyncio.sleep(0)
     driver = served_request(boot, _driver)
     try:
-        await swapped.wait()
+        await wait_reached(swapped, "the driven swap")
     finally:
         os.environ.pop("TAI_EPOCH_DOOR_RELOAD", None)
     if release_within_budget:

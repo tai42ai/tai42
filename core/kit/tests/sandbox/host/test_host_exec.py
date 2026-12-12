@@ -23,7 +23,7 @@ from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import run_host_process
 from tai42_kit.sandbox.exec_deadline import DeadlineVerdict
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
 from .children import (
@@ -227,7 +227,7 @@ async def test_a_deadline_kill_a_callers_kill_overtakes_ends_with_the_exit_not_a
         if not deadline_kill_started.is_set():
             # The deadline's kill: held in flight until the caller's kill has returned.
             deadline_kill_started.set()
-            await callers_kill_returned.wait()
+            await park_until(callers_kill_returned)
         await process_kill()
 
     monkeypatch.setattr(process, "kill", _kill)

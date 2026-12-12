@@ -7,6 +7,7 @@ from collections.abc import Awaitable
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 from tai42_kit.utils.run_bound import run_bound
 
@@ -46,7 +47,7 @@ async def _expire_while_parked(coro: Awaitable[Any], parked: asyncio.Event) -> T
     try:
         clock.freeze()
         task = asyncio.ensure_future(coro)
-        await parked.wait()
+        await wait_reached(parked, "the tool's park")
         # Past every armed deadline (0.05s / 0.1s) yet well short of the tool's 5s sleep,
         # so only the budget timer fires and the task is cancelled at its parked wait.
         clock.advance(1.0)

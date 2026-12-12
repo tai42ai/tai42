@@ -22,7 +22,14 @@ from tai42_contract.conversations import ChannelConversationRoute, ConversationR
 from tai42_kit.clients.impl.redis import KitAsyncPubSub
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import UnknownOwnedSettingError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until, wait_reached
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    in_virtual_time,
+    park_until,
+    poll_until,
+    poll_until_blocking,
+    wait_reached,
+)
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
@@ -144,7 +151,7 @@ async def _worker(
         start = next(order)
         entered.set()
         parent = list(memory["messages"])
-        await hold.wait()
+        await park_until(hold)
         parent.append(worker_id)
         memory["messages"] = parent
         spans.append((worker_id, start, next(order)))
@@ -194,8 +201,8 @@ async def test_headline_without_the_lease_loses_an_update(fake):
 
     ta = _aio.create_task(_worker(worker_a, "A", memory, spans, order, hold, a_in))
     tb = _aio.create_task(_worker(worker_b, "B", memory, spans, order, hold, b_in))
-    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
-    await _aio.wait_for(b_in.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "worker A's hold")
+    await wait_reached(b_in, "worker B's hold")
     # Both turns entered concurrently and read the same empty parent.
     hold.set()
     await _aio.wait_for(_aio.gather(ta, tb), WAIT_TIMEOUT_S)
@@ -222,7 +229,7 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
 
     ta = _aio.create_task(_worker(worker_a, "A", memory, spans, order, hold, a_in))
     tb = _aio.create_task(_worker(worker_b, "B", memory, spans, order, hold, b_in))
-    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "worker A's hold")
 
     # Age the lease most of the way to expiry, then let the heartbeat refresh it — three times
     # over, well past one lease. After each refresh a sibling's attempt finds one full lease left.
@@ -254,7 +261,7 @@ async def test_crash_steal_lost_lease_cancels_the_turn(fake, monkeypatch):
     a_in = _aio.Event()
 
     ta = _aio.create_task(_stall_until_the_lease_is_lost(worker_a, memory, a_in))
-    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "worker A's hold")
 
     # A's heartbeat is never granted a tick (crashed); its lease lapses.
     fake.advance(2.0)
@@ -305,7 +312,7 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
     a_in = _aio.Event()
 
     ta = _aio.create_task(_stall_until_the_lease_is_lost(worker_a, memory, a_in))
-    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "worker A's hold")
 
     # One second in: the refresh raises, but the lease is still under its full TTL, so the
     # holder logs and retries — it does NOT self-cancel.
@@ -348,7 +355,7 @@ async def test_external_cancel_during_cleanup_is_not_swallowed(fake, monkeypatch
             # Hold the owner inside its ``await heartbeat`` cleanup window so the test lands an
             # external cancel there deterministically, then finish as cancelled.
             heartbeat_cancelling.set()
-            await release_heartbeat.wait()
+            await park_until(release_heartbeat)
             raise
 
     monkeypatch.setattr(lease, "_heartbeat", _parked_heartbeat)
@@ -359,15 +366,15 @@ async def test_external_cancel_during_cleanup_is_not_swallowed(fake, monkeypatch
     async def _hold() -> None:
         async with lease.held(_THREAD):
             entered.set()
-            await release_body.wait()
+            await park_until(release_body)
 
     task = _aio.create_task(_hold())
-    await _aio.wait_for(heartbeat_started.wait(), WAIT_TIMEOUT_S)
-    await _aio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(heartbeat_started, "the heartbeat's start")
+    await wait_reached(entered, "the body's entry")
 
     # The body finishes normally; cleanup begins and parks inside the heartbeat cancel window.
     release_body.set()
-    await _aio.wait_for(heartbeat_cancelling.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(heartbeat_cancelling, "the heartbeat's cancel")
 
     # The external cancel lands in the cleanup window, then the heartbeat is let go.
     task.cancel()
@@ -427,7 +434,7 @@ async def _lease_held_by_a(thread_id: str):
     holding, release = _aio.Event(), _aio.Event()
 
     task = _aio.create_task(hold_thread_turn(worker_a, thread_id, holding, release))
-    await _aio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(holding, "worker A's hold")
     caps_module._CAPS_CACHE.clear()  # the door builds a fresh singleton, distinct from worker A
     try:
         yield release
@@ -593,8 +600,8 @@ class _FailingPubSub(KitAsyncPubSub):
         if not ignore_subscribe_messages:
             return await super().get_message(ignore_subscribe_messages, timeout)
         read = _aio.ensure_future(super().get_message(ignore_subscribe_messages, timeout))
-        trip = _aio.ensure_future(self._owner.lose_subscription.wait())
-        drop = _aio.ensure_future(self._owner.drop_under_read.wait())
+        trip = _aio.ensure_future(park_until(self._owner.lose_subscription))
+        drop = _aio.ensure_future(park_until(self._owner.drop_under_read))
         try:
             done, _ = await _aio.wait({read, trip, drop}, return_when=_aio.FIRST_COMPLETED)
         finally:
@@ -611,7 +618,7 @@ class _FailingPubSub(KitAsyncPubSub):
         assert connection is not None
         await connection.disconnect()
         self._owner.dropped.set()
-        await self._owner.reconnect_gap.wait()
+        await park_until(self._owner.reconnect_gap)
         # The next read finds the connection closed and reconnects it, running the
         # connection's connect callbacks (the re-subscribe, then ``on_reconnect``).
         return await super().get_message(ignore_subscribe_messages, timeout=0.0)
@@ -638,7 +645,7 @@ async def _hold(lease: ThreadTurnLease, thread_id: str, entered: _aio.Event, rel
     """Hold ``thread_id``'s lease until ``release`` is set."""
     async with lease.held(thread_id):
         entered.set()
-        await release.wait()
+        await park_until(release)
 
 
 async def _wait_and_take(lease: ThreadTurnLease, thread_id: str, waiting: _aio.Event) -> None:
@@ -698,9 +705,9 @@ async def test_a_listener_without_decoded_responses_wakes_the_waiter(lua, monkey
     worker_a, worker_b = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     a_in, a_release, b_waiting = _aio.Event(), _aio.Event(), _aio.Event()
     holder = _aio.create_task(_hold(worker_a, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "worker A's hold")
     waiter = _aio.create_task(_wait_and_take(worker_b, _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(b_waiting, "worker B waiting")
     await poll_until(lambda: waits == ["waiting"])
     a_release.set()
     await holder
@@ -790,13 +797,13 @@ async def test_a_release_during_a_reconnect_the_retry_hides_wakes_the_waiter(lua
     worker_a, worker_b = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     a_in, a_release, b_waiting = _aio.Event(), _aio.Event(), _aio.Event()
     holder = _aio.create_task(_hold(worker_a, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "worker A's hold")
     waiter = _aio.create_task(_wait_and_take(worker_b, _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(b_waiting, "worker B waiting")
     await poll_until(lambda: lua.open_subscriptions == 1)
 
     lua.drop_under_read.set()
-    await _aio.wait_for(lua.dropped.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(lua.dropped, "the dropped subscription")
     a_release.set()
     await holder
     lua.reconnect_gap.set()
@@ -816,7 +823,8 @@ async def test_the_listener_subscribes_for_the_first_waiter_and_closes_after_the
         _aio.create_task(_hold(holder_lease, "thread-1", a_in, a_release)),
         _aio.create_task(_hold(holder_lease, "thread-2", b_in, b_release)),
     ]
-    await _aio.wait_for(_aio.gather(a_in.wait(), b_in.wait()), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "the first thread's hold")
+    await wait_reached(b_in, "the second thread's hold")
     assert lua.open_subscriptions == 0
 
     w1, w2 = _aio.Event(), _aio.Event()
@@ -824,7 +832,8 @@ async def test_the_listener_subscribes_for_the_first_waiter_and_closes_after_the
         _aio.create_task(_wait_and_take(ThreadTurnLease(lambda: settings), "thread-1", w1)),
         _aio.create_task(_wait_and_take(ThreadTurnLease(lambda: settings), "thread-2", w2)),
     ]
-    await _aio.wait_for(_aio.gather(w1.wait(), w2.wait()), WAIT_TIMEOUT_S)
+    await wait_reached(w1, "the first waiter's wait")
+    await wait_reached(w2, "the second waiter's wait")
     await poll_until(lambda: waits == ["waiting", "waiting"])
     # Two waiters on two threads share this loop's one subscription.
     assert lua.open_subscriptions == 1
@@ -847,7 +856,7 @@ async def test_a_first_subscription_that_fails_raises_to_the_waiter(lua, monkeyp
     holder = ThreadTurnLease(lambda: settings)
     a_in, a_release = _aio.Event(), _aio.Event()
     holding = _aio.create_task(_hold(holder, _THREAD, a_in, a_release))
-    await _aio.wait_for(a_in.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(a_in, "worker A's hold")
 
     lua.refuse_subscribe = True
     with pytest.raises(ConnectionError, match="subscribe refused"):
@@ -857,7 +866,7 @@ async def test_a_first_subscription_that_fails_raises_to_the_waiter(lua, monkeyp
     # The next waiter starts a fresh listener, which subscribes and wakes it on the release.
     b_waiting = _aio.Event()
     waiter = _aio.create_task(_wait_and_take(ThreadTurnLease(lambda: settings), _THREAD, b_waiting))
-    await _aio.wait_for(b_waiting.wait(), WAIT_TIMEOUT_S)
+    await wait_reached(b_waiting, "worker B waiting")
     await poll_until(lambda: waits == ["waiting"])
     a_release.set()
     await holding
@@ -878,15 +887,14 @@ def test_two_loops_get_two_listeners() -> None:
 
         async def _both() -> None:
             seen.append(await _listener())
-            await _aio.to_thread(barrier.wait)
+            await _aio.to_thread(barrier.wait, WAIT_TIMEOUT_S)
 
         _aio.run(_both())
 
     threads = [threading.Thread(target=_run) for _ in range(2)]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    poll_until_blocking(lambda: not any(thread.is_alive() for thread in threads))
     assert len(seen) == 2
     assert seen[0] is not seen[1]
 

@@ -6,7 +6,7 @@ import asyncio
 import threading
 
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until_blocking
 
 
 class ExclusiveForkGateHolder:
@@ -24,7 +24,7 @@ class ExclusiveForkGateHolder:
             return
         with fork_gate.exclusive(timeout=WAIT_TIMEOUT_S):
             self._held.set()
-            self._release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(self._release)
 
     async def hold(self) -> None:
         self._start.set()
@@ -36,5 +36,4 @@ class ExclusiveForkGateHolder:
     def end(self) -> None:
         self._start.set()
         self._release.set()
-        self._thread.join(WAIT_TIMEOUT_S)
-        assert not self._thread.is_alive()
+        poll_until_blocking(lambda: not self._thread.is_alive())

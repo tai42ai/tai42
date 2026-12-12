@@ -17,6 +17,7 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.providers import ConnectorDescriptor, OAuthEndpoints, OAuthSignIn
+from tai42_kit.time_testing import park_until
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -98,7 +99,7 @@ def wiring(monkeypatch: pytest.MonkeyPatch, client_store_fake: FakeClientStore) 
     @asynccontextmanager
     async def _lock(connection_id):
         if w.lock_gate is not None:
-            await w.lock_gate.wait()
+            await park_until(w.lock_gate)
         yield
 
     async def _active(cid):

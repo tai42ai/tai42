@@ -25,7 +25,7 @@ from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy, report_dispatch_usage
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tests._store_sql import a_statement_waits_on_a_lock
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -91,7 +91,7 @@ async def probe_tools(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_ProbeTo
         """Wait until the test releases it."""
         probe.waits_begun.append(note)
         try:
-            await probe.released.wait()
+            await park_until(probe.released)
         except asyncio.CancelledError:
             probe.waits_cancelled.append(note)
             raise
@@ -151,7 +151,7 @@ async def noting_tools(probe_tools: _ProbeTools, monkeypatch: pytest.MonkeyPatch
 
     async def backoff_until_over(delay: float) -> None:
         noting.backing_off.set()
-        await noting.backoff_over.wait()
+        await park_until(noting.backoff_over)
 
     retried = ToolRetryPolicy(
         max_attempts=2,
@@ -181,7 +181,7 @@ async def noting_tools(probe_tools: _ProbeTools, monkeypatch: pytest.MonkeyPatch
         """Note the connection it uses, then wait until the test releases it."""
         note_connection_used(resolved_connection(shared=True))
         noting.noted.set()
-        await probe_tools.released.wait()
+        await park_until(probe_tools.released)
         return "connected"
 
     @tai42_app.tools.tool(force=True)
@@ -189,7 +189,7 @@ async def noting_tools(probe_tools: _ProbeTools, monkeypatch: pytest.MonkeyPatch
         """Report its model calls' usage, then wait until the test releases it."""
         report_dispatch_usage(_USAGE)
         noting.reported.set()
-        await probe_tools.released.wait()
+        await park_until(probe_tools.released)
         return "costed"
 
     @tai42_app.tools.tool(force=True)

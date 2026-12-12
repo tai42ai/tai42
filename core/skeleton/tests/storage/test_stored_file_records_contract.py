@@ -18,7 +18,7 @@ import pytest
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.storage.ownership import (
@@ -195,7 +195,7 @@ async def test_a_claim_of_a_key_under_a_held_removal_waits_for_it_to_end(records
         async with store.held([key]) as held:
             await held.remove([key])
             entered.set()
-            await release.wait()
+            await park_until(release)
             if not lands:
                 raise ConnectionError("the block failed")
 
@@ -218,7 +218,7 @@ async def test_a_second_claim_of_a_key_waits_for_the_first_to_end(records: Recor
         async with store.claim_or_hold(key, alice) as claim:
             assert not claim.records
             entered.set()
-            await release.wait()
+            await park_until(release)
             if not lands:
                 raise ConnectionError("the block failed")
 
@@ -242,7 +242,7 @@ async def test_a_held_block_of_a_key_another_holds_waits_for_it(records: Records
         async with store.held([key]) as held:
             await held.put(key, reshared)
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     async def _second() -> StoredFileOwnership | None:
         async with store.held([key]) as held:
@@ -263,7 +263,7 @@ async def test_a_claim_of_a_key_another_holds_waits_for_the_hold_and_then_holds_
         async with store.held([key]) as held:
             await held.put(key, reshared)
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     async def _claim() -> dict[str, StoredFileOwnership]:
         async with store.claim_or_hold(key, StoredFileOwnership(owner="bob")) as claim:
@@ -285,7 +285,7 @@ async def test_a_hold_of_a_key_a_claim_locked_waits_for_the_claim_to_end(records
         async with store.claim_or_hold(key, StoredFileOwnership(owner="bob")) as claim:
             assert claim.records == {key: alice}
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     async def _hold() -> StoredFileOwnership | None:
         async with store.held([key]) as held:
@@ -326,7 +326,7 @@ async def test_a_hold_of_a_key_a_claim_is_claiming_sees_no_record_and_does_not_w
         async with store.claim_or_hold(key, alice) as claim:
             assert not claim.records
             claimed.set()
-            await release.wait()
+            await park_until(release)
 
     claiming = asyncio.create_task(_claim())
     await asyncio.wait_for(claimed.wait(), WAIT_TIMEOUT_S)

@@ -13,7 +13,7 @@ import logging
 import pytest
 from tai42_contract.template import TemplatedText
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.hooks import cache
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
@@ -78,11 +78,11 @@ async def test_the_attempts_begun_before_an_apply_are_reached_by_the_stop(
     world.tools.behave["slow"] = blocked(gate_a, started_a)
 
     [a_id] = (await before.on_event("ta", {"n": 1})).run_ids
-    await started_a.wait()
+    await wait_reached(started_a, "attempt a's start")
     world.interactions.parked_gate = asyncio.Event()
     world.interactions.parked_started.clear()
     [b_id] = (await before.on_event("tb", {"n": 2})).run_ids
-    await world.interactions.parked_started.wait()
+    await wait_reached(world.interactions.parked_started, "the parked listing")
     a_run = await get_run(before, a_id)
     assert a_run is not None
     assert a_run.acted == "start"
@@ -139,7 +139,7 @@ class _Gauge:
             self.peaks_after_old.append(self.running)
         self.started[index].set()
         try:
-            await self.gates[index].wait()
+            await park_until(self.gates[index])
         finally:
             self.running -= 1
         return {"ok": True}
@@ -168,8 +168,8 @@ async def test_a_lowered_limit_bounds_the_old_and_the_new_attempts_together(
 
     await _accept(manager, "t", 0)
     await _accept(manager, "t", 1)
-    await gauge.started[0].wait()
-    await gauge.started[1].wait()
+    await wait_reached(gauge.started[0], "the first attempt's start")
+    await wait_reached(gauge.started[1], "the second attempt's start")
 
     monkeypatch.setenv("HOOKS_MAX_WORKERS", "1")
     reset_all_settings()
@@ -185,7 +185,7 @@ async def test_a_lowered_limit_bounds_the_old_and_the_new_attempts_together(
 
     gauge.old_done = True
     gauge.gates[1].set()
-    await gauge.started[2].wait()
+    await wait_reached(gauge.started[2], "the third attempt's start")
     gauge.gates[2].set()
     await runtime.drain_hook_runs()
 
@@ -207,18 +207,18 @@ async def test_a_raised_limit_admits_a_new_attempt_at_once_and_the_waiting_one_a
     await manager.register(_counted_hook())
 
     await _accept(manager, "t", 0)
-    await gauge.started[0].wait()
+    await wait_reached(gauge.started[0], "the first attempt's start")
     await _accept(manager, "t", 1)
     await poll_until(lambda: len(runtime._WAITERS) == 1)
 
     monkeypatch.setenv("HOOKS_MAX_WORKERS", "3")
     reset_all_settings()
     await _accept(current_manager(), "t", 2)
-    await gauge.started[2].wait()
+    await wait_reached(gauge.started[2], "the third attempt's start")
     assert not gauge.started[1].is_set()
 
     gauge.gates[0].set()
-    await gauge.started[1].wait()
+    await wait_reached(gauge.started[1], "the second attempt's start")
     gauge.gates[1].set()
     gauge.gates[2].set()
     await runtime.drain_hook_runs()
@@ -238,7 +238,7 @@ async def test_a_cancelled_waiter_leaves_the_line_and_takes_no_slot(
     await manager.register(_counted_hook())
 
     await _accept(manager, "t", 0)
-    await gauge.started[0].wait()
+    await wait_reached(gauge.started[0], "the first attempt's start")
     waiting = await _accept(manager, "t", 1)
     await poll_until(lambda: len(runtime._WAITERS) == 1)
 
@@ -270,8 +270,8 @@ async def test_the_sweep_counts_the_attempts_of_every_manager_generation(
     await manager.register(_counted_hook())
     await _accept(manager, "t", 0)
     await _accept(manager, "t", 1)
-    await gauge.started[0].wait()
-    await gauge.started[1].wait()
+    await wait_reached(gauge.started[0], "the first attempt's start")
+    await wait_reached(gauge.started[1], "the second attempt's start")
     hook_runs.off_serving_loop()
     due = await _accept(manager, "t", 2)
     hook_runs.back_on_serving_loop()
@@ -303,7 +303,7 @@ async def test_an_in_memory_reset_under_a_running_attempt_is_loud(world, current
     gate, started = asyncio.Event(), asyncio.Event()
     world.tools.behave["probe"] = blocked(gate, started)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await started.wait()
+    await wait_reached(started, "the attempt's start")
 
     caplog.set_level(logging.WARNING)
     reset_all_settings()

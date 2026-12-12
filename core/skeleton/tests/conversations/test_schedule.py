@@ -12,7 +12,7 @@ from tai42_contract.conversations import (
     DeliveryReceipt,
 )
 from tai42_contract.tools import get_run_delivery_id, tool_call_frame
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -344,7 +344,7 @@ async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(convers
 
     async def _hold_after_the_claim(self, message_id, outbound_ids, attempts, now_, token):
         claimed.set()
-        await finish.wait()
+        await park_until(finish)
         return await mark_delivered(self, message_id, outbound_ids, attempts, now_, token)
 
     monkeypatch.setattr(records_module.ConversationRecordStore, "mark_delivered", _hold_after_the_claim)

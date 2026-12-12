@@ -14,6 +14,7 @@ from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.clients import ClientSettings, PooledClient, advance_client_epoch, client_ctx
 from tai42_kit.clients.base import _shutdown_all_clients
+from tai42_kit.time_testing import park_until, wait_reached
 
 from ._counting_pooled_client import CountingPooledClient, FakeConnection, counting_client_class
 
@@ -194,7 +195,7 @@ async def test_shutdown_during_in_flight_create_does_not_orphan_client():
         async def _create(self, **kwargs):
             type(self).created += 1
             started.set()
-            await release.wait()  # suspend mid-create so shutdown can interleave
+            await park_until(release)  # suspend mid-create so shutdown can interleave
             return FakeConnection(**kwargs)
 
     used = {}
@@ -205,7 +206,7 @@ async def test_shutdown_during_in_flight_create_does_not_orphan_client():
             return conn
 
     task = asyncio.create_task(_use())
-    await started.wait()  # create is in flight, before the client is pooled
+    await wait_reached(started, "the create in flight")  # create is in flight, before the client is pooled
 
     # Shutdown interleaves here: the inner pool dict exists but is empty.
     await _shutdown_all_clients()
@@ -245,7 +246,7 @@ async def test_two_waiters_with_shutdown_mid_create_no_duplicate_or_orphan():
             if not first["taken"]:
                 first["taken"] = True
                 started.set()
-                await release.wait()  # suspend the FIRST creator mid-create
+                await park_until(release)  # suspend the FIRST creator mid-create
             return FakeConnection(**kwargs)
 
     async def _use():
@@ -253,7 +254,9 @@ async def test_two_waiters_with_shutdown_mid_create_no_duplicate_or_orphan():
             return c
 
     a = asyncio.create_task(_use())
-    await started.wait()  # A holds the create lock, suspended inside _create
+    await wait_reached(
+        started, "the first creator inside its create"
+    )  # A holds the create lock, suspended inside _create
 
     b = asyncio.create_task(_use())  # B captures the pool dict, parks on the lock
     await asyncio.sleep(0)  # let B run up to the lock acquire and park
@@ -337,7 +340,7 @@ async def test_a_first_caller_cancelled_after_creation_finished_leaves_the_clien
     caller = asyncio.create_task(first_caller())
     # The waiter here wakes before the caller does: the creation sets the event and then
     # finishes, so the caller's wake-up is queued behind this one.
-    await created_signal.wait()
+    await wait_reached(created_signal, "the client's creation")
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await caller
@@ -375,7 +378,7 @@ async def test_a_cancelled_first_caller_closes_a_client_created_under_a_retired_
             pass
 
     caller = asyncio.create_task(first_caller())
-    await created_signal.wait()
+    await wait_reached(created_signal, "the client's creation")
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await caller
@@ -408,7 +411,7 @@ async def test_a_first_caller_cancelled_during_creation_cancels_the_creation():
             pass
 
     caller = asyncio.create_task(first_caller())
-    await entered.wait()
+    await wait_reached(entered, "the creation's start")
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await caller

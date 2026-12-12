@@ -18,7 +18,7 @@ from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.clients import advance_client_epoch, drain_epoch
 from tai42_kit.clients.impl.http import HttpxClient
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 from ._counting_pooled_client import counting_client_class
 
@@ -36,10 +36,10 @@ async def test_httpx_close_fires_only_when_lease_goes_idle():
         async with inst.current(timeout=WAIT_TIMEOUT_S) as client:
             holder["c"] = client
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(hold())
-    await entered.wait()
+    await wait_reached(entered, "the held lease")
     retired = advance_client_epoch()
     drain = asyncio.create_task(drain_epoch(retired, 5.0))
     await asyncio.sleep(0.02)  # drain is polling; the leased client stays open
@@ -60,10 +60,10 @@ async def test_httpx_force_closed_at_deadline_despite_held_lease():
         async with inst.current(timeout=WAIT_TIMEOUT_S) as client:
             holder["c"] = client
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(hold())
-    await entered.wait()
+    await wait_reached(entered, "the held lease")
     retired = advance_client_epoch()
     await drain_epoch(retired, 0.02)  # lease never releases -> force close at deadline
     assert holder["c"].is_closed is True
@@ -88,10 +88,10 @@ async def test_curl_session_closes_on_lease_release_under_drain():
         async with inst.current(session_params={}) as session:
             holder["s"] = session
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(hold())
-    await entered.wait()
+    await wait_reached(entered, "the held session")
     retired = advance_client_epoch()
     drain = asyncio.create_task(drain_epoch(retired, 5.0))
     await asyncio.sleep(0.02)
@@ -149,10 +149,10 @@ async def test_disconnection_evicts_immediately_despite_concurrent_lease():
     async def holder():
         async with inst.current(url="a"):
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(holder())
-    await entered.wait()  # a live lease is held on the pooled client
+    await wait_reached(entered, "the held lease")  # a live lease is held on the pooled client
     # A concurrent lease on the same client hits a disconnection.
     with pytest.raises(ClientDisconnectedError):
         async with inst.current(url="a"):
@@ -210,10 +210,10 @@ async def test_postgres_force_closed_at_deadline_despite_held_lease():
         async with inst.current(dsn="x") as pool:
             holder["p"] = pool
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(hold())
-    await entered.wait()
+    await wait_reached(entered, "the held pool")
     retired = advance_client_epoch()
     await drain_epoch(retired, 0.02)  # lease never releases -> force close at deadline
     assert holder["p"].closed is True
@@ -259,12 +259,12 @@ async def test_mcp_close_waits_for_all_leases():
         async with inst.current(config={"a": 1}) as client:
             holder["c"] = client
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     one = asyncio.create_task(hold(entered_one))
-    await entered_one.wait()
+    await wait_reached(entered_one, "the first held lease")
     two = asyncio.create_task(hold(entered_two))
-    await entered_two.wait()  # two concurrent leases on the shared client
+    await wait_reached(entered_two, "the second held lease")  # two concurrent leases on the shared client
     retired = advance_client_epoch()  # retire while both leases are held
     drain = asyncio.create_task(drain_epoch(retired, 5.0))
     await asyncio.sleep(0.02)
@@ -286,10 +286,10 @@ async def test_mcp_force_closed_at_deadline_despite_held_lease():
         async with inst.current(config={"a": 1}) as client:
             holder["c"] = client
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(hold())
-    await entered.wait()
+    await wait_reached(entered, "the held lease")
     retired = advance_client_epoch()
     await drain_epoch(retired, 0.02)  # lease never releases -> force close at deadline
     assert holder["c"].closed is True

@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelSettlement
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
+from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.channels import settle as settle_module
 from tai42_skeleton.channels.settle import complete_owed_settle
@@ -524,11 +525,11 @@ async def _cancelled_while_waiting(monkeypatch, store, iid: str, *, before_cance
             sensitive=False,
         )
     )
-    await waiting.wait()
+    await wait_reached(waiting, "the ask's wait")
     if before_cancel is not None:
         await before_cancel()
     task.cancel()
-    await asyncio.wait([task])
+    await poll_until(task.done)
     return task
 
 

@@ -12,7 +12,7 @@ from tai42_contract.sandbox import SandboxActsFailedError, SandboxError, Sandbox
 from tai42_kit.sandbox import LABEL_SESSION, LabelledObject
 from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
 from tai42_kit.sandbox.conformance_harness import held_runtime, raising, with_permissive_policy, wrapped_primitive
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from .fakes import FakeSandbox, session_spec
 
@@ -126,7 +126,7 @@ async def test_a_create_that_finishes_after_the_walk_listed_its_rows_is_left_alo
 
     def held_create(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         async def _create(*args: Any, **kwargs: Any) -> Any:
-            await may_come_up.wait()
+            await park_until(may_come_up)
             return await original(*args, **kwargs)
 
         return _create
@@ -320,7 +320,7 @@ async def test_an_asleep_row_whose_key_a_wake_holds_after_the_walk_listed_its_ro
         async def _create(*args: Any, **kwargs: Any) -> Any:
             runtime = await original(*args, **kwargs)
             made.set()
-            await may_finish.wait()
+            await park_until(may_finish)
             return runtime
 
         return _create
@@ -332,7 +332,7 @@ async def test_an_asleep_row_whose_key_a_wake_holds_after_the_walk_listed_its_ro
             async def _list() -> Any:
                 nonlocal waking
                 waking = asyncio.create_task(waker.create_session(_spec("waking")))
-                await made.wait()
+                await park_until(made)
                 return await original()
 
             return _list

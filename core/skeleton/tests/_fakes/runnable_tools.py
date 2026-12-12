@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+from tai42_kit.time_testing import park_until
+
 from tai42_skeleton.tools.binding import UnknownToolError
 
 
@@ -35,7 +37,7 @@ class RunnableTools:
     async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
         self.calls.append((key, arguments, offload_sync))
         if self.gate is not None:
-            await self.gate.wait()
+            await park_until(self.gate)
         if self.exc is not None:
             raise self.exc
         return self.result

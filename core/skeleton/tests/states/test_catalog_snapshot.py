@@ -15,6 +15,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until_blocking
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
@@ -202,7 +203,7 @@ async def test_a_read_overtaken_by_a_newer_read_serves_the_version_it_read(
         row = await real_get(name)
         calls["n"] += 1
         if calls["n"] == 1:
-            await gate.wait()
+            await park_until(gate)
         return row
 
     monkeypatch.setattr(a._store, "get_template", slow_first_get)
@@ -284,8 +285,7 @@ def test_one_validator_serves_two_threads(
     threads = [threading.Thread(target=validate, args=(i,)) for i in range(2)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    poll_until_blocking(lambda: not any(t.is_alive() for t in threads))
     assert errors == []
 
 
@@ -298,14 +298,13 @@ def test_two_threads_with_their_own_loops_racing_a_miss(
     served: list[Any] = []
 
     def read() -> None:
-        barrier.wait()
+        barrier.wait(WAIT_TIMEOUT_S)
         served.append(asyncio.run(a.get_declaration("alerts")))
 
     threads = [threading.Thread(target=read) for _ in range(2)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    poll_until_blocking(lambda: not any(t.is_alive() for t in threads))
     assert [d.name for d in served] == ["alerts", "alerts"]
     assert a._catalog.state_at("alerts", states_pg.declarations["alerts"]["version"]) is not None
 

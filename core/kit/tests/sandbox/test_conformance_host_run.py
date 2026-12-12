@@ -42,7 +42,7 @@ from tai42_kit.sandbox.conformance_group_stop import (
     check_kill_kills_what_the_command_left_in_its_group,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import poll_until
 
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession
 
@@ -120,8 +120,7 @@ def _live_pids_in(workdir: Path) -> list[int]:
 
 
 async def _until_none_live_in(workdir: Path) -> None:
-    while _live_pids_in(workdir):
-        await asyncio.sleep(0.02)
+    await poll_until(lambda: not _live_pids_in(workdir))
 
 
 @pytest.fixture
@@ -147,7 +146,7 @@ async def _passes_and_leaves_no_process(
     """``check`` passes against ``sandbox`` and every process it started in ``workdir`` is gone soon after."""
     try:
         await check(sandbox, _HOST_RUN_CONFIG)
-        await asyncio.wait_for(_until_none_live_in(workdir), WAIT_TIMEOUT_S)
+        await _until_none_live_in(workdir)
     finally:
         for pid in _live_pids_in(workdir):
             os.kill(pid, signal.SIGKILL)

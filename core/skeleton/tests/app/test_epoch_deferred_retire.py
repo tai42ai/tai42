@@ -15,7 +15,7 @@ import logging
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
 from tai42_skeleton.app.epoch import Epoch, current_epoch
@@ -49,7 +49,7 @@ async def test_a_supervised_run_leaving_its_recorded_wait_is_drained_by_the_defe
 
     async def _supervised_run() -> None:
         async with tai42_app.lifecycle.waiting_on_fleet_work():
-            await job_done.wait()
+            await park_until(job_done)
         log.append("left the wait")
         await _until_cancelled(log, "run")
 
@@ -88,7 +88,7 @@ async def test_a_failing_deferred_tail_is_logged_at_error_with_its_traceback(
 
     async def _waiter() -> None:
         async with tai42_app.lifecycle.waiting_on_fleet_work():
-            await job_done.wait()
+            await park_until(job_done)
 
     request = served_request(boot, _waiter)
     async with asyncio.timeout(WAIT_TIMEOUT_S):
@@ -123,7 +123,7 @@ async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_ta
 
     async def _waiting_run() -> None:
         async with tai42_app.lifecycle.waiting_on_fleet_work():
-            await job_done.wait()
+            await park_until(job_done)
         log.append("left the wait")
         await _until_cancelled(log, "waiting run")
 
@@ -141,7 +141,7 @@ async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_ta
     request_released = asyncio.Event()
 
     async def _request() -> None:
-        await request_released.wait()  # still in flight once the retire has handed over to the tail
+        await park_until(request_released)  # still in flight once the retire has handed over to the tail
         log.append("request answered")
 
     waiting_run = supervised(_waiting_run)
@@ -193,9 +193,9 @@ async def test_a_request_that_starts_waiting_during_the_run_drain_leaves_the_ret
             raise
 
     async def _request() -> None:
-        await run_drain_started.wait()
+        await park_until(run_drain_started)
         async with tai42_app.lifecycle.waiting_on_fleet_work():
-            await job_done.wait()
+            await park_until(job_done)
         log.append("request answered")
 
     ordinary_run = supervised(_ordinary_run)
@@ -246,7 +246,7 @@ async def test_a_run_kept_out_of_the_run_drain_while_waiting_is_drained_before_t
     request_released = asyncio.Event()
 
     async def _request() -> None:
-        await request_released.wait()  # still in flight once the retire has handed over to the tail
+        await park_until(request_released)  # still in flight once the retire has handed over to the tail
         log.append("request answered")
 
     ordinary_run = supervised(_ordinary_run)

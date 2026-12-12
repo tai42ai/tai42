@@ -22,7 +22,7 @@ async def _a_child(*argv: str) -> AsyncIterator[asyncio.subprocess.Process]:
     finally:
         if child.returncode is None:
             child.kill()
-            await child.wait()
+            await asyncio.wait_for(child.wait(), WAIT_TIMEOUT_S)
 
 
 async def test_a_reader_that_reaches_the_fifo_after_the_release_began_is_released(tmp_path: Path) -> None:

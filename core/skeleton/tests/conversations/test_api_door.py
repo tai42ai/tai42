@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 from tai42_contract.conversations import ReplyTexts
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -43,7 +43,7 @@ class _SlowTool:
         self._release = release
 
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
-        await self._release.wait()
+        await park_until(self._release)
         return f"echo: {arguments['message']}"
 
 

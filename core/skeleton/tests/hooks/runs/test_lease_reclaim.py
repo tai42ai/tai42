@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
@@ -66,7 +66,7 @@ async def test_a_live_lease_is_never_claimed_by_another_process(backend, world, 
     gate, started = asyncio.Event(), asyncio.Event()
     world.tools.behave["probe"] = blocked(gate, started)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await started.wait()
+    await wait_reached(started, "the tool's start")
 
     # The clock passes the first lease; the holder's heartbeat (every lease / 3) renews it.
     clock.advance(lease * 2)

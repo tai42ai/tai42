@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import transport_stream
@@ -41,14 +42,14 @@ async def test_a_session_call_is_counted_until_its_task_ended_and_its_reply_is_w
     async def _call() -> None:
         seen["call"] = admit_session_call(7)
         admitted.set()
-        await answer.wait()
+        await park_until(answer)
 
     async def _stream() -> None:
         mark_current_request_drain_exempt()
         replies = track_current_stream_replies()
         assert replies is not None
         call = asyncio.create_task(_call())
-        await admitted.wait()
+        await park_until(admitted)
         seen["while running"] = epoch.in_flight
         answer.set()
         await call
@@ -100,14 +101,14 @@ async def test_a_reply_written_before_the_task_ended_counts_the_call_until_the_t
     async def _call() -> None:
         admit_session_call("call-1")
         admitted.set()
-        await answer.wait()
+        await park_until(answer)
 
     async def _stream() -> None:
         mark_current_request_drain_exempt()
         replies = track_current_stream_replies()
         assert replies is not None
         call = asyncio.create_task(_call())
-        await admitted.wait()
+        await park_until(admitted)
         reply = json.dumps({"jsonrpc": "2.0", "id": "call-1", "error": {"code": -1, "message": "cancelled"}})
         replies.wrote(f"data: {reply}\n\n".encode())
         seen["written, running"] = epoch.in_flight

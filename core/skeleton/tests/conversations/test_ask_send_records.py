@@ -25,7 +25,7 @@ from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, Chann
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, ResumeItem
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_kit.time_testing import wait_reached
+from tai42_kit.time_testing import park_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 from tests._fakes.addressing_channels import AddressingChannel
 
@@ -105,7 +105,7 @@ class _AskChannel(AddressingChannel):
             raise TimeoutError
         if step == "block":
             self.entered.set()
-            await self.release.wait()
+            await park_until(self.release)
         return self.outcome(delivery, [f"ask-{self.calls}"])
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:

@@ -18,7 +18,7 @@ from tai42_kit.clients import (
     drain_epoch,
 )
 from tai42_kit.clients.base import _shutdown_all_clients
-from tai42_kit.time_testing import in_virtual_time
+from tai42_kit.time_testing import in_virtual_time, park_until, wait_reached
 
 from ._counting_pooled_client import CountingPooledClient, FakeConnection, counting_client_class
 
@@ -102,10 +102,10 @@ async def test_drain_epoch_closes_after_lease_releases():
     async def hold():
         async with inst.current(url="a"):
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(hold())
-    await entered.wait()
+    await wait_reached(entered, "the held lease")
     retired = advance_client_epoch()
     drain = asyncio.create_task(drain_epoch(retired, 5.0))
     await asyncio.sleep(0.02)  # drain is polling; the lease is still held
@@ -125,10 +125,10 @@ async def test_drain_epoch_force_closes_at_deadline_and_raises_group():
     async def hold():
         async with inst.current(url="a"):
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     task = asyncio.create_task(hold())
-    await entered.wait()
+    await wait_reached(entered, "the held lease")
     retired = advance_client_epoch()
     with pytest.raises(ExceptionGroup) as ei:
         await drain_epoch(retired, 0.02)  # lease never releases -> deadline force-close
@@ -163,7 +163,7 @@ async def test_create_during_epoch_bump_is_closed_and_retried():
             type(self).created += 1
             if type(self).created == 1:
                 started.set()
-                await release.wait()  # suspend the first create so a bump interleaves
+                await park_until(release)  # suspend the first create so a bump interleaves
             return FakeConnection(**kwargs)
 
     inst = _SlowClient()
@@ -173,7 +173,7 @@ async def test_create_during_epoch_bump_is_closed_and_retried():
             pass
 
     task = asyncio.create_task(_use())
-    await started.wait()  # first create in flight under epoch 0
+    await wait_reached(started, "the first create")  # first create in flight under epoch 0
     advance_client_epoch()  # retire epoch 0 mid-create
     release.set()
     await task

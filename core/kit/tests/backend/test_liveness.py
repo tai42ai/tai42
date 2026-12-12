@@ -22,7 +22,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ProgressLiveness
 
 from tai42_kit.backend import ManagedBackend
 from tai42_kit.liveness import LivenessFile, backend_liveness_settings, check_liveness
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, poll_until
 
 from .fakes import (
     FakeApp,
@@ -91,7 +91,7 @@ class _WedgingOnLoopWorker(_Wedging, FakeOnLoopWorker):
             self.report_progress(next_within=_NEXT_WITHIN)
             await asyncio.sleep(_PASS_SECONDS)
         self.wedged.set()
-        await self._stopped.wait()
+        await park_until(self._stopped)
         self._leave_body()
 
 
@@ -108,7 +108,7 @@ class _WedgingThreadWorker(_Wedging, FakeThreadWorker):
             self.pass_times.append(passed_at)
             time.sleep(_PASS_SECONDS)
         self.wedged.set()
-        self._stopped.wait()
+        park_until_blocking(self._stopped)
         self._leave_body()
 
 
@@ -169,7 +169,7 @@ async def test_a_loop_that_stops_passing_turns_stale_while_the_process_lives(
 
     await poll_until(lambda: liveness_path.exists())
     assert check_liveness(liveness_path, _GRACE).alive
-    await asyncio.to_thread(runtime.wedged.wait, WAIT_TIMEOUT_S)
+    await poll_until(runtime.wedged.is_set)
 
     await poll_until(lambda: check_liveness(liveness_path, _GRACE).state == "stale")
     assert not task.done(), "the launch ended: the stall must show while the process still runs"

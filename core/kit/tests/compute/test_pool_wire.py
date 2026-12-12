@@ -18,7 +18,7 @@ import pytest
 from tai42_kit.compute import ComputePool, ComputePoolClient, ComputePoolUnavailableError, pool_wire
 from tai42_kit.compute.pool_wire import PoolServer
 from tai42_kit.compute.wire_sockets import wire_sockets
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from .descriptor_limit import at_descriptor_limit
 from .held_job import a_job_holding_its_worker
@@ -47,7 +47,7 @@ async def served(pool: ComputePool) -> AsyncIterator[_Served]:
     await asyncio.wait_for(accepting.wait(), WAIT_TIMEOUT_S)
     yield _Served(ComputePoolClient(client_end), serving)
     serving.cancel()
-    await asyncio.wait({serving})
+    await poll_until(serving.done)
     server.close()
     client_end.close()
 

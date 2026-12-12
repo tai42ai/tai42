@@ -15,6 +15,7 @@ from typing import Literal
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TemplateRef
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.storage.everyone_shared import (
@@ -159,7 +160,7 @@ async def test_a_cancel_inside_the_block_releases_the_files(
             await asyncio.Event().wait()
 
     task = asyncio.create_task(write())
-    await entered.wait()
+    await wait_reached(entered, "the block's entry")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

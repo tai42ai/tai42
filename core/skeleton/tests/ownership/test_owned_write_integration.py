@@ -19,7 +19,7 @@ from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, Owner
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -71,13 +71,13 @@ async def _add_principal(user_id: str) -> None:
 async def _hold_owned_write(owner: str, entered: asyncio.Event, release: asyncio.Event) -> None:
     async with owned_writes(KIND, [owner]):
         entered.set()
-        await release.wait()
+        await park_until(release)
 
 
 async def test_two_owned_writes_hold_their_shares_together(principal: str):
     entered, release = asyncio.Event(), asyncio.Event()
     holder = asyncio.create_task(_hold_owned_write(principal, entered, release))
-    await entered.wait()
+    await wait_reached(entered, "the owned write's entry")
 
     # A share that waited for the first one's would wait for a release that comes only after it.
     async with asyncio.timeout(WAIT_TIMEOUT_S), owned_writes(KIND, [principal]):
@@ -89,7 +89,7 @@ async def test_two_owned_writes_hold_their_shares_together(principal: str):
 async def test_a_guarded_mutation_waits_for_an_owned_write_in_flight(principal: str):
     entered, release = asyncio.Event(), asyncio.Event()
     holder = asyncio.create_task(_hold_owned_write(principal, entered, release))
-    await entered.wait()
+    await wait_reached(entered, "the owned write's entry")
 
     asyncio.get_running_loop().call_later(HOLD_SECONDS, release.set)
     async with PostgresAccessControlStore().principal_guard_txn() as guard:
@@ -109,7 +109,7 @@ async def test_an_owned_write_after_the_guard_reads_the_ended_standing(principal
             await asyncio.sleep(HOLD_SECONDS)
 
     ending = asyncio.create_task(_remove())
-    await entered.wait()
+    await wait_reached(entered, "the owned write's entry")
 
     with pytest.raises(OwnerEndedError):
         async with owned_writes(KIND, [principal]):
@@ -136,7 +136,7 @@ async def test_as_many_owned_writes_as_the_pool_holds_each_leasing_it_all_land(o
             entered.append(owner)
             if len(entered) == len(owners):
                 all_entered.set()
-            await all_entered.wait()
+            await wait_reached(all_entered, "every owned write inside")
             await execute_store_sql("SELECT 1")
 
     await asyncio.wait_for(asyncio.gather(*(_write(owner) for owner in owners)), WAIT_TIMEOUT_S)

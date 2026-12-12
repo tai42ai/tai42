@@ -44,7 +44,7 @@ from tai42_kit.sandbox.conformance_harness import (
     with_permissive_policy,
     wrapped_primitive,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, wait_reached
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .slowed_call import slowed_call
@@ -465,7 +465,7 @@ async def test_a_destroy_cancelled_during_its_release_finishes_the_release() -> 
     with pytest.MonkeyPatch.context() as patch:
         releasing = slowed_call(patch, sandbox.session_ledger, "release")
         destroy = asyncio.create_task(sandbox.destroy_session(session.id))
-        await releasing.wait()
+        await wait_reached(releasing, "the destroy's release")
         destroy.cancel()
         with pytest.raises(asyncio.CancelledError):
             await destroy
@@ -484,7 +484,7 @@ async def test_a_create_cancelled_during_its_running_write_ends_the_session_it_m
         create = asyncio.create_task(
             sandbox.create_session(session_spec(workspace_key="cut-create", durability=durability))
         )
-        await releasing.wait()
+        await wait_reached(releasing, "the create's release")
         create.cancel()
         with pytest.raises(asyncio.CancelledError):
             await create
@@ -563,7 +563,7 @@ async def test_a_cancelled_create_ends_its_compute_through_the_runtime_it_made(d
         create = asyncio.create_task(
             sandbox.create_session(session_spec(workspace_key="unlisted", durability=durability))
         )
-        await releasing.wait()
+        await wait_reached(releasing, "the create's release")
         create.cancel()
         with pytest.raises(asyncio.CancelledError):
             await create
@@ -627,7 +627,7 @@ async def test_a_peer_s_walk_while_a_cancelled_create_ends_its_session_makes_no_
         releasing = slowed_call(patch, sandbox.session_ledger, "release")
         patch.setattr(sandbox, "_destroy_session_resources", _destroy)
         create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key="walk-gap")))
-        await releasing.wait()
+        await wait_reached(releasing, "the create's release")
         create.cancel()
         with pytest.raises(asyncio.CancelledError):
             await create

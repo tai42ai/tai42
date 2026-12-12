@@ -46,6 +46,7 @@ from psycopg.types.json import Jsonb
 from tai42_contract.app import tai42_app
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.time_testing import park_until
 
 import tai42_skeleton.states.store as store_module
 from tai42_skeleton.states import service as service_mod
@@ -1667,7 +1668,7 @@ class ProbeKind:
     async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
         self.applied.append((payload, idempotency_key))
         if self.gate is not None:
-            await self.gate.wait()
+            await park_until(self.gate)
         if self.raises is not None:
             raise self.raises
 

@@ -34,7 +34,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._process_app import bind_app_with_empty_manifest
 
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -369,7 +369,7 @@ def holding_until(monkeypatch: pytest.MonkeyPatch, holder: Holder, ends: asyncio
         await asyncio.Event().wait()
 
     async def drain() -> None:
-        await ends.wait()
+        await park_until(ends)
 
     monkeypatch.setattr(holder, "_renew", forever)
     monkeypatch.setattr(holder, "_listen", forever)
@@ -388,7 +388,7 @@ async def turn_held_open(world: SessionWorld, text: str, **body: Any) -> tuple[s
 
 async def hold_ended(task: asyncio.Task[None]) -> BaseException | None:
     """What a holder's task ended with, once it ended within ten seconds: its failure, or ``None``."""
-    await asyncio.wait({task}, timeout=WAIT_TIMEOUT_S)
+    await poll_until(task.done)
     assert task.done()
     return task.exception()
 
@@ -719,7 +719,7 @@ def holding_the_bridge_event(monkeypatch: pytest.MonkeyPatch, held_event: str) -
     async def held(holder: Holder, write: BridgeEventWriter, event: str, data: dict[str, Any]) -> None:
         if event == held_event:
             writing.set()
-            await written.wait()
+            await park_until(written)
         await write(event, data)
 
     bridge_writes_through(monkeypatch, held)
@@ -756,7 +756,7 @@ def call_held_between[**P, R](
 
     async def held(*args: P.args, **kwargs: P.kwargs) -> R:
         entered.set()
-        await released.wait()
+        await park_until(released)
         return await call(*args, **kwargs)
 
     return held

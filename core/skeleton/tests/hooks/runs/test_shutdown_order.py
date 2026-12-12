@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs import sweep as sweep_module
@@ -85,7 +86,7 @@ async def test_a_hook_s_tool_ending_inside_the_grace_is_recorded_succeeded(
         monkeypatch.setattr(tai42_app, "_impl", world)
         await manager.register(hook("a"))
         [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-        await started.wait()
+        await wait_reached(started, "the tool's start")
         asyncio.get_running_loop().call_later(0.05, gate.set)
 
     assert order.index("stop_hook_runs_sweep finished") < order.index("drain_supervisors")
@@ -128,14 +129,14 @@ async def test_an_accept_while_the_sweep_is_cancelled_spawns_no_attempt(
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelling.set()
-            await release.wait()
+            await park_until(release)
             raise
 
     sweep = asyncio.create_task(_sweep_cleaning_up())
     await asyncio.sleep(0)
     monkeypatch.setattr(sweep_module, "_sweep_task", sweep)
     stop = asyncio.create_task(sweep_module.stop_hook_runs_sweep())
-    await cancelling.wait()
+    await wait_reached(cancelling, "the sweep's cancel")
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
 

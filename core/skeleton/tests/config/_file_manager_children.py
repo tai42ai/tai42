@@ -99,14 +99,14 @@ class _ContendedEnvManager(_ContendedManager):
 class _UnlockedRendezvousEnvManager(_UnlockedRendezvousManager):
     def read_env(self) -> dict[str, str]:
         result = super().read_env()
-        self._rendezvous.wait()
+        self._rendezvous.wait(WAIT_TIMEOUT_S)
         return result
 
 
 def env_writer(config_dir: str, prefix: str, count: int, use_lock: bool, barrier, traffic: LockTraffic, ready) -> None:
     mgr = _ContendedEnvManager(config_dir, traffic) if use_lock else _UnlockedRendezvousEnvManager(config_dir, barrier)
     report_ready(ready)
-    barrier.wait()
+    barrier.wait(WAIT_TIMEOUT_S)
     for i in range(count):
         mgr.write_env({f"{prefix}{i}": str(i)})
     traffic.finished()
@@ -124,7 +124,7 @@ class _UnlockedRendezvousPreservedManager(_UnlockedRendezvousManager):
     def _load_yaml_preserved(self, path: str):
         result = super()._load_yaml_preserved(path)
         if path == self.manifest_path:
-            self._rendezvous.wait()
+            self._rendezvous.wait(WAIT_TIMEOUT_S)
         return result
 
 
@@ -135,7 +135,7 @@ def mutate_writer(config_dir: str, key: str, use_lock: bool, barrier, traffic: L
         else _UnlockedRendezvousPreservedManager(config_dir, barrier)
     )
     report_ready(ready)
-    barrier.wait()
+    barrier.wait(WAIT_TIMEOUT_S)
     mgr.mutate_manifest(lambda doc: doc.__setitem__(key, key))
     traffic.finished()
 

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 import pytest
 from tai42_contract.template import TemplateBodyError, TemplatedText, TemplateNotFoundError, TemplateNotTextError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import resource_manager as rm_mod
@@ -313,7 +313,7 @@ async def test_a_render_after_an_eviction_does_not_join_the_read_in_flight_befor
         del store._held[held]  # only the read begun before the write stays held
         after = asyncio.create_task(manager.render_by_id("page.j2"))
         await _until_reading(manager, store, held)
-        await asyncio.wait({after}, timeout=WAIT_TIMEOUT_S)
+        await poll_until(after.done)
     finally:
         release.set()
     await before
@@ -354,7 +354,7 @@ async def test_renders_outnumbering_the_default_pool_finish_when_their_loads_nee
         # Cancelling the queued loads releases any render still waiting on one.
         small.shutdown(wait=False, cancel_futures=True)
         loop.set_default_executor(ThreadPoolExecutor())
-        await asyncio.wait(renders, timeout=WAIT_TIMEOUT_S)
+        await poll_until(lambda: all(render.done() for render in renders))
 
 
 async def test_an_eviction_after_a_render_is_cancelled_still_reaches_its_running_thread() -> None:

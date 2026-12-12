@@ -23,7 +23,7 @@ pytest.importorskip("redis")
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tai42_kit.clients.impl import redis as redis_mod
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from .._event_loops import on_every_loop  # noqa: TID252 shared with the sandbox host tests
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
@@ -217,7 +217,7 @@ async def test_sync_a_pubsub_command_whose_send_fails_reconnects_and_resubscribe
             worker = threading.Thread(target=subscribe_more, daemon=True)
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 worker.start()
-                await asyncio.to_thread(worker.join, WAIT_TIMEOUT_S)
+                await poll_until(lambda: not worker.is_alive())
             assert done.is_set(), "the pub/sub command never returned after its reconnect"
             # A send returns before the stub reads it; the stub answers each SUBSCRIBE on
             # one connection in order, so its answer to "status" means it counted them all.

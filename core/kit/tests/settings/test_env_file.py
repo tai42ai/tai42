@@ -31,7 +31,7 @@ from tai42_kit.settings import (
 )
 from tai42_kit.settings import default_namespace as default_namespace_module
 from tai42_kit.settings import env_file as env_file_module
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import poll_until_blocking
 
 
 @pytest.fixture(autouse=True)
@@ -143,8 +143,7 @@ def test_a_fifo_is_read_on_every_construction(tmp_path: Path, parse_count: list[
         feeder = threading.Thread(target=_feed, daemon=True)
         feeder.start()
         name = SampleSettings().name
-        feeder.join(timeout=WAIT_TIMEOUT_S)
-        assert not feeder.is_alive()
+        poll_until_blocking(lambda: not feeder.is_alive())
         return name
 
     assert _construct_while_feeding("SAMPLE_NAME=first\n") == "first"
@@ -574,7 +573,7 @@ def test_a_thread_started_inside_the_block_reads_the_suspended_file(
     with env_file_reads_suspended(tmp_path / ".env"):
         thread = threading.Thread(target=lambda: names.append(SampleSettings().name))
         thread.start()
-        thread.join()
+        poll_until_blocking(lambda: not thread.is_alive())
 
     assert names == ["from-file"]
 
@@ -644,7 +643,7 @@ def test_a_thread_reads_no_stored_env(config_dir: Path) -> None:
 
     thread = threading.Thread(target=lambda: names.append(SampleSettings().name))
     thread.start()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
 
     assert names == ["unset"]
 

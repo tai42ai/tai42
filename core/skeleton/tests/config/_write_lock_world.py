@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.presets import PresetBody
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch
@@ -108,7 +108,7 @@ class WriteLockWorld:
             if entered is not None:
                 entered.set()
             if release is not None:
-                await release.wait()
+                await park_until(release)
             # The build applies the proposed env; a stored key the profile omits leaves it.
             for key in ("M_PICK", "M_GONE"):
                 if key in env:

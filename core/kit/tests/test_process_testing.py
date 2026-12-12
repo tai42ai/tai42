@@ -107,7 +107,7 @@ def test_flock_pids_names_the_holder_and_a_process_waiting_for_the_lock(tmp_path
 
 async def test_the_loop_serves_while_a_child_computes() -> None:
     child = await asyncio.create_subprocess_exec(sys.executable, "-c", "while True: pass")
-    job = asyncio.ensure_future(child.wait())
+    job = asyncio.ensure_future(asyncio.wait_for(child.wait(), WAIT_TIMEOUT_S))
     try:
         await until_a_descendant_computes(job)
         assert not job.done()

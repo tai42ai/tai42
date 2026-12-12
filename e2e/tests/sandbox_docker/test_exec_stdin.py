@@ -51,7 +51,8 @@ async def test_an_interactive_exec_whose_command_exits_under_a_large_stdin_write
                 ended, _ = await asyncio.wait({write}, timeout=_TIMEOUT_SECONDS)
             finally:
                 write.cancel()
-                await asyncio.wait({write})
+                _, pending = await asyncio.wait({write}, timeout=_TIMEOUT_SECONDS)
+                assert not pending, "the cancelled stdin write had not ended"
             assert items == [SandboxStreamChunk(stream="stdout", data=b"y"), SandboxStreamExit(exit_code=0)]
             assert write in ended, "the stdin write was still blocked after the output ended"
             with pytest.raises(SandboxError, match=f"^{re.escape(STDIN_STREAM_CLOSED)}$"):

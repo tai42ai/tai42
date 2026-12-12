@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
@@ -46,7 +47,7 @@ async def test_a_task_already_ended_with_an_error_raises_that_error() -> None:
         raise RuntimeError("failed before the stop")
 
     task = asyncio.create_task(fails())
-    await asyncio.wait((task,))
+    await poll_until(task.done)
 
     with pytest.raises(RuntimeError, match="failed before the stop"):
         await cancel_and_wait(task)
@@ -61,13 +62,13 @@ async def test_a_cancellation_of_the_caller_while_the_task_winds_down_propagates
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             winding_down.set()
-            await wound_down.wait()
+            await park_until(wound_down)
             raise
 
     task = asyncio.create_task(slow_to_end())
     await asyncio.sleep(0)
     caller = asyncio.create_task(cancel_and_wait(task))
-    await winding_down.wait()
+    await wait_reached(winding_down, "the task winding down")
 
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):

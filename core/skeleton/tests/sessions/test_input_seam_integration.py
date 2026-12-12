@@ -15,7 +15,7 @@ import pytest
 from tai42_contract.agent_kinds import FinalMessage, MessageFinalEvent
 from tai42_contract.app import tai42_app
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.state_context import current_state_context
 from tests._store_sql import a_statement_waits_on_a_lock
 
@@ -84,7 +84,7 @@ async def test_an_input_sent_to_the_worker_whose_holder_opens_the_session_is_ans
     create = world.sandbox._create_session_resources
 
     async def held_create(spec: Any) -> Any:
-        await compute_created.wait()
+        await park_until(compute_created)
         return await create(spec)
 
     monkeypatch.setattr(world.sandbox, "_create_session_resources", held_create)
@@ -161,7 +161,7 @@ async def test_an_input_written_while_the_holder_writes_a_kind_event_commits_bes
         if write is not None and not sending:
             # The holder's write has renewed its lease; the input inserts its row, then waits on the session's row.
             sending.append(asyncio.create_task(world.send(session_id, "beside the event"), context=senders))
-            await inserted.wait()
+            await park_until(inserted)
             await world.until(a_statement_waits_on_a_lock)
         return await reread(self, write)
 
@@ -197,7 +197,7 @@ async def test_an_input_logged_queued_lets_a_sender_s_insert_through_and_a_holde
         cursor = await execute(self, sql, params)
         if sql == input_seam._WAITING_SQL:
             locked.set()
-            await commit.wait()
+            await park_until(commit)
         return cursor
 
     async def a_sender_s_insert() -> None:

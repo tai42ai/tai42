@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.plugins import PluginSpec
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 import tai42_skeleton.backend.settings  # noqa: F401  — declares BACKEND_MANIFEST_KEY
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult
@@ -167,7 +167,7 @@ class World:
 
     async def roll(self, bus: Any, **kwargs: Any) -> RecycleReport:
         if self.roll_gate is not None:
-            await self.roll_gate.wait()
+            await park_until(self.roll_gate)
         probe = self.probe
         probe.rolls += 1
         probe.writer_self_deferred.append(kwargs["applier_self_deferred"])

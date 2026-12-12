@@ -10,6 +10,7 @@ text of the size asked. A boot re-imports this module, so a test reads the event
 import asyncio
 
 from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import park_until
 
 ENTERED = asyncio.Event()
 RELEASE = asyncio.Event()
@@ -21,7 +22,7 @@ SIZED_ENTERED = asyncio.Event()
 async def held_reply(text: str) -> str:
     """Answer ``text`` once the test releases the call."""
     ENTERED.set()
-    await RELEASE.wait()
+    await park_until(RELEASE)
     ANSWERED.set()
     return text
 

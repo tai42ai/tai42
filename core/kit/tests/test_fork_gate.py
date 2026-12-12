@@ -26,10 +26,16 @@ from tai42_kit import fork_gate as fork_gate_module
 from tai42_kit.fork_gate import SPAN_WAIT_THREAD, ForkGate, fork_gate
 from tai42_kit.fork_guard import ForkGuard
 from tai42_kit.process_testing import a_thread_named
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
+from tai42_kit.time_testing import (
+    STAYS_CLEAR_S,
+    WAIT_TIMEOUT_S,
+    park_until,
+    park_until_blocking,
+    poll_until,
+    poll_until_blocking,
+    wait_reached,
+)
 
-# Budget for an event that must NOT fire (short: proves non-progress cheaply).
-_STAYS_CLEAR = 0.2
 # The timeout a test drives into an intentionally-exceeded wait.
 _TINY = 0.05
 # A budget past every wait the test makes and under the per-test timeout: a step that waits it
@@ -43,8 +49,7 @@ def joined() -> Iterator[list[threading.Thread]]:
     threads: list[threading.Thread] = []
     yield threads
     for thread in threads:
-        thread.join(timeout=WAIT_TIMEOUT_S)
-        assert not thread.is_alive(), "a helper thread outlived its test"
+        poll_until_blocking(lambda thread=thread: not thread.is_alive())
 
 
 def _spawn(joined: list[threading.Thread], fn: Callable[[], None]) -> threading.Thread:
@@ -77,7 +82,7 @@ def test_job_span_waits_while_a_rebuild_is_held(gate: ForkGate, joined: list[thr
     def rebuild() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
             held.set()
-            release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release)
 
     _spawn(joined, rebuild)
     assert held.wait(WAIT_TIMEOUT_S)
@@ -88,7 +93,7 @@ def test_job_span_waits_while_a_rebuild_is_held(gate: ForkGate, joined: list[thr
 
     _spawn(joined, job)
     # The rebuild is held, so the span must not enter.
-    assert not entered.wait(_STAYS_CLEAR)
+    assert not entered.wait(STAYS_CLEAR_S)
     assert gate.live_spans == 0
 
     release.set()
@@ -103,7 +108,7 @@ def test_rebuild_waits_for_open_job_spans_to_drain(gate: ForkGate, joined: list[
     def job() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            close_span.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(close_span)
 
     _spawn(joined, job)
     assert span_open.wait(WAIT_TIMEOUT_S)
@@ -114,7 +119,7 @@ def test_rebuild_waits_for_open_job_spans_to_drain(gate: ForkGate, joined: list[
 
     _spawn(joined, rebuild)
     # A live child may still be importing, so the re-import must not start.
-    assert not rebuilt.wait(_STAYS_CLEAR)
+    assert not rebuilt.wait(STAYS_CLEAR_S)
     # ...but the intent is registered, so the gate already reads as blocked.
     assert gate.blocked
 
@@ -134,7 +139,7 @@ def test_a_pending_rebuild_is_not_starved_by_back_to_back_spans(gate: ForkGate, 
     def first_job() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             first_open.set()
-            close_first.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(close_first)
 
     _spawn(joined, first_job)
     assert first_open.wait(WAIT_TIMEOUT_S)
@@ -158,7 +163,7 @@ def test_a_pending_rebuild_is_not_starved_by_back_to_back_spans(gate: ForkGate, 
 
     _spawn(joined, second_job)
     # The second span must yield to the pending rebuild, not extend the drain.
-    assert not second_entered.wait(_STAYS_CLEAR)
+    assert not second_entered.wait(STAYS_CLEAR_S)
 
     close_first.set()
     assert rebuilt.wait(WAIT_TIMEOUT_S)
@@ -173,7 +178,7 @@ def test_two_rebuilds_serialize(gate: ForkGate, joined: list[threading.Thread]):
     def first() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
             first_held.set()
-            release_first.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release_first)
 
     def second() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
@@ -182,7 +187,7 @@ def test_two_rebuilds_serialize(gate: ForkGate, joined: list[threading.Thread]):
     _spawn(joined, first)
     assert first_held.wait(WAIT_TIMEOUT_S)
     _spawn(joined, second)
-    assert not second_held.wait(_STAYS_CLEAR)
+    assert not second_held.wait(STAYS_CLEAR_S)
 
     release_first.set()
     assert second_held.wait(WAIT_TIMEOUT_S)
@@ -210,7 +215,7 @@ def test_a_nested_exclusive_still_excludes_other_threads(gate: ForkGate, joined:
     def rebuild() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S), gate.exclusive(timeout=_TINY):
             nested.set()
-            release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release)
 
     _spawn(joined, rebuild)
     assert nested.wait(WAIT_TIMEOUT_S)
@@ -220,7 +225,7 @@ def test_a_nested_exclusive_still_excludes_other_threads(gate: ForkGate, joined:
             entered.set()
 
     _spawn(joined, job)
-    assert not entered.wait(_STAYS_CLEAR)
+    assert not entered.wait(STAYS_CLEAR_S)
 
     release.set()
     assert entered.wait(WAIT_TIMEOUT_S)
@@ -234,7 +239,7 @@ def _hold_rebuild(gate: ForkGate, joined: list[threading.Thread]) -> threading.E
     def rebuild() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
             held.set()
-            release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release)
 
     _spawn(joined, rebuild)
     assert held.wait(WAIT_TIMEOUT_S)
@@ -254,7 +259,7 @@ def _assert_a_fork_in_waits_for_a_held_rebuild(
         forked.set()
 
     _spawn(joined, fork)
-    assert not forked.wait(_STAYS_CLEAR)
+    assert not forked.wait(STAYS_CLEAR_S)
     release.set()
     assert forked.wait(WAIT_TIMEOUT_S)
 
@@ -315,7 +320,7 @@ def test_a_job_span_waiting_on_another_thread_reports_no_pass_of_the_engine_loop
     with gate.engine_loop(tick=ticked.set, tick_every=_TINY):
         _spawn(joined, job)
         assert condition.waited.wait(WAIT_TIMEOUT_S)
-        assert not ticked.wait(_STAYS_CLEAR)
+        assert not ticked.wait(STAYS_CLEAR_S)
         release.set()
         assert entered.wait(WAIT_TIMEOUT_S)
 
@@ -419,7 +424,7 @@ def test_a_second_engine_loop_while_one_runs_is_refused(gate: ForkGate, joined: 
 
     with gate.engine_loop(tick=lambda: None, tick_every=_TINY):
         thread = _spawn(joined, second)
-        thread.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not thread.is_alive())
 
     assert len(refused) == 1
     assert "an engine loop already runs" in str(refused[0])
@@ -436,7 +441,7 @@ def test_an_engine_loop_reports_for_its_own_thread_only_and_only_while_it_runs(
     with gate.engine_loop(tick=tick, tick_every=_TINY):
         loop = gate._engine_loop.tick_here()
         thread = _spawn(joined, lambda: seen.append(gate._engine_loop.tick_here()))
-        thread.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not thread.is_alive())
 
     assert loop is not None
     assert (loop.tick, loop.tick_every) == (tick, _TINY)
@@ -467,7 +472,7 @@ def test_a_job_span_is_reentrant_on_its_own_thread(gate: ForkGate, joined: list[
             assert time.monotonic() - started < WAIT_TIMEOUT_S
             assert gate.live_spans == 1
         assert gate.live_spans == 1
-        assert not rebuilt.wait(_STAYS_CLEAR)
+        assert not rebuilt.wait(STAYS_CLEAR_S)
     assert rebuilt.wait(WAIT_TIMEOUT_S)
     assert gate.live_spans == 0
 
@@ -483,8 +488,8 @@ def test_a_nested_job_span_on_another_thread_still_waits(gate: ForkGate, joined:
 
     with gate.job_span(timeout=_TINY):
         _spawn(joined, job)
-        assert not entered.wait(_STAYS_CLEAR)
-    assert not entered.wait(_STAYS_CLEAR)
+        assert not entered.wait(STAYS_CLEAR_S)
+    assert not entered.wait(STAYS_CLEAR_S)
     release.set()
     assert entered.wait(WAIT_TIMEOUT_S)
 
@@ -518,7 +523,7 @@ def test_a_job_span_that_cannot_enter_logs_and_proceeds(
     def rebuild() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
             held.set()
-            release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release)
 
     _spawn(joined, rebuild)
     assert held.wait(WAIT_TIMEOUT_S)
@@ -547,7 +552,7 @@ def test_a_rebuild_that_cannot_quiesce_logs_and_proceeds(
     def job() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            close_span.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(close_span)
 
     _spawn(joined, job)
     assert span_open.wait(WAIT_TIMEOUT_S)
@@ -618,14 +623,14 @@ def test_an_original_holders_release_does_not_un_own_a_post_timeout_stealer(
     def original() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
             original_held.set()
-            finish_original.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(finish_original)
         original_done.set()
 
     def stealer() -> None:
         # Times out against the original's hold, logs, and proceeds — stealing ``_owner``.
         with gate.exclusive(timeout=_TINY):
             stealer_owns.set()
-            finish_stealer.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(finish_stealer)
 
     _spawn(joined, original)
     assert original_held.wait(WAIT_TIMEOUT_S)
@@ -648,7 +653,7 @@ def test_an_original_holders_release_does_not_un_own_a_post_timeout_stealer(
             entered.set()
 
     _spawn(joined, job)
-    assert not entered.wait(_STAYS_CLEAR)
+    assert not entered.wait(STAYS_CLEAR_S)
 
     finish_stealer.set()
     assert entered.wait(WAIT_TIMEOUT_S)
@@ -691,7 +696,7 @@ async def test_exclusive_async_waits_for_an_open_job_span(gate: ForkGate, joined
     def job() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            close_span.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(close_span)
 
     _spawn(joined, job)
     assert span_open.wait(WAIT_TIMEOUT_S)
@@ -706,7 +711,7 @@ async def test_exclusive_async_waits_for_an_open_job_span(gate: ForkGate, joined
     # A live job child may still be importing, so the rebuild must not start — and the
     # loop must stay responsive while it waits.
     with pytest.raises(TimeoutError):
-        await asyncio.wait_for(asyncio.shield(entered.wait()), timeout=_STAYS_CLEAR)
+        await asyncio.wait_for(asyncio.shield(entered.wait()), timeout=STAYS_CLEAR_S)
     assert gate.blocked
 
     close_span.set()
@@ -725,7 +730,7 @@ async def test_exclusive_async_blocks_a_job_span_while_held(gate: ForkGate, join
                 entered.set()
 
         _spawn(joined, job)
-        assert not await asyncio.to_thread(entered.wait, _STAYS_CLEAR)
+        assert not await asyncio.to_thread(entered.wait, STAYS_CLEAR_S)
 
     assert await asyncio.to_thread(entered.wait, WAIT_TIMEOUT_S)
 
@@ -743,7 +748,7 @@ async def test_a_cancel_during_the_acquire_unwinds_promptly_not_at_the_budget(
     def job() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            close_span.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(close_span)
 
     _spawn(joined, job)
     assert span_open.wait(WAIT_TIMEOUT_S)
@@ -809,7 +814,7 @@ async def test_exclusive_async_timeout_keeps_the_loud_proceed_semantics(
     def job() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            close_span.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(close_span)
 
     _spawn(joined, job)
     assert span_open.wait(WAIT_TIMEOUT_S)
@@ -836,7 +841,7 @@ def test_a_rebuild_blocked_by_another_rebuild_names_that_in_its_timeout(
     def first() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
             held.set()
-            release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release)
 
     _spawn(joined, first)
     assert held.wait(WAIT_TIMEOUT_S)
@@ -886,7 +891,7 @@ def test_guard_forks_defers_a_fork_while_a_rebuild_is_held(gate: ForkGate, joine
         forked.set()
 
     _spawn(joined, fork)
-    assert not forked.wait(_STAYS_CLEAR)
+    assert not forked.wait(STAYS_CLEAR_S)
     release.set()
     assert forked.wait(WAIT_TIMEOUT_S)
     assert outcome == [0]
@@ -973,7 +978,7 @@ def test_a_guarded_fork_on_another_thread_waits_and_reports_no_pass_of_the_engin
         assert condition.waited.wait(WAIT_TIMEOUT_S)
         assert codes == []
         release.set()
-        forker.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not forker.is_alive())
 
     assert codes == [0]
     assert ticks == []
@@ -1042,7 +1047,7 @@ async def test_a_fork_on_the_loop_outside_the_rebuild_still_waits_for_it(gate: F
 
     async def rebuild() -> None:
         async with gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
-            await release.wait()
+            await park_until(release)
 
     holding = asyncio.create_task(rebuild())
     await asyncio.to_thread(poll_until_blocking, lambda: gate._owner is not None)
@@ -1054,7 +1059,7 @@ async def test_a_fork_on_the_loop_outside_the_rebuild_still_waits_for_it(gate: F
 
     forking = asyncio.create_task(fork())
     with pytest.raises(TimeoutError):
-        await asyncio.wait_for(forked.wait(), _STAYS_CLEAR)
+        await asyncio.wait_for(forked.wait(), STAYS_CLEAR_S)
     release.set()
     await asyncio.wait_for(forking, WAIT_TIMEOUT_S)
     await holding
@@ -1105,7 +1110,7 @@ async def test_a_fork_on_the_loop_thread_behind_a_pending_rebuild_enters_its_spa
     def hold_span() -> None:
         with gate.job_span(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            span_release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(span_release)
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         _spawn(joined, hold_span)
@@ -1392,7 +1397,7 @@ async def test_a_rebuild_waits_for_an_open_async_job_span(gate: ForkGate, joined
 
     _spawn(joined, rebuild)
     await asyncio.to_thread(poll_until_blocking, lambda: gate.blocked)
-    assert not await asyncio.to_thread(rebuilt.wait, _STAYS_CLEAR)
+    assert not await asyncio.to_thread(rebuilt.wait, STAYS_CLEAR_S)
     step_may_end.set()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert await asyncio.to_thread(rebuilt.wait, WAIT_TIMEOUT_S)
@@ -1418,8 +1423,7 @@ async def test_an_async_job_span_cancelled_while_it_waits_leaves_no_span(
         await task
     assert time.monotonic() - started < WAIT_TIMEOUT_S
     assert gate.live_spans == 0
-    await asyncio.to_thread(waiter.join, WAIT_TIMEOUT_S)
-    assert not waiter.is_alive()
+    await poll_until(lambda: not waiter.is_alive())
     release.set()
 
 
@@ -1526,7 +1530,7 @@ def test_a_rebuild_started_inside_a_job_span_still_waits_for_other_jobs(gate: Fo
     _spawn(joined, other_job)
     assert other_open.wait(WAIT_TIMEOUT_S)
     _spawn(joined, own_job)
-    assert not rebuilt.wait(_STAYS_CLEAR)
+    assert not rebuilt.wait(STAYS_CLEAR_S)
     other_may_end.set()
     assert rebuilt.wait(WAIT_TIMEOUT_S)
 
@@ -1549,7 +1553,7 @@ def _hold_rebuild_until_released(
     def rebuild() -> None:
         with gate.exclusive(timeout=WAIT_TIMEOUT_S):
             held.set()
-            release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release)
             leaving.set()
 
     _spawn(joined, rebuild)
@@ -1585,7 +1589,7 @@ async def test_a_parked_span_does_not_hold_a_rebuild(gate: ForkGate, caplog: pyt
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         task = asyncio.create_task(job())
-        await parked.wait()
+        await wait_reached(parked, "the job's park")
         started = time.monotonic()
         async with gate.exclusive_async(timeout=_SLOW_BUDGET):
             assert time.monotonic() - started < WAIT_TIMEOUT_S
@@ -1607,15 +1611,15 @@ async def test_a_parked_span_counts_again_once_its_wait_is_over(gate: ForkGate, 
         async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             await _park_on(gate, lock, parked)
             resumed.set()
-            await may_end.wait()
+            await park_until(may_end)
 
     task = asyncio.create_task(job())
-    await parked.wait()
+    await wait_reached(parked, "the job's park")
     lock.release()
     await asyncio.wait_for(resumed.wait(), WAIT_TIMEOUT_S)
     assert gate.live_spans == 1
     rebuilt = await asyncio.to_thread(_pend_rebuild, gate, joined)
-    assert not await asyncio.to_thread(rebuilt.wait, _STAYS_CLEAR)
+    assert not await asyncio.to_thread(rebuilt.wait, STAYS_CLEAR_S)
     may_end.set()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
     assert await asyncio.to_thread(rebuilt.wait, WAIT_TIMEOUT_S)
@@ -1633,7 +1637,7 @@ async def test_a_parked_span_waits_out_a_rebuild_that_holds_the_gate_when_its_wa
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             task = asyncio.create_task(_park_on(gate, lock, parked))
-            await parked.wait()
+            await wait_reached(parked, "the park")
             release, leaving = await asyncio.to_thread(_hold_rebuild_until_released, gate, joined)
             lock.release()
             await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
@@ -1663,12 +1667,12 @@ async def test_a_park_left_early_counts_the_span_again_before_its_caller_runs_on
         async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             try:
                 if stop == "timeout":
-                    async with asyncio.timeout(_STAYS_CLEAR):
+                    async with asyncio.timeout(_TINY):
                         await _park_on(gate, lock, parked)
                 else:
                     async with gate.parked_span(timeout=WAIT_TIMEOUT_S):
                         parked.set()
-                        await go.wait()
+                        await park_until(go)
                         raise ValueError("the wait failed")
             finally:
                 after.append(leaving.is_set())
@@ -1677,7 +1681,7 @@ async def test_a_park_left_early_counts_the_span_again_before_its_caller_runs_on
     expected = {"raise": ValueError, "cancel": asyncio.CancelledError, "timeout": TimeoutError}[stop]
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         task = asyncio.create_task(job())
-        await parked.wait()
+        await wait_reached(parked, "the job's park")
         release, leaving = await asyncio.to_thread(_hold_rebuild_until_released, gate, joined)
         if stop == "raise":
             go.set()
@@ -1704,14 +1708,14 @@ async def test_two_waits_of_one_job_park_its_span_once(gate: ForkGate, joined: l
             asyncio.create_task(_park_on(gate, first, parked)),
             asyncio.create_task(_park_on(gate, second, second_parked)),
         ]
-        await parked.wait()
-        await second_parked.wait()
+        await wait_reached(parked, "the first park")
+        await wait_reached(second_parked, "the second park")
         assert gate.live_spans == 0
         first.release()
         await asyncio.wait_for(waits[0], WAIT_TIMEOUT_S)
         assert gate.live_spans == 1
         rebuilt = await asyncio.to_thread(_pend_rebuild, gate, joined)
-        assert not await asyncio.to_thread(rebuilt.wait, _STAYS_CLEAR)
+        assert not await asyncio.to_thread(rebuilt.wait, STAYS_CLEAR_S)
         second.release()
         started = time.monotonic()
         await asyncio.wait_for(waits[1], WAIT_TIMEOUT_S)
@@ -1728,7 +1732,7 @@ async def test_a_job_that_ends_while_a_task_of_it_waits_parked_leaves_no_span(ga
     parked = asyncio.Event()
     async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
         task = asyncio.create_task(_park_on(gate, lock, parked))
-        await parked.wait()
+        await wait_reached(parked, "the park")
     assert gate.live_spans == 0
     lock.release()
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -1753,7 +1757,7 @@ async def test_a_park_outside_any_job_span_parks_nothing(gate: ForkGate, joined:
     async with gate.parked_span(timeout=WAIT_TIMEOUT_S):
         assert gate.live_spans == 1
         rebuilt = await asyncio.to_thread(_pend_rebuild, gate, joined)
-        assert not await asyncio.to_thread(rebuilt.wait, _STAYS_CLEAR)
+        assert not await asyncio.to_thread(rebuilt.wait, STAYS_CLEAR_S)
     may_end.set()
     assert await asyncio.to_thread(rebuilt.wait, WAIT_TIMEOUT_S)
 
@@ -1789,9 +1793,9 @@ async def test_a_parked_span_still_lets_a_running_span_hold_a_rebuild(gate: Fork
     _spawn(joined, running_job)
     assert await asyncio.to_thread(running.wait, WAIT_TIMEOUT_S)
     task = asyncio.create_task(parked_job())
-    await parked.wait()
+    await wait_reached(parked, "the job's park")
     rebuilt = await asyncio.to_thread(_pend_rebuild, gate, joined)
-    assert not await asyncio.to_thread(rebuilt.wait, _STAYS_CLEAR)
+    assert not await asyncio.to_thread(rebuilt.wait, STAYS_CLEAR_S)
     may_end.set()
     assert await asyncio.to_thread(rebuilt.wait, WAIT_TIMEOUT_S)
     lock.release()
@@ -1815,7 +1819,7 @@ async def test_a_re_admission_past_its_budget_logs_and_counts_the_span(
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             task = asyncio.create_task(wait())
-            await parked.wait()
+            await wait_reached(parked, "the wait's park")
             release = await asyncio.to_thread(_hold_rebuild, gate, joined)
             lock.release()
             await asyncio.wait_for(task, WAIT_TIMEOUT_S)
@@ -1844,7 +1848,7 @@ async def test_a_span_entered_beside_a_parked_wait_is_a_span_of_its_own(gate: Fo
 
     async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
         waiting = asyncio.create_task(_park_on(gate, lock, parked))
-        await parked.wait()
+        await wait_reached(parked, "the park")
         release = await asyncio.to_thread(_hold_rebuild, gate, joined)
         spans = [asyncio.create_task(sibling()), asyncio.create_task(asyncio.to_thread(sync_step))]
         await poll_until(lambda: a_thread_named(SPAN_WAIT_THREAD))
@@ -1869,7 +1873,7 @@ async def test_a_coroutine_job_queued_behind_another_jobs_rebuild_does_not_hold_
     async def job(name: str) -> None:
         async with gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             if name == "second":
-                await first_holds.wait()
+                await wait_reached(first_holds, "the first job's hold")
             async with gate.parked_span(timeout=WAIT_TIMEOUT_S):
                 await serial.acquire()
             try:

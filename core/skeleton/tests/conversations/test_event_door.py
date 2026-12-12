@@ -18,7 +18,7 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
 )
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -556,7 +556,7 @@ class _OrderedBlockingTools:
         self.order.append(kind)
         if kind == "message":
             self.first_entered.set()
-            await self.gate.wait()
+            await park_until(self.gate)
         return "ok"
 
 

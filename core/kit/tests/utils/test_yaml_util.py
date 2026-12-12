@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import tai42_kit.utils.data.yaml_util as yaml_util
+from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data.yaml_util import (
     ManifestParseCache,
     dump_manifest,
@@ -173,8 +174,7 @@ def test_loads_and_dumps_from_concurrent_threads():
     threads = [threading.Thread(target=work) for _ in range(4)]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    poll_until_blocking(lambda: not any(thread.is_alive() for thread in threads))
     assert errors == []
     assert outputs == [src] * 100
 

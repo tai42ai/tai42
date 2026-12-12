@@ -20,7 +20,7 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.sandbox import ManagedSandboxSession
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError
@@ -223,7 +223,7 @@ async def test_a_delete_meeting_an_open_between_its_template_read_and_its_insert
     opener = asyncio.create_task(open_session(agent=world.agent))
     await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     deleter = asyncio.create_task(delete_agent(world.agent))
-    await asyncio.wait({deleter}, timeout=WAIT_TIMEOUT_S)
+    await poll_until(deleter.done)
     read_released.set()
     view = await asyncio.wait_for(opener, timeout=WAIT_TIMEOUT_S)
     with pytest.raises(ConflictError, match=f"agent {world.agent} has 1 open sessions"):
@@ -407,7 +407,7 @@ def _a_kind_s_failure_written_at_the_release(
             sending.append(asyncio.create_task(world.send(released_id, written_first), context=senders))
             await world.until_input_pending(released_id)
         failing.append(asyncio.create_task(world.runtime.fail("engine_lost", "the listener lost the engine")))
-        await asyncio.wait(failing)
+        await poll_until(lambda: all(task.done() for task in failing))
 
     before_the_release(monkeypatch, a_fail_before_the_release)
     return failing, sending
@@ -618,7 +618,7 @@ async def test_an_input_whose_turn_ran_before_its_wake_was_published_answers_its
 
     async def held_wake(woken: str, command_id: int) -> None:
         assert await hold_and_serve(woken) is not None
-        await wake_released.wait()
+        await park_until(wake_released)
         await wake_holder(woken, command_id)
 
     monkeypatch.setattr(writes, "wake_holder", held_wake)

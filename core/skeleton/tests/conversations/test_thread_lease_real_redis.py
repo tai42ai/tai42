@@ -15,7 +15,7 @@ import uuid
 
 import pytest
 from redis.asyncio import Redis
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_lease import ThreadTurnLease
@@ -46,7 +46,7 @@ async def test_a_waiter_outlasting_the_read_timeout_takes_the_lease_at_the_relea
     async def _hold() -> None:
         async with holder.held("thread-1"):
             held.set()
-            await release.wait()
+            await park_until(release)
 
     async def _take() -> None:
         waiting.set()

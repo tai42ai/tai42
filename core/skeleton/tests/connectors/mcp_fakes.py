@@ -18,7 +18,7 @@ from typing import Any
 import uvicorn
 from fastmcp import FastMCP
 from starlette.responses import Response
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
+from tai42_kit.time_testing import poll_until_blocking
 
 # A policy maps the bearer token a request carries (``None`` when it carries none) to the refusal
 # to answer with, or ``None`` to serve the request.
@@ -160,4 +160,4 @@ def serve() -> Iterator[FakeMcpServer]:
         yield ref["server"]
     finally:
         server.should_exit = True
-        thread.join(timeout=WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not thread.is_alive())

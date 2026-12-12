@@ -11,7 +11,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from tai42_kit.process_lock import ProcessLock
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, poll_until_blocking
 
 # How long a holder keeps the lock in the overlap tests.
 _HOLD = 0.3
@@ -61,7 +61,7 @@ async def test_holders_on_two_loops_in_two_threads_exclude_each_other() -> None:
 
     threads = [_on_a_loop_of_its_own(first), _on_a_loop_of_its_own(second)]
     for thread, _ in threads:
-        thread.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda thread=thread: not thread.is_alive())
     assert [errors for _, errors in threads] == [[], []]
     assert seen_locked == [True]
     (first_start, first_end), (second_start, _) = windows
@@ -75,7 +75,7 @@ async def test_waiters_take_the_lock_in_arrival_order() -> None:
 
     async def holder() -> None:
         async with lock.held():
-            await release.wait()
+            await park_until(release)
 
     async def waiter(name: str) -> None:
         async with lock.held():
@@ -100,7 +100,7 @@ async def test_a_hold_cancelled_while_waiting_leaves_the_lock_free_and_its_threa
 
     async def holder() -> None:
         async with lock.held():
-            await release.wait()
+            await park_until(release)
 
     async def waiter() -> None:
         async with lock.held():
@@ -171,7 +171,7 @@ async def test_a_forked_childs_reset_leaves_a_held_lock_free_and_takeable() -> N
 
     async def parent_holder() -> None:
         async with lock.held():
-            await release.wait()
+            await park_until(release)
 
     holding = asyncio.create_task(parent_holder())
     await poll_until(lambda: lock.locked)
@@ -193,7 +193,7 @@ async def test_the_loop_keeps_turning_while_a_holder_waits() -> None:
 
     async def holder() -> None:
         async with lock.held():
-            await release.wait()
+            await park_until(release)
 
     async def waiter() -> None:
         async with lock.held():

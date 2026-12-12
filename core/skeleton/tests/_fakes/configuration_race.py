@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app import template_delete_referees
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
@@ -35,7 +35,7 @@ class Pause:
 
     async def __call__(self) -> None:
         self.reached.set()
-        await self._released.wait()
+        await park_until(self._released)
 
     def release(self) -> None:
         self._released.set()

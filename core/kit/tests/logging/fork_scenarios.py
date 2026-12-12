@@ -52,7 +52,7 @@ from typing import TextIO
 from tai42_kit.logging import fork_safety
 from tai42_kit.logging.fork_report_text import _headline
 from tai42_kit.logging.fork_safety import install_logging_fork_safety
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until_blocking
 
 # The line the writer thread is inside when the door forks: far larger than any pipe's buffer,
 # so the writer blocks in ``write(2)`` holding its stream's buffer lock until the pipe is drained.
@@ -188,7 +188,7 @@ class _Drain:
         self._thread.start()
 
     def _read(self) -> None:
-        self._forked.wait()
+        park_until_blocking(self._forked)
         while not self._stopped.is_set():
             if select.select([self._read_fd], [], [], _POLL)[0]:
                 self._data += os.read(self._read_fd, 1 << 16)
@@ -199,7 +199,7 @@ class _Drain:
     def stop(self) -> bytes:
         """Stop reading once the pipe is empty and return every byte read."""
         self._stopped.set()
-        self._thread.join()
+        poll_until_blocking(lambda: not self._thread.is_alive())
         return bytes(self._data)
 
 
@@ -238,7 +238,7 @@ def _fork_while_a_writer_holds_the_lock(
     writer = _start_the_writer(log, stream)
     child = door(log)
     exit_code = _exit_code_within_budget(child)
-    writer.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not writer.is_alive())
     # The child's short writes are atomic, but may land between two writes of the payload.
     data = drain.stop().decode(stream.encoding)
     child_line, child_print = f"{_CHILD_LINE}\n", f"{_CHILD_PRINT}\n"

@@ -17,7 +17,7 @@ from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ReadOnlyError, ResponseError
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until, poll_until_blocking
 
 import tai42_skeleton.app.bus as bus_module
 import tai42_skeleton.app.bus.life as life_module
@@ -277,7 +277,7 @@ async def test_a_heartbeat_stopped_before_its_body_starts_never_runs_it() -> Non
     heartbeat.request_stop()
     heartbeat.start()
     await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=WAIT_TIMEOUT_S)
-    heartbeat.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: heartbeat.thread is None or not heartbeat.thread.is_alive())
     assert ran == []
     assert heartbeat.done.exception() is None
 
@@ -298,7 +298,7 @@ async def test_a_heartbeat_that_returns_cleanly_is_a_loud_failure(caplog: pytest
     assert isinstance(failure, RuntimeError)
     assert "returned without an error" in str(failure)
     assert any("presence heartbeat for serve-1 stopped" in r.getMessage() for r in caplog.records)
-    heartbeat.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: heartbeat.thread is None or not heartbeat.thread.is_alive())
 
 
 async def test_a_heartbeat_failing_while_its_stop_is_pending_is_logged(caplog: pytest.LogCaptureFixture) -> None:
@@ -330,7 +330,7 @@ async def test_a_heartbeat_thread_that_overruns_its_stop_is_logged_and_left(capl
     release = threading.Event()
 
     async def main() -> None:
-        release.wait(WAIT_TIMEOUT_S)
+        park_until_blocking(release)
 
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     bus._heartbeat = heartbeat
@@ -345,7 +345,7 @@ async def test_a_heartbeat_thread_that_overruns_its_stop_is_logged_and_left(capl
         assert heartbeat.thread.is_alive()
     finally:
         release.set()
-        heartbeat.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: heartbeat.thread is None or not heartbeat.thread.is_alive())
 
 
 # -- presence writes: atomic row + index, renew-gated -----------------------------

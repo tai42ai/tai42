@@ -28,6 +28,7 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
 from tai42_kit.sandbox.prepared import PreparedEnvironments
 from tai42_kit.sandbox.settings import sandbox_settings
+from tai42_kit.time_testing import wait_reached
 
 from .fakes import FakeSandbox
 from .slowed_call import slowed_call
@@ -173,7 +174,7 @@ async def test_a_prepare_cancelled_during_its_ready_write_leaves_the_environment
     with pytest.MonkeyPatch.context() as patch:
         releasing = slowed_call(patch, prepared, "_release")
         preparing = asyncio.create_task(sandbox.prepare_environment(_env("cut")))
-        await releasing.wait()
+        await wait_reached(releasing, "the prepare's release")
         preparing.cancel()
         with pytest.raises(asyncio.CancelledError):
             await preparing
@@ -235,7 +236,7 @@ async def test_a_prepare_cancelled_during_a_ready_write_that_lost_its_claim_remo
     with pytest.MonkeyPatch.context() as patch:
         releasing = _ready_write_that_lost_its_claim(sandbox, patch)
         preparing = asyncio.create_task(sandbox.prepare_environment(_env("lost-cut")))
-        await releasing.wait()
+        await wait_reached(releasing, "the prepare's release")
         preparing.cancel()
         with pytest.raises(asyncio.CancelledError) as raised:
             await preparing

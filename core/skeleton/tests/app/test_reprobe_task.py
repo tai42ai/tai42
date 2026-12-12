@@ -36,7 +36,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
@@ -423,7 +423,7 @@ async def test_in_flight_probe_does_not_block_gated_writes(monkeypatch):
     async def parked_probe(_config, *, wait=None):
         seen["wait"] = wait
         probing.set()
-        await release.wait()  # stay mid-probe until the test lets go
+        await park_until(release)  # stay mid-probe until the test lets go
         raise TimeoutError("never recovers")
 
     m._probe_mcp = parked_probe  # type: ignore[method-assign]

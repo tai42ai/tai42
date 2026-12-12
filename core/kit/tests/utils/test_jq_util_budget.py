@@ -9,7 +9,7 @@ pytest.importorskip("jq")
 
 from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 
@@ -48,7 +48,7 @@ async def test_a_runaway_evaluation_leaves_the_loop_serving(
         assert await loop_serves_while_a_descendant_computes(job)
     finally:
         job.cancel()
-        await asyncio.wait([job])
+        await poll_until(job.done)
 
 
 async def test_a_runaway_first_evaluation_is_killed_at_its_budget(jq_budget: Callable[[float], None]) -> None:

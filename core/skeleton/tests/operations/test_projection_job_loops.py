@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerBus
@@ -243,7 +244,7 @@ async def test_a_cancelled_call_abandons_the_exit_and_releases_its_hold(
         return {"status": "ok"}
 
     call = asyncio.create_task(_project(reg, "stalled_op")())
-    await started.wait()
+    await wait_reached(started, "the call's start")
     with caplog.at_level(logging.ERROR):
         call.cancel()
         with pytest.raises(asyncio.CancelledError):

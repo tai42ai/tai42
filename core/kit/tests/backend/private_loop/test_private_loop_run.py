@@ -18,7 +18,7 @@ import pytest
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.backend.private_loop import Task, _LoopRecord
 from tai42_kit.backend.testing import sleep_then
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import poll_until_blocking
 
 from .conftest import _LOGGER
 
@@ -146,7 +146,7 @@ def _in_a_thread(work: Callable[[], object]) -> object:
 
     thread = threading.Thread(target=_runs, daemon=True)
     thread.start()
-    thread.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not thread.is_alive())
     [result] = outcome
     return result
 
@@ -387,11 +387,13 @@ def test_a_child_s_exit_in_the_pass_that_ends_a_private_job_still_lets_the_job_r
 
     job = threading.Thread(target=_runs, daemon=True)
     job.start()
-    job.join(WAIT_TIMEOUT_S)
-    hung = job.is_alive()
-    if hung:
+    hung = False
+    try:
+        poll_until_blocking(lambda: not job.is_alive())
+    except AssertionError:
+        hung = True
         private.loop.call_soon_threadsafe(private.loop.stop)
-        job.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not job.is_alive())
 
     assert not hung, "the job's run did not end after its child's exit"
     assert outcome == {"job": "value"}
@@ -447,7 +449,7 @@ def test_a_private_loop_that_fails_on_every_run_fails_its_job_at_once_and_closes
 
     job = threading.Thread(target=_job, daemon=True)
     job.start()
-    job.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not job.is_alive())
 
     raised = outcomes.get("broken")
     assert isinstance(raised, OSError), f"the job never ended: {raised!r}"
@@ -519,10 +521,11 @@ def test_an_exception_landing_in_the_stop_that_ends_a_run_is_logged_and_the_run_
     with caplog.at_level(logging.ERROR, logger="asyncio"):
         job = threading.Thread(target=_job, daemon=True)
         job.start()
-        job.join(WAIT_TIMEOUT_S)
-        if job.is_alive():
+        try:
+            poll_until_blocking(lambda: not job.is_alive())
+        except AssertionError:
             real_stop()
-            job.join(WAIT_TIMEOUT_S)
+            poll_until_blocking(lambda: not job.is_alive())
 
     assert outcome == {"job": "value"}
     assert stops == ["landed", "stopped"]

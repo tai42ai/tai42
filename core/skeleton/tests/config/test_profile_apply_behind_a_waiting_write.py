@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from ._write_lock_world import WriteLockWorld
 
@@ -35,7 +35,7 @@ async def test_a_jobs_profile_apply_does_not_wait_on_a_job_queued_behind_its_wri
     async def inside_the_exclusion() -> None:
         world.during = None
         holds_the_exclusion.set()
-        await write_queued.wait()
+        await park_until(write_queued)
 
     world.during = inside_the_exclusion
 

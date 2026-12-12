@@ -15,7 +15,7 @@ from tai42_kit.backend import PrivateLoop, private_loop
 from tai42_kit.backend.testing import sleep_then
 from tai42_kit.clients import PooledClient
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, poll_until, poll_until_blocking
 
 from .conftest import _LOGGER
 
@@ -84,7 +84,7 @@ def test_a_private_loop_s_close_does_not_wait_on_the_threads_its_jobs_started(
     private = PrivateLoop()
 
     def _waits_to_be_let_go() -> None:
-        leave.wait(WAIT_TIMEOUT_S)
+        park_until_blocking(leave)
         left.set()
 
     async def _starts_a_thread() -> None:
@@ -246,14 +246,14 @@ def test_a_private_loop_s_close_ends_the_work_a_thread_hands_it_while_the_releas
 
     async def _release() -> None:
         release_runs.set()
-        await asyncio.to_thread(handed.wait, WAIT_TIMEOUT_S)
+        await asyncio.to_thread(park_until_blocking, handed)
         await asyncio.sleep(0.05)
 
     monkeypatch.setattr(private_loop, "release_loop_bound_resources", _release)
     private = PrivateLoop()
 
     def _hands_the_loop_work() -> None:
-        release_runs.wait(WAIT_TIMEOUT_S)
+        park_until_blocking(release_runs)
         future = asyncio.run_coroutine_threadsafe(asyncio.sleep(30), private.loop)
         handed.set()
         try:
@@ -266,7 +266,11 @@ def test_a_private_loop_s_close_ends_the_work_a_thread_hands_it_while_the_releas
         await asyncio.sleep(0)
 
     private.run(_starts_a_thread())
-    private.close()
+    try:
+        private.close()
+    finally:
+        release_runs.set()
+        handed.set()
     poll_until_blocking(lambda: bool(outcome))
 
     [ended] = outcome
@@ -283,7 +287,7 @@ class _WorkerPool:
         self.closed = False
 
     async def _work(self) -> None:
-        await self._stop.wait()
+        await park_until(self._stop)
 
     async def close(self) -> None:
         self._stop.set()
@@ -499,7 +503,7 @@ def test_a_close_refused_while_the_loop_runs_a_job_leaves_the_loop_leasing() -> 
             private.close()
     finally:
         go_on.set()
-        job.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not job.is_alive())
 
     assert jobs == ["done"]
     assert leased == ["client"]

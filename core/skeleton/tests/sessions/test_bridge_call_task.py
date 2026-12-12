@@ -11,7 +11,7 @@ import pytest
 from tai42_contract.agent_kinds import BridgeCallResult
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import report_dispatch_usage
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.runs.connections_used import note_connection_used
@@ -70,7 +70,7 @@ async def test_a_call_whose_task_is_cancelled_by_no_end_raises_the_cancel_to_its
     forever = asyncio.Event()
 
     async def bind() -> TurnBind:
-        await forever.wait()
+        await park_until(forever)
         raise AssertionError("the bind was released")
 
     acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)

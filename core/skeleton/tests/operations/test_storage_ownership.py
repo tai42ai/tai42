@@ -13,7 +13,7 @@ import pytest
 from tai42_contract.ownership import OwnerUnboundError, RecordDisabledError, RecordOutOfReachError
 from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import bind_internal_identity
@@ -585,7 +585,7 @@ class _SlowWrite:
             if self.started.is_set():
                 return
             self.started.set()
-            await self.release.wait()
+            await park_until(self.release)
 
         monkeypatch.setattr(provider, "upload", _slow_upload)
 

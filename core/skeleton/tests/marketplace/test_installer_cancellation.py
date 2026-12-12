@@ -16,44 +16,34 @@ from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.marketplace import installer_base as installer_base_module
 
+from .._fakes.configuration_race import Pause
 from ._installer_fakes import Harness, layer_inputs, tool_provides
 from ._roll_hold_world import RECYCLE_KEY, World, keys, world
 from ._specs import make_resolved, make_spec, spec_with_migrations
 
 
-class _Pause:
-    """A point inside an operation that holds the operation until the test lets it go on."""
-
-    def __init__(self) -> None:
-        self.reached = asyncio.Event()
-        self.released = asyncio.Event()
-
-    async def wait(self) -> None:
-        self.reached.set()
-        await self.released.wait()
-
-
-def _pausing(pause: _Pause, step: Callable[..., Awaitable[Any]]) -> Callable[..., Coroutine[Any, Any, Any]]:
+def _pausing(pause: Pause, step: Callable[..., Awaitable[Any]]) -> Callable[..., Coroutine[Any, Any, Any]]:
     """``step``, held at ``pause`` before it runs."""
 
     async def paused(*args: Any, **kwargs: Any) -> Any:
-        await pause.wait()
+        await pause()
         return await step(*args, **kwargs)
 
     return paused
 
 
-async def _cancelled_at(pause: _Pause, operation: Coroutine[Any, Any, Any], *, times: int = 1) -> asyncio.Task[Any]:
+async def _cancelled_at(pause: Pause, operation: Coroutine[Any, Any, Any], *, times: int = 1) -> asyncio.Task[Any]:
     """Run ``operation``, cancel it ``times`` times once it reaches ``pause``, then let it go on."""
     task = asyncio.ensure_future(operation)
-    await pause.reached.wait()
+    await wait_reached(pause.reached, "the operation's pause")
     for _ in range(times):
         task.cancel()
         await asyncio.sleep(0)
-    pause.released.set()
+    pause.release()
     return task
 
 
@@ -66,7 +56,7 @@ def _versions(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_an_install_cancelled_while_its_row_is_written_completes_and_then_is_cancelled(times: int) -> None:
     h = Harness()
     h.registry.resolved = make_resolved(make_spec(provides=tool_provides("pkg.tools.uuid")), version="1.0.0")
-    pause = _Pause()
+    pause = Pause()
     h.store.record = _pausing(pause, h.store.record)  # type: ignore[method-assign]
 
     task = await _cancelled_at(pause, h.installer().install("tai42/toolbox"), times=times)
@@ -83,7 +73,7 @@ async def test_an_install_cancelled_while_its_row_is_written_completes_and_then_
 async def test_an_install_cancelled_while_its_manifest_change_converges_completes_and_then_is_cancelled() -> None:
     h = Harness()
     h.registry.resolved = make_resolved(make_spec(provides=tool_provides("pkg.tools.uuid")), version="1.0.0")
-    pause = _Pause()
+    pause = Pause()
     h.svc.converge = _pausing(pause, h.svc.converge)  # type: ignore[method-assign]
 
     task = await _cancelled_at(pause, h.installer().install("tai42/toolbox"))
@@ -99,7 +89,7 @@ async def test_an_install_cancelled_while_its_manifest_change_converges_complete
 async def test_a_cancelled_install_whose_change_landed_says_its_fleet_recycle_roll_did_not_run(
     world: World,
 ) -> None:
-    pause = _Pause()
+    pause = Pause()
     world.store.record = _pausing(pause, world.store.record)  # type: ignore[method-assign]
 
     task = await _cancelled_at(pause, world.install("NEW"))
@@ -119,7 +109,7 @@ async def test_the_unwind_of_a_failed_install_is_not_cut_short_by_repeated_cance
     h = Harness()
     h.registry.resolved = make_resolved(make_spec(), version="1.0.0")
     h.store.record_error = RuntimeError("pg down")
-    pause = _Pause()
+    pause = Pause()
     # The unwind reverses the manifest patch through ``apply_change``; the forward write persists
     # and converges on its own.
     h.svc.apply_change = _pausing(pause, h.svc.apply_change)  # type: ignore[method-assign]
@@ -143,7 +133,7 @@ async def test_an_update_cancelled_while_its_row_is_written_completes_and_then_i
     h = Harness(manifest={"tools": [{"title": "pkg.old", "module": "pkg.old"}]})
     h.store.preload(old, version="1.0.0")
     h.registry.resolved = make_resolved(new, version="2.0.0")
-    pause = _Pause()
+    pause = Pause()
     h.store.record = _pausing(pause, h.store.record)  # type: ignore[method-assign]
 
     task = await _cancelled_at(pause, h.installer().update("tai42/toolbox"), times=2)
@@ -167,7 +157,7 @@ async def test_an_upgrade_all_cancelled_while_a_row_is_written_completes_that_up
             {"version": "1.0.0", "status": "published", "contract_range": ">=0.1,<1.0"},
         ]
     }
-    pause = _Pause()
+    pause = Pause()
     h.store.record = _pausing(pause, h.store.record)  # type: ignore[method-assign]
 
     task = await _cancelled_at(pause, h.installer().upgrade_all())
@@ -183,7 +173,7 @@ async def test_an_uninstall_cancelled_while_its_row_is_dropped_completes_and_the
     spec = make_spec(provides=tool_provides("pkg.tools.uuid"))
     h = Harness(manifest={"tools": [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid"}]})
     h.store.preload(spec, version="1.0.0")
-    pause = _Pause()
+    pause = Pause()
     h.store.delete = _pausing(pause, h.store.delete)  # type: ignore[method-assign]
 
     task = await _cancelled_at(pause, h.installer().uninstall("tai42/toolbox"), times=2)
@@ -196,12 +186,12 @@ async def test_an_uninstall_cancelled_while_its_row_is_dropped_completes_and_the
     assert layer_inputs(h) == []
 
 
-def _pause_migrations(monkeypatch: pytest.MonkeyPatch, pause: _Pause | None) -> None:
+def _pause_migrations(monkeypatch: pytest.MonkeyPatch, pause: Pause | None) -> None:
     """Stand in for the migration runner, held at ``pause`` when one is given."""
 
     async def paused_apply(entries: Any) -> list[Any]:
         if pause is not None:
-            await pause.wait()
+            await pause()
         return []
 
     monkeypatch.setattr(installer_base_module, "apply_migrations", paused_apply)
@@ -213,7 +203,7 @@ async def test_an_install_cancelled_while_its_migrations_run_swaps_the_environme
 ) -> None:
     h = Harness()
     h.registry.resolved = make_resolved(spec_with_migrations(), version="1.0.0")
-    pause = _Pause()
+    pause = Pause()
     _pause_migrations(monkeypatch, pause)
 
     task = await _cancelled_at(pause, h.installer().install("tai42/acct"))
@@ -236,7 +226,7 @@ async def test_an_update_cancelled_while_its_migrations_run_swaps_the_environmen
     _pause_migrations(monkeypatch, None)
     await h.installer().install("tai42/acct")
     h.registry.resolved = make_resolved(new, version="2.0.0")
-    pause = _Pause()
+    pause = Pause()
     _pause_migrations(monkeypatch, pause)
 
     task = await _cancelled_at(pause, h.installer().update("tai42/acct"))

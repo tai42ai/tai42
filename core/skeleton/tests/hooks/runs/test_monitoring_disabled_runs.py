@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.monitoring import MonitoringExportHealth
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
@@ -103,7 +103,7 @@ def _probe(world, name: str = "probe", gate: asyncio.Event | None = None) -> lis
     async def _run(call: Any) -> Any:
         seen.append(_DISABLED.get())
         if gate is not None:
-            await gate.wait()
+            await park_until(gate)
         return {"ok": True}
 
     world.tools.behave[name] = _run

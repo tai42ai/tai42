@@ -12,19 +12,15 @@ retire step does (advance the epoch, reset, sweep), then lets the run finish.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable, Coroutine, Iterator
-from contextlib import AbstractContextManager, suppress
+from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states import StateContext
-from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.settings import reset_all_settings, sweep_stale_settings
-from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.interactions import visit as visit_module
@@ -40,6 +36,7 @@ from .._fakes.configuration_race import Pause
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis, _FakePipeline
 from .._interactions_store import configure_interactions_store
+from .._settings_hold import held_while_parked
 
 _HELD_TYPES = (".ToolRunsSettings", ".InteractionsSettings")
 
@@ -123,27 +120,6 @@ async def _drain_supervisors() -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _held_while_parked(
-    door: Callable[[], Coroutine[Any, Any, Any]],
-    gate: Pause,
-    caplog: pytest.LogCaptureFixture,
-) -> list[Any]:
-    """Run ``door`` until the run parks on ``gate``, retire the settings generation, sweep, then finish it."""
-    task = asyncio.create_task(door())
-    await wait_reached(gate.reached, "the run parked on the gate")
-    try:
-        retired = advance_client_epoch()
-        reset_all_settings()
-        with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
-            held = [h for h in sweep_stale_settings(retired) if h.settings_type.endswith(_HELD_TYPES)]
-    finally:
-        gate.release()
-        with suppress(Exception):
-            await task
-        await _drain_supervisors()
-    return held
-
-
 def _assert_nothing_held(held: list[Any], caplog: pytest.LogCaptureFixture) -> None:
     assert held == []
     assert "ToolRunsSettings" not in caplog.text
@@ -175,7 +151,9 @@ async def test_a_run_suspended_in_its_tool_holds_no_retired_settings(
     door: Callable[[], Coroutine[Any, Any, Any]],
 ) -> None:
     parked_at(tools, "run_tool", {"ok": 1})
-    _assert_nothing_held(await _held_while_parked(door, gate, caplog), caplog)
+    _assert_nothing_held(
+        await held_while_parked(door, gate, caplog, held_types=_HELD_TYPES, settle=_drain_supervisors), caplog
+    )
 
 
 @pytest.mark.parametrize("door", [_submit_and_wait, _fire], ids=["background_submit", "hook_fire"])
@@ -187,7 +165,9 @@ async def test_a_run_suspended_on_its_terminal_write_holds_no_retired_settings(
     door: Callable[[], Coroutine[Any, Any, Any]],
 ) -> None:
     parked_at(ToolRunStore, "mark_terminal_if_running", True)
-    _assert_nothing_held(await _held_while_parked(door, gate, caplog), caplog)
+    _assert_nothing_held(
+        await held_while_parked(door, gate, caplog, held_types=_HELD_TYPES, settle=_drain_supervisors), caplog
+    )
 
 
 async def _re_drive() -> None:
@@ -200,7 +180,9 @@ async def test_a_crash_resume_re_drive_suspended_reading_the_tool_registration_h
     # Only a crash-resume eligible record reads the tool's registration for its flag; a hook
     # fire's record is never eligible.
     parked_at(tools, "get_tool", SimpleNamespace(name="alpha", meta=None))
-    _assert_nothing_held(await _held_while_parked(_re_drive, gate, caplog), caplog)
+    _assert_nothing_held(
+        await held_while_parked(_re_drive, gate, caplog, held_types=_HELD_TYPES, settle=_drain_supervisors), caplog
+    )
 
 
 @pytest.mark.parametrize("door", [_submit_and_wait, _fire], ids=["background_submit", "hook_fire"])
@@ -212,7 +194,9 @@ async def test_a_run_suspended_creating_its_record_holds_no_retired_settings(
     door: Callable[[], Coroutine[Any, Any, Any]],
 ) -> None:
     parked_at(_FakePipeline, "execute", [])
-    _assert_nothing_held(await _held_while_parked(door, gate, caplog), caplog)
+    _assert_nothing_held(
+        await held_while_parked(door, gate, caplog, held_types=_HELD_TYPES, settle=_drain_supervisors), caplog
+    )
 
 
 @pytest.mark.parametrize(
@@ -233,4 +217,6 @@ async def test_a_tool_run_read_suspended_on_the_store_holds_no_retired_settings(
     value: Any,
 ) -> None:
     parked_at(ToolRunStore, first_await, value)
-    _assert_nothing_held(await _held_while_parked(door, gate, caplog), caplog)
+    _assert_nothing_held(
+        await held_while_parked(door, gate, caplog, held_types=_HELD_TYPES, settle=_drain_supervisors), caplog
+    )

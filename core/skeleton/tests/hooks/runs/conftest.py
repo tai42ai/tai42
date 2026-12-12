@@ -38,6 +38,7 @@ from tai42_contract.tools import (
     set_current_tool_invocation,
 )
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.authz.execution_identity import get_execution_identity
@@ -243,7 +244,7 @@ def blocked(gate: asyncio.Event, started: asyncio.Event | None = None) -> Behavi
     async def _run(call: ToolCall) -> Any:
         if started is not None:
             started.set()
-        await gate.wait()
+        await park_until(gate)
         return {"ok": True}
 
     return _run
@@ -304,7 +305,7 @@ class FakeInteractions:
         self.parked_reads.append(context)
         self.parked_started.set()
         if self.parked_gate is not None:
-            await self.parked_gate.wait()
+            await park_until(self.parked_gate)
         if self.parked_faults:
             raise self.parked_faults.pop(0)
         return list(self.parked)

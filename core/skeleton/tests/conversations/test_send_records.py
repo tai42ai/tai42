@@ -26,6 +26,7 @@ from tai42_contract.conversations import (
     set_conversation_turn,
 )
 from tai42_contract.states import StateContext
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.app.instance import app as skeleton_app
@@ -494,7 +495,7 @@ async def test_a_send_with_no_route_goes_out_unrecorded_and_keeps_its_trace_inde
 
 async def _cancel_in_flight(channel: GatedChannel, call) -> None:
     task = asyncio.ensure_future(call())
-    await channel.entered.wait()
+    await wait_reached(channel.entered, "the send entering the channel")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

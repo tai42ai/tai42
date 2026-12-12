@@ -24,7 +24,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
 
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking
 
 # A launch-subcommand map, annotated so a test class declares it as the ClassVar
 # the base already types it as.
@@ -111,7 +111,7 @@ class RecordingLoopRuntime(RecordingRuntime):
 
     async def run_on_loop(self) -> None:
         self._enter_body()
-        await self._stopped.wait()
+        await park_until(self._stopped)
         self._leave_body()
 
     def release(self) -> None:
@@ -127,7 +127,7 @@ class RecordingThreadRuntime(RecordingRuntime):
 
     def run_blocking(self) -> None:
         self._enter_body()
-        self._stopped.wait()
+        park_until_blocking(self._stopped)
         self._leave_body()
 
     def release(self) -> None:
@@ -187,7 +187,7 @@ class FakeOnLoopReporter(RecordingLoopRuntime):
     async def run_on_loop(self) -> None:
         self._enter_body()
         try:
-            await self._stopped.wait()
+            await park_until(self._stopped)
         except asyncio.CancelledError:
             self.calls.append("body_cancelled")
             raise
@@ -238,7 +238,7 @@ class FakeLifecycle:
         self.fleet_handlers: list[Any] = []
 
     async def wait_until_ready(self) -> None:
-        await self._ready.wait()
+        await park_until(self._ready)
 
     def mark_ready(self) -> None:
         self._ready.set()

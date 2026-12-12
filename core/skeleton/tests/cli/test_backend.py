@@ -32,7 +32,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, ProgressLiveness
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend, future_chaining_bound
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
@@ -673,7 +673,7 @@ async def test_run_backend_stop_signal_cancels_main_and_runs_teardown(
     monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
 
     task = asyncio.create_task(backend_runtime.run_backend(["worker"]))
-    await entered.wait()
+    await wait_reached(entered, "the main's entry")
 
     # Deliver the signal through the chain the launcher subscribed to.
     assert "backend-main-task-cancel" in signal_chain.subscribers(sig)
@@ -772,7 +772,7 @@ class _DrainingWorker(BackendRuntime):
 
     async def run_on_loop(self) -> None:
         self.running.set()
-        await self.stopped.wait()
+        await park_until(self.stopped)
         self.drained = True
 
     def request_drain(self) -> None:

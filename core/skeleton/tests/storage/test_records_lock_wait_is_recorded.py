@@ -18,7 +18,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 import pytest
 from tai42_contract.tools import TemplateRef
 from tai42_kit.fork_gate import fork_gate
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app import reload_gate as reload_gate_mod
 from tai42_skeleton.app.epoch import Epoch, current_epoch
@@ -36,7 +36,8 @@ from ..app._supervised_retire import RETIRE_REASON, bus_delivered_reload, superv
 pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
 
 FILE = "x/everyone"
-_STAYS_CLEAR = 0.2
+# The bound the product gives a job span's wait, shortened so the span counts past it in the test.
+_JOB_SPAN_WAIT_S = 0.2
 
 
 @pytest.fixture
@@ -56,7 +57,7 @@ class _HeldElsewhere:
 
     async def _hold(self) -> None:
         async with self._store.held([FILE]):
-            await self._let_go.wait()
+            await park_until(self._let_go)
 
     async def take(self) -> None:
         self._holder = asyncio.create_task(self._hold())
@@ -78,7 +79,7 @@ def _served_hold(
     async def _body() -> None:
         async with hold():
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     return served_request(epoch, _body), entered, release
 
@@ -362,7 +363,7 @@ async def test_a_span_counting_again_past_its_bound_is_logged_at_error_and_the_r
     records: MemoryStoredFileOwnership,
     exclusive_fork_gate: ExclusiveForkGateHolder,
 ) -> None:
-    monkeypatch.setattr(reload_gate_mod, "JOB_SPAN_WAIT_SECONDS", _STAYS_CLEAR)
+    monkeypatch.setattr(reload_gate_mod, "JOB_SPAN_WAIT_SECONDS", _JOB_SPAN_WAIT_S)
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
     inside: list[int] = []
@@ -382,7 +383,8 @@ async def test_a_span_counting_again_past_its_bound_is_logged_at_error_and_the_r
     assert [
         r
         for r in caplog.records
-        if r.levelno == logging.ERROR and r.getMessage().startswith("fork gate: a job span could not enter within 0.2s")
+        if r.levelno == logging.ERROR
+        and r.getMessage().startswith(f"fork gate: a job span could not enter within {_JOB_SPAN_WAIT_S:.1f}s")
     ]
     assert not records._locks[FILE].locked()
 
@@ -404,7 +406,7 @@ async def test_a_job_cancelled_while_its_span_counts_again_does_not_keep_the_rec
     await elsewhere.let_go()
     await poll_until(lambda: records._locks[FILE].locked())
     task.cancel()
-    await asyncio.sleep(_STAYS_CLEAR)
+    await asyncio.sleep(STAYS_CLEAR_S)
     assert not task.done()
     exclusive_fork_gate.release()
     with pytest.raises(asyncio.CancelledError):

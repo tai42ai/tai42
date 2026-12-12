@@ -28,7 +28,7 @@ import pytest
 import yaml
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.process_testing import flock_pids
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, poll_until_blocking
 from tests.config._file_manager_children import (
     LockTraffic,
     env_writer,
@@ -81,7 +81,7 @@ def _await_ready(*started: tuple[str, BaseProcess, Connection]) -> None:
             try:
                 reader.recv()
             except EOFError:
-                proc.join()
+                poll_until_blocking(lambda proc=proc: not proc.is_alive())
                 pytest.fail(f"{name} exited with code {proc.exitcode} before it reported ready")
             finally:
                 reader.close()
@@ -101,7 +101,7 @@ def _stop_leftovers(*procs: BaseProcess) -> None:
     for proc in procs:
         if proc.is_alive():
             proc.terminate()
-            proc.join()
+            poll_until_blocking(lambda proc=proc: not proc.is_alive())
 
 
 def _run_two_writers(target, args_a: tuple, args_b: tuple) -> None:
@@ -942,7 +942,7 @@ def test_the_write_span_is_released_when_its_holder_dies(tmp_path) -> None:
         _await_ready(("the taker", taker, ready))
         assert not acquired.wait(_BLOCKED_WATCH_S)
         holder.kill()
-        holder.join()
+        poll_until_blocking(lambda: not holder.is_alive())
         assert acquired.wait(WAIT_TIMEOUT_S), "the span stayed held after its holder died"
         _join_after_ready(("the taker", taker))
     finally:
@@ -1067,9 +1067,9 @@ def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) 
         assert not acquired.wait(_BLOCKED_WATCH_S), "a second thread of the holding process entered the span"
     finally:
         release.set()
-        first.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not first.is_alive())
     assert acquired.wait(WAIT_TIMEOUT_S), "the second thread did not enter the span after the first left it"
-    second.join(WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: not second.is_alive())
     assert errors == []
 
 
@@ -1084,7 +1084,7 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         # Stays alive until the exit is done, so the exiting thread is a different live thread.
         span.__enter__()
         span_entered.set()
-        span_exited.wait(WAIT_TIMEOUT_S)
+        park_until_blocking(span_exited)
 
     def exit_span() -> None:
         try:
@@ -1100,10 +1100,10 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         assert span_entered.wait(WAIT_TIMEOUT_S), "the first thread did not enter the span"
         exiting = threading.Thread(target=exit_span)
         exiting.start()
-        exiting.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not exiting.is_alive())
     finally:
         span_exited.set()
-        entering.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not entering.is_alive())
     assert errors == []
 
     ctx = multiprocessing.get_context("spawn")
@@ -1124,12 +1124,12 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         _await_ready(("the taker", taker, ready))
         assert not acquired.wait(_BLOCKED_WATCH_S), "another process entered the span while the third thread held it"
         release.set()
-        third.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not third.is_alive())
         assert acquired.wait(WAIT_TIMEOUT_S), "another process could not enter after the third thread left"
         _join_after_ready(("the taker", taker))
     finally:
         release.set()
-        third.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not third.is_alive())
         _stop_leftovers(*([taker] if taker is not None else []))
 
 
@@ -1168,7 +1168,7 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
     async def next_writer() -> None:
         async with write_exclusion():
             inside.set()
-            await done.wait()
+            await park_until(done)
 
     holder, release = _hold_span_in_child(ctx, str(tmp_path))
     taker: BaseProcess | None = None
@@ -1208,7 +1208,7 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
     def hold() -> None:
         with mgr.exclusive_write():
             entered.set()
-            release.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(release)
 
     holder = threading.Thread(target=hold)
     holder.start()
@@ -1238,4 +1238,4 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
                 os.waitpid(pid, 0)
     finally:
         release.set()
-        holder.join(WAIT_TIMEOUT_S)
+        poll_until_blocking(lambda: not holder.is_alive())

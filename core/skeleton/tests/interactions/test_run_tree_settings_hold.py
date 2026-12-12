@@ -12,10 +12,7 @@ REAL cached accessor, retires the generation the way the reload's retire step do
 
 from __future__ import annotations
 
-import asyncio
-import logging
 from collections.abc import Callable, Coroutine
-from contextlib import suppress
 from typing import Any, cast
 
 import pytest
@@ -24,9 +21,6 @@ from tai42_contract.channels import Channel, ChannelDelivery, SendOutcome
 from tai42_contract.conversations import DeliveryReceipt
 from tai42_contract.interactions import ResumeItem, SuspendedInteraction, TakeItem
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_kit.clients.base import advance_client_epoch
-from tai42_kit.settings import reset_all_settings, sweep_stale_settings
-from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
 from tests._ask_delivery import delivery_window
 from tests._fakes.addressing_channels import AddressingChannel
@@ -51,6 +45,7 @@ from tai42_skeleton.operations import interactions as interaction_ops
 
 from .._fakes.interactions_redis import FakeRedis
 from .._interactions_store import configure_interactions_store
+from .._settings_hold import held_while_parked
 
 # The settings types a run's interactions coroutines read through their cached accessors.
 _HELD_TYPES = (".InteractionsSettings", ".ChannelsSettings")
@@ -125,26 +120,6 @@ def real_accessor(monkeypatch: pytest.MonkeyPatch, fake_client_ctx) -> None:
     monkeypatch.setattr(kit_clients, "client_ctx", fake_client_ctx)
 
 
-async def _held_while_parked(
-    door: Callable[[], Coroutine[Any, Any, Any]],
-    gate: Pause,
-    caplog: pytest.LogCaptureFixture,
-) -> list[Any]:
-    """Run ``door`` until it parks on ``gate``, retire the settings generation, sweep, then finish it."""
-    task = asyncio.create_task(door())
-    await wait_reached(gate.reached, "the door parked on the gate")
-    try:
-        retired = advance_client_epoch()
-        reset_all_settings()
-        with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
-            held = [h for h in sweep_stale_settings(retired) if h.settings_type.endswith(_HELD_TYPES)]
-    finally:
-        gate.release()
-        with suppress(Exception):
-            await task
-    return held
-
-
 def _assert_nothing_held(held: list[Any], caplog: pytest.LogCaptureFixture) -> None:
     assert held == []
     assert "InteractionsSettings" not in caplog.text
@@ -172,14 +147,14 @@ async def test_a_visit_suspended_in_its_start_holds_no_retired_settings(
         await gate()
         return "done"
 
-    _assert_nothing_held(await _held_while_parked(_visit(start=_start), gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_visit(start=_start), gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 async def test_a_visit_suspended_on_its_parked_list_read_holds_no_retired_settings(
     caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     parked_at(InteractionStore, "list_parked_for", [])
-    held = await _held_while_parked(_visit(cancel=["i-1"]), gate, caplog)
+    held = await held_while_parked(_visit(cancel=["i-1"]), gate, caplog, held_types=_HELD_TYPES)
     _assert_nothing_held(held, caplog)
 
 
@@ -191,7 +166,7 @@ async def test_a_visit_suspended_in_a_cancel_holds_no_retired_settings(
 ) -> None:
     returning(InteractionStore, "list_parked_for", [_entry("asking")])
     parked_at(visit_module, "kill_park", "killed")
-    held = await _held_while_parked(_visit(cancel=["i-1"]), gate, caplog)
+    held = await held_while_parked(_visit(cancel=["i-1"]), gate, caplog, held_types=_HELD_TYPES)
     _assert_nothing_held(held, caplog)
 
 
@@ -203,7 +178,7 @@ async def test_a_visit_suspended_in_a_take_holds_no_retired_settings(
 ) -> None:
     returning(InteractionStore, "list_parked_for", [_entry("finished")])
     parked_at(InteractionStore, "claim_outcome", None)
-    held = await _held_while_parked(_visit(resume=[TakeItem(id="i-1")]), gate, caplog)
+    held = await held_while_parked(_visit(resume=[TakeItem(id="i-1")]), gate, caplog, held_types=_HELD_TYPES)
     _assert_nothing_held(held, caplog)
 
 
@@ -215,7 +190,9 @@ async def test_a_visit_suspended_in_a_resume_holds_no_retired_settings(
 ) -> None:
     returning(InteractionStore, "list_parked_for", [_entry("asking")])
     parked_at(InteractionStore, "get_state", None)
-    held = await _held_while_parked(_visit(resume=[ResumeItem(id="i-1", payload="yes")]), gate, caplog)
+    held = await held_while_parked(
+        _visit(resume=[ResumeItem(id="i-1", payload="yes")]), gate, caplog, held_types=_HELD_TYPES
+    )
     _assert_nothing_held(held, caplog)
 
 
@@ -227,7 +204,7 @@ async def test_a_visit_suspended_normalising_a_caller_park_holds_no_retired_sett
     async def _start(extras: Any) -> SuspendedInteraction:
         return SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"], caller_interaction_ids=["i-1"])
 
-    _assert_nothing_held(await _held_while_parked(_visit(start=_start), gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_visit(start=_start), gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 async def test_normalise_started_suspended_on_the_store_holds_no_retired_settings(
@@ -240,7 +217,7 @@ async def test_normalise_started_suspended_on_the_store_holds_no_retired_setting
         with state_context(StateContext(door="api:tools", candidates=_CANDIDATES, thread=None)):
             return await visit_module.normalise_started(sentinel)
 
-    _assert_nothing_held(await _held_while_parked(_door, gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_door, gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 async def test_list_parked_for_suspended_on_the_store_holds_no_retired_settings(
@@ -253,7 +230,7 @@ async def test_list_parked_for_suspended_on_the_store_holds_no_retired_settings(
             StateContext(door="api:tools", candidates=_CANDIDATES, thread=None)
         )
 
-    _assert_nothing_held(await _held_while_parked(_door, gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_door, gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 def _sync_ask() -> Callable[[], Coroutine[Any, Any, Any]]:
@@ -267,7 +244,7 @@ async def test_a_sync_ask_suspended_persisting_its_question_holds_no_retired_set
     caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
 ) -> None:
     parked_at(InteractionStore, "reserve_open_slot", False)
-    _assert_nothing_held(await _held_while_parked(_sync_ask(), gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_sync_ask(), gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 async def test_a_sync_ask_suspended_waiting_for_its_answer_holds_no_retired_settings(
@@ -280,7 +257,7 @@ async def test_a_sync_ask_suspended_waiting_for_its_answer_holds_no_retired_sett
     returning(InteractionStore, "add", None)
     returning(InteractionStore, "prune_pending", "pruned")
     parked_at(InteractionStore, "wait_for_reply", None)
-    _assert_nothing_held(await _held_while_parked(_sync_ask(), gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_sync_ask(), gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 async def test_a_sync_ask_suspended_pruning_its_question_holds_no_retired_settings(
@@ -293,7 +270,7 @@ async def test_a_sync_ask_suspended_pruning_its_question_holds_no_retired_settin
     returning(InteractionStore, "add", None)
     returning(InteractionStore, "wait_for_reply", None)
     parked_at(InteractionStore, "prune_pending", "pruned")
-    _assert_nothing_held(await _held_while_parked(_sync_ask(), gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_sync_ask(), gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_settings(
@@ -330,7 +307,7 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
             sensitive=False,
         )
 
-    _assert_nothing_held(await _held_while_parked(_door, gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(_door, gate, caplog, held_types=_HELD_TYPES), caplog)
 
 
 @pytest.mark.parametrize(
@@ -434,4 +411,4 @@ async def test_an_interactions_coroutine_suspended_on_the_store_holds_no_retired
     value: Any,
 ) -> None:
     parked_at(owner, first_await, value)
-    _assert_nothing_held(await _held_while_parked(door, gate, caplog), caplog)
+    _assert_nothing_held(await held_while_parked(door, gate, caplog, held_types=_HELD_TYPES), caplog)

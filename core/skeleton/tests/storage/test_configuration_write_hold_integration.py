@@ -29,7 +29,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
 
 import tai42_skeleton.versioning.backup as versioning_backup
@@ -197,7 +197,7 @@ async def test_an_unshare_started_while_a_policy_write_holds_the_file_waits_for_
 
     monkeypatch.setattr(PrincipalGuard, "restore_policy_body", slow_restore)
     writing = asyncio.create_task(_policy_naming(governed, resource_id))
-    await entered.wait()
+    await wait_reached(entered, "the policy write's hold")
     loop = asyncio.get_running_loop()
     started = loop.time()
 
@@ -275,7 +275,7 @@ async def test_a_restore_of_several_roles_holds_their_files_once_through_its_com
     holds.clear()
     payload = {"documents": [document for document, _ in rows], "versions": [version for _, version in rows]}
     restoring = asyncio.ensure_future(import_versioned_documents(payload))
-    await entered.wait()
+    await wait_reached(entered, "the restore's hold")
 
     with pytest.raises(ConflictError, match=f"^file {shared_a} cannot be unshared — held by:\n- role '{names[0]}'"):
         await _owner_unshares(shared_a, maker)
@@ -371,7 +371,7 @@ async def test_with_access_control_off_an_unshare_started_while_a_policy_write_h
 
     monkeypatch.setattr(PrincipalGuard, "restore_policy_body", slow_restore)
     writing = asyncio.create_task(_policy_naming(governed, resource_id))
-    await entered.wait()
+    await wait_reached(entered, "the policy write's hold")
     held = await fetch_store_value(
         "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
         "WHERE c.relname = 'stored_file_ownership' AND l.mode = 'RowShareLock'"
@@ -750,7 +750,7 @@ async def test_with_one_connection_a_store_read_completes_while_two_guard_takers
     async def holder() -> None:
         async with store.principal_guard_txn():
             holding.set()
-            await release.wait()
+            await park_until(release)
 
     async def queued() -> None:
         async with store.principal_guard_txn():
@@ -779,7 +779,7 @@ async def test_the_first_principal_s_insert_raced_with_a_guard_taker_both_comple
     async def holder() -> None:
         async with store.principal_guard_txn():
             holding.set()
-            await release.wait()
+            await park_until(release)
 
     first = asyncio.ensure_future(holder())
     await asyncio.wait_for(holding.wait(), WAIT_TIMEOUT_S)
@@ -805,7 +805,7 @@ async def test_more_takers_than_the_pool_holds_each_get_the_key_in_arrival_order
     async def taker(index: int) -> None:
         async with store.principal_guard_txn():
             entered.append(index)
-            await release[index].wait()
+            await park_until(release[index])
 
     # The first taker holds the key; each next one holds a connection and queues on the key, and the
     # last one, with every connection held, queues for a connection.
@@ -858,7 +858,7 @@ async def test_a_taker_cancelled_while_it_waits_for_the_key_frees_its_connection
     async def holder() -> None:
         async with store.principal_guard_txn():
             holding.set()
-            await release.wait()
+            await park_until(release)
 
     async def waiter() -> None:
         async with store.principal_guard_txn():
@@ -883,7 +883,7 @@ async def test_a_taker_cancelled_while_it_waits_for_the_key_frees_its_connection
             entered.append(True)
             if len(entered) == 2:
                 both.set()
-            await release_both.wait()
+            await park_until(release_both)
 
     pair = [asyncio.ensure_future(share()) for _ in range(2)]
     await asyncio.wait_for(both.wait(), WAIT_TIMEOUT_S)

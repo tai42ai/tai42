@@ -24,7 +24,7 @@ from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until
 from tests.app import _reload_drive_state
 
 from tai42_skeleton.app import epoch as epoch_mod
@@ -121,19 +121,14 @@ def retires_ended(monkeypatch: pytest.MonkeyPatch) -> list[None]:
     return ended
 
 
-async def _until_set_while_running(event: asyncio.Event, call: asyncio.Task[object], bound: float, what: str) -> None:
-    """Wait for ``event`` while ``call`` runs: a call that ends first, or ``bound`` seconds passing, fails the test."""
-    waiter = asyncio.ensure_future(event.wait())
-    try:
-        await asyncio.wait({waiter, call}, timeout=bound, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        waiter.cancel()
+async def _until_set_while_running(event: asyncio.Event, call: asyncio.Task[object], what: str) -> None:
+    """Wait for ``event`` while ``call`` runs: a call that ends first, or ``WAIT_TIMEOUT_S`` passing, fails the test."""
+    if not await condition_holds_within_bound(lambda: event.is_set() or call.done()):
+        pytest.fail(f"{what} did not happen within {WAIT_TIMEOUT_S} s")
     if event.is_set():
         return
-    if call.done():
-        outcome = call.exception() if call.exception() is not None else call.result()
-        pytest.fail(f"the call ended before {what}: {outcome!r}")
-    pytest.fail(f"{what} did not happen within {bound} s")
+    outcome = call.exception() if call.exception() is not None else call.result()
+    pytest.fail(f"the call ended before {what}: {outcome!r}")
 
 
 @pytest.mark.parametrize("door", DOORS)
@@ -186,13 +181,11 @@ async def test_a_held_call_stays_counted_beside_the_exempt_stream_and_answers_be
         ):
             boot = current_epoch()
             held = asyncio.create_task(held_session.call_tool("held_call", {}))
-            await _until_set_while_running(state.held_started, held, REQUEST_TIMEOUT_S, "the held call started")
+            await _until_set_while_running(state.held_started, held, "the held call started")
             assert await in_flight_settled_at(1) == 1, "only the held call's POST is in flight"
             async with _session(url, call_timeout=HELD_CALL_TIMEOUT_S) as driving_session:
                 driving = asyncio.create_task(driving_session.call_tool("drive_reload", {}))
-                await _until_set_while_running(
-                    state.driver_swapped, driving, MCP_CALL_TIMEOUT_S, "the driven reload swapped"
-                )
+                await _until_set_while_running(state.driver_swapped, driving, "the driven reload swapped")
                 # The retire's tail drains the held call for the budget, then reports it.
                 await poll_until(lambda: bool(drain_errors(caplog)))
                 assert drain_errors(caplog) == [f"epoch {boot.number} retire: 1 unit(s) of work {DRAIN_ERROR}"]

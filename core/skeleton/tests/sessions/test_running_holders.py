@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import in_virtual_time
+from tai42_kit.time_testing import in_virtual_time, park_until
 
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, serve, stop_holders
 
@@ -48,7 +48,7 @@ class _RecordingHolder:
         if self._failure is not None:
             raise self._failure
         try:
-            await self._stopped.wait()
+            await park_until(self._stopped)
         finally:
             self.steps.append("finally")
 

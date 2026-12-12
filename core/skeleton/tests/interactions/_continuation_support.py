@@ -23,6 +23,7 @@ from tai42_contract.interactions import (
     current_caller_ask_landing,
 )
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
+from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
@@ -279,7 +280,7 @@ class EvalBarrierRedis(FakeRedis):
         if self.arrived >= 2:
             self._both_in.set()
         else:
-            await self._both_in.wait()
+            await park_until(self._both_in)
         return await super().eval(script, numkeys, *keys_and_args)
 
 

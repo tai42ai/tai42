@@ -30,6 +30,7 @@ from tai42_contract.agent_kinds import (
     UsageEvent,
     WorkFinished,
 )
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import turn_end, turns
@@ -283,7 +284,7 @@ async def test_an_input_turn_whose_error_write_fails_ends_the_hold_with_its_task
     release = asyncio.Event()
 
     async def broken_turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
-        await release.wait()
+        await park_until(release)
         raise RuntimeError("engine broke")
         yield  # pragma: no cover - makes this a generator
 

@@ -41,6 +41,7 @@ from tai42_kit.sandbox.conformance_deadline import (
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
+from tai42_kit.time_testing import park_until
 
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession
 
@@ -96,7 +97,7 @@ class _LateReadLosesOutputHandle(FakeExecHandle):
     """Ends an exec read past its deadline with its exit but without the output it produced."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        await self._ended.wait()
+        await park_until(self._ended)
         yield SandboxStreamExit(exit_code=0)
 
 
@@ -112,7 +113,7 @@ class _LateReadLosesExitHandle(FakeExecHandle):
     """Ends an exec read past its deadline after its output, with no exit item."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        await self._ended.wait()
+        await park_until(self._ended)
         yield SandboxStreamChunk(stream="stdout", data=bytes(self._buffer))
 
 
@@ -167,7 +168,7 @@ class _CountsReadOutputHandle(FakeExecHandle):
     """Counts on its timeout only the output already handed to the caller: none, read past the deadline."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        await self._ended.wait()
+        await park_until(self._ended)
         if self._timed_out:
             raise SandboxExecTimeoutError(timeout_seconds=self._timeout_seconds, stdout_len=0, stderr_len=0)
         yield SandboxStreamExit(exit_code=0)

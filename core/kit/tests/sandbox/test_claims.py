@@ -10,7 +10,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError
 
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError, Hold, HoldKind, run_held, timeout_ms
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 
 def test_a_hold_round_trips_through_its_stored_value() -> None:
@@ -69,7 +69,7 @@ class _Frame:
             await asyncio.sleep(10)
         except asyncio.CancelledError:
             self.log.append("work-dying")
-            await self.may_die.wait()
+            await park_until(self.may_die)
             self.log.append("work-dead")
             raise
         raise AssertionError("the work was never cancelled")
@@ -387,12 +387,7 @@ async def test_a_cancel_during_a_release_whose_discard_raises_names_the_discard_
 
 async def _logged(frame: _Frame, entry: str) -> None:
     """Return once ``frame`` has logged ``entry``; fail after ``WAIT_TIMEOUT_S``."""
-
-    async def logged() -> None:
-        while entry not in frame.log:
-            await asyncio.sleep(0.001)
-
-    await asyncio.wait_for(logged(), WAIT_TIMEOUT_S)
+    await poll_until(lambda: entry in frame.log)
 
 
 async def test_a_cancel_while_a_lost_claim_s_work_dies_is_raised_with_the_lost_claim_noted() -> None:

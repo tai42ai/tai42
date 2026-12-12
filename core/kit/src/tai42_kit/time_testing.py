@@ -1,8 +1,11 @@
-"""How a test treats time: its waits for what it caused, the clock it measures a duration on, and the check of both.
+"""How a test treats time: its waits, the window it watches, the clock it measures on, and the check of both bounds.
+
+Its waits are for what it caused; the window is how long an event it must not see is watched for.
 
 A wait for something the test caused polls up to one generous bound, ``WAIT_TIMEOUT_S``, so it fails only
 on a hang. A verdict on a duration the product keeps runs on a virtual clock, where the duration is exact
-whatever the host's speed. :func:`literal_host_time_bounds` finds the waits and verdicts that break either.
+whatever the host's speed. :func:`host_time_breaks` finds the waits that take no bound and the waits and
+verdicts that take a number.
 """
 
 from __future__ import annotations
@@ -11,18 +14,23 @@ import ast
 import asyncio
 import functools
 import selectors
+import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 __all__ = [
+    "STAYS_CLEAR_S",
     "WAIT_TIMEOUT_S",
     "VirtualClockEventLoop",
     "condition_holds_within_bound",
+    "host_time_breaks",
     "in_virtual_time",
-    "literal_host_time_bounds",
+    "park_until",
+    "park_until_blocking",
     "poll_until",
     "poll_until_blocking",
     "run_on_virtual_clock",
@@ -33,6 +41,11 @@ __all__ = [
 # as it happens, so the bound costs a passing test nothing; it stands well above a run on a loaded
 # host and below the suite's per-test timeout.
 WAIT_TIMEOUT_S = 60
+
+# The seconds an event the test must NOT see is watched for (``assert not fired.wait(STAYS_CLEAR_S)``). Every state the
+# test asserts around the watch holds from before it, so a slower host only shortens the watch and never lengthens it.
+# A watch is not a wait for something the test caused: that takes WAIT_TIMEOUT_S.
+STAYS_CLEAR_S = 0.2
 
 _POLL_INTERVAL_S = 0.01
 
@@ -84,6 +97,19 @@ def poll_until_blocking(predicate: Callable[[], bool]) -> None:
             return
         time.sleep(_POLL_INTERVAL_S)
     raise AssertionError(f"condition not met within {WAIT_TIMEOUT_S}s")
+
+
+async def park_until(released: asyncio.Event) -> None:
+    """A stand-in's park: wait on ``released`` with no bound, as the product's own primitive would.
+
+    The test that parked it releases it, or cancels it; a test's wait for something it caused is :func:`wait_reached`.
+    """
+    await released.wait()
+
+
+def park_until_blocking(released: threading.Event) -> None:
+    """:func:`park_until` for a stand-in on a worker thread."""
+    released.wait()
 
 
 class _Clock:
@@ -178,6 +204,9 @@ _ASYNCIO_WAITS: dict[str, tuple[int | None, str]] = {
     "wait": (None, "timeout"),
     "timeout": (0, "delay"),
 }
+# The wait primitives that wait with no bound when called with none; a bare ``.result()`` is not one, as
+# asyncio spells its read of a done future the same way.
+_UNBOUNDED_ATTRIBUTE_WAITS = frozenset({"join", "wait", "communicate"})
 _TIME_CLOCKS = frozenset({"monotonic", "time", "perf_counter"})
 _VIRTUAL_DECORATOR = "in_virtual_time"
 _VIRTUAL_RUNNER = "run_on_virtual_clock"
@@ -247,6 +276,83 @@ def _wait_bound(call: ast.Call) -> ast.expr | None:
     return None
 
 
+def _waits_with_no_bound(call: ast.Call, function: str | None) -> bool:
+    """Whether ``call`` is a wait primitive given no bound.
+
+    A wait on a fresh ``Event()`` waits for nothing; ``super().<name>()`` inside a method named ``<name>`` is the
+    override's delegation to its parent, not a call of a wait primitive.
+    """
+    func = call.func
+    if not isinstance(func, ast.Attribute) or _wait_bound(call) is not None:
+        return False
+    receiver = func.value
+    if isinstance(receiver, ast.Name) and receiver.id == "asyncio":
+        return func.attr == "wait"
+    if isinstance(receiver, ast.Call) and _called_name(receiver.func) == "Event":
+        return False
+    if isinstance(receiver, ast.Call) and _called_name(receiver.func) == "super" and func.attr == function:
+        return False
+    return func.attr in _UNBOUNDED_ATTRIBUTE_WAITS
+
+
+def _joins_to_the_bound(wait: ast.Call, bound: ast.expr | None) -> bool:
+    """Whether ``wait`` is a ``.join`` given ``WAIT_TIMEOUT_S``, where a thread's or process's join returns silently."""
+    return (
+        isinstance(wait.func, ast.Attribute)
+        and wait.func.attr == "join"
+        and isinstance(bound, ast.Name)
+        and bound.id == "WAIT_TIMEOUT_S"
+    )
+
+
+def _throws_away_a_bounded_asyncio_wait(statement: ast.Expr) -> bool:
+    """Whether ``statement`` is an ``asyncio.wait`` given a bound, its ``(done, pending)`` thrown away."""
+    value = statement.value.value if isinstance(statement.value, ast.Await) else statement.value
+    return _is_bounding_call(value, ("wait",))
+
+
+def _wait_passed_by_reference(call: ast.Call) -> ast.Call:
+    """``call`` read as the wait it runs on a thread; any other call as it is.
+
+    ``to_thread(x.wait, *a)`` and ``run_in_executor(e, x.wait, *a)`` are read as ``x.wait(*a)``.
+    """
+    position = {"to_thread": 0, "run_in_executor": 1}.get(_called_name(call.func) or "")
+    if position is None or len(call.args) <= position:
+        return call
+    waited = call.args[position]
+    if not (isinstance(waited, ast.Attribute) and waited.attr in _ATTRIBUTE_WAITS):
+        return call
+    return ast.Call(func=waited, args=call.args[position + 1 :], keywords=call.keywords, lineno=call.lineno)
+
+
+def _is_bounding_call(node: ast.AST, names: tuple[str, ...]) -> bool:
+    """Whether ``node`` calls ``asyncio.<name>`` for one of ``names``, given a bound."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "asyncio"
+        and node.func.attr in names
+        and _wait_bound(node) is not None
+    )
+
+
+def _opens_a_timeout_block(node: ast.AST) -> bool:
+    """Whether ``node`` is a ``with`` block of ``asyncio.timeout`` given a bound."""
+    return isinstance(node, ast.With | ast.AsyncWith) and any(
+        _is_bounding_call(item.context_expr, ("timeout",)) for item in node.items
+    )
+
+
+def _awaited_parts(node: ast.AST) -> list[ast.AST]:
+    """The children an ``await`` at or above ``node`` reaches through calls alone: its operand, a call's arguments."""
+    if isinstance(node, ast.Await):
+        return [node.value]
+    if isinstance(node, ast.Call):
+        return [*node.args, *(keyword.value for keyword in node.keywords)]
+    return []
+
+
 def _caps_elapsed(left: ast.expr, op: ast.cmpop, right: ast.expr, elapsed_names: frozenset[str]) -> bool:
     """Whether ``left op right`` caps an elapsed time at a literal from above, or pins it to one."""
     if isinstance(op, ast.Eq | ast.NotEq):
@@ -299,9 +405,9 @@ def _is_deadline(node: ast.expr) -> bool:
     )
 
 
-def _own_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
-    """Every node of ``function``'s body, the bodies of the functions it defines left out."""
-    pending: list[ast.AST] = list(function.body)
+def _own_nodes(statements: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """Every node of ``statements``, the bodies of the functions they define left out."""
+    pending: list[ast.AST] = list(statements)
     while pending:
         node = pending.pop()
         yield node
@@ -315,7 +421,7 @@ def _deadline_lines(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterato
     A ``<clock>() + N`` handed on as a value, never set against the clock here, is a time the test
     gives the product, not a deadline it waits to.
     """
-    nodes = list(_own_nodes(function))
+    nodes = list(_own_nodes(function.body))
     deadlines = _names_bound(nodes, _is_deadline)
     for node in nodes:
         if isinstance(node, ast.Compare):
@@ -332,44 +438,160 @@ def _deadline_lines(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterato
             )
 
 
-def _host_time_bound_lines(node: ast.AST, elapsed_names: frozenset[str], on_virtual_clock: bool) -> Iterator[int]:
+def _is_sleep(node: ast.expr) -> bool:
+    if isinstance(node, ast.Await):
+        node = node.value
+    return isinstance(node, ast.Call) and _called_name(node.func) == "sleep"
+
+
+def _only_waits(statements: list[ast.stmt]) -> bool:
+    """Whether every statement is a sleep, an assert, a ``pass``, an assignment, an exit, or a branch of such alone."""
+    for statement in statements:
+        if isinstance(statement, ast.If):
+            if not (_only_waits(statement.body) and _only_waits(statement.orelse)):
+                return False
+        elif isinstance(statement, ast.Try):
+            branches = [statement.body, statement.orelse, statement.finalbody, *(h.body for h in statement.handlers)]
+            if not all(_only_waits(branch) for branch in branches):
+                return False
+        elif isinstance(statement, ast.Expr):
+            if not (_is_sleep(statement.value) or isinstance(statement.value, ast.NamedExpr)):
+                return False
+        elif not isinstance(
+            statement,
+            ast.Assert
+            | ast.Pass
+            | ast.Assign
+            | ast.AugAssign
+            | ast.AnnAssign
+            | ast.Break
+            | ast.Continue
+            | ast.Return
+            | ast.Raise,
+        ):
+            return False
+    return True
+
+
+def _is_poll(loop: ast.While | ast.For | ast.AsyncFor) -> bool:
+    """Whether ``loop`` polls with no bound: it sleeps, has an exit, does nothing else and reads no clock."""
+    condition = [loop.test] if isinstance(loop, ast.While) else []
+    body = list(_own_nodes(loop.body))
+    runs_on = bool(condition) and not (isinstance(condition[0], ast.Constant) and condition[0].value is True)
+    exits = runs_on or any(isinstance(node, ast.Break | ast.Return | ast.Raise) for node in body)
+    calls = [node for node in [*body, *_own_nodes(condition)] if isinstance(node, ast.Call)]
+    return (
+        exits
+        and _only_waits(loop.body)
+        and any(isinstance(node, ast.Call) and _is_sleep(node) for node in body)
+        and not any(_is_clock_call(call) for call in calls)
+    )
+
+
+def _awaits_its_sleep(loop: ast.While | ast.For | ast.AsyncFor) -> bool:
+    """Whether ``loop`` yields to the event loop at its sleep, where an ``asyncio.timeout`` block can end it."""
+    return any(isinstance(node, ast.Await) and _is_sleep(node.value) for node in _own_nodes(loop.body))
+
+
+@dataclass(frozen=True)
+class _Reach:
+    """What bounds a node from above it in its function.
+
+    ``bounded``: an argument of ``asyncio.wait_for`` given a bound. ``in_timeout``: inside an ``asyncio.timeout``
+    block given a bound, which ends only what yields to the event loop. ``awaited``: reached from an ``await``
+    through calls alone.
+    """
+
+    function: str | None = None
+    bounded: bool = False
+    in_timeout: bool = False
+    awaited: bool = False
+
+
+def _call_breaks(call: ast.Call, reach: _Reach) -> bool:
+    """Whether ``call``, reached as ``reach`` says, is a wait with no bound or one bounded by a number."""
+    wait = _wait_passed_by_reference(call)
+    bound = _wait_bound(wait)
+    bounded = reach.bounded or (reach.in_timeout and reach.awaited)
+    return (
+        (bound is not None and _is_literal_seconds(bound))
+        or _joins_to_the_bound(wait, bound)
+        or (not bounded and _waits_with_no_bound(wait, reach.function))
+    )
+
+
+def _breaks(node: ast.stmt | ast.expr, elapsed_names: frozenset[str], reach: _Reach) -> bool:
+    """Whether ``node`` itself, reached as ``reach`` says, breaks the host-time rule."""
+    if isinstance(node, ast.Call):
+        return _call_breaks(node, reach)
+    if isinstance(node, ast.Expr):
+        return _throws_away_a_bounded_asyncio_wait(node)
+    if isinstance(node, ast.Compare):
+        operands = [node.left, *node.comparators]
+        return any(
+            _caps_elapsed(left, op, right, elapsed_names)
+            for left, op, right in zip(operands, node.ops, operands[1:], strict=False)
+        )
+    if isinstance(node, ast.While | ast.For | ast.AsyncFor):
+        return not (reach.bounded or (reach.in_timeout and _awaits_its_sleep(node))) and _is_poll(node)
+    return False
+
+
+def _host_time_break_lines(
+    node: ast.AST, elapsed_names: frozenset[str], *, on_virtual_clock: bool, reach: _Reach
+) -> Iterator[int]:
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         on_virtual_clock = on_virtual_clock or _runs_on_virtual_clock(node)
         elapsed_names = elapsed_names | _elapsed_names(node)
+        reach = _Reach(function=node.name)
         if not on_virtual_clock:
             yield from _deadline_lines(node)
-    elif not on_virtual_clock:
-        if isinstance(node, ast.Call):
-            bound = _wait_bound(node)
-            if bound is not None and _is_literal_seconds(bound):
-                yield node.lineno
-        elif isinstance(node, ast.Compare):
-            operands = [node.left, *node.comparators]
-            if any(
-                _caps_elapsed(left, op, right, elapsed_names)
-                for left, op, right in zip(operands, node.ops, operands[1:], strict=False)
-            ):
-                yield node.lineno
+    elif not on_virtual_clock and isinstance(node, ast.stmt | ast.expr) and _breaks(node, elapsed_names, reach):
+        yield node.lineno
+    bounded = reach.bounded or _is_bounding_call(node, ("wait_for",))
+    in_timeout = reach.in_timeout or _opens_a_timeout_block(node)
+    awaited = [id(part) for part in _awaited_parts(node)] if reach.awaited or isinstance(node, ast.Await) else []
     for child in ast.iter_child_nodes(node):
-        yield from _host_time_bound_lines(child, elapsed_names, on_virtual_clock)
+        child_reach = replace(reach, bounded=bounded, in_timeout=in_timeout, awaited=id(child) in awaited)
+        yield from _host_time_break_lines(child, elapsed_names, on_virtual_clock=on_virtual_clock, reach=child_reach)
 
 
-def literal_host_time_bounds(root: Path) -> list[str]:
-    """Every ``<path>:<line>`` under ``root`` where a number written out bounds a wait or a duration on the host clock.
+def host_time_breaks(root: Path) -> list[str]:
+    """Every ``<path>:<line>`` under ``root`` that breaks the host-time rule.
 
-    A site is the bound of a wait primitive (``.result``, ``.join``, ``.wait``, ``.communicate``;
-    ``asyncio.wait_for``, ``asyncio.wait``, ``asyncio.timeout``), the addend of a ``<clock>() + N``
-    deadline the test reads the clock against, or the upper bound of an elapsed time ``<clock>() - x``,
-    or of a name bound to one, compared with a number. A site inside a function decorated
-    ``in_virtual_time``, or inside one that calls ``run_on_virtual_clock``, runs on the virtual clock
-    and is no site; a zero bound waits for nothing.
+    A break is a wait with no bound, or a wait or a verdict bounded on the host clock by a number written out.
+
+    A wait with no bound is a call of ``.wait``, ``.join``, ``.communicate`` or ``asyncio.wait`` given no
+    bound, awaited or not, outside ``asyncio.wait_for`` given one; or a poll: a loop that sleeps, has an exit
+    (a ``while`` condition other than ``True``, a ``break``, ``return`` or ``raise``), does nothing else
+    (asserts, assignments and branches of those aside) and reads no clock. An ``asyncio.timeout`` block given
+    a bound ends only what yields to the event loop: a wait an ``await`` reaches through calls alone, and a
+    poll whose sleep is awaited. A wait primitive handed by reference to ``to_thread`` or ``run_in_executor``
+    is read as that wait, called with the arguments handed after it. A wait on a fresh ``Event()`` waits for
+    nothing, and ``super().<name>()`` inside a method named ``<name>`` is the override's delegation, not a wait;
+    :func:`wait_reached`, :func:`poll_until`, :func:`poll_until_blocking`, :func:`park_until` and
+    :func:`park_until_blocking` are the named forms. A bare ``.result()`` is not read: asyncio spells a read of
+    a done future the same way. An ``await`` of a task or a future, a queue's ``get`` and an ``async for`` are
+    not read either.
+
+    A ``.join`` given ``WAIT_TIMEOUT_S`` is a break: a thread's or a process's join returns silently at its bound,
+    so the wait for its end is ``poll_until_blocking(lambda: not thread.is_alive())``. An ``asyncio.wait`` given a
+    bound whose ``(done, pending)`` is thrown away is a break for the same reason; a ``.wait`` given the bound whose
+    answer is thrown away is not read, as ``Popen.wait`` and ``Barrier.wait``, which raise at theirs, are spelled the
+    same.
+
+    A number written out is the bound of a wait primitive (``.result``, ``.join``, ``.wait``,
+    ``.communicate``; ``asyncio.wait_for``, ``asyncio.wait``, ``asyncio.timeout``), the addend of a
+    ``<clock>() + N`` deadline the test reads the clock against, or the upper bound of an elapsed time
+    ``<clock>() - x``, or of a name bound to one, compared with a number; a zero bound waits for nothing.
+
+    A site inside a function decorated ``in_virtual_time``, or inside one that calls ``run_on_virtual_clock``,
+    runs on the virtual clock, where a bound is a verdict on product time, and is no site.
     """
     sites: list[str] = []
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         relative = path.relative_to(root)
-        sites.extend(
-            f"{relative}:{line}"
-            for line in sorted(set(_host_time_bound_lines(tree, frozenset(), on_virtual_clock=False)))
-        )
+        lines = _host_time_break_lines(tree, frozenset(), on_virtual_clock=False, reach=_Reach())
+        sites.extend(f"{relative}:{line}" for line in sorted(set(lines)))
     return sites

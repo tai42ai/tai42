@@ -28,7 +28,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import HostProcess, anchored_exec, host_process, run_host_process
 from tai42_kit.sandbox.host_process import _OUTPUT_HIGH_WATER, _PipeProtocol
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until, poll_until_blocking
 
 from ...fifo_release import release_the_reader  # noqa: TID252 shared across the suite's packages
 from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
@@ -365,7 +365,7 @@ async def test_a_kill_after_the_group_emptied_never_signals_a_process_that_reuse
         assert unrelated.poll() is None, "the kill signalled a process that reused the exec's pgid"
     finally:
         unrelated.kill()
-        unrelated.wait()
+        unrelated.wait(WAIT_TIMEOUT_S)
 
 
 async def test_a_second_kill_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -668,7 +668,7 @@ async def _default_executor_busy() -> AsyncIterator[None]:
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     loop.set_default_executor(executor)
     release = threading.Event()
-    busy = loop.run_in_executor(None, release.wait)
+    busy = loop.run_in_executor(None, park_until_blocking, release)
     try:
         yield
     finally:
