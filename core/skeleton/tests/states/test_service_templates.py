@@ -5,8 +5,10 @@ the in-memory ``FakeStatesStore`` with a fake resource manager bound."""
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 from tai42_contract.states.errors import (
     StateNotFoundError,
+    StatesError,
     TemplateExistsError,
     TemplateInUseError,
     TemplateValidationError,
@@ -16,10 +18,11 @@ from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemp
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import SchemaBodyError
 
+from tai42_skeleton.operations.states import _states_door
 from tai42_skeleton.states.schema import validate_schema
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _STATE, _template_doc
+from .fake_service_store import _STATE, FakeStatesStore, _template_doc
 
 pytestmark = pytest.mark.usefixtures("check_resources_held")
 
@@ -32,6 +35,21 @@ async def test_list_and_get_template(svc: StatesService) -> None:
     assert got is not None
     assert got.name == "m1"
     assert await svc.get_template("absent") is None
+
+
+async def test_a_stored_template_body_the_model_refuses_is_a_fault_at_every_read(svc: StatesService) -> None:
+    await svc.put_template(_template_doc("m1"), replace=False)
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store.templates["m1"]["body"]["stray_key"] = "SECRETVALUE"
+    svc._catalog.drop_template("m1")
+    reads = (svc.list_templates, svc.list_templates_catalog, lambda: svc.get_template("m1"))
+    for read in reads:
+        with pytest.raises(ValidationError) as raw:
+            await read()
+        assert not isinstance(raw.value, StatesError)
+        with pytest.raises(ValidationError) as at_door, _states_door():
+            await read()
+        assert not isinstance(at_door.value, StatesError)
 
 
 async def test_put_template_without_replace_refuses_existing(svc: StatesService) -> None:

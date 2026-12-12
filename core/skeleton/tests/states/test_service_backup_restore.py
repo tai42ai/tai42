@@ -14,8 +14,14 @@ from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore
 async def test_restore_records_refuses_a_malformed_subject(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     rows = [{"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "", "data": {"n": 1}}]
-    with pytest.raises(SubjectRefusedError, match="malformed subject"):
+    with pytest.raises(SubjectRefusedError) as excinfo:
         await svc.restore_records("alerts", rows, origin=_ORIGIN)
+    message = str(excinfo.value)
+    assert message == (
+        "restore row 0: malformed subject 'agent'/'a'/'thread'/'': key: Value error, subject key must be non-blank"
+    )
+    assert "input_value=" not in message
+    assert "errors.pydantic.dev" not in message
 
 
 async def test_restore_records_refuses_an_undeclared_kind(svc: StatesService) -> None:

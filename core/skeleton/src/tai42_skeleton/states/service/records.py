@@ -37,6 +37,7 @@ from tai42_contract.states.models import (
 from tai42_contract.states.pending import HeldPendingSave, PruneResult, RecordCheckPage
 from tai42_contract.states.validation import RecordCheckItem, RecordValidation
 
+from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import (
     HeldMode,
@@ -568,7 +569,7 @@ class _RecordMixin(_StatesServiceBase):
                 raise SubjectRefusedError(
                     f"restore row {index}: malformed subject "
                     f"{row.get('target_kind')!r}/{row.get('target_name')!r}/"
-                    f"{row.get('subject_kind')!r}/{row.get('subject_key')!r}: {exc}"
+                    f"{row.get('subject_kind')!r}/{row.get('subject_key')!r}: {refusals_text(StateSubject, exc)}"
                 ) from exc
             try:
                 await self._validate_subject_admitted(subject_kinds, state, subject)

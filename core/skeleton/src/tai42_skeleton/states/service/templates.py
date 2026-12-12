@@ -15,7 +15,6 @@ import copy
 import time
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     SchemaValidationError,
@@ -55,14 +54,6 @@ from tai42_skeleton.template.settings import template_cache_settings
 
 #: The ``version`` a rendered candidate (a document not stored) carries.
 CANDIDATE_VERSION = "candidate"
-
-
-def _document(body: dict[str, Any]) -> StateTemplateDocument:
-    """A stored template body as its typed document; a body the model refuses is a loud template error."""
-    try:
-        return StateTemplateDocument.model_validate(body)
-    except ValidationError as exc:
-        raise TemplateValidationError(str(exc)) from exc
 
 
 class _TemplateMixin(_StatesServiceBase):
@@ -140,8 +131,9 @@ class _TemplateMixin(_StatesServiceBase):
         return await self._template_at(name, entry.version, entry.body)
 
     async def list_templates(self) -> list[StateTemplateDocument]:
+        """A stored body the model refuses is a fault: the parse's ``ValidationError`` propagates."""
         self._ensure_available()
-        return [_document(row["body"]) for row in await self._store.list_templates()]
+        return [StateTemplateDocument.model_validate(row["body"]) for row in await self._store.list_templates()]
 
     async def list_templates_catalog(self) -> list[dict[str, Any]]:
         """The template-catalog projection the ``GET /api/state-templates`` list serves.
@@ -149,13 +141,14 @@ class _TemplateMixin(_StatesServiceBase):
         Each stored document plus ``attached_to`` (the number of states the template is
         attached on) and ``shipped_default`` (true when the template carries a seed
         ``shipped_hash`` — an unedited shipped default). The attach counts are one query
-        over every template.
+        over every template. A stored body the model refuses is a fault: the parse's
+        ``ValidationError`` propagates.
         """
         self._ensure_available()
         counts = await self._store.attached_template_counts()
         catalog: list[dict[str, Any]] = []
         for row in await self._store.list_templates():
-            document = _document(row["body"]).model_dump()
+            document = StateTemplateDocument.model_validate(row["body"]).model_dump()
             document["attached_to"] = counts.get(row["name"], 0)
             document["shipped_default"] = row["shipped_hash"] is not None
             catalog.append(document)
@@ -167,7 +160,7 @@ class _TemplateMixin(_StatesServiceBase):
         if entry is None:
             return None
         await self._template_at(name, entry.version, entry.body)  # loud on a corrupt stored body
-        return _document(entry.body)
+        return StateTemplateDocument.model_validate(entry.body)
 
     @staticmethod
     async def _compile_by_id_declarations_check(template: StateTemplate) -> None:
