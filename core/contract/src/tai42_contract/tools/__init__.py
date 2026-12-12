@@ -9,6 +9,7 @@ framework-neutral :class:`ClientTool` handle.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -98,6 +99,20 @@ class ComposedToolRef(BaseModel):
     name: str = Field(min_length=1)
     site: str | None = Field(default=None, min_length=1)
     tool_kwargs: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ToolKwargsOf:
+    """Declares a mapping field the kwargs of a call of the tool its sibling ``tool_field`` names.
+
+    The mark is read on a model's field and on a tool's input parameter, each beside the string field
+    ``tool_field`` names in the same record. It goes on the whole type of that field or parameter, as
+    ``Annotated[dict[str, Any] | None, ToolKwargsOf("tool")]``; inside a union or on a list item the
+    platform refuses it as a declaration it cannot read. The platform reads the stored names the kwargs
+    hold over that tool, with the one walk it reads a composed tool's ``tool_kwargs`` with.
+    """
+
+    tool_field: str
 
 
 #: A base tool's declared tool-references extractor. It is called with a kwargs blob the base
@@ -568,6 +583,7 @@ __all__ = [
     "ToolDeleteReferee",
     "ToolInfo",
     "ToolInvocation",
+    "ToolKwargsOf",
     "ToolRefsExtractor",
     "ToolRenameCascade",
     "ToolRenameReferee",

@@ -31,10 +31,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Union, cast, get_args, get_or
 from pydantic import AliasChoices, BaseModel, PrivateAttr, SecretBytes, SecretStr, TypeAdapter
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings
-from tai42_contract.template import TEMPLATED_TEXT_ANNOTATION_KEY, TemplatedText
 
 from tai42_kit.settings.base import ReloadClass
 from tai42_kit.settings.default_namespace import TAI_DEFAULT_ENV_PREFIX
+from tai42_kit.typed_stored_refs import field_annotation, names_stored_refs, unreadable_position
 
 if TYPE_CHECKING:
     from tai42_kit.settings.reader_descriptions import EnvReader
@@ -60,12 +60,22 @@ class SettingsFieldInfo(BaseModel):
     reload_class: ReloadClass = "hot"
     # True when the field carries key material (the ``KeyMaterial`` type).
     key_material: bool = False
-    # True when the field's own type is the contract's ``TemplatedText``.
-    templated_text: bool = False
+    # True when the field's type names a stored reference at any depth: a ``TemplatedText``, or tool
+    # kwargs declared with the contract's ``ToolKwargsOf``.
+    names_stored_refs: bool = False
     # Every env name the settings layer reads for this field: the primary env var
     # plus every other string choice of an ``AliasChoices`` (a nested-group
     # reference reads ``env_prefix + name`` as JSON).
     accepted_env_vars: list[str]
+    # The field's type annotation, set at the extraction; never part of the plain data.
+    _annotation: Any = PrivateAttr(default=None)
+
+    @property
+    def annotation(self) -> Any:
+        """The field's type annotation; raises for a field no extraction made or a nested-group reference."""
+        if self._annotation is None:
+            raise RuntimeError(f"settings field {self.name!r} carries no type annotation")
+        return self._annotation
 
 
 class SettingsClassInfo(BaseModel):
@@ -213,28 +223,16 @@ def _is_key_material(field_info: FieldInfo) -> bool:
     return any(extra.get("key_material") is True for extra in _extra_dicts(field_info))
 
 
-def _is_templated_text(field_info: FieldInfo) -> bool:
-    """Whether a field's own type is ``TemplatedText``: each union member but ``None`` (``Annotated`` unwrapped) is."""
-    members = [_strip_annotated(member) for member in _union_members(field_info.annotation)]
-    typed = [member for member in members if member is not types.NoneType]
-    return bool(typed) and all(isinstance(member, type) and issubclass(member, TemplatedText) for member in typed)
+def _refuse_unreadable_position(name: str, annotation: Any) -> None:
+    """Raise naming the field and the position when a field naming stored files holds a position it cannot read.
 
-
-def _refuse_nested_templated_text(name: str, schema: dict[str, Any], templated_text: bool) -> None:
-    """Raise when a field carries a templated text in a shape other than its own type.
-
-    The stored files a setting names are read only from a templated text that is the field's own
-    type; one nested in a list, a mapping or a model, or in a union with another type, is refused, so it
-    never passes as naming none.
+    The platform reads a setting's stored files from every position its type declares; a position it
+    cannot read is refused here, so the setting never passes as naming none there.
     """
-    carried = TEMPLATED_TEXT_ANNOTATION_KEY in schema or any(
-        TEMPLATED_TEXT_ANNOTATION_KEY in definition for definition in schema.get("$defs", {}).values()
-    )
-    if carried and not templated_text:
-        raise ValueError(
-            f"field {name!r} carries a templated text nested in another shape or in a union with another type; "
-            "declare it as the field's own type"
-        )
+    found = unreadable_position(annotation, name)
+    if found is not None:
+        position, fault = found
+        raise ValueError(f"field {name!r} names stored files and its position {position!r} {fault}")
 
 
 def _as_reload_class(value: Any, source: str) -> ReloadClass:
@@ -465,27 +463,27 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
             _as_reload_class(reload_override, f"field {name!r}") if reload_override is not None else class_reload
         )
         schema = _field_schema(name, field_info)
-        templated_text = _is_templated_text(field_info)
-        _refuse_nested_templated_text(name, schema, templated_text)
-        fields.append(
-            SettingsFieldInfo(
-                name=name,
-                env_var=_env_var(name, field_info, env_prefix, case_sensitive),
-                type=_schema_type(name, schema),
-                default=default,
-                required=required,
-                secret=secret,
-                description=field_info.description,
-                nested_group=None,
-                default_namespace_var=f"{TAI_DEFAULT_ENV_PREFIX}{default_key.upper()}"
-                if default_key is not None
-                else None,
-                reload_class=field_reload,
-                key_material=_is_key_material(field_info),
-                templated_text=templated_text,
-                accepted_env_vars=_accepted_env_vars(name, field_info, env_prefix, case_sensitive),
-            )
+        annotation = field_annotation(field_info)
+        names_refs = names_stored_refs(annotation)
+        if names_refs:
+            _refuse_unreadable_position(name, annotation)
+        field = SettingsFieldInfo(
+            name=name,
+            env_var=_env_var(name, field_info, env_prefix, case_sensitive),
+            type=_schema_type(name, schema),
+            default=default,
+            required=required,
+            secret=secret,
+            description=field_info.description,
+            nested_group=None,
+            default_namespace_var=f"{TAI_DEFAULT_ENV_PREFIX}{default_key.upper()}" if default_key is not None else None,
+            reload_class=field_reload,
+            key_material=_is_key_material(field_info),
+            names_stored_refs=names_refs,
+            accepted_env_vars=_accepted_env_vars(name, field_info, env_prefix, case_sensitive),
         )
+        field._annotation = annotation
+        fields.append(field)
     info = SettingsClassInfo(
         name=cls.__name__,
         module=cls.__module__,

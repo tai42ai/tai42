@@ -1,14 +1,15 @@
 """The preset reference graph and the agent-name space.
 
 The one walk over a kwargs blob (every name it composes, as registry references), the
-uses / used_by maps every stored walk builds from it, and the routes bound to a preset.
+references a typed value and the settings name through it, the uses / used_by maps every
+stored walk builds from it, and the routes bound to a preset.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -16,6 +17,7 @@ from tai42_contract.agent.base import PresetSpec
 from tai42_contract.presets import PresetBody
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
+from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall, typed_stored_refs
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.model_refusals import refusals_text
@@ -23,7 +25,8 @@ from tai42_skeleton.operations.errors import BadRequestError, OperationFailedErr
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
 from tai42_skeleton.presets.definition import PresetDefinitionError, require_preset_description
 from tai42_skeleton.template.stored_names import stored_ids_named
-from tai42_skeleton.tools.template_slots import annotated_template_ids
+from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
+from tai42_skeleton.tools.template_slots import annotated_stored_refs
 
 logger = logging.getLogger(__name__)
 
@@ -212,9 +215,12 @@ def _extracted_entries[Entry](
 
 
 async def _template_references(
-    base: str, kwargs: dict[str, Any], site: str | None, place: str | None
+    base: str, kwargs: dict[str, Any], site: str | None, place: str | None, depth: int
 ) -> list[RegistryReference]:
-    """Leg (iv): the stored template ids the blob names, from the base's declared extractor, else its annotations."""
+    """Leg (iv): the names the blob's stored-reference slots hold: the base's declared extractor, else its annotations.
+
+    The annotations' tool calls are read over their tools (:func:`typed_references`).
+    """
     extractor = instance.app.tools.template_refs_extractor(base)
     if extractor is not None:
         entries = _extracted_entries(base, "template_refs", TemplateRef, extractor, kwargs, _joined(site, place))
@@ -222,13 +228,40 @@ async def _template_references(
             RegistryReference("stored id", entry.id, "template", _joined(site, place, entry.site)) for entry in entries
         ]
     try:
-        slots = await annotated_template_ids(base, kwargs)
+        items = await annotated_stored_refs(base, kwargs)
     except ValueError as exc:
         raise ReferenceShapeError(_at(_joined(site, place), str(exc))) from exc
+    return await typed_references(items, _joined(site, place), depth=depth)
+
+
+async def _tool_call_references(
+    tool: str, tool_kwargs: dict[str, Any], site: str | None, depth: int
+) -> list[RegistryReference]:
+    """A composed call: its tool, then every name the ``tool_kwargs`` it passes compose, over that tool."""
     return [
-        RegistryReference("stored id", template_id, "template", _joined(site, place, path))
-        for path, template_id in slots
+        RegistryReference("composed tool", tool, "tool", site),
+        *await kwargs_references(tool, tool_kwargs, "tool_kwargs", site, depth=depth + 1),
     ]
+
+
+async def typed_references(
+    items: Sequence[TemplatedTextAt | ToolCall], site: str | None, *, depth: int = 0
+) -> list[RegistryReference]:
+    """The references a typed walk's items name, each at its path under ``site``, in order.
+
+    Each stored id a templated text names is a template reference; a tool call is its tool and its
+    kwargs' own references.
+    """
+    refs: list[RegistryReference] = []
+    for item in items:
+        if isinstance(item, TemplatedTextAt):
+            refs.extend(
+                RegistryReference("stored id", resource_id, "template", _joined(site, item.path))
+                for resource_id in stored_ids_named(item.text)
+            )
+        else:
+            refs.extend(await _tool_call_references(item.tool, item.kwargs, _joined(site, item.path), depth))
+    return refs
 
 
 async def kwargs_references(
@@ -251,7 +284,8 @@ async def kwargs_references(
     - (ii) a base declaring a ``tool_refs`` extractor: each entry it yields, then the walk of
       the ``tool_kwargs`` that entry passes, over the entry's tool;
     - (iv) the stored template ids the blob names: the base's declared ``template_refs``
-      extractor when it has one, else the ``TemplatedText`` fields of its input annotations;
+      extractor when it has one, else the ``TemplatedText`` fields of its input annotations
+      and, over its tool, each tool call those annotations declare;
     - (iii) each inline preset's own ``fixed_kwargs``, over its own base.
 
     Raises ``ReferenceShapeError`` on a blob off a leg's shape (value-free text, prefixed
@@ -273,12 +307,9 @@ async def kwargs_references(
     if extractor is not None:
         for entry in _extracted_entries(base, "tool_refs", ComposedToolRef, extractor, kwargs, _joined(site, place)):
             chained = _joined(site, place, entry.site)
-            refs.append(RegistryReference("composed tool", entry.name, "tool", chained))
-            refs.extend(
-                await kwargs_references(entry.name, entry.tool_kwargs or {}, "tool_kwargs", chained, depth=depth + 1)
-            )
+            refs.extend(await _tool_call_references(entry.name, entry.tool_kwargs or {}, chained, depth))
 
-    refs.extend(await _template_references(base, kwargs, site, place))
+    refs.extend(await _template_references(base, kwargs, site, place, depth))
 
     for inline_place, preset in inline:
         refs.extend(
@@ -287,6 +318,25 @@ async def kwargs_references(
             )
         )
     return refs
+
+
+async def setting_references(setting: StoredRefSetting) -> list[RegistryReference]:
+    """Every name ``setting``'s value names, each at its path under the setting's field, in document order.
+
+    A value its type refuses raises the parse's ``ValidationError``; one the walk cannot read raises
+    ``ValueError`` naming the setting and each refused position; an extractor fault raises
+    ``ExtractorFaultError``.
+    """
+    value = TypeAdapter(setting.annotation).validate_json(setting.raw)
+    try:
+        return await typed_references(list(typed_stored_refs(value, "")), setting.site)
+    except ValueError as exc:
+        raise ValueError(f"setting {setting.env_var} is not a valid value: {exc}") from exc
+
+
+async def settings_references(env: Mapping[str, str]) -> list[tuple[StoredRefSetting, list[RegistryReference]]]:
+    """Each setting whose type can name stored files that ``env`` gives a value, with its references."""
+    return [(setting, await setting_references(setting)) for setting in stored_ref_settings(env)]
 
 
 async def kwargs_template_refs(tool: str, kwargs: Mapping[str, Any]) -> list[TemplateRef]:

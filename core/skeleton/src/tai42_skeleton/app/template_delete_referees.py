@@ -216,12 +216,14 @@ async def _role_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
 
 async def _settings_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
     from tai42_skeleton.config.service import ConfigService
-    from tai42_skeleton.template.stored_refs import settings_template_refs
+    from tai42_skeleton.operations.reference_check import as_template_ref
+    from tai42_skeleton.operations.reference_graph import settings_references
 
     settings = await ConfigService.from_app().read_deployment_settings("template_settings_referee")
     holders: list[ReferenceHolder] = []
-    for name, refs in settings_template_refs(settings):
-        holders += _holders(holder_kinds.SETTING, name, refs, ids)
+    for setting, refs in await settings_references(settings):
+        templates = [as_template_ref(ref) for ref in refs if ref.registry == "template"]
+        holders += _holders(holder_kinds.SETTING, setting.env_var, templates, ids)
     return holders
 
 

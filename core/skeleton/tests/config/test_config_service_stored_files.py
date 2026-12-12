@@ -21,7 +21,9 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from fastmcp.tools.function_tool import FunctionTool
 from tai42_contract.app import tai42_app
+from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
@@ -30,6 +32,7 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.tools.binding.surface import add_surface_tool, remove_surface_tool
 
 from .._deployment_env import recapture_deployment_env
 from .._fakes.caller_reach import bound_caller
@@ -37,7 +40,13 @@ from .._fakes.configuration_race import Pause, lower_to_private, race_lowering
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.stored_file_ownership import HeldMemoryRecords, MemoryStoredFileOwnership, install_over_staged_records
 from .._fakes.stored_settings import serve_stored_settings
-from .._fakes.templated_setting import OTHER_PROMPT_ENV, PROMPT_ENV, prompted_settings_registered
+from .._fakes.templated_setting import (
+    HANDLER_ENV,
+    OTHER_PROMPT_ENV,
+    PROMPT_ENV,
+    SHAPE_ENV,
+    prompted_settings_registered,
+)
 from .._worker_bus import disable_bus
 from .fake_pipeline import FakeConfigStore, _service
 
@@ -88,6 +97,176 @@ async def test_a_save_naming_a_file_shared_with_everyone_is_written(files: Memor
     await service.apply_env_change({PROMPT_ENV: _EVERYONE})
 
     assert store.env == {PROMPT_ENV: _EVERYONE}
+
+
+def _shaped(resource_id: str) -> str:
+    return json.dumps({"expr": {"content": "."}, "label": "l", "child": {"prompt": {"id": resource_id}}})
+
+
+async def test_a_save_naming_a_file_not_shared_with_everyone_inside_a_model_setting_is_refused_and_writes_nothing(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, admin, _bus = _service(store)
+
+    with pytest.raises(ValueError, match="not shared with everyone") as refused:
+        await service.apply_env_change({SHAPE_ENV: _shaped("x/private")})
+
+    assert str(refused.value) == _refusal(SHAPE_ENV, "x/private")
+    assert store.env_writes == []
+    assert admin.calls == 0
+
+
+async def test_a_save_naming_a_file_shared_with_everyone_inside_a_model_setting_is_written(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, _admin, _bus = _service(store)
+
+    await service.apply_env_change({SHAPE_ENV: _shaped("x/everyone")})
+
+    assert store.env == {SHAPE_ENV: _shaped("x/everyone")}
+
+
+def render_items(items: list[TemplatedText]) -> str:
+    """Render each item."""
+    return ""
+
+
+@pytest.fixture
+def served_tool() -> Iterator[None]:
+    """``render_items`` served on the app's tool surface for the test."""
+    add_surface_tool(instance.app._fast_mcp, FunctionTool.from_function(render_items))
+    try:
+        yield
+    finally:
+        remove_surface_tool(instance.app._fast_mcp, "render_items")
+
+
+def _handler(tool: str, resource_id: str) -> str:
+    return json.dumps({"tool": tool, "tool_kwargs": {"items": [{"id": resource_id}]}})
+
+
+@pytest.mark.usefixtures("served_tool")
+async def test_a_save_of_a_handler_whose_kwargs_name_a_file_not_shared_with_everyone_is_refused_and_writes_nothing(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, admin, _bus = _service(store)
+
+    with pytest.raises(ValueError, match="not shared with everyone") as refused:
+        await service.apply_env_change({HANDLER_ENV: _handler("render_items", "x/private")})
+
+    assert str(refused.value) == _refusal(HANDLER_ENV, "x/private")
+    assert store.env_writes == []
+    assert admin.calls == 0
+
+
+@pytest.mark.usefixtures("served_tool")
+async def test_a_save_of_a_handler_naming_a_tool_not_served_is_refused_naming_the_setting_and_the_tool(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, admin, _bus = _service(store)
+
+    with pytest.raises(ValueError, match="is not a registered tool") as refused:
+        await service.apply_env_change({HANDLER_ENV: _handler("ghost", "x/everyone")})
+
+    assert str(refused.value) == f"setting {HANDLER_ENV}: composed tool 'ghost' at handler is not a registered tool"
+    assert store.env_writes == []
+    assert admin.calls == 0
+
+
+@pytest.mark.usefixtures("served_tool")
+async def test_a_save_of_a_handler_whose_tool_is_served_and_whose_files_are_shared_with_everyone_is_written(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, _admin, _bus = _service(store)
+
+    await service.apply_env_change({HANDLER_ENV: _handler("render_items", "x/everyone")})
+
+    assert store.env == {HANDLER_ENV: _handler("render_items", "x/everyone")}
+
+
+# -- a stored value the platform can no longer read relieves nothing ---------------------------
+
+_VALIDATION_LOGGER = "tai42_skeleton.config.service.validation"
+
+
+def render_one(items: TemplatedText) -> str:
+    """Render one item."""
+    return ""
+
+
+@pytest.fixture
+def reshaped_tool() -> Iterator[None]:
+    """``render_items`` served with an input of another shape than the one a stored handler value was written for."""
+    add_surface_tool(instance.app._fast_mcp, FunctionTool.from_function(render_one, name="render_items"))
+    try:
+        yield
+    finally:
+        remove_surface_tool(instance.app._fast_mcp, "render_items")
+
+
+def _reshaped_handler(resource_id: str) -> str:
+    return json.dumps({"tool": "render_items", "tool_kwargs": {"items": {"id": resource_id}}})
+
+
+@pytest.mark.usefixtures("reshaped_tool")
+@pytest.mark.parametrize(
+    "new_value",
+    [_reshaped_handler("x/everyone"), json.dumps({"expr": {"id": "x/everyone"}})],
+    ids=["a-valid-replacement", "one-clearing-the-tool"],
+)
+async def test_a_save_over_a_handler_value_its_tool_no_longer_reads_is_written(
+    files: MemoryStoredFileOwnership, caplog: pytest.LogCaptureFixture, new_value: str
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={HANDLER_ENV: _handler("render_items", "x/everyone")})
+    service, _admin, _bus = _service(store)
+
+    with caplog.at_level(logging.WARNING, logger=_VALIDATION_LOGGER):
+        await service.apply_env_change({HANDLER_ENV: new_value})
+
+    assert store.env == {HANDLER_ENV: new_value}
+    (record,) = [record for record in caplog.records if record.name == _VALIDATION_LOGGER]
+    assert record.getMessage() == (
+        f"setting {HANDLER_ENV}: its stored value no longer reads, so every file the new value names is checked"
+    )
+
+
+@pytest.mark.usefixtures("reshaped_tool")
+async def test_a_save_over_an_unreadable_value_naming_its_file_again_is_refused(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={HANDLER_ENV: _handler("render_items", "x/named")})
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ValueError, match="not shared with everyone") as refused:
+        await service.apply_env_change({HANDLER_ENV: _reshaped_handler("x/named")})
+
+    assert str(refused.value) == _refusal(HANDLER_ENV, "x/named")
+    assert store.env_writes == []
+
+
+async def test_a_save_over_a_stored_value_its_type_refuses_is_written(files: MemoryStoredFileOwnership) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={PROMPT_ENV: "hello"})
+    service, _admin, _bus = _service(store)
+
+    await service.apply_env_change({PROMPT_ENV: _EVERYONE})
+
+    assert store.env == {PROMPT_ENV: _EVERYONE}
+
+
+async def test_a_save_keeping_a_file_its_stored_value_names_is_written(files: MemoryStoredFileOwnership) -> None:
+    stored = json.dumps({"expr": {"id": "x/private"}, "label": "a"})
+    changed = json.dumps({"expr": {"id": "x/private"}, "label": "b"})
+    store = FakeConfigStore(manifest={"mcp": []}, env={SHAPE_ENV: stored})
+    service, _admin, _bus = _service(store)
+
+    await service.apply_env_change({SHAPE_ENV: changed})
+
+    assert store.env == {SHAPE_ENV: changed}
 
 
 async def test_every_setting_naming_such_a_file_is_named_in_one_refusal(files: MemoryStoredFileOwnership) -> None:
@@ -249,7 +428,7 @@ async def test_a_save_setting_a_value_that_is_no_templated_text_is_refused_namin
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, _bus = _service(store)
 
-    with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a templated text: "):
+    with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a valid value: "):
         await service.apply_env_change({PROMPT_ENV: _MALFORMED})
 
     assert store.env_writes == []
@@ -262,10 +441,28 @@ async def test_a_save_setting_a_malformed_templated_text_is_refused_naming_the_r
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, _bus = _service(store)
 
-    refusal = f"setting {PROMPT_ENV} is not a templated text: content: Input should be a valid string"
+    refusal = f"setting {PROMPT_ENV} is not a valid value: content: Input should be a valid string"
     with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
         await service.apply_env_change({PROMPT_ENV: '{"content": 7, "kwargs": {"token": "s3cr3t"}}'})
 
+    assert store.env_writes == []
+    assert admin.calls == 0
+
+
+async def test_a_save_setting_a_model_value_its_type_refuses_is_refused_naming_each_position_never_the_value(
+    files: MemoryStoredFileOwnership,
+) -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, admin, _bus = _service(store)
+
+    raw = json.dumps({"child": {"prompt": {"id": "x/a", "content": "x/hidden"}}, "label": ["x/label"]})
+    with pytest.raises(ValueError, match=f"^setting {SHAPE_ENV} is not a valid value: ") as refused:
+        await service.apply_env_change({SHAPE_ENV: raw})
+
+    text = str(refused.value)
+    assert "label: Input should be a valid string" in text
+    assert "child.prompt: Value error, a templated text takes 'content' or 'id', not both" in text
+    assert "x/label" not in text
     assert store.env_writes == []
     assert admin.calls == 0
 

@@ -3,23 +3,28 @@ as a plain-data group. Extraction honors aliases, marks secrets, emits each
 default in its JSON form (none for a default without one), and references
 nested settings as their own group."""
 
+import dataclasses
 import enum
 import json
+import re
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, ClassVar, cast
+from typing import Annotated, Any, ClassVar, TypedDict, cast
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, SecretStr
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, Json, SecretStr, StringConstraints
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ToolKwargsOf
 
 from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.settings import (
     KeyMaterial,
     ReloadClass,
     SettingsClassInfo,
+    SettingsFieldInfo,
     TaiBaseSettings,
     bind_respawn_class_env,
     bind_unbound_respawn_class_env,
@@ -557,9 +562,9 @@ def test_a_templated_text_field_is_marked_and_a_plain_field_is_not():
         required_prompt: TemplatedText
         note: str = "n"
 
-    assert _field("PromptedSettings", "prompt").templated_text is True
-    assert _field("PromptedSettings", "required_prompt").templated_text is True
-    assert _field("PromptedSettings", "note").templated_text is False
+    assert _field("PromptedSettings", "prompt").names_stored_refs is True
+    assert _field("PromptedSettings", "required_prompt").names_stored_refs is True
+    assert _field("PromptedSettings", "note").names_stored_refs is False
 
 
 def test_a_nested_group_reference_is_not_a_templated_text():
@@ -573,26 +578,348 @@ def test_a_nested_group_reference_is_not_a_templated_text():
 
         child: PromptedChild = Field(default_factory=PromptedChild)
 
-    assert _field("PromptedParent", "child").templated_text is False
-    assert _field("PromptedChild", "prompt").templated_text is True
+    assert _field("PromptedParent", "child").names_stored_refs is False
+    assert _field("PromptedChild", "prompt").names_stored_refs is True
 
 
 class _Wrapped(BaseModel):
     prompt: TemplatedText
 
 
+class _WrappedBesidePlain(BaseModel):
+    prompt: TemplatedText | None = None
+    label: str = "l"
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
 @pytest.mark.parametrize(
     "annotation",
-    [list[TemplatedText], dict[str, TemplatedText], _Wrapped, _Wrapped | None, TemplatedText | list[TemplatedText]],
-    ids=["list", "dict", "model", "optional-model", "union-with-list"],
+    [
+        list[TemplatedText],
+        Sequence[TemplatedText],
+        dict[str, TemplatedText],
+        _Wrapped,
+        _Wrapped | None,
+        TemplatedText | list[TemplatedText],
+        _WrappedBesidePlain,
+    ],
+    ids=["list", "sequence", "dict", "model", "optional-model", "union-with-list", "model-with-a-plain-sibling"],
 )
-def test_a_templated_text_nested_in_another_shape_is_refused_at_registration(annotation):
-    with pytest.raises(ValueError, match=r"field 'prompts' .*templated text"):
+def test_a_templated_text_nested_in_another_shape_marks_the_field_as_holding_one(annotation):
+    class NestedPromptSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="NESTEDPROMPT_")
 
-        class NestedPromptSettings(TaiBaseSettings):
-            model_config = SettingsConfigDict(env_prefix="NESTEDPROMPT_")
+        prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
+
+    field = _field("NestedPromptSettings", "prompts")
+    assert field.names_stored_refs is True
+    assert field.annotation == (annotation | None)
+
+
+class _Open(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    prompt: TemplatedText
+
+
+class _UntypedBeside(BaseModel):
+    prompt: TemplatedText
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class _AnyBeside(BaseModel):
+    prompt: TemplatedText
+    payload: Any = Field(default=None, description="free-form")
+
+
+class _AnyWithExtraBeside(BaseModel):
+    prompt: TemplatedText
+    payload: Any = Field(default=None, json_schema_extra={"x-ui": "code"})
+
+
+class _JsonBeside(BaseModel):
+    prompt: TemplatedText
+    payload: Json[Any] = None
+
+
+class _BareJsonBeside(BaseModel):
+    prompt: TemplatedText
+    payload: Json = None
+
+
+def _refused(annotation: Any, position: str, fault: str) -> None:
+    refusal = f"field 'prompts' names stored files and its position {position!r} {fault}"
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class UnreadPromptSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="UNREADPROMPT_")
 
             prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
+
+
+_UNTYPED = "takes a value of no declared type, so the stored files it names cannot be read; declare its type"
+
+
+@pytest.mark.parametrize(
+    ("annotation", "position"),
+    [
+        (TemplatedText | dict[str, Any], "prompts.*"),
+        (TemplatedText | dict[Annotated[str, StringConstraints(pattern="^p")], Any], "prompts.*"),
+        (TemplatedText | Any, "prompts"),
+        (TemplatedText | list[Any], "prompts[]"),
+        (_UntypedBeside, "prompts.params.*"),
+        (_AnyBeside, "prompts.payload"),
+        (_AnyWithExtraBeside, "prompts.payload"),
+        (_JsonBeside, "prompts.payload"),
+        (dict[str, _UntypedBeside], "prompts.*.params.*"),
+    ],
+    ids=[
+        "mapping-of-any",
+        "patterned-mapping-of-any",
+        "any",
+        "list-of-any",
+        "model-field-mapping-of-any",
+        "model-field-of-any",
+        "model-field-of-any-with-a-schema-extra",
+        "model-field-of-json-any",
+        "mapping-of-such-a-model",
+    ],
+)
+def test_a_field_holding_a_templated_text_beside_an_untyped_position_is_refused_naming_it(annotation, position):
+    _refused(annotation, position, _UNTYPED)
+
+
+@dataclasses.dataclass
+class _DataclassHolder:
+    prompt: TemplatedText
+
+
+class _TypedDictHolder(TypedDict):
+    prompt: TemplatedText
+
+
+_UNREAD_KIND = (
+    "takes a value of a kind the platform does not read; declare it a templated text, a model, a list, a tuple, "
+    "a typed mapping or a scalar"
+)
+
+
+@pytest.mark.parametrize(
+    ("annotation", "position"),
+    [
+        (_DataclassHolder | TemplatedText, "prompts"),
+        (_TypedDictHolder | TemplatedText, "prompts"),
+        (TemplatedText | set[str], "prompts"),
+        (TemplatedText | dict, "prompts"),
+        (_BareJsonBeside, "prompts.payload"),
+    ],
+    ids=["dataclass", "typed-dict", "set", "bare-mapping", "model-field-of-bare-json"],
+)
+def test_a_field_holding_a_templated_text_beside_a_kind_the_platform_does_not_read_is_refused_naming_it(
+    annotation, position
+):
+    _refused(annotation, position, _UNREAD_KIND)
+
+
+def test_a_field_holding_a_model_that_allows_extra_fields_is_refused_naming_it():
+    _refused(
+        _Open,
+        "prompts",
+        "admits fields of no declared type, so the stored files they name cannot be read; declare its fields",
+    )
+
+
+@pytest.mark.parametrize(
+    "annotation", [TemplatedText | dict[str, str], TemplatedText | list[int]], ids=["mapping-of-str", "list-of-int"]
+)
+def test_a_typed_position_beside_a_templated_text_is_accepted_and_flagged(annotation):
+    class TypedPromptSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="TYPEDPROMPT_")
+
+        prompts: annotation | None = None  # pyright: ignore[reportInvalidTypeForm]
+
+    assert _field("TypedPromptSettings", "prompts").names_stored_refs is True
+
+
+def test_an_untyped_field_naming_no_stored_reference_registers_unflagged():
+    class UntypedSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="UNTYPED_")
+
+        params: dict[str, Any] | None = None
+
+    assert _field("UntypedSettings", "params").names_stored_refs is False
+
+
+class _Handler(BaseModel):
+    expr: TemplatedText | None = None
+    tool: str | None = None
+    tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("tool")] = Field(default_factory=dict)
+
+
+class _UnmarkedHandler(BaseModel):
+    expr: TemplatedText | None = None
+    tool: str | None = None
+    tool_kwargs: dict[str, Any] = Field(default_factory=dict)
+
+
+class _CallOnly(BaseModel):
+    tool: str
+    tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("tool")] = Field(default_factory=dict)
+
+
+class _NoSibling(BaseModel):
+    expr: TemplatedText | None = None
+    tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("tool")] = Field(default_factory=dict)
+
+
+class _NumberSibling(BaseModel):
+    tool: int = 0
+    tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("tool")] = Field(default_factory=dict)
+
+
+def test_a_templated_text_beside_tool_kwargs_declared_for_their_tool_registers_marked():
+    class HandlerSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="HANDLER_")
+
+        handler: _Handler | None = None
+
+    assert _field("HandlerSettings", "handler").names_stored_refs is True
+
+
+def test_the_same_tool_kwargs_undeclared_are_refused_naming_the_position():
+    refusal = (
+        "field 'handler' names stored files and its position 'handler.tool_kwargs.*' takes a value of no declared "
+        "type, so the stored files it names cannot be read; declare its type"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class UnmarkedHandlerSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="UNMARKEDHANDLER_")
+
+            handler: _UnmarkedHandler | None = None
+
+
+def test_a_field_whose_only_stored_reference_is_a_declared_tool_call_is_marked():
+    class CallSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="CALL_")
+
+        call: _CallOnly | None = None
+
+    assert _field("CallSettings", "call").names_stored_refs is True
+
+
+@pytest.mark.parametrize("shape", [_NoSibling, _NumberSibling], ids=["absent", "not-a-string"])
+def test_tool_kwargs_whose_named_sibling_is_no_string_field_are_refused_naming_the_field(shape):
+    refusal = (
+        "field 'handler' names stored files and its position 'handler.tool_kwargs' takes the kwargs of the tool "
+        "its sibling 'tool' names, and that sibling is no string field, so the stored files it names cannot be "
+        "read; declare 'tool' a string field beside it"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class BadSiblingSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="BADSIBLING_")
+
+            handler: shape | None = None  # pyright: ignore[reportInvalidTypeForm]
+
+
+class _AliasedSibling(BaseModel):
+    tool: str | None = Field(default=None, alias="toolName")
+    tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("tool")] = Field(default_factory=dict)
+
+
+class _AliasNamedSibling(BaseModel):
+    tool: str | None = Field(default=None, alias="toolName")
+    tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("toolName")] = Field(default_factory=dict)
+
+
+class _NullableMarked(BaseModel):
+    tool: str | None = None
+    tool_kwargs: Annotated[dict[str, Any] | None, ToolKwargsOf("tool")] = None
+
+
+@pytest.mark.parametrize("shape", [_AliasedSibling, _NullableMarked], ids=["aliased-sibling", "nullable-mapping"])
+def test_tool_kwargs_declared_for_a_string_sibling_by_its_field_name_register_marked(shape):
+    class PairedSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="PAIRED_")
+
+        handler: shape | None = None  # pyright: ignore[reportInvalidTypeForm]
+
+    assert _field("PairedSettings", "handler").names_stored_refs is True
+
+
+def test_tool_kwargs_naming_their_sibling_by_its_alias_are_refused_naming_the_field():
+    refusal = (
+        "field 'handler' names stored files and its position 'handler.tool_kwargs' takes the kwargs of the tool "
+        "its sibling 'toolName' names, and that sibling is no string field, so the stored files it names cannot be "
+        "read; declare 'toolName' a string field beside it"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class AliasNamedSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="ALIASNAMED_")
+
+            handler: _AliasNamedSibling | None = None
+
+
+class _MarkedText(BaseModel):
+    tool: str | None = None
+    tool_kwargs: Annotated[str, ToolKwargsOf("tool")] = ""
+
+
+def test_tool_kwargs_marked_on_a_field_that_is_no_mapping_are_refused_naming_the_field():
+    refusal = (
+        "field 'handler' names stored files and its position 'handler.tool_kwargs' carries the tool-kwargs mark "
+        "on a field that is no mapping, so the stored files it names cannot be read; declare it a mapping"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class MarkedTextSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="MARKEDTEXT_")
+
+            handler: _MarkedText | None = None
+
+
+class _OptionalMarked(BaseModel):
+    tool: str | None = None
+    tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("tool")] | None = None
+
+
+def test_tool_kwargs_marked_inside_a_union_are_refused_naming_the_position():
+    refusal = (
+        "field 'handler' names stored files and its position 'handler.tool_kwargs' carries the tool-kwargs mark "
+        "inside its type rather than on the whole field, so the stored files it names cannot be read; mark the "
+        "whole field's type"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class OptionalMarkedSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="OPTIONALMARKED_")
+
+            handler: _OptionalMarked | None = None
+
+
+def test_a_tool_call_pair_declared_on_a_settings_class_itself_is_refused_naming_the_kwargs():
+    refusal = (
+        "field 'tool_kwargs' names stored files and its position 'tool_kwargs' carries the tool-kwargs mark on a "
+        "value read on its own, with no tool field beside it, so the stored files it names cannot be read; hold "
+        "the tool and its kwargs as two fields of one model"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
+
+        class TopPairSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="TOPPAIR_")
+
+            tool: str | None = None
+            tool_kwargs: Annotated[dict[str, Any], ToolKwargsOf("tool")] = Field(default_factory=dict)
+
+
+def test_a_field_info_no_extraction_made_carries_no_annotation():
+    info = SettingsFieldInfo(
+        name="prompt", env_var="P", type="object", required=False, secret=False, accepted_env_vars=["P"]
+    )
+    with pytest.raises(RuntimeError, match="settings field 'prompt' carries no type annotation"):
+        _ = info.annotation
 
 
 def test_reload_override_on_optional_field_is_honored():

@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-from pydantic import ValidationError
 from tai42_contract.conversations import ApiConversationRoute
 from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.interactions import ParkableDoorMixin
@@ -13,16 +12,24 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.template.stored_refs import (
-    TemplatedSetting,
+    StoredRefSetting,
     condition_template_refs,
     door_contract_template_refs,
     hook_template_refs,
     route_template_refs,
-    settings_template_refs,
-    templated_settings,
+    stored_ref_settings,
 )
 
-from .._fakes.templated_setting import OTHER_PROMPT_ENV, PARENT_ENV, PROMPT_ENV, prompted_settings_registered
+from .._fakes.templated_setting import (
+    HANDLER_ENV,
+    OTHER_PROMPT_ENV,
+    PARENT_ENV,
+    PROMPT_ENV,
+    SHAPE_ENV,
+    HandlerShape,
+    PromptShape,
+    prompted_settings_registered,
+)
 
 _DOOR_SITES = ["start_expr", "cancel_expr", "resume_expr", "extras_expr"]
 
@@ -111,52 +118,33 @@ def _prompted() -> Iterator[None]:
         yield
 
 
-def _prompt_refs(env: dict[str, str]) -> list[tuple[str, list[TemplateRef]]]:
-    return [(name, refs) for name, refs in settings_template_refs(env) if name in (PROMPT_ENV, OTHER_PROMPT_ENV)]
+_FAKE_ENVS = (PROMPT_ENV, OTHER_PROMPT_ENV, SHAPE_ENV, HANDLER_ENV)
+
+
+def _prompt_settings(env: dict[str, str]) -> list[StoredRefSetting]:
+    return [setting for setting in stored_ref_settings(env) if setting.env_var in _FAKE_ENVS]
 
 
 @pytest.mark.usefixtures("_prompted")
-def test_the_settings_reader_answers_each_templated_text_setting_by_its_env_var() -> None:
-    env = {PROMPT_ENV: '{"id": "x/a"}', OTHER_PROMPT_ENV: '{"content": "{% include \'x/b\' %}"}'}
-    assert _prompt_refs(env) == [
-        (PROMPT_ENV, [TemplateRef(id="x/a", site="prompt")]),
-        (OTHER_PROMPT_ENV, [TemplateRef(id="x/b", site="other_prompt")]),
-    ]
-
-
-@pytest.mark.usefixtures("_prompted")
-def test_the_settings_reader_reads_a_field_under_its_nesting_group_s_json_name() -> None:
-    env = {PARENT_ENV: '{"prompt": {"id": "x/a"}}'}
-    assert _prompt_refs(env) == [(PROMPT_ENV, [TemplateRef(id="x/a", site="prompt")])]
-
-
-@pytest.mark.usefixtures("_prompted")
-def test_the_settings_reader_answers_nothing_for_an_unset_or_inline_setting() -> None:
-    assert _prompt_refs({}) == []
-    assert _prompt_refs({PROMPT_ENV: '{"content": "Summarize."}'}) == []
-
-
-@pytest.mark.usefixtures("_prompted")
-def test_the_settings_reader_raises_the_parse_s_error_over_a_malformed_value() -> None:
-    with pytest.raises(ValidationError, match="takes 'content' or 'id', not both"):
-        settings_template_refs({PROMPT_ENV: '{"id": "x/a", "content": ".a"}'})
-
-
-def _prompt_settings(env: dict[str, str]) -> list[TemplatedSetting]:
-    return [setting for setting in templated_settings(env) if setting.env_var in (PROMPT_ENV, OTHER_PROMPT_ENV)]
-
-
-@pytest.mark.usefixtures("_prompted")
-def test_the_templated_settings_are_each_set_field_s_env_var_site_and_raw_value_unparsed() -> None:
-    env = {PROMPT_ENV: "hello", OTHER_PROMPT_ENV: '{"id": "x/b"}'}
+def test_the_settings_naming_stored_files_are_each_set_field_s_env_var_site_and_raw_value_unparsed() -> None:
+    env = {
+        PROMPT_ENV: "hello",
+        OTHER_PROMPT_ENV: '{"id": "x/b"}',
+        SHAPE_ENV: '{"label": "z"}',
+        HANDLER_ENV: '{"tool": "t"}',
+    }
     assert _prompt_settings(env) == [
-        TemplatedSetting(env_var=PROMPT_ENV, site="prompt", raw="hello"),
-        TemplatedSetting(env_var=OTHER_PROMPT_ENV, site="other_prompt", raw='{"id": "x/b"}'),
+        StoredRefSetting(env_var=PROMPT_ENV, site="prompt", raw="hello", annotation=TemplatedText | None),
+        StoredRefSetting(
+            env_var=OTHER_PROMPT_ENV, site="other_prompt", raw='{"id": "x/b"}', annotation=TemplatedText | None
+        ),
+        StoredRefSetting(env_var=SHAPE_ENV, site="shape", raw='{"label": "z"}', annotation=PromptShape | None),
+        StoredRefSetting(env_var=HANDLER_ENV, site="handler", raw='{"tool": "t"}', annotation=HandlerShape | None),
     ]
 
 
 @pytest.mark.usefixtures("_prompted")
-def test_the_templated_settings_read_a_field_under_its_nesting_group() -> None:
+def test_the_settings_naming_stored_files_read_a_field_under_its_nesting_group() -> None:
     (setting,) = _prompt_settings({PARENT_ENV: '{"prompt": {"id": "x/a"}}'})
     assert (setting.env_var, setting.site) == (PROMPT_ENV, "prompt")
     assert TemplatedText.model_validate_json(setting.raw) == TemplatedText(id="x/a")

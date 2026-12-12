@@ -1,30 +1,31 @@
-"""Where the input a run of a tool validates can hold a ``TemplatedText``, and the stored ids it names.
+"""Where the input a run of a tool validates can name stored references, and the stored ids and tool calls it names.
 
 The annotations are the ones the run validates against: a registered agent's ``ToolInput``
 fields, constraints included, else the resolved signature of a registered ``FunctionTool``
 (an extension branch's own included). A tool with no Python input to read, or a name the
-registry does not serve, answers ``None`` and names no id.
+registry does not serve, answers ``None`` and names nothing.
 """
 
 from __future__ import annotations
 
-import types
-from collections.abc import Iterator, Mapping, Sequence
-from typing import Annotated, Any, Union, get_args, get_origin
+from collections.abc import Mapping
+from typing import Any
 
 from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.function_tool import FunctionTool
-from pydantic import BaseModel, TypeAdapter, ValidationError
-from tai42_contract.template import TemplatedText
+from pydantic import TypeAdapter, ValidationError
+from tai42_kit.typed_stored_refs import (
+    TemplatedTextAt,
+    ToolCall,
+    field_annotation,
+    field_names_stored_refs,
+    field_stored_refs,
+)
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.model_refusals import refusals_text
-from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _resolved_signature
-
-_SEQUENCE_ORIGINS = frozenset({list, tuple, set, frozenset, Sequence})
-_MAPPING_ORIGINS = frozenset({dict, Mapping})
 
 
 async def tool_input_annotations(tool: str) -> Mapping[str, Any] | None:
@@ -34,13 +35,7 @@ async def tool_input_annotations(tool: str) -> Mapping[str, Any] | None:
     """
     agent = instance.app.agents.all_agents().get(tool)
     if agent is not None:
-        annotations: dict[str, Any] = {}
-        for name, field in agent.ToolInput.model_fields.items():
-            annotation: Any = field.annotation
-            for meta in field.metadata:
-                annotation = Annotated[annotation, meta]
-            annotations[name] = annotation
-        return annotations
+        return {name: field_annotation(field) for name, field in agent.ToolInput.model_fields.items()}
     try:
         bound = await instance.app.tools.get_tool(tool)
     except UnknownToolError:
@@ -55,64 +50,42 @@ async def tool_input_annotations(tool: str) -> Mapping[str, Any] | None:
     }
 
 
-def _can_hold(annotation: Any, seen: set[type[BaseModel]]) -> bool:
-    """Whether a value of ``annotation`` can hold a ``TemplatedText`` at any depth."""
-    if isinstance(annotation, type) and issubclass(annotation, TemplatedText):
-        return True
-    origin = get_origin(annotation)
-    args = get_args(annotation)
-    if origin is Annotated:
-        return _can_hold(args[0], seen)
-    if origin is Union or origin is types.UnionType:
-        return any(_can_hold(arg, seen) for arg in args)
-    if origin in _SEQUENCE_ORIGINS:
-        return any(_can_hold(arg, seen) for arg in args if arg is not Ellipsis)
-    if origin in _MAPPING_ORIGINS:
-        return len(args) == 2 and _can_hold(args[1], seen)
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        if annotation in seen:
-            return False
-        seen.add(annotation)
-        return any(_can_hold(field.annotation, seen) for field in annotation.model_fields.values())
-    return False
+async def annotated_stored_refs(tool: str, kwargs: Mapping[str, Any]) -> list[TemplatedTextAt | ToolCall]:
+    """Every templated text and tool call ``kwargs`` holds through ``tool``'s input annotations.
 
-
-def _stored_ids(value: Any, path: str) -> Iterator[tuple[str, str]]:
-    if isinstance(value, TemplatedText):
-        for resource_id in stored_ids_named(value):
-            yield path, resource_id
-    elif isinstance(value, BaseModel):
-        for name in type(value).model_fields:
-            yield from _stored_ids(getattr(value, name), f"{path}.{name}")
-    elif isinstance(value, (list, tuple)):
-        for i, item in enumerate(value):
-            yield from _stored_ids(item, f"{path}[{i}]")
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            yield from _stored_ids(item, f"{path}.{key}")
-
-
-async def annotated_template_ids(tool: str, kwargs: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """``(path, id)`` of every stored id a ``TemplatedText`` in ``kwargs`` names, in field then document order.
-
-    Reads only the fields whose annotation can hold a ``TemplatedText``; raises ``ValueError`` naming the
-    field, quoting no value, for a value that annotation refuses.
+    In field, then document order. The kwargs are read as the record of the tool's input, so a tool
+    call declared on the input's own fields is read with its tool sibling. Reads only the fields
+    given whose annotation names a stored reference. A tool call the input declares that the
+    platform cannot read — a mark inside a type, a marked field that is no mapping, a sibling absent
+    or no string field — is refused before any value is read, as ``ValueError``
+    "<field> of tool <tool> cannot be read: <position> <fault>". A value the annotation refuses,
+    kwargs given with no tool, or a tool sibling holding no tool name is ``ValueError``
+    "<field> is not a valid value for tool <tool>: …", quoting no value.
     """
-    annotations = await tool_input_annotations(tool)
-    if annotations is None:
+    fields = await tool_input_annotations(tool)
+    if fields is None:
         return []
-    ids: list[tuple[str, str]] = []
-    for name, annotation in annotations.items():
-        if name not in kwargs or not _can_hold(annotation, set()):
+    values: dict[str, Any] = dict(kwargs)
+    refs: list[TemplatedTextAt | ToolCall] = []
+    for name, annotation in fields.items():
+        if name not in kwargs:
             continue
         try:
-            value = TypeAdapter(annotation).validate_python(kwargs[name])
+            names_refs = field_names_stored_refs(fields, name)
+        except ValueError as exc:
+            raise ValueError(f"{name} of tool {tool!r} cannot be read: {exc}") from exc
+        if not names_refs:
+            continue
+        try:
+            values[name] = TypeAdapter(annotation).validate_python(kwargs[name])
+            refs.extend(field_stored_refs(fields, values, name, ""))
         except ValidationError as exc:
             raise ValueError(
                 f"{name} is not a valid value for tool {tool!r}: {refusals_text(annotation, exc)}"
             ) from exc
-        ids.extend(_stored_ids(value, name))
-    return ids
+        except ValueError as exc:
+            raise ValueError(f"{name} is not a valid value for tool {tool!r}: {exc}") from exc
+    return refs
 
 
-__all__ = ["annotated_template_ids", "tool_input_annotations"]
+__all__ = ["annotated_stored_refs", "tool_input_annotations"]

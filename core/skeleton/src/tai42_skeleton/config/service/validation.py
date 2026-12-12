@@ -11,12 +11,12 @@ apply window covers the retire's drain floor) against the post-change env.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
-from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
@@ -48,10 +48,12 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import distribution_map_or_refusal
 from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
 from tai42_skeleton.model_refusals import refusals_text
+from tai42_skeleton.operations.reference_check import as_template_ref, reference_fault_lines
+from tai42_skeleton.operations.reference_graph import setting_references
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_env_write
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.sub_mcp.settings import SubMcpSettings
-from tai42_skeleton.template.stored_refs import setting_template_refs, templated_settings
+from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import tool_surface_generation
 
@@ -65,7 +67,9 @@ if TYPE_CHECKING:
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
-    from tai42_skeleton.template.stored_refs import TemplatedSetting
+    from tai42_skeleton.operations.reference_check import RegistryReference
+
+logger = logging.getLogger(__name__)
 
 #: The name a settings write's hold of the stored files its env names is released under.
 STORED_FILES_HOLD: Final = "the stored files' records hold"
@@ -149,16 +153,35 @@ def _extension_combos(manifest: Manifest) -> Iterator[tuple[str, str, list[Exten
             yield f"api_tools.extensions[{tool}][{index}]", tool, combo
 
 
-def _setting_refs(setting: TemplatedSetting) -> list[TemplateRef]:
-    """The stored ids ``setting`` names.
+async def _setting_references(setting: StoredRefSetting) -> list[RegistryReference]:
+    """Every name ``setting``'s value names (:func:`setting_references`).
 
-    A value that is no templated text raises ``ValueError`` naming the setting and each refusal, quoting no value.
+    A value its type refuses, or one the walk cannot read, raises ``ValueError`` naming the setting
+    and each refusal, quoting no value.
     """
     try:
-        return setting_template_refs(setting)
+        return await setting_references(setting)
     except ValidationError as exc:
-        refusals = refusals_text(TemplatedText, exc)
-        raise ValueError(f"setting {setting.env_var} is not a templated text: {refusals}") from exc
+        refusals = refusals_text(setting.annotation, exc)
+        raise ValueError(f"setting {setting.env_var} is not a valid value: {refusals}") from exc
+
+
+async def _relieved_names(before: StoredRefSetting) -> set[str]:
+    """The stored ids a setting's current value names, which a write of the setting is not re-checked for.
+
+    A current value the platform can no longer read (its type refuses it, the walk cannot read it,
+    a tool it names no longer reads its kwargs) relieves nothing: every file the new value names is
+    checked, and the result is correct without the relief. An extractor fault propagates.
+    """
+    try:
+        refs = await setting_references(before)
+    except ValueError:
+        logger.warning(
+            "setting %s: its stored value no longer reads, so every file the new value names is checked",
+            before.env_var,
+        )
+        return set()
+    return {ref.name for ref in refs if ref.registry == "template"}
 
 
 @dataclass(frozen=True, eq=False)
@@ -400,24 +423,37 @@ class _ValidationMixin(_ConfigServiceBase):
         """Hold the stored files a write making the env ``after`` newly names; refuse one not shared with everyone.
 
         ``after`` is read against the env the stored env converges to now. Change-aware per
-        setting: one whose raw value the write leaves as it is is not read; one it changes is read
-        for the files ``after`` names that the current value does not, so carrying a setting the
-        hosting layer set naming a file not shared with everyone is not refused. Raises
+        setting: one whose raw value the write leaves as it is is not read; one it changes has every
+        tool its value names resolved on the registry, an unserved one refused naming the setting,
+        and is read for the files ``after`` names that the current value does not, so carrying a
+        setting the hosting layer set naming a file not shared with everyone is not refused; a current
+        value the platform can no longer read relieves nothing, so every file ``after`` names there is
+        checked. Raises
         ``ValueError`` before anything is written. The hold is the write exclusion ``span``'s, named
         :data:`STORED_FILES_HOLD`, so the records are held through the env's persist and released
         with the exclusion, after it; a release that fails after the persist is the exclusion's
         recorded release failure under that name.
         """
-        current = {setting.env_var: setting for setting in templated_settings(self.effective_env({}, ownership))}
+        current = {setting.env_var: setting for setting in stored_ref_settings(self.effective_env({}, ownership))}
         named: list[tuple[str, list[TemplateRef]]] = []
-        for setting in templated_settings(after):
+        unresolved: list[str] = []
+        for setting in stored_ref_settings(after):
             before = current.get(setting.env_var)
             if before is not None and before.raw == setting.raw:
                 continue
-            named_before = {ref.id for ref in _setting_refs(before)} if before is not None else set()
-            new_refs = [ref for ref in _setting_refs(setting) if ref.id not in named_before]
+            refs = await _setting_references(setting)
+            unresolved += [
+                f"setting {setting.env_var}: {line}"
+                for line in await reference_fault_lines(ref for ref in refs if ref.registry != "template")
+            ]
+            named_before = await _relieved_names(before) if before is not None else set()
+            new_refs = [
+                as_template_ref(ref) for ref in refs if ref.registry == "template" and ref.name not in named_before
+            ]
             if new_refs:
                 named.append((f"setting {setting.env_var}", new_refs))
+        if unresolved:
+            raise ValueError("\n".join(unresolved))
         await span.hold(STORED_FILES_HOLD, hold_files_shared_with_everyone(named, ValueError))
 
     async def validate_profile_env(self, profile_env: dict[str, str], ownership: DeploymentOwnership) -> None:

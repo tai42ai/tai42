@@ -36,7 +36,7 @@ from tai42_skeleton.tools.holder_kinds import HolderKind
 
 from .._fakes.caller_reach import bound_caller
 from .._fakes.stored_settings import serve_stored_settings
-from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
+from .._fakes.templated_setting import HANDLER_ENV, PROMPT_ENV, SHAPE_ENV, prompted_settings_registered
 from .._process_app import run_in_app_context
 from ..template._manager_fixtures import _manager
 
@@ -50,6 +50,11 @@ _MANIFEST = {
     "tools": [
         {"title": "fx", "module": "tests.presets._fixtures", "include": ["echo"], "extensions": {"echo": [["jqpass"]]}}
     ],
+}
+
+
+_SLOTS_MANIFEST = {
+    "tools": [{"title": "slots", "module": "tests.tools._template_slot_fixtures", "include": ["render_items"]}],
 }
 
 
@@ -473,6 +478,31 @@ async def test_the_setting_referee_reads_every_templated_text_setting_the_store_
     with prompted_settings_registered():
         serve_stored_settings(monkeypatch, {} if value is None else {PROMPT_ENV: json.dumps(value)})
         assert await template_delete_referees._settings_referee(GATE) == expected
+
+
+async def test_the_setting_referee_names_a_templated_text_a_model_setting_holds_at_its_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with prompted_settings_registered():
+        serve_stored_settings(monkeypatch, {SHAPE_ENV: json.dumps({"child": {"prompt": {"id": "jq/gate"}}})})
+        assert await template_delete_referees._settings_referee(GATE) == [
+            _holder(holder_kinds.SETTING, SHAPE_ENV, "shape > child.prompt")
+        ]
+
+
+def test_the_setting_referee_names_a_file_a_handler_setting_s_kwargs_name_at_the_nested_kwargs_site(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = {"tool": "render_items", "tool_kwargs": {"items": [{"content": "."}, {"id": "jq/gate"}]}}
+
+    async def body() -> None:
+        assert await template_delete_referees._settings_referee(GATE) == [
+            _holder(holder_kinds.SETTING, HANDLER_ENV, "handler > tool_kwargs > items[1]")
+        ]
+
+    with prompted_settings_registered():
+        serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps(value)})
+        run_in_app_context(_SLOTS_MANIFEST, body)
 
 
 async def test_the_setting_referee_reads_a_setting_the_hosting_layer_set(monkeypatch: pytest.MonkeyPatch) -> None:

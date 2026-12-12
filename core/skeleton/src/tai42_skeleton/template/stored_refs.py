@@ -1,7 +1,8 @@
 """The stored template ids a stored model names, at their sites, one reader per stored shape.
 
 A slot names a stored id by its ``id`` or by an inline body that loads one (:func:`stored_ids_named`).
-The settings are a stored shape too: every registered field whose type is a templated text.
+The settings are a stored shape too: :func:`stored_ref_settings` answers each registered field whose
+type can name stored files, with its raw value and type, for the reference graph to read.
 
 A write door checks the ids its reader answers before it stores the model, and the template
 delete doors read the same lists to find what still names an id.
@@ -83,48 +84,39 @@ def binding_template_refs(binding: StateBinding) -> list[TemplateRef]:
     return refs
 
 
-class TemplatedSetting(NamedTuple):
-    """A templated-text setting an env sets: its env var, its site (the field's name) and its raw value."""
+class StoredRefSetting(NamedTuple):
+    """A setting whose type can name stored files, set by an env: env var, site (the field's name), raw value, type."""
 
     env_var: str
     site: str
     raw: str
+    annotation: Any
 
 
-def templated_settings(env: Mapping[str, str]) -> list[TemplatedSetting]:
-    """Each templated-text setting ``env`` gives a value, read as the settings layer reads it, in registration order."""
-    found: list[TemplatedSetting] = []
+def stored_ref_settings(env: Mapping[str, str]) -> list[StoredRefSetting]:
+    """Each setting whose type can name stored files that ``env`` gives a value, read as the settings layer reads it.
+
+    In registration order.
+    """
+    found: list[StoredRefSetting] = []
     for info in registered_settings():
         for field in info.fields:
-            if not field.templated_text:
+            if not field.names_stored_refs:
                 continue
             raw = settings_field_env_value(env, info.qualname, field)
             if raw is not None:
-                found.append(TemplatedSetting(env_var=field.env_var, site=field.name, raw=raw))
+                found.append(
+                    StoredRefSetting(env_var=field.env_var, site=field.name, raw=raw, annotation=field.annotation)
+                )
     return found
 
 
-def setting_template_refs(setting: TemplatedSetting) -> list[TemplateRef]:
-    """The stored ids ``setting``'s value names at its site.
-
-    A value that is no templated text raises the parse's ``ValidationError``.
-    """
-    return _ref(TemplatedText.model_validate_json(setting.raw), setting.site)
-
-
-def settings_template_refs(env: Mapping[str, str]) -> list[tuple[str, list[TemplateRef]]]:
-    """Each templated-text setting ``env`` gives a value naming stored ids: its env var and its refs."""
-    return [(setting.env_var, refs) for setting in templated_settings(env) if (refs := setting_template_refs(setting))]
-
-
 __all__ = [
-    "TemplatedSetting",
+    "StoredRefSetting",
     "binding_template_refs",
     "condition_template_refs",
     "door_contract_template_refs",
     "hook_template_refs",
     "route_template_refs",
-    "setting_template_refs",
-    "settings_template_refs",
-    "templated_settings",
+    "stored_ref_settings",
 ]
