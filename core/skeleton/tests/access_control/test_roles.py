@@ -23,8 +23,8 @@ from tests._route_generations import ProbeRoute, commit_generation, stage_genera
 import tai42_skeleton.versioning as versioning_module
 import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
+from tai42_skeleton.access_control.owed_completions import OwnedKeysNotRevokedError
 from tai42_skeleton.access_control.principal_lifecycle import (
-    OwnedKeysNotRevokedError,
     SkeletonAccountsAdminServices,
     create_principal,
     revoke_owned_keys,

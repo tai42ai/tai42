@@ -26,6 +26,9 @@ from tai42_contract.template import TemplatedText
 # A platform role name, or ``None`` when the policy is not written from a role template.
 _RoleName = Annotated[str, Field(min_length=1)] | None
 
+# A directory row's provider-sourced text: ``None`` on a platform-held person's row.
+_ProviderText = Annotated[str, Field(min_length=1)] | None
+
 _ROUTE_PATH_CHARS = re.compile(r"\A[A-Za-z0-9._~/%-]*\Z")
 _DOUBLE_DOT_SEGMENTS = frozenset({"..", ".%2e", "%2e.", "%2e%2e"})
 
@@ -320,48 +323,51 @@ class MemberListing(BaseModel):
 
 
 class MemberPrincipalState(BaseModel):
-    """One platform principal a member holds, with its access-control state joined in.
+    """One platform principal a person holds, with its access-control state joined in.
 
-    ``user_id`` is the platform principal id; ``disabled`` is taken from that principal's
-    own record (the store the principals listing reads) and ``role`` is the role it holds,
-    joined from its own policy record — both never from a provider. ``role`` is ``None``
-    when the principal's policy was not written from a role template.
+    ``user_id`` is the platform principal id; ``display_name`` and ``disabled`` are taken from
+    that principal's own record (the store the principals listing reads) and ``role`` is the
+    role it holds, joined from its own policy record — all never from a provider. ``role`` is
+    ``None`` when the principal's policy was not written from a role template.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     user_id: str = Field(min_length=1)
+    display_name: str
     disabled: bool
     role: _RoleName
 
 
 class MemberRow(BaseModel):
-    """A member row in the aggregated directory the Members door returns.
+    """A person's row in the aggregated directory the Members door returns.
 
-    Display fields plus the platform-joined principal state and opaque routing tokens.
-    ``handle`` routes an invoke back to the producing provider and pins this row;
-    ``action_keys`` are the opaque catalog keys of the actions applicable to it — a caller
-    joins and echoes both, never parses them. ``principals`` carries each principal's
-    joined state; ``disabled`` is derived True only when EVERY principal is disabled, so a
-    person with any enabled principal still reads active while the per-principal truth
-    stays visible. ``role`` is derived too: the one name every principal holds, ``None``
-    when there is no single name — every principal's policy was set directly, or the
-    principals hold different roles; ``principals[].role`` carries each principal's own.
-    ``provider_name`` is the display name the owning provider declares (never the
-    platform's registry name) — the caller shows it on the row so rows of different
-    providers read apart.
+    A row is an accounts provider's member, or a ``human`` principal no provider lists — its
+    own person, held by the platform. Display fields plus the platform-joined principal state
+    and opaque routing tokens. ``handle`` routes an invoke back to the producing provider and
+    pins this row; ``action_keys`` are the opaque catalog keys of the actions applicable to it
+    — a caller joins and echoes both, never parses them. ``principals`` carries each
+    principal's joined state; ``disabled`` is derived True only when EVERY principal is
+    disabled, so a person with any enabled principal still reads active while the
+    per-principal truth stays visible. ``role`` is derived too: the one name every principal
+    holds, ``None`` when there is no single name — every principal's policy was set directly,
+    or the principals hold different roles; ``principals[].role`` carries each principal's own.
+    ``provider_name`` is the display name the owning provider declares (never the platform's
+    registry name) — the caller shows it on the row so rows of different providers read
+    apart. A platform-held person's row has ``id`` its principal id, ``email``, ``handle`` and
+    ``provider_name`` ``None`` and no ``action_keys``.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1)
-    email: str = Field(min_length=1)
+    email: _ProviderText
     role: _RoleName
     created_at: datetime
     principals: list[MemberPrincipalState]
     disabled: bool
-    handle: str = Field(min_length=1)
-    provider_name: str = Field(min_length=1)
+    handle: _ProviderText
+    provider_name: _ProviderText
     action_keys: list[str] = Field(default_factory=list)
 
 
@@ -390,9 +396,10 @@ class InviteRow(BaseModel):
 class MemberDirectory(BaseModel):
     """The aggregated, platform-joined membership the Members door returns.
 
-    The wire shape of the deployment-wide Members view: every provider's people and
+    The wire shape of the deployment-wide Members view: every person — each provider's
+    people, then each ``human`` principal no provider lists — and every provider's
     invitations as :class:`MemberRow` / :class:`InviteRow`, each carrying opaque routing
-    tokens and (for a member) the platform-joined principal state. The provider's raw
+    tokens and (for a person) the platform-joined principal state. The provider's raw
     action ids and principal ids never reach this wire.
     """
 

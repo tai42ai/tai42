@@ -31,6 +31,7 @@ from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFou
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
 from tai42_skeleton.access_control import management, policy_version
+from tai42_skeleton.access_control.owed_completions import EnforcementNotRefreshedError, PolicyHistoryNotWrittenError
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
@@ -293,7 +294,7 @@ async def _assign_role(
     return committed
 
 
-async def apply_role(user_id: str, role_name: str) -> None:
+async def apply_role(user_id: str, role_name: str, *, change: str | None = None) -> None:
     """Assign role ``role_name`` to ``user_id``'s ENFORCED policy (LIVE semantics), last-admin guarded.
 
     Writes the ``scopes`` + the role's ``condition`` (overwritten whole, so a
@@ -315,7 +316,11 @@ async def apply_role(user_id: str, role_name: str) -> None:
     admin-created or invited user never stay on the empty ``AccessPolicy()`` default). The
     policy's version history is written after the holds are released. Raises ``KeyError`` on an
     unknown role (loud), and ``ValueError`` when ``user_id`` is a minted api key's id (a role
-    belongs to a principal).
+    belongs to a principal). With ``change`` — the landed change's words —, a failed bump raises
+    :class:`~tai42_skeleton.access_control.owed_completions.EnforcementNotRefreshedError` and a
+    failed history write
+    :class:`~tai42_skeleton.access_control.owed_completions.PolicyHistoryNotWrittenError`, the role
+    standing; without it each step's own error propagates.
     """
     first_read = await _active_role_body(role_name)
     _assignable_role(role_name, first_read)
@@ -323,8 +328,17 @@ async def apply_role(user_id: str, role_name: str) -> None:
     async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any]:
         return await _assign_role(guard, holds, user_id, role_name, first_read)
 
-    committed = await management.write_principal_policy_held(access_control_store().principal_guard_txn(), write)
-    await ac_policy_store().write(user_id, committed)
+    committed = await management.write_principal_policy_held(
+        access_control_store().principal_guard_txn(),
+        write,
+        unrefreshed=None if change is None else lambda exc: EnforcementNotRefreshedError(user_id, change, exc),
+    )
+    try:
+        await ac_policy_store().write(user_id, committed)
+    except Exception as exc:
+        if change is None:
+            raise
+        raise PolicyHistoryNotWrittenError(user_id, change, exc) from exc
 
 
 async def principal_roles(user_ids: Sequence[str]) -> dict[str, str | None]:

@@ -16,12 +16,12 @@ from tai42_contract.accounts.errors import PrincipalEndRefusedError
 from tai42_contract.sessions import ExpiryCause
 
 from tai42_skeleton.access_control import policy_version, principal_lifecycle
-from tai42_skeleton.access_control.principal_lifecycle import (
+from tai42_skeleton.access_control.owed_completions import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
     PolicyHistoryNotWrittenError,
-    SkeletonAccountsAdminServices,
 )
+from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.operations import principals as principals_door
 from tai42_skeleton.operations._authority import Caller

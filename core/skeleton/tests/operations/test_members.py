@@ -1,9 +1,10 @@
-"""The members-listing aggregation operation.
+"""The directory of every person.
 
 ``list_members`` fans out over the CURRENT epoch's recorded accounts providers and
 wraps each provider's :class:`MemberListing` into the aggregated :class:`MemberDirectory`,
-joining each member principal's access-control ``disabled`` state and the role it holds
-from the platform's own records. A NEUTRAL accounts provider — neither of the shipped implementations — proves another
+joining each member principal's display name, access-control ``disabled`` state and the role
+it holds from the platform's own records, then lists every ``human`` principal no provider
+names as its own person's row. A NEUTRAL accounts provider — neither of the shipped implementations — proves another
 accounts provider appears in Members as-is: the aggregation reads only the generic contract
 seam, so nothing in the platform names or shapes itself around one provider.
 
@@ -103,15 +104,37 @@ def role_reads() -> list[tuple[str, ...]]:
     return []
 
 
+_CREATED = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+@pytest.fixture
+def principal_kinds() -> dict[str, tuple[str, str]]:
+    """A ``{user_id: (kind, display_name)}`` stand-in for each stored principal; ``human`` and its id by default."""
+    return {}
+
+
 @pytest.fixture
 def principal_store(
-    monkeypatch: pytest.MonkeyPatch, principal_roles: dict[str, str | None], role_reads: list[tuple[str, ...]]
+    monkeypatch: pytest.MonkeyPatch,
+    principal_roles: dict[str, str | None],
+    role_reads: list[tuple[str, ...]],
+    principal_kinds: dict[str, tuple[str, str]],
 ) -> dict[str, bool]:
     """A ``{user_id: disabled}`` stand-in for the platform principal store the join reads."""
     store: dict[str, bool] = {}
 
     async def _list_principals() -> list[dict[str, Any]]:
-        return [{"user_id": user_id, "disabled": disabled} for user_id, disabled in store.items()]
+        return [
+            {
+                "user_id": user_id,
+                "kind": principal_kinds.get(user_id, ("human", user_id))[0],
+                "display_name": principal_kinds.get(user_id, ("human", user_id))[1],
+                "created_by": None,
+                "disabled": disabled,
+                "created_at": _CREATED,
+            }
+            for user_id, disabled in store.items()
+        ]
 
     async def _principal_roles(user_ids: list[str]) -> dict[str, str | None]:
         role_reads.append(tuple(user_ids))
@@ -274,3 +297,75 @@ async def test_a_principal_the_role_read_does_not_hold_is_refused(
 
     with pytest.raises(OperationFailedError, match="'p-gone'"):
         await members_ops.list_members()
+
+
+async def test_every_principal_state_carries_its_display_name(
+    admin_caller: None, principal_store: dict[str, bool], principal_kinds: dict[str, tuple[str, str]]
+) -> None:
+    principal_store.update({"p-a": False, "p-b": False})
+    principal_kinds.update({"p-a": ("human", "Ada"), "p-b": ("human", "Bea")})
+    record_active_auth_provider(
+        "neutral", _NeutralAccounts(MemberListing(members=[_member("m", principal_ids=["p-a", "p-b"])], invites=[]))
+    )
+
+    row = (await members_ops.list_members()).members[0]
+
+    assert [(p.user_id, p.display_name) for p in row.principals] == [("p-a", "Ada"), ("p-b", "Bea")]
+
+
+async def test_a_human_no_provider_lists_has_its_own_row_after_the_providers_rows_in_display_name_order(
+    admin_caller: None,
+    principal_store: dict[str, bool],
+    principal_kinds: dict[str, tuple[str, str]],
+    principal_roles: dict[str, str | None],
+) -> None:
+    principal_store.update({"listed": False, "hand-z": True, "hand-a": False})
+    principal_kinds.update({"listed": ("human", "Listed"), "hand-z": ("human", "Zed"), "hand-a": ("human", "Amy")})
+    principal_roles.update({"listed": "viewer", "hand-z": None, "hand-a": "editor"})
+    record_active_auth_provider(
+        "neutral", _NeutralAccounts(MemberListing(members=[_member("m", principal_ids=["listed"])], invites=[]))
+    )
+
+    members = (await members_ops.list_members()).members
+
+    assert [row.id for row in members] == ["m", "hand-a", "hand-z"]
+    amy = members[1]
+    assert amy.model_dump() == {
+        "id": "hand-a",
+        "email": None,
+        "role": "editor",
+        "created_at": _CREATED,
+        "principals": [{"user_id": "hand-a", "display_name": "Amy", "disabled": False, "role": "editor"}],
+        "disabled": False,
+        "handle": None,
+        "provider_name": None,
+        "action_keys": [],
+    }
+    assert members[2].disabled is True
+    assert members[2].role is None
+
+
+async def test_a_service_principal_and_the_deployment_s_own_have_no_row(
+    admin_caller: None, principal_store: dict[str, bool], principal_kinds: dict[str, tuple[str, str]]
+) -> None:
+    principal_store.update({"svc": False, "deployment": False, "hand": False})
+    principal_kinds.update(
+        {"svc": ("service", "CI"), "deployment": ("deployment", "Deployment"), "hand": ("human", "H")}
+    )
+
+    members = (await members_ops.list_members()).members
+
+    assert [row.id for row in members] == ["hand"]
+
+
+async def test_the_hand_provisioned_persons_roles_join_the_one_role_read(
+    admin_caller: None, principal_store: dict[str, bool], role_reads: list[tuple[str, ...]]
+) -> None:
+    principal_store.update({"a-1": False, "hand": False})
+    record_active_auth_provider(
+        "alpha", _NeutralAccounts(MemberListing(members=[_member("a", principal_ids=["a-1"])], invites=[]))
+    )
+
+    await members_ops.list_members()
+
+    assert role_reads == [("a-1", "hand")]

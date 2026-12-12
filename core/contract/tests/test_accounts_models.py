@@ -306,7 +306,7 @@ def test_member_entry_requires_non_empty_id_and_email():
 def test_roles_are_nullable_on_every_role_carrying_shape():
     # ``None`` on a principal or an invitation: the policy was not written from a role template.
     now = datetime.now(UTC)
-    principal = MemberPrincipalState(user_id="usr-1", disabled=False, role=None)
+    principal = MemberPrincipalState(user_id="usr-1", display_name="Name", disabled=False, role=None)
     invite = InviteEntry(id="usr-2", email="b@x.test", role=None, created_at=now, expires_at=now)
     row = MemberRow(
         id="usr-1",
@@ -471,8 +471,8 @@ def test_member_row_carries_joined_principals_and_opaque_tokens():
         role="editor",
         created_at=now,
         principals=[
-            MemberPrincipalState(user_id="usr-1", disabled=True, role="editor"),
-            MemberPrincipalState(user_id="usr-1b", disabled=False, role="editor"),
+            MemberPrincipalState(user_id="usr-1", display_name="Name", disabled=True, role="editor"),
+            MemberPrincipalState(user_id="usr-1b", display_name="Name", disabled=False, role="editor"),
         ],
         disabled=False,
         handle="opaque-handle",
@@ -483,6 +483,36 @@ def test_member_row_carries_joined_principals_and_opaque_tokens():
     assert row.disabled is False
     assert row.handle == "opaque-handle"
     assert row.provider_name == "Alpha"
+
+
+def test_member_row_of_a_person_the_platform_holds_names_no_provider():
+    row = MemberRow(
+        id="usr-1",
+        email=None,
+        role="editor",
+        created_at=datetime.now(UTC),
+        principals=[MemberPrincipalState(user_id="usr-1", display_name="Ada", disabled=False, role="editor")],
+        disabled=False,
+        handle=None,
+        provider_name=None,
+    )
+    assert (row.email, row.handle, row.provider_name) == (None, None, None)
+
+
+@pytest.mark.parametrize("field", ["email", "handle"])
+def test_member_row_refuses_an_empty_provider_text(field: str):
+    row = {
+        "id": "usr-1",
+        "email": "a@x.test",
+        "handle": "h",
+        "role": None,
+        "created_at": datetime.now(UTC),
+        "principals": [],
+        "disabled": False,
+        "provider_name": "Alpha",
+    }
+    with pytest.raises(ValidationError):
+        MemberRow.model_validate({**row, field: ""})
 
 
 @pytest.mark.parametrize("missing_or_empty", [{}, {"provider_name": ""}])
@@ -501,15 +531,15 @@ def test_member_row_requires_a_provider_name(missing_or_empty: dict[str, str]):
 
 
 def test_member_principal_state_carries_the_role_its_principal_holds():
-    state = MemberPrincipalState(user_id="usr-1", disabled=False, role="viewer")
+    state = MemberPrincipalState(user_id="usr-1", display_name="Name", disabled=False, role="viewer")
     assert (state.user_id, state.disabled, state.role) == ("usr-1", False, "viewer")
     with pytest.raises(ValidationError):
-        MemberPrincipalState(user_id="usr-1", disabled=False, role="")
+        MemberPrincipalState(user_id="usr-1", display_name="Name", disabled=False, role="")
 
 
 def test_member_principal_state_requires_its_role():
     with pytest.raises(ValidationError):
-        MemberPrincipalState(user_id="usr-1", disabled=False)  # pyright: ignore[reportCallIssue]
+        MemberPrincipalState(user_id="usr-1", display_name="Name", disabled=False)  # pyright: ignore[reportCallIssue]
 
 
 def test_invite_row_defaults_action_keys_and_directory_holds_rows():

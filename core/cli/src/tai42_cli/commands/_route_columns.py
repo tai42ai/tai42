@@ -51,7 +51,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         columns=("key", "label", "provider_name", "scope", "destructive", "input_schema", "result_schema"),
     ),
     ("GET", "/api/auth/principals"): RouteShape(
-        items_key=None, columns=("user_id", "kind", "display_name", "created_by", "disabled", "created_at")
+        items_key=None, columns=("user_id", "kind", "display_name", "created_by", "disabled", "created_at", "role")
     ),
     ("GET", "/api/auth/public-routes"): RouteShape(items_key=None, columns=("value",)),
     ("GET", "/api/auth/roles"): RouteShape(

@@ -9833,6 +9833,72 @@
         "title": "LinkOption",
         "type": "object"
       },
+      "ListedPrincipal": {
+        "additionalProperties": false,
+        "description": "A principal as the principals listing answers it: its record and the role it holds.\n\n``role`` is the administrators' role where the principal's policy is an administrator's,\nelse the role its policy was written from, else ``None`` (a policy set directly).",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created By"
+          },
+          "disabled": {
+            "default": false,
+            "title": "Disabled",
+            "type": "boolean"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "human",
+              "service",
+              "deployment"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "kind",
+          "display_name",
+          "created_at",
+          "role"
+        ],
+        "title": "ListedPrincipal",
+        "type": "object"
+      },
       "LocationElement": {
         "additionalProperties": false,
         "description": "A geographic point shared on a message — the one shape used BOTH ways.\n\nIt is an outbound place the sender shares and the inbound location a participant sent.\n``latitude``/``longitude`` are WGS84 decimal degrees, bounded to their valid ranges\n(latitude -90..90, longitude -180..180). ``name`` is an optional place label and ``address``\nan optional street address, each a single-line non-blank string within its cap when present\n(raw whitespace and control/format characters are rejected, as on a media url — an embedded\nnewline or bidi spoof would corrupt the rendered pin label). A channel that cannot render a\nmap renders the coordinates (and any name/address) as text. Frozen.",
@@ -11048,7 +11114,7 @@
       },
       "MemberDirectory": {
         "additionalProperties": false,
-        "description": "The aggregated, platform-joined membership the Members door returns.\n\nThe wire shape of the deployment-wide Members view: every provider's people and\ninvitations as :class:`MemberRow` / :class:`InviteRow`, each carrying opaque routing\ntokens and (for a member) the platform-joined principal state. The provider's raw\naction ids and principal ids never reach this wire.",
+        "description": "The aggregated, platform-joined membership the Members door returns.\n\nThe wire shape of the deployment-wide Members view: every person — each provider's\npeople, then each ``human`` principal no provider lists — and every provider's\ninvitations as :class:`MemberRow` / :class:`InviteRow`, each carrying opaque routing\ntokens and (for a person) the platform-joined principal state. The provider's raw\naction ids and principal ids never reach this wire.",
         "properties": {
           "invites": {
             "items": {
@@ -11074,11 +11140,15 @@
       },
       "MemberPrincipalState": {
         "additionalProperties": false,
-        "description": "One platform principal a member holds, with its access-control state joined in.\n\n``user_id`` is the platform principal id; ``disabled`` is taken from that principal's\nown record (the store the principals listing reads) and ``role`` is the role it holds,\njoined from its own policy record — both never from a provider. ``role`` is ``None``\nwhen the principal's policy was not written from a role template.",
+        "description": "One platform principal a person holds, with its access-control state joined in.\n\n``user_id`` is the platform principal id; ``display_name`` and ``disabled`` are taken from\nthat principal's own record (the store the principals listing reads) and ``role`` is the\nrole it holds, joined from its own policy record — all never from a provider. ``role`` is\n``None`` when the principal's policy was not written from a role template.",
         "properties": {
           "disabled": {
             "title": "Disabled",
             "type": "boolean"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
           },
           "role": {
             "anyOf": [
@@ -11100,6 +11170,7 @@
         },
         "required": [
           "user_id",
+          "display_name",
           "disabled",
           "role"
         ],
@@ -11108,7 +11179,7 @@
       },
       "MemberRow": {
         "additionalProperties": false,
-        "description": "A member row in the aggregated directory the Members door returns.\n\nDisplay fields plus the platform-joined principal state and opaque routing tokens.\n``handle`` routes an invoke back to the producing provider and pins this row;\n``action_keys`` are the opaque catalog keys of the actions applicable to it — a caller\njoins and echoes both, never parses them. ``principals`` carries each principal's\njoined state; ``disabled`` is derived True only when EVERY principal is disabled, so a\nperson with any enabled principal still reads active while the per-principal truth\nstays visible. ``role`` is derived too: the one name every principal holds, ``None``\nwhen there is no single name — every principal's policy was set directly, or the\nprincipals hold different roles; ``principals[].role`` carries each principal's own.\n``provider_name`` is the display name the owning provider declares (never the\nplatform's registry name) — the caller shows it on the row so rows of different\nproviders read apart.",
+        "description": "A person's row in the aggregated directory the Members door returns.\n\nA row is an accounts provider's member, or a ``human`` principal no provider lists — its\nown person, held by the platform. Display fields plus the platform-joined principal state\nand opaque routing tokens. ``handle`` routes an invoke back to the producing provider and\npins this row; ``action_keys`` are the opaque catalog keys of the actions applicable to it\n— a caller joins and echoes both, never parses them. ``principals`` carries each\nprincipal's joined state; ``disabled`` is derived True only when EVERY principal is\ndisabled, so a person with any enabled principal still reads active while the\nper-principal truth stays visible. ``role`` is derived too: the one name every principal\nholds, ``None`` when there is no single name — every principal's policy was set directly,\nor the principals hold different roles; ``principals[].role`` carries each principal's own.\n``provider_name`` is the display name the owning provider declares (never the platform's\nregistry name) — the caller shows it on the row so rows of different providers read\napart. A platform-held person's row has ``id`` its principal id, ``email``, ``handle`` and\n``provider_name`` ``None`` and no ``action_keys``.",
         "properties": {
           "action_keys": {
             "items": {
@@ -11127,14 +11198,28 @@
             "type": "boolean"
           },
           "email": {
-            "minLength": 1,
-            "title": "Email",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
           },
           "handle": {
-            "minLength": 1,
-            "title": "Handle",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handle"
           },
           "id": {
             "minLength": 1,
@@ -11149,9 +11234,16 @@
             "type": "array"
           },
           "provider_name": {
-            "minLength": 1,
-            "title": "Provider Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
           },
           "role": {
             "anyOf": [
@@ -14953,9 +15045,9 @@
         "type": "object"
       },
       "PrincipalListing": {
-        "description": "Every principal the operator manages.",
+        "description": "Every principal the operator manages, each with the role it holds.",
         "items": {
-          "$ref": "#/components/schemas/Principal"
+          "$ref": "#/components/schemas/ListedPrincipal"
         },
         "title": "PrincipalListing",
         "type": "array"
@@ -14990,7 +15082,7 @@
         "type": "object"
       },
       "PrincipalUpdate": {
-        "description": "The update-principal request body: display name and/or disabled, both omit-means-keep.",
+        "description": "The update-principal request body: display name, disabled and role, each omit-means-keep.\n\n``role`` names a role the principal's policy is written from.",
         "properties": {
           "disabled": {
             "anyOf": [
@@ -15016,6 +15108,19 @@
             ],
             "default": null,
             "title": "Display Name"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role"
           }
         },
         "title": "PrincipalUpdate",
@@ -28477,7 +28582,7 @@
     },
     "/api/auth/members": {
       "get": {
-        "description": "Aggregate every registered accounts provider's people and invitations (admin only).\n\nEach provider's :meth:`~tai42_contract.accounts.provider.AccountsProvider.list_members`\nsupplies its own members and invites; the aggregate wraps them into wire rows in provider\nname order, minting each row's opaque handle and action keys and joining each member\nprincipal's ``disabled`` state (the principal store, read once per call) and the role it\nholds (one ``principal_roles`` read for every member principal). The provider's declared\n:meth:`~tai42_contract.accounts.provider.AccountsProvider.display_name` rides on every\nmember and invite row it owns. A member row's ``disabled`` is derived True only when\nEVERY principal is disabled; its ``role`` is the one role every principal holds, else\n``None``. Provider errors propagate (loud, never a silently empty listing).",
+        "description": "List every person and every provider's invitations (admin only).\n\nEach provider's :meth:`~tai42_contract.accounts.provider.AccountsProvider.list_members`\nsupplies its own members and invites; the aggregate wraps them into wire rows in provider\nname order, minting each row's opaque handle and action keys and joining each member\nprincipal's display name and ``disabled`` state (the principal store, read once per call)\nand the role it holds. The provider's declared\n:meth:`~tai42_contract.accounts.provider.AccountsProvider.display_name` rides on every\nmember and invite row it owns. After the providers' rows comes one row per ``human``\nprincipal no provider's listing names, in display-name order — its own person, held by the\nplatform; a service principal and the deployment's own are no person's and have no row.\nThe roles of every row's principals are one ``principal_roles`` read. A row's ``disabled``\nis derived True only when EVERY principal is disabled; its ``role`` is the one role every\nprincipal holds, else ``None``. Provider errors propagate (loud, never a silently empty\nlisting).",
         "operationId": "get_api_auth_members",
         "responses": {
           "200": {
@@ -28532,7 +28637,7 @@
     },
     "/api/auth/principals": {
       "get": {
-        "description": "Every principal (admin only).",
+        "description": "Every principal with the role it holds, read in one ``principal_roles`` query (admin only).\n\nA principal removed between the two reads is gone and has no row.",
         "operationId": "get_api_auth_principals",
         "responses": {
           "200": {
@@ -28764,7 +28869,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "Update a principal's display name and/or disabled state (admin only).\n\nBoth fields are omit-means-keep. A ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state\nlives with that provider and changes through its member actions on the Members page — and\notherwise flips both homes through the guarded disabled writer (a principal whose login\nrecord a provider keeps without holding its credential is disabled here). Disabling the\nlast enabled admin principal is refused (409) by the last-admin guard, and so is an end that\nholds things nobody can receive. A change that landed whose completion is owed — its\nenforcement refresh, its policy's version-history write, a disable's end step or notification —\nanswers 503 after the display name is written, the error naming what landed and what is owed;\nwhat stands then, and what finishes it, each kind of\n:class:`~tai42_contract.errors.CompletionOwedError` states. A display-name edit is accepted\nfor any kind. Returns the updated principal; a missing principal is a 404.",
+        "description": "Update a principal's display name, disabled state and role (admin only).\n\nEach field is omit-means-keep. Every refusal that needs no guard comes before the first\nwrite: none of the three fields is a 400, and a ``disabled`` change is refused (409) when a\nlogin-attaching accounts provider holds the principal's credential — its disabled state lives\nwith that provider and changes through its member actions on the Members page (a principal\nwhose login record a provider keeps without holding its credential is disabled here). Then\n``role`` and ``disabled`` are each one guarded write, ``role`` first: the role through the one\nrole assignment every door uses, for a principal of any kind (an unknown role a 400), the\ndisabled state through the guarded disabled writer. The guards' refusals are 409s with their\nown text, nothing of that write written: the last enabled admin principal demoted or disabled,\nthe deployment's own principal made an admin, an end that holds things nobody can receive. Then\nthe display name, accepted for any kind. A change that landed whose completion is owed — its\nenforcement refresh, its policy's version-history write, a disable's end step or notification —\nanswers 503 after the display name is written, the error naming what landed and what is owed; a\nrole write's ends the request there, ``disabled`` not written. What stands then, and what\nfinishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. Returns\nthe updated principal; a missing principal is a 404.",
         "operationId": "put_api_auth_principals_user_id",
         "parameters": [
           {

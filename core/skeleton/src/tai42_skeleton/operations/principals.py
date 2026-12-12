@@ -18,7 +18,8 @@ whose credential lives elsewhere (an OIDC login attached by its provider) is dis
 deleted through that provider's member actions; a principal no provider claims — a ``service``
 principal, a hand-provisioned OIDC human, the keys-only owner — is disabled and deleted here.
 Both doors hold the one last-admin guard, which refuses to strand the deployment with no
-enabled admin principal. A display-name edit is accepted for any kind.
+enabled admin principal, answered with the guard's own text. A display-name edit and a role
+change are accepted for any kind, a role change through the one role assignment every door uses.
 """
 
 from __future__ import annotations
@@ -29,14 +30,14 @@ from secrets import token_urlsafe
 from typing import Any
 
 from pydantic import BaseModel, Field, RootModel
-from tai42_contract.access_control.models import AddedPrincipalKind, Principal
+from tai42_contract.access_control.models import AddedPrincipalKind, ListedPrincipal, Principal
 from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.errors import CompletionOwedError
 
-from tai42_skeleton.access_control import management, principal_lifecycle
+from tai42_skeleton.access_control import management, principal_lifecycle, roles
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError, DeploymentPrincipalRemovalError
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotFoundError, operation
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers
@@ -56,14 +57,18 @@ class PrincipalCreate(BaseModel):
 
 
 class PrincipalUpdate(BaseModel):
-    """The update-principal request body: display name and/or disabled, both omit-means-keep."""
+    """The update-principal request body: display name, disabled and role, each omit-means-keep.
+
+    ``role`` names a role the principal's policy is written from.
+    """
 
     display_name: str | None = Field(default=None, min_length=1)
     disabled: bool | None = None
+    role: str | None = Field(default=None, min_length=1)
 
 
-class PrincipalListing(RootModel[list[Principal]]):
-    """Every principal the operator manages."""
+class PrincipalListing(RootModel[list[ListedPrincipal]]):
+    """Every principal the operator manages, each with the role it holds."""
 
 
 class PrincipalDeleted(BaseModel):
@@ -99,18 +104,17 @@ async def _refuse_if_claimed(
             )
 
 
-# The door's refusal text when a disable or delete would strand the admins.
-_LAST_ADMIN_CONFLICT = "the last enabled admin principal cannot be disabled or deleted"
-
-
 @contextmanager
 def _guarded_act_refusals_answered(user_id: str) -> Iterator[None]:
-    """Answer a guarded act's refusals on ``user_id`` as 409, a missing principal as 404."""
+    """Answer a guarded act's refusals on ``user_id`` as 409 with the guard's own text, a missing principal as 404."""
     try:
         yield
-    except LastAdminError as exc:
-        raise ConflictError(_LAST_ADMIN_CONFLICT) from exc
-    except (PrincipalEndRefusedError, DeploymentPrincipalRemovalError) as exc:
+    except (
+        LastAdminError,
+        PrincipalEndRefusedError,
+        DeploymentPrincipalRemovalError,
+        DeploymentPrincipalAdminError,
+    ) as exc:
         raise ConflictError(str(exc)) from exc
     except KeyError as exc:
         raise NotFoundError(f"principal not found: {user_id!r}") from exc
@@ -122,12 +126,37 @@ async def _write_display_name(user_id: str, display_name: str | None) -> None:
         await access_control_store().update_principal_display_name(user_id, display_name)
 
 
+async def _write_role(user_id: str, role: str, *, disabled_too: bool) -> None:
+    """Give ``user_id`` role ``role`` through the one role assignment, its refusals answered.
+
+    An unknown role is a 400; the guard's refusals as :func:`_guarded_act_refusals_answered`
+    answers them, nothing written. A failed post-commit step raises its completion-owed error
+    naming the role given and, where the request carries ``disabled`` too, that the disabled
+    state was left as it was.
+    """
+    change = f"given the role {role}"
+    if disabled_too:
+        change += ", its disabled state left as it was"
+    with _guarded_act_refusals_answered(user_id):
+        try:
+            await roles.apply_role(user_id, role, change=change)
+        except KeyError as exc:
+            raise BadRequestError(f"unknown role: {role!r}") from exc
+
+
 @operation(summary="List principals", tags=["access-control"], errors=[ForbiddenError], response_model=PrincipalListing)
 async def list_principals() -> PrincipalListing:
-    """Every principal (admin only)."""
+    """Every principal with the role it holds, read in one ``principal_roles`` query (admin only).
+
+    A principal removed between the two reads is gone and has no row.
+    """
     caller = await resolve_caller()
     require_admin(caller)
-    return PrincipalListing.model_validate(await management.list_principals())
+    rows = await management.list_principals()
+    role_by_principal = await roles.principal_roles([row["user_id"] for row in rows])
+    return PrincipalListing.model_validate(
+        [{**row, "role": role_by_principal[row["user_id"]]} for row in rows if row["user_id"] in role_by_principal]
+    )
 
 
 @operation(
@@ -173,38 +202,47 @@ async def create_principal(user_id: str | None, kind: AddedPrincipalKind, displa
     request_model=PrincipalUpdate,
     response_model=Principal,
 )
-async def update_principal(user_id: str, display_name: str | None = None, disabled: bool | None = None) -> Principal:
-    """Update a principal's display name and/or disabled state (admin only).
+async def update_principal(
+    user_id: str, display_name: str | None = None, disabled: bool | None = None, role: str | None = None
+) -> Principal:
+    """Update a principal's display name, disabled state and role (admin only).
 
-    Both fields are omit-means-keep. A ``disabled`` change is refused (409) when a
-    login-attaching accounts provider holds the principal's credential — its disabled state
-    lives with that provider and changes through its member actions on the Members page — and
-    otherwise flips both homes through the guarded disabled writer (a principal whose login
-    record a provider keeps without holding its credential is disabled here). Disabling the
-    last enabled admin principal is refused (409) by the last-admin guard, and so is an end that
-    holds things nobody can receive. A change that landed whose completion is owed — its
+    Each field is omit-means-keep. Every refusal that needs no guard comes before the first
+    write: none of the three fields is a 400, and a ``disabled`` change is refused (409) when a
+    login-attaching accounts provider holds the principal's credential — its disabled state lives
+    with that provider and changes through its member actions on the Members page (a principal
+    whose login record a provider keeps without holding its credential is disabled here). Then
+    ``role`` and ``disabled`` are each one guarded write, ``role`` first: the role through the one
+    role assignment every door uses, for a principal of any kind (an unknown role a 400), the
+    disabled state through the guarded disabled writer. The guards' refusals are 409s with their
+    own text, nothing of that write written: the last enabled admin principal demoted or disabled,
+    the deployment's own principal made an admin, an end that holds things nobody can receive. Then
+    the display name, accepted for any kind. A change that landed whose completion is owed — its
     enforcement refresh, its policy's version-history write, a disable's end step or notification —
-    answers 503 after the display name is written, the error naming what landed and what is owed;
-    what stands then, and what finishes it, each kind of
-    :class:`~tai42_contract.errors.CompletionOwedError` states. A display-name edit is accepted
-    for any kind. Returns the updated principal; a missing principal is a 404.
+    answers 503 after the display name is written, the error naming what landed and what is owed; a
+    role write's ends the request there, ``disabled`` not written. What stands then, and what
+    finishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states. Returns
+    the updated principal; a missing principal is a 404.
     """
     caller = await resolve_caller()
     require_admin(caller)
-    if display_name is None and disabled is None:
-        raise BadRequestError("nothing to change: provide 'display_name' and/or 'disabled'")
+    if display_name is None and disabled is None and role is None:
+        raise BadRequestError("nothing to change: provide 'display_name', 'disabled' and/or 'role'")
     store = access_control_store()
     principal = await store.get_principal(user_id)
     if principal is None:
         raise NotFoundError(f"principal not found: {user_id!r}")
     if disabled is not None:
         await _refuse_if_claimed(user_id, _login_attaching_providers(), change="disable or enable it")
-        try:
+    try:
+        if role is not None:
+            await _write_role(user_id, role, disabled_too=disabled is not None)
+        if disabled is not None:
             with _guarded_act_refusals_answered(user_id):
                 await principal_lifecycle.set_principal_disabled(user_id, disabled)
-        except CompletionOwedError:
-            await _write_display_name(user_id, display_name)
-            raise
+    except CompletionOwedError:
+        await _write_display_name(user_id, display_name)
+        raise
     await _write_display_name(user_id, display_name)
     updated = await store.get_principal(user_id)
     if updated is None:

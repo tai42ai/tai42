@@ -148,6 +148,16 @@ class Principal(BaseModel):
         return value.astimezone(UTC)
 
 
+class ListedPrincipal(Principal):
+    """A principal as the principals listing answers it: its record and the role it holds.
+
+    ``role`` is the administrators' role where the principal's policy is an administrator's,
+    else the role its policy was written from, else ``None`` (a policy set directly).
+    """
+
+    role: Annotated[str, Field(min_length=1)] | None
+
+
 class AccessPolicy(ConditionMixin):
     """Schema for data stored at 'ac:policy:{user_id}'. Represents WHAT the user can do (permissions & logic)."""
 

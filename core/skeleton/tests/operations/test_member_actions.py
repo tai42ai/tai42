@@ -41,12 +41,12 @@ from tai42_contract.template import TemplatedText
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import principal_lifecycle
-from tai42_skeleton.access_control.principal_lifecycle import (
+from tai42_skeleton.access_control.owed_completions import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
     PolicyHistoryNotWrittenError,
-    SkeletonAccountsAdminServices,
 )
+from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
 from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -176,7 +176,17 @@ def principal_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     store: dict[str, bool] = {}
 
     async def _list_principals() -> list[dict[str, Any]]:
-        return [{"user_id": user_id, "disabled": disabled} for user_id, disabled in store.items()]
+        return [
+            {
+                "user_id": user_id,
+                "kind": "human",
+                "display_name": user_id,
+                "created_by": None,
+                "disabled": disabled,
+                "created_at": datetime(2026, 1, 2, tzinfo=UTC),
+            }
+            for user_id, disabled in store.items()
+        ]
 
     async def _principal_roles(user_ids: list[str]) -> dict[str, str | None]:
         return {user_id: "editor" for user_id in user_ids if user_id in store}

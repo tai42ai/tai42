@@ -22,10 +22,12 @@ from tai42_skeleton.access_control.roles import EDITOR_ROLE, RESERVED_ADMIN_ROLE
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, DeploymentPrincipalAdminError
 from tai42_skeleton.operations import api_keys as api_keys_ops
+from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .._fakes.resolved_caller import resolve_caller_as_admin
 from .conftest import FakeAccessControlPg
 
 pytestmark = pytest.mark.usefixtures("provider", "redis")
@@ -145,3 +147,14 @@ async def test_the_rollback_door_answers_409(
     with pytest.raises(ConflictError, match=_REFUSAL):
         await api_keys_ops.rollback_policy(DEPLOYMENT_PRINCIPAL, 1)
     assert pg.policy_body(DEPLOYMENT_PRINCIPAL) == deployment
+
+
+async def test_the_principal_update_door_answers_409_with_nothing_written(
+    pg: FakeAccessControlPg, deployment: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve_caller_as_admin(monkeypatch, principals_ops)
+    with pytest.raises(ConflictError) as refused:
+        await principals_ops.update_principal(DEPLOYMENT_PRINCIPAL, role=RESERVED_ADMIN_ROLE, display_name="Renamed")
+    assert str(refused.value) == _REFUSAL
+    assert pg.policy_body(DEPLOYMENT_PRINCIPAL) == deployment
+    assert pg.principal(DEPLOYMENT_PRINCIPAL)["display_name"] != "Renamed"

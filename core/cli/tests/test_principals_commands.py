@@ -28,6 +28,7 @@ def test_principals_list_renders_columns(monkeypatch: pytest.MonkeyPatch) -> Non
                     "created_by": "usr-owner",
                     "disabled": False,
                     "created_at": "2026-01-01T00:00:00+00:00",
+                    "role": "release-bot",
                 }
             ]
         )
@@ -37,6 +38,28 @@ def test_principals_list_renders_columns(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "svc-1" in result.output
     assert "service" in result.output
     assert "disabled" in result.output
+    assert "role" in result.output
+    assert "release-bot" in result.output
+
+
+@pytest.mark.parametrize(
+    ("argv", "body"),
+    [
+        (["principals", "rename", "svc-1", "Release runner"], {"display_name": "Release runner"}),
+        (["principals", "set-role", "svc-1", "viewer"], {"role": "viewer"}),
+    ],
+)
+def test_principals_rename_and_set_role_send_their_one_field(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], body: dict[str, str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.url.path == "/api/auth/principals/svc-1"
+        assert json.loads(request.content) == body
+        return data_response({"user_id": "svc-1", "kind": "service"})
+
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code == 0, result.output
 
 
 def test_principals_create_sends_body(monkeypatch: pytest.MonkeyPatch) -> None:

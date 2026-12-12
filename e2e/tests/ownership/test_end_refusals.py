@@ -40,7 +40,7 @@ EndAct = Literal["disabled", "removed"]
 _END_ACTS: tuple[EndAct, ...] = ("disabled", "removed")
 
 #: The last-admin guard's refusal as the principals door answers it.
-_LAST_ADMIN_REFUSED = "the last enabled admin principal cannot be disabled or deleted"
+_LAST_ADMIN_REFUSED = "the last enabled admin principal cannot be demoted, disabled or deleted"
 
 _ACCESS_CONTROL_SETTING = "ACCESS_CONTROL_ENABLE"
 

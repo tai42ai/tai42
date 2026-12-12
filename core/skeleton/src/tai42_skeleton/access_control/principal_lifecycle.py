@@ -12,9 +12,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import AddedPrincipalKind
-from tai42_contract.errors import CompletionOwedError
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, roles
+from tai42_skeleton.access_control.owed_completions import (
+    EnforcementNotRefreshedError,
+    OwnedKeysNotRevokedError,
+    PolicyHistoryNotWrittenError,
+)
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, DeploymentPrincipalRemovalError
@@ -59,45 +63,6 @@ async def seed_deployment_principal(role: str) -> bool:
         return await guard.create_deployment_principal()
 
     return await roles.create_under_role(DEPLOYMENT_PRINCIPAL, role, create) is not None
-
-
-class EnforcementNotRefreshedError(CompletionOwedError):
-    """A principal's change that landed whose policy-version bump, its enforcement refresh, failed.
-
-    The enforcement caches follow at their lifetime or the next policy-version bump. A flip's
-    version-history write, which follows the bump, did not run: the history lacks the change until
-    the principal's policy is written again. A removal writes no history.
-    """
-
-    def __init__(self, principal: str, change: Literal["disabled", "enabled", "removed"], cause: BaseException) -> None:
-        """Report ``principal`` ``change``, its enforcement not refreshed for ``cause``."""
-        super().__init__(f"principal {principal} was {change}", "its enforcement is not yet refreshed", cause)
-
-
-class PolicyHistoryNotWrittenError(CompletionOwedError):
-    """A principal's flip that landed and whose enforcement was refreshed, whose version-history write failed.
-
-    Enforcement holds the change; the policy's version history, its rollback source and audit trail,
-    lacks it until the principal's policy is written again.
-    """
-
-    def __init__(self, principal: str, change: Literal["disabled", "enabled"], cause: BaseException) -> None:
-        """Report ``principal`` ``change``, its policy's version history not written for ``cause``."""
-        super().__init__(
-            f"principal {principal} was {change}", "its policy's version history is not yet written", cause
-        )
-
-
-class OwnedKeysNotRevokedError(CompletionOwedError):
-    """A principal's removal that landed whose owned api keys were not all revoked.
-
-    Every key of a principal with no policy is refused at the gate; a key's records left behind are
-    the residue a revoke of that key clears.
-    """
-
-    def __init__(self, principal: str, cause: BaseException) -> None:
-        """Report ``principal`` removed, its owned keys not all revoked for ``cause``."""
-        super().__init__(f"principal {principal} was removed", "its owned keys are not all revoked", cause)
 
 
 async def revoke_owned_keys(user_id: str) -> None:

@@ -355,7 +355,10 @@ def hold_principal_condition_files(
 
 
 async def write_principal_policy_held[W, T](
-    transaction: AbstractAsyncContextManager[W], body: Callable[[W, AsyncExitStack], Awaitable[T]]
+    transaction: AbstractAsyncContextManager[W],
+    body: Callable[[W, AsyncExitStack], Awaitable[T]],
+    *,
+    unrefreshed: Callable[[Exception], Exception] | None = None,
 ) -> T:
     """One principal policy write holding the stored files it names: committed, invalidated, then released.
 
@@ -364,13 +367,19 @@ async def write_principal_policy_held[W, T](
     ``None`` for nothing written. A write is invalidated (the policy version bumped) once
     ``transaction`` has committed, then the holds are released: a hold spans the commit and its
     invalidation and nothing after them. A body that raises rolls the transaction back and
-    propagates, nothing invalidated; a release that raises after the bump propagates.
+    propagates, nothing invalidated; a bump that raises propagates as ``unrefreshed`` makes it of
+    its error where given, else as it is; a release that raises after the bump propagates.
     """
     async with AsyncExitStack() as holds:
         async with transaction as tx:
             written = await body(tx, holds)
         if written is not None:
-            await policy_version.record_policy_change()
+            try:
+                await policy_version.record_policy_change()
+            except Exception as exc:
+                if unrefreshed is None:
+                    raise
+                raise unrefreshed(exc) from exc
     return written
 
 
