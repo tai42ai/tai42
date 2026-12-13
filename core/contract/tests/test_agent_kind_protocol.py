@@ -119,7 +119,7 @@ def test_a_shipped_connector_the_declaration_does_not_name_as_its_signin_is_refu
     ("declaration", "refusal"),
     [
         (
-            _Declaration(connections_setting="NEUTRAL_KEY"),
+            _Declaration(connections_setting="NEUTRAL_KEY", signin_connector="neutral_signin"),
             "agent kind neutral: NEUTRAL_KEY is both a credential setting and its connections setting",
         ),
         (
