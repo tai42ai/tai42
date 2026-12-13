@@ -11,7 +11,8 @@ from typing import Any, Final
 from tai42_kit.utils.data.jq_reads.facts import ConstantComparison
 from tai42_kit.utils.data.jq_reads.paths import read_path
 from tai42_kit.utils.data.jq_reads.schema_fields import DECLARED_TYPE_CATEGORY, SCALAR_CATEGORIES, FieldDecl
-from tai42_kit.utils.data.jq_reads.syntax import SyntaxNode, literal_value
+from tai42_kit.utils.data.jq_reads.syntax import literal_value
+from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.values import Origin, Value
 
 __all__ = ["constant_comparison"]

@@ -34,7 +34,7 @@ def mask_jq_string_literals(text: str) -> MaskedJq:
     An unescaped `#` outside a string opens a jq line comment; text to the next
     newline is dropped so text inside a comment is never scanned.
     Strings are matched before `#`, so a `#` inside a string is content, not a
-    comment. A literal's end is found by :func:`~tai42_kit.utils.data.jq_reads.syntax.scan_string_literal`
+    comment. A literal's end is found by :func:`~tai42_kit.utils.data.jq_reads.tokens.scan_string_literal`
     read leniently, so an unterminated literal is masked to the end of the text.
     Masking only removes text — it never introduces a false positive.
     """

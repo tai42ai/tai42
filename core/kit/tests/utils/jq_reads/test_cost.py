@@ -13,6 +13,7 @@ _TERMS = 40
 _TYPE_TESTS = [f'(.k{i} | type) == "string"' for i in range(_TERMS)]
 _NULL_TESTS = [f".k{i} != null" for i in range(_TERMS)]
 _BRANCHES = 200
+_CHAIN = 300
 
 
 def _read_set(text: str) -> ReadSet:
@@ -52,10 +53,13 @@ def test_a_long_chain_of_conditions_is_evaluated_once_per_part(text: str, monkey
     assert reads.document.keys == frozenset(f"k{i}" for i in range(_TERMS))
 
 
-def test_the_refinements_a_long_chain_of_junctions_copies_count_against_the_budget() -> None:
+def test_the_refinements_a_long_chain_of_junctions_copies_count_against_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # Each junction's refinement copies every read the chain before it refines: work that grows with the square of
-    # the chain, not with its syntax nodes.
-    chain = " and ".join(f'(.k{i} | type) == "string"' for i in range(300))
+    # the chain, not with its syntax nodes. Its syntax nodes fit this budget, its refinement copies do not.
+    monkeypatch.setattr(evaluator, "_STEP_BUDGET", 50 * _CHAIN)
+    chain = " and ".join(f'(.k{i} | type) == "string"' for i in range(_CHAIN))
     assert _read_set(f"if {chain} then .k0 else 1 end") == ReadSet(
         document=SourceReads(frozenset(), whole=True),
         fields={},

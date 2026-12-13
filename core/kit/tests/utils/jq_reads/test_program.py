@@ -6,9 +6,13 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_kit.utils.data.jq_reads import DocumentTyping, ReadSet, SourceReads, parse
+from tai42_kit.utils.data.jq_reads import DocumentTyping, ReadSet, SourceReads, evaluator, parse
+
+from ._panel import Panel
 
 _WHOLE = SourceReads(frozenset(), whole=True)
+# A budget a stalling program passes in a fraction of a second.
+_SMALL_BUDGET = 20_000
 
 
 def _read_set(text: str, prelude: str | None = None) -> ReadSet:
@@ -24,7 +28,8 @@ def _read_set(text: str, prelude: str | None = None) -> ReadSet:
         pytest.param("{a: 1 as $x | $x}", "a binding inside an object value", id="binding-in-object-value"),
         pytest.param("$ENV.HOME", "'$ENV'", id="env"),
         pytest.param("label $out | 1", "'label'", id="label"),
-        pytest.param(". as [$a] | $a", "a destructuring binding", id="destructuring"),
+        pytest.param(". as [$a] ?// $a | $a", "a destructuring alternative '?//'", id="destructuring-alternative"),
+        pytest.param(". as [] | 1", "an unexpected ']' (expected a binding pattern)", id="empty-pattern"),
         pytest.param("input", "'input'", id="input"),
         pytest.param('import "m" as m; 1', "'import'", id="import"),
         pytest.param(".a ` 1", "an unrecognised character '`'", id="unrecognised-character"),
@@ -40,11 +45,85 @@ def test_deep_nesting_falls_back_instead_of_raising() -> None:
     assert _read_set("(" * 5000 + "1" + ")" * 5000).fallback_reason == "nesting too deep to analyse"
 
 
-def test_a_program_past_the_step_budget_reads_every_source_whole_with_its_reason() -> None:
-    # Each def doubles the evaluations of a wide body: a short program, a stall without the step budget.
+_LONG = 2000
+"""The parts of a long flat program: a run of defs, or a chain of one operator."""
+
+
+def _keys(count: int) -> ReadSet:
+    return ReadSet(
+        document=SourceReads(frozenset(f"k{i}" for i in range(count)), whole=False),
+        fields={},
+        variables={},
+        fallback_reason=None,
+    )
+
+
+_ONE_KEY = ReadSet(document=SourceReads(frozenset({"x"}), whole=False), fields={}, variables={}, fallback_reason=None)
+_STAGES = " | ".join(".x" for _ in range(_LONG))
+_ARITHMETIC = " ".join(f"{'+-*/%'[i % 5]} .k{i}" for i in range(1, _LONG))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(_STAGES, _ONE_KEY, id="pipe"),
+        pytest.param(" | ".join(f".k{i} as $v{i}" for i in range(_LONG)) + " | $v0", _keys(_LONG), id="as"),
+        pytest.param(", ".join(f".k{i}" for i in range(_LONG)), _keys(_LONG), id="comma"),
+        pytest.param(" // ".join(f".k{i}" for i in range(_LONG)), _keys(_LONG), id="alternative"),
+        pytest.param(" and ".join(f".k{i} == 1" for i in range(_LONG)), _keys(_LONG), id="and"),
+        pytest.param(" or ".join(f".k{i} == 1" for i in range(_LONG)), _keys(_LONG), id="or"),
+        pytest.param(f".k0 {_ARITHMETIC}", _keys(_LONG), id="arithmetic"),
+        pytest.param("." + ".".join("x" for _ in range(_LONG)), _ONE_KEY, id="path-steps"),
+        pytest.param(f".x[{', '.join(str(i) for i in range(_LONG))}]", _ONE_KEY, id="index-list"),
+        pytest.param(f"if {_STAGES} then 1 else 2 end", _ONE_KEY, id="pipe-as-condition"),
+        pytest.param(f"if {_STAGES} | not then 1 else 2 end", _ONE_KEY, id="negated-pipe-as-condition"),
+        pytest.param(f'({_STAGES} | type) == "string"', _ONE_KEY, id="pipe-as-type-operand"),
+        pytest.param(f"({_STAGES}) // 1", _ONE_KEY, id="pipe-before-alternative"),
+        pytest.param("." + ".".join("x" for _ in range(_LONG)) + " // 1", _ONE_KEY, id="path-before-alternative"),
+    ],
+)
+def test_a_long_chain_of_one_operator_is_long_not_deep(text: str, expected: ReadSet) -> None:
+    assert _read_set(text) == expected
+
+
+def test_a_long_run_of_defs_is_long_not_deep() -> None:
+    defs = " ".join(f"def d{i}: .k{i};" for i in range(_LONG))
+    reads = _read_set(f"{defs} .x")
+    assert reads == ReadSet(
+        document=SourceReads(frozenset({"x"}), whole=False), fields={}, variables={}, fallback_reason=None
+    )
+
+
+def test_the_defs_of_a_long_run_bind_without_copying_the_run_before_them() -> None:
+    # Binding each def costs only that def, and a call costs only its own bindings, never the whole run.
+    defs = " ".join(f"def d{i}: .k{i};" for i in range(_LONG))
+    calls = " + ".join(f"d{i}" for i in range(0, _LONG, 100))
+    reads = _read_set(f"{defs} {calls}")
+    assert reads.fallback_reason is None
+    assert reads.document == SourceReads(frozenset(f"k{i}" for i in range(0, _LONG, 100)), whole=False)
+
+
+def test_a_long_prelude_of_defs_the_program_reaches_is_long_not_deep() -> None:
+    # Each def names the one before it in an inner def it never calls: the program reaches every def, calls one.
+    prelude = "".join(f"def d{i}: def unused: d{i - 1}; .k{i};\n" for i in range(1, _LONG))
+    reads = _read_set(f"d{_LONG - 1} | .x", f"def d0: .k0;\n{prelude}")
+    assert reads == ReadSet(
+        document=SourceReads(frozenset({f"k{_LONG - 1}"}), whole=False),
+        fields={},
+        variables={},
+        fallback_reason=None,
+    )
+
+
+def test_a_program_past_the_step_budget_reads_every_source_whole_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each def calls the one before it twice, each call with an argument of its own, so no call repeats another and
+    # each def doubles the evaluations of a wide body: a short program, a stall without the step budget.
+    monkeypatch.setattr(evaluator, "_STEP_BUDGET", _SMALL_BUDGET)
     body = " + ".join(f"(if .c{i} then .a{i} else $x.b{i} end)" for i in range(100))
-    chain = " ".join(f"def f{i}: if .c then f{i - 1} else f{i - 1} end;" for i in range(1, 13))
-    assert _read_set(f"def f0: {body}; {chain} f12") == ReadSet(
+    chain = " ".join(f"def f{i}(x): if .c then f{i - 1}(x) else f{i - 1}(x) end;" for i in range(1, 16))
+    assert _read_set(f"def f0(x): {body}; {chain} f15(.)") == ReadSet(
         document=_WHOLE, fields={}, variables={}, fallback_reason="too many evaluation steps to analyse"
     )
 
@@ -58,9 +137,10 @@ def test_a_program_past_the_step_budget_reads_every_source_whole_with_its_reason
     ],
 )
 def test_a_short_program_whose_alternatives_double_per_stage_reads_every_source_whole_at_once(
-    stage: Callable[[int], str],
+    stage: Callable[[int], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Each stage doubles the alternatives its input carries while adding a few syntax nodes.
+    monkeypatch.setattr(evaluator, "_STEP_BUDGET", _SMALL_BUDGET)
     program = " | ".join(stage(i) for i in range(22))
     start = time.perf_counter()
     reads = _read_set(program)
@@ -71,13 +151,17 @@ def test_a_short_program_whose_alternatives_double_per_stage_reads_every_source_
     assert elapsed < 2.0
 
 
-def test_a_program_doubling_calls_of_a_def_with_many_parameters_reads_every_source_whole_at_once() -> None:
-    # Each call binds every parameter of ``f``; the chain of ``g`` defs doubles the calls.
+def test_a_program_doubling_calls_of_a_def_with_many_parameters_reads_every_source_whole_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each call binds every parameter of ``f``; the chain of ``g`` defs doubles the calls, each call of a ``g`` with an
+    # argument of its own, so no call repeats another.
+    monkeypatch.setattr(evaluator, "_STEP_BUDGET", _SMALL_BUDGET)
     params = "; ".join(f"p{i}" for i in range(1600))
     args = "; ".join(["."] * 1600)
-    chain = " ".join(f"def g{i}: g{i - 1} | g{i - 1};" for i in range(1, 16))
+    chain = " ".join(f"def g{i}(x): g{i - 1}(x) | g{i - 1}(x);" for i in range(1, 16))
     start = time.perf_counter()
-    reads = _read_set(f"def f({params}): .; def g0: f({args}); {chain} g15")
+    reads = _read_set(f"def f({params}): .; def g0(x): f({args}); {chain} g15(.)")
     elapsed = time.perf_counter() - start
     assert reads == ReadSet(
         document=_WHOLE, fields={}, variables={}, fallback_reason="too many evaluation steps to analyse"
@@ -105,3 +189,18 @@ def test_a_prelude_that_is_not_a_run_of_defs_reads_every_source_whole() -> None:
     assert _read_set(".a", "1;\n") == ReadSet(
         document=_WHOLE, fields={}, variables={}, fallback_reason="an unexpected '1' (expected 'def') in the prelude"
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "twin"),
+    [
+        pytest.param(".left // .right as $x | $x.c", "(.left // .right) as $x | $x.c", id="alternative"),
+        pytest.param(".left + .right as $x | $x.a", "(.left + .right) as $x | $x.a", id="additive"),
+        pytest.param("try .left as $x | $x.c", "(try .left) as $x | $x.c", id="try"),
+    ],
+)
+def test_the_source_of_a_binding_is_read_as_jq_groups_it(text: str, twin: str) -> None:
+    """``A op B as $x | REST`` reads ``A op B`` for ``REST``."""
+    analysis = parse(text).analyse(Panel())
+    assert analysis.reads.fallback_reason is None
+    assert analysis == parse(twin).analyse(Panel())
