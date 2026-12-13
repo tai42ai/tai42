@@ -16,6 +16,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership, TemplateTools
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import poll_until
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
@@ -171,7 +172,7 @@ async def test_the_move_reads_the_version_moved_to(sessions: _Sessions) -> None:
         record = await read_record(sibling)
         return record is not None and record.agent_version == 3
 
-    await sessions.world.until(moved)
+    await poll_until(moved)
 
 
 async def test_a_run_that_is_no_session_opens_forks_and_moves_unchecked(sessions: _Sessions) -> None:
