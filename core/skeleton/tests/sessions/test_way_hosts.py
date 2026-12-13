@@ -11,14 +11,18 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from cryptography.exceptions import InvalidTag
 from pydantic import SecretStr
 from tai42_contract.connectors import ConnectionRefusedByResolverError, ConnectorDescriptor, InstalledConnector
 from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.store import LiveConnection
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
 from tai42_kit.sandbox import ManagedSandboxSession
 
+from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.runtime import resolver
 from tai42_skeleton.sessions import way_hosts
 from tai42_skeleton.sessions.actor import compute
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up
@@ -203,6 +207,25 @@ async def test_a_chooser_refusal_is_unread_with_its_text(monkeypatch: pytest.Mon
         await session_way_hosts(_kind(), _OWNER)
 
 
+async def test_a_record_whose_way_the_connector_no_longer_declares_is_unread_with_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _choosing(monkeypatch, _record("retired", {"token": "s"}))
+    with pytest.raises(WayHostsUnreadError) as unread:
+        await session_way_hosts(_kind(), _OWNER)
+    assert str(unread.value) == (
+        f"connection 11111111-1111-4111-8111-111111111111: way retired is not a way of connector {_CONNECTOR}"
+    )
+
+
+async def test_a_sign_in_connector_not_installed_is_unread_with_its_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    _choosing(monkeypatch, None)
+    registry.reset_registry()
+    with pytest.raises(WayHostsUnreadError) as unread:
+        await session_way_hosts(_kind(), _OWNER)
+    assert str(unread.value) == f"connector {_CONNECTOR} is not installed"
+
+
 class _RecordingSandbox(PreparingSandbox):
     """The suite's provider, each create's spec kept."""
 
@@ -260,3 +283,55 @@ async def test_an_unread_credential_fails_the_create_refused_with_nothing_create
         f"{_FALLBACK} must be an object {{way, fields}}",
     )
     assert sandbox.specs == []
+
+
+class _OneSealedRow:
+    """A store holding one sealed row of the owner's, or failing its read with ``failure``."""
+
+    def __init__(self, failure: Exception | None = None) -> None:
+        self.failure = failure
+
+    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
+        if self.failure is not None:
+            raise self.failure
+        return [
+            LiveConnection(
+                connection_id="11111111-1111-4111-8111-111111111111",
+                owner=_OWNER,
+                visibility="private",
+                single=True,
+                blob=b"sealed",
+            )
+        ]
+
+
+async def _refused_create(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, list[SandboxSessionSpec]]:
+    held, sandbox = _held(monkeypatch, _kind())
+    with pytest.raises(StepFailedError) as failed:
+        await bring_compute_up(held, failure_code="open_failed")
+    return failed.value.code, failed.value.message, sandbox.specs
+
+
+@pytest.mark.parametrize(
+    ("failure", "text"),
+    [
+        (InvalidTag(), "InvalidTag"),
+        (crypto.ConnectorEncryptionConfigError("CONNECTORS_KEK is not set"), "CONNECTORS_KEK is not set"),
+    ],
+)
+async def test_a_sign_in_credential_that_cannot_be_decrypted_fails_the_create_refused(
+    ledger_redis: object, monkeypatch: pytest.MonkeyPatch, failure: Exception, text: str
+) -> None:
+    def decrypt(blob: bytes, *, aad: str) -> bytes:
+        raise failure
+
+    monkeypatch.setattr(resolver, "token_store", lambda: _OneSealedRow())
+    monkeypatch.setattr(crypto, "decrypt", decrypt)
+    assert await _refused_create(monkeypatch) == ("create_refused", text, [])
+
+
+async def test_a_store_error_reading_the_sign_in_credential_fails_the_create_refused(
+    ledger_redis: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(resolver, "token_store", lambda: _OneSealedRow(ConnectionError("store unreachable")))
+    assert await _refused_create(monkeypatch) == ("create_refused", "store unreachable", [])

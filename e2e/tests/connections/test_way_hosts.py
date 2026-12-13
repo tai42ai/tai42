@@ -62,6 +62,8 @@ async def test_hosts_over_a_secret_field_or_a_key_the_way_lacks_or_on_no_agent_k
     assert _not_a_field("e2e-secret-hosts-kind", "e2e_secret_hosts", "token") in text
     assert _not_a_field("e2e-unknown-hosts-kind", "e2e_unknown_hosts", "zone") in text
     assert _not_a_field("e2e-secret-by-value-kind", "e2e_secret_by_value", "token") in text
+    assert _not_a_field("e2e-secret-field-kind", "e2e_secret_field", "token") in text
+    assert _not_a_field("e2e-unknown-field-kind", "e2e_unknown_field", "zone") in text
     assert (
         "plugin item e2e-tool-hosts: connector e2e_tool_hosts way keyed declares hosts, which only an agent kind's "
         "sign-in connector declares"

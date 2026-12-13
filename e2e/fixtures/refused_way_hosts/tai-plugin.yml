@@ -54,6 +54,42 @@ provides:
             - field: region
               hosts: {eu: "eu.{token}.e2e.test"}
               otherwise: "any.e2e.test"
+  - kind: agent-kind
+    name: e2e-secret-field-kind
+    module: tai_e2e_refusedwayhosts.secret_field
+    description: "A kind whose sign-in way's by-value host is chosen by its secret field."
+    connector:
+      id: e2e_secret_field
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: token, label: "Key", target: header, secret: true}
+              - {key: region, label: "Region", target: header}
+          hosts:
+            - field: token
+              hosts: {eu: "eu.e2e.test"}
+              otherwise: "any.e2e.test"
+  - kind: agent-kind
+    name: e2e-unknown-field-kind
+    module: tai_e2e_refusedwayhosts.unknown_field
+    description: "A kind whose sign-in way's by-value host is chosen by a key the way lacks."
+    connector:
+      id: e2e_unknown_field
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: token, label: "Key", target: header, secret: true}
+              - {key: region, label: "Region", target: header}
+          hosts:
+            - field: zone
+              hosts: {eu: "eu.e2e.test"}
+              otherwise: "any.e2e.test"
   - kind: tool
     name: e2e-tool-hosts
     module: tai_e2e_refusedwayhosts.tool_hosts

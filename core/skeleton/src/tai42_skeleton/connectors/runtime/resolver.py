@@ -168,9 +168,20 @@ async def _choose_connection(
         if loaded is None or loaded[0].connector_id != connector_id or not _usable_by(loaded[0], principal):
             raise _not_yours(connection)
         return loaded
-    usable = await token_store().usable_connections(connector_id, principal)
-    if not usable:
+    loaded = await _usable_chosen(entry, principal)
+    if loaded is None:
         raise _none_held(connector_id, principal)
+    return loaded
+
+
+async def _usable_chosen(entry: InstalledConnector, principal: str) -> tuple[ConnectionRecord, bytes] | None:
+    """The record the one-or-many rule chooses among ``principal``'s usable connections, and its ciphertext.
+
+    One store read; ``None`` where the principal holds none and none is shared.
+    """
+    usable = await token_store().usable_connections(entry.connector.id, principal)
+    if not usable:
+        return None
     return _chosen_of(usable, entry, principal)
 
 
@@ -234,10 +245,10 @@ async def resolve_signin_connection(connector_id: str, principal: str) -> Resolv
     The chain is one of existence: a connection that exists in a refusing state is refused naming it,
     never passed over, so a caller's fall-back is reached only where ``None`` is answered.
     """
-    _installed(connector_id)
-    if not await token_store().usable_connections(connector_id, principal):
+    loaded = await _usable_chosen(_installed(connector_id), principal)
+    if loaded is None:
         return None
-    return await resolve_connection(connector_id, principal)
+    return await _hand_out(loaded, _whose(loaded[0]))
 
 
 async def chosen_signin_record(connector_id: str, principal: str) -> ConnectionRecord | None:
@@ -245,12 +256,8 @@ async def chosen_signin_record(connector_id: str, principal: str) -> ConnectionR
 
     Its state is not read, nothing is refreshed; ``None`` where the principal holds none and none is shared.
     """
-    entry = _installed(connector_id)
-    usable = await token_store().usable_connections(connector_id, principal)
-    if not usable:
-        return None
-    record, _ = _chosen_of(usable, entry, principal)
-    return record
+    loaded = await _usable_chosen(_installed(connector_id), principal)
+    return None if loaded is None else loaded[0]
 
 
 def signin_refusal(connector_id: str, principal: str) -> ConnectionRefusedByResolverError:

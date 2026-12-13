@@ -37,7 +37,7 @@ from tai42_skeleton.sessions.actor.failure import (
 )
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.ended import has_ended
-from tai42_skeleton.sessions.signin_fallback import installed_signin_fallback_value
+from tai42_skeleton.sessions.signin_order import SigninFallback, SigninFallbackRefusedError, signin_credential
 
 
 def _work_holds_engine(held: HeldSession) -> bool:
@@ -75,12 +75,12 @@ async def resolve_credentials(held: HeldSession, identity: Any) -> None:
     connection of the kind's connector (or the deployment's shared one), else the fall-back
     setting's value where it is set, refused unless it is a credential of that connector, else the
     refusal —; and each shared connection the kind's ``connections_setting`` lists, resolved as
-    ``identity`` under the connection's id. A connection the resolver refuses is
-    ``CredentialUnresolvedError`` with the resolver's text.
+    ``identity`` under the connection's id. A connection the resolver refuses, or a fall-back value
+    the order refuses, is ``CredentialUnresolvedError`` with the refusal's text.
     """
     try:
         await _resolve_into(held, identity)
-    except ConnectionRefusedByResolverError as exc:
+    except (ConnectionRefusedByResolverError, SigninFallbackRefusedError) as exc:
         raise CredentialUnresolvedError(str(exc)) from exc
 
 
@@ -93,21 +93,17 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
         if value is not None:
             credentials[setting] = SecretStr(value)
     if kind.signin_connector is not None:
-        connection = await resolve_signin_connection(kind.signin_connector, held.record.owner)
-        if connection is not None:
-            credentials[kind.signin_connector] = connection
-            record.append(connection_used_record(connection))
-        elif kind.signin_fallback_setting is not None and (
-            fallback := present_env_value(os.environ, kind.signin_fallback_setting)
-        ):
-            try:
-                installed_signin_fallback_value(kind.signin_fallback_setting, kind.signin_connector, fallback)
-            except ValueError as exc:
-                raise CredentialUnresolvedError(str(exc)) from exc
-            credentials[kind.signin_fallback_setting] = SecretStr(fallback)
-            record.append({"setting": kind.signin_fallback_setting})
-        else:
+        signin = await signin_credential(
+            kind.signin_connector, kind.signin_fallback_setting, held.record.owner, resolve_signin_connection
+        )
+        if signin is None:
             raise CredentialUnresolvedError(str(signin_refusal(kind.signin_connector, held.record.owner)))
+        if isinstance(signin, SigninFallback):
+            credentials[signin.setting] = SecretStr(signin.value)
+            record.append({"setting": signin.setting})
+        else:
+            credentials[kind.signin_connector] = signin
+            record.append(connection_used_record(signin))
     if kind.connections_setting is not None:
         if identity is None:
             raise CredentialUnresolvedError(
