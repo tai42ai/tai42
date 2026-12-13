@@ -18,7 +18,7 @@ reach on their next request. Roles are stored under the generic
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
@@ -357,6 +357,16 @@ async def principal_roles(user_ids: Sequence[str]) -> dict[str, str | None]:
         pointer = body["policy_data"].get(ROLE_POINTER_KEY)
         result[user_id] = pointer if isinstance(pointer, str) and pointer else None
     return result
+
+
+def rows_with_roles[R: Mapping[str, Any]](
+    rows: Iterable[R], role_by_principal: Mapping[str, str | None]
+) -> list[tuple[R, str | None]]:
+    """Each principal row paired with the role :func:`principal_roles` read for it.
+
+    A principal removed between the row read and the role read is gone: its row has no pair.
+    """
+    return [(row, role_by_principal[row["user_id"]]) for row in rows if row["user_id"] in role_by_principal]
 
 
 async def create_under_role[P: (dict[str, Any], dict[str, Any] | None)](

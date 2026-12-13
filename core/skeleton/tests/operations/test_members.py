@@ -369,3 +369,20 @@ async def test_the_hand_provisioned_persons_roles_join_the_one_role_read(
     await members_ops.list_members()
 
     assert role_reads == [("a-1", "hand")]
+
+
+async def test_a_hand_provisioned_person_removed_between_the_two_reads_has_no_row(
+    admin_caller: None, principal_store: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    principal_store.update({"hand-kept": False, "hand-gone": False})
+    read_roles = members_ops.roles.principal_roles
+
+    async def _removed_before_the_role_read(user_ids: list[str]) -> dict[str, str | None]:
+        principal_store.pop("hand-gone")
+        return await read_roles(user_ids)
+
+    monkeypatch.setattr(members_ops.roles, "principal_roles", _removed_before_the_role_read)
+
+    members = (await members_ops.list_members()).members
+
+    assert [row.id for row in members] == ["hand-kept"]

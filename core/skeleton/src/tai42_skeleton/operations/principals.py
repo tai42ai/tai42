@@ -155,7 +155,7 @@ async def list_principals() -> PrincipalListing:
     rows = await management.list_principals()
     role_by_principal = await roles.principal_roles([row["user_id"] for row in rows])
     return PrincipalListing.model_validate(
-        [{**row, "role": role_by_principal[row["user_id"]]} for row in rows if row["user_id"] in role_by_principal]
+        [{**row, "role": role} for row, role in roles.rows_with_roles(rows, role_by_principal)]
     )
 
 

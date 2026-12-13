@@ -858,3 +858,20 @@ async def test_a_role_write_s_503_with_disabled_in_the_call_leaves_the_disabled_
     )
     assert pg.policy_body("s")["policy_data"]["role"] == "viewer"
     assert pg.principal("s")["disabled"] is False
+
+
+async def test_a_principal_removed_between_the_two_reads_has_no_row(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    pg.add_principal("kept", display_name="Kept")
+    pg.add_principal("gone", display_name="Gone")
+    read_roles = roles.principal_roles
+
+    async def removed_before_the_role_read(user_ids: list[str]) -> dict[str, str | None]:
+        return {user_id: role for user_id, role in (await read_roles(user_ids)).items() if user_id != "gone"}
+
+    monkeypatch.setattr(roles, "principal_roles", removed_before_the_role_read)
+
+    rows = await principals_ops.list_principals()
+
+    assert [r.user_id for r in rows.root] == ["kept"]

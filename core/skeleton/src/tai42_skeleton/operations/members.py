@@ -107,7 +107,8 @@ async def list_members() -> MemberDirectory:
     member and invite row it owns. After the providers' rows comes one row per ``human``
     principal no provider's listing names, in display-name order — its own person, held by the
     platform; a service principal and the deployment's own are no person's and have no row.
-    The roles of every row's principals are one ``principal_roles`` read. A row's ``disabled``
+    The roles of every row's principals are one ``principal_roles`` read; such a ``human``
+    principal removed between the two reads is gone and has no row. A row's ``disabled``
     is derived True only when EVERY principal is disabled; its ``role`` is the one role every
     principal holds, else ``None``. Provider errors propagate (loud, never a silently empty
     listing).
@@ -161,5 +162,7 @@ async def list_members() -> MemberDirectory:
             )
             for entry in listing.invites
         )
-    members.extend(_platform_person_row(row, role_by_principal[row["user_id"]]) for row in platform_persons)
+    members.extend(
+        _platform_person_row(row, role) for row, role in roles.rows_with_roles(platform_persons, role_by_principal)
+    )
     return MemberDirectory(members=members, invites=invites)
