@@ -46,8 +46,8 @@ def compose_effective_schema(
     overlapping another attachment's path, is refused with
     :class:`~tai42_contract.states.errors.AttachConflictError`. A fragment its parameters leave
     malformed is refused with :class:`~tai42_contract.states.errors.SchemaValidationError`
-    naming the template. The composed schema satisfies the declaration rules (object-rooted, at
-    least one property, a valid draft 2020-12 schema, no ``$schema`` naming another dialect, every
+    naming the template. The composed schema satisfies the declaration rules (object-rooted, a
+    valid draft 2020-12 schema, no ``$schema`` naming another dialect, every
     ``$ref`` local and resolvable, no ``$dynamicRef``, no root ``$id`` naming a meta-schema, no
     ``$id`` below the root, unique ``$anchor`` / ``$dynamicAnchor`` names, under a root ``$id`` no
     ``$dynamicAnchor`` below the root whose name the meta-schema subschema a reference reaches binds
