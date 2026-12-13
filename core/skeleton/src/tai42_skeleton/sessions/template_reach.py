@@ -11,7 +11,7 @@ from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_skeleton.ownership import check_act, records_in_reach
 from tai42_skeleton.sessions.template_folders import template_folders
 from tai42_skeleton.sessions.template_store import agent_template_store
-from tai42_skeleton.storage.ownership import reached_file
+from tai42_skeleton.storage.ownership import reached_files
 
 #: The feature a sharee's role must read to reach a template shared with it.
 AGENT_TEMPLATE_FEATURE = "agents"
@@ -38,11 +38,12 @@ async def reached_build_sources(template: AgentTemplate) -> None:
     A version's folders are pinned at its save; one holding no pinned ``files`` raises ``RuntimeError``.
     """
     await reached_template(template.name, OwnershipAct.USE)
+    pinned: list[str] = []
     for each in template_folders(template):
         if each.folder.files is None:
             raise RuntimeError(f"agent {template.name} version {template.version}: {each.label} has no pinned files")
-        for file_id in each.folder.files:
-            await reached_file(file_id, OwnershipAct.USE)
+        pinned.extend(each.folder.files)
+    await reached_files(pinned, OwnershipAct.USE)
 
 
 async def templates_in_reach(ownership: Sequence[tuple[str, AgentTemplateOwnership]]) -> set[str]:

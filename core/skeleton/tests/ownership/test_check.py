@@ -20,7 +20,7 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL
 from tai42_skeleton.ownership import check as check_module
-from tai42_skeleton.ownership.check import check_act, records_in_reach, records_permitting
+from tai42_skeleton.ownership.check import check_act, check_acts, records_in_reach, records_permitting
 
 from .._fakes.caller_identity import bound_caller_identity
 
@@ -196,6 +196,31 @@ async def test_the_records_permitting_a_use_are_those_the_check_lets_be_used(rol
 
     assert usable == [(0, own), (2, named)]
     assert role_reads == [{FEATURE}]
+
+
+async def test_records_each_used_by_their_sharee_are_checked_on_one_role_read(role_reads: list[Collection[str]]):
+    keyed = [("w1", Widget(owner="bob")), ("w2", _widget(shared_with=["bob"])), ("w3", _widget(shared_with="*"))]
+
+    with bound_caller_identity("bob"):
+        await check_acts(keyed, OwnershipAct.USE, feature=FEATURE)
+
+    assert role_reads == [{FEATURE}]
+
+
+async def test_the_first_record_refused_raises_its_refusal_and_ends_the_check(role_reads: list[Collection[str]]):
+    keyed = [("w0", Widget(owner="bob")), ("w1", _widget()), ("w2", _widget(shared_with=["bob"]))]
+
+    with bound_caller_identity("bob"), pytest.raises(RecordOutOfReachError, match=OUT_OF_REACH):
+        await check_acts(keyed, OwnershipAct.USE, feature=FEATURE)
+
+    assert role_reads == []
+
+
+async def test_a_disabled_record_among_others_is_refused_as_disabled(role_reads: list[Collection[str]]):
+    keyed = [("w0", Widget(owner="bob")), ("w1", _widget(shared_with=["bob"], enabled=False))]
+
+    with bound_caller_identity("bob"), pytest.raises(RecordDisabledError, match=DISABLED):
+        await check_acts(keyed, OwnershipAct.USE, feature=FEATURE)
 
 
 async def test_a_list_leaves_out_what_the_role_does_not_read(role_reads: list[Collection[str]]):

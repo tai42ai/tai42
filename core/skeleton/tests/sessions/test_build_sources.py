@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -13,6 +14,7 @@ from tai42_skeleton.sessions import template_reach
 from tai42_skeleton.sessions.actor import build_sources
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.caller_identity import caller_identity
 from .._fakes.ownership_check import set_ownership_gate
@@ -85,6 +87,51 @@ async def test_the_owner_s_enabled_template_and_each_file_its_folders_pin_build(
     files.own("docs/a.md", OWNER)
 
     await check_build_sources(_held(), _template("skills/notes.md", kind_folder_files=("docs/a.md",)))
+
+
+@pytest.fixture
+def file_reads(files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str]]]:
+    """Each read of the stored files' records, as the store's method and the ids it was asked."""
+    reads: list[tuple[str, list[str]]] = []
+    read_one = files.get
+
+    async def get(resource_id: str) -> StoredFileOwnership | None:
+        reads.append(("get", [resource_id]))
+        return await read_one(resource_id)
+
+    async def get_many(resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
+        reads.append(("get_many", list(resource_ids)))
+        found = {resource_id: await read_one(resource_id) for resource_id in resource_ids}
+        return {resource_id: record for resource_id, record in found.items() if record is not None}
+
+    monkeypatch.setattr(files, "get", get)
+    monkeypatch.setattr(files, "get_many", get_many)
+    return reads
+
+
+async def test_every_file_a_version_s_folders_pin_is_read_in_one_store_read(
+    templates: _Templates,
+    files: MemoryStoredFileOwnership,
+    bound: dict[str, CallerIdentity],
+    file_reads: list[tuple[str, list[str]]],
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+    for resource_id in ("skills/a.md", "skills/b.md", "docs/a.md"):
+        files.own(resource_id, OWNER)
+
+    await check_build_sources(_held(), _template("skills/a.md", "skills/b.md", kind_folder_files=("docs/a.md",)))
+
+    assert file_reads == [("get_many", ["skills/a.md", "skills/b.md", "docs/a.md"])]
+
+
+async def test_a_version_holding_no_folder_reads_no_stored_file(
+    templates: _Templates, bound: dict[str, CallerIdentity], file_reads: list[tuple[str, list[str]]]
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+
+    await check_build_sources(_held(), _template())
+
+    assert file_reads == []
 
 
 async def test_a_kind_folder_s_pinned_file_disabled_refuses_the_build(

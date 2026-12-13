@@ -15,10 +15,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable, Collection
-from typing import TYPE_CHECKING, Any, TypeGuard
+from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
 from fastmcp.utilities.types import Audio, File, Image
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import Message
@@ -31,6 +31,9 @@ from tai42_skeleton.operations.errors import BadRequestError
 
 if TYPE_CHECKING:
     from tai42_skeleton.operations.registry import OperationMetadata
+
+# Renders any envelope to JSON in one pass, each model in it by its own config, as ``model_dump_json`` renders a model.
+_ENVELOPE: Final = TypeAdapter(Any)
 
 # Methods whose adapter reads a JSON request body; a GET reads its typed
 # parameters from the query string instead (never a GET body).
@@ -248,8 +251,8 @@ async def _read_operation_kwargs(
 ) -> dict[str, Any]:
     """Build the operation's flat kwargs from the HTTP edge.
 
-    The path params, plus EITHER the context-extractor's result OR the parsed
-    request-model dict OR nothing.
+    The path params, plus EITHER the context-extractor's result OR each request-model field's
+    value as the model validated it, a nested model keeping what the body set, OR nothing.
 
     An :class:`OperationError` the extractor raises is re-raised for the handler to map to
     its status. A malformed JSON body or a pydantic ``ValidationError`` raises a
@@ -278,7 +281,7 @@ async def _read_operation_kwargs(
             # pydantic error entry carries and could leak a secret.
             message = "invalid request body" if reads_body else "invalid query parameters"
             raise _ParseError(422, {"error": message, "fields": validation_error_fields(exc)}) from exc
-        kwargs.update(model.model_dump())
+        kwargs.update(dict(model))
     return kwargs
 
 
@@ -312,14 +315,19 @@ def _build_handler(
         # error response is uncached and unadorned. ``success_status`` is the operation's
         # own success code — 200 for the common enveloped read/write, or an
         # accepted-but-detached ``202`` (the background tool-run submit door).
-        return JSONResponse({"data": _serialize(result)}, status_code=success_status, headers=response_headers)
+        return Response(
+            _ENVELOPE.dump_json({"data": _wire_result(result)}),
+            status_code=success_status,
+            headers=response_headers,
+            media_type="application/json",
+        )
 
     handler.__name__ = op.name
     handler.__doc__ = op.func.__doc__
     return handler
 
 
-def _serialize(result: object) -> Any:
+def _wire_result(result: object) -> object:
     # A live fastmcp media object (``Image`` / ``Audio`` / ``File``) is not
     # JSON-native — fastmcp's own media-to-content conversion runs only on the MCP
     # tool edge, which the HTTP envelope bypasses. Convert it to its MCP content
@@ -334,8 +342,6 @@ def _serialize(result: object) -> Any:
         result = result.to_audio_content()
     elif isinstance(result, File):
         result = result.to_resource_content()
-    if isinstance(result, BaseModel):
-        return result.model_dump(mode="json")
     return result
 
 

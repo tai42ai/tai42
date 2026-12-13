@@ -53,7 +53,7 @@ from ..._fakes.stored_file_ownership import (
     install_stored_file_ownership,
 )
 from ..._http_requests import json_request
-from ..._http_responses import response_json
+from ..._http_responses import response_data, response_json
 from ...versioning.conftest import FakeVersioningPg
 from ._kinds import NeutralKind, kind_item
 
@@ -281,6 +281,61 @@ def test_both_doors_refuse_a_name_outside_the_template_name_rule_with_one_answer
         with pytest.raises(ToolError, match=f"^{re.escape(refusal)}$"):
             await _as("alice", lambda: rename(name="assistant", new_name=bad_name))
         assert [row["name"] for row in (await _as("alice", template_reads.list_agents))["items"]] == ["assistant"]
+
+    _in_app(body)
+
+
+#: Each save door's route: its handler, its path and its path params, and the body members beside the template's.
+_HTTP_SAVES = {
+    "create": (agents_router.create_agent, "/api/agents", {}, {"name": "second"}),
+    "new version": (agents_router.save_agent_version, "/api/agents/assistant/versions", {"name": "assistant"}, {}),
+    "validate": (agents_router.validate_agent, "/api/agents/validate", {}, {}),
+}
+
+
+async def _http_save(door: str, over: dict[str, Any]) -> Response:
+    handler, path, path_params, beside = _HTTP_SAVES[door]
+    request = json_request("POST", path, body={**beside, **_fields(**over)}, **path_params)
+    return await _as("alice", lambda: handler(request))
+
+
+@pytest.mark.parametrize("door", list(_HTTP_SAVES))
+@pytest.mark.parametrize(("field", "noun"), [("skills", "skill"), ("kind_folders", "kind folder")])
+def test_each_save_door_over_http_pins_a_folder_its_body_gives_as_name_and_source(
+    door: str, field: str, noun: str
+) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        saved = await _http_save(door, {field: [{"name": "a", "source": "guides"}]})
+        assert saved.status_code == 200, response_json(saved)
+        if door != "validate":
+            assert response_data(saved)[field] == [{"name": "a", "source": "guides", "files": _GUIDES}]
+        for files in ([], None):
+            refused = await _http_save(door, {field: [{"name": "a", "source": "guides", "files": files}]})
+            assert (refused.status_code, response_json(refused)) == (
+                400,
+                {"error": f"{noun} a: files is the platform's; a save resolves them", "field": field},
+            )
+
+    _in_app(body)
+
+
+def test_the_versions_read_and_the_kinds_listing_answer_over_http() -> None:
+    async def body() -> None:
+        await _create("alice", "assistant", skills=[{"name": "a", "source": "guides"}])
+        versions = await _as(
+            "alice",
+            lambda: agents_router.list_agent_versions(
+                json_request("GET", "/api/agents/assistant/versions", name="assistant")
+            ),
+        )
+        assert versions.status_code == 200, response_json(versions)
+        (only,) = response_data(versions)
+        assert (only["version"], only["body"]["skills"][0]["name"]) == (1, "a")
+        kinds = await _as("alice", lambda: agents_router.list_agent_kinds(json_request("GET", "/api/agent-kinds")))
+        assert kinds.status_code == 200, response_json(kinds)
+        (neutral,) = response_data(kinds)["items"]
+        assert neutral["capabilities"] == {"images": True, "structured_output": False, "custom_image": False}
 
     _in_app(body)
 

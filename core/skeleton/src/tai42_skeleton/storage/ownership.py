@@ -14,7 +14,7 @@ generation and parks its fork-gate job span while it waits, whichever store stan
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import ClassVar, Final, LiteralString, Protocol
@@ -40,7 +40,7 @@ from tai42_skeleton.app.reload_gate import hold_recorded
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 from tai42_skeleton.operations.errors import NotSupportedError
-from tai42_skeleton.ownership import check_act
+from tai42_skeleton.ownership import check_act, check_acts
 
 logger = logging.getLogger(__name__)
 
@@ -352,6 +352,18 @@ async def reached_file(resource_id: str, act: OwnershipAct) -> StoredFileOwnersh
     return await file_in_reach(resource_id, await stored_file_ownership().get(resource_id), act)
 
 
+async def reached_files(resource_ids: Sequence[str], act: OwnershipAct) -> None:
+    """Assert the one check lets the acting principal do ``act`` on each of ``resource_ids``, read in one store read.
+
+    An id that is no stored file is out of reach; an empty ``resource_ids`` reads no record.
+    """
+    if not resource_ids:
+        return
+    records = await stored_file_ownership().get_many(resource_ids)
+    keyed = [(resource_id, _recorded(resource_id, records.get(resource_id))) for resource_id in resource_ids]
+    await check_acts(keyed, act, feature=FILE_FEATURE)
+
+
 async def file_in_reach(
     resource_id: str, ownership: StoredFileOwnership | None, act: OwnershipAct
 ) -> StoredFileOwnership:
@@ -359,9 +371,14 @@ async def file_in_reach(
 
     A ``resource_id`` read with no record (``None``) is no stored file: out of reach.
     """
+    recorded = _recorded(resource_id, ownership)
+    await check_act(recorded, act, name=resource_id, feature=FILE_FEATURE)
+    return recorded
+
+
+def _recorded(resource_id: str, ownership: StoredFileOwnership | None) -> StoredFileOwnership:
     if ownership is None:
         raise RecordOutOfReachError(FILE_KIND, resource_id)
-    await check_act(ownership, act, name=resource_id, feature=FILE_FEATURE)
     return ownership
 
 
@@ -392,6 +409,7 @@ __all__ = [
     "choose_stored_file_store",
     "file_in_reach",
     "reached_file",
+    "reached_files",
     "stored_file_ownership",
     "stored_file_registration",
 ]

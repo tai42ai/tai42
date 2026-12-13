@@ -72,6 +72,18 @@ async def _refusal(
     return None if record.enabled else RecordDisabledError
 
 
+def _role_read_once(feature: str) -> Callable[[], Awaitable[bool]]:
+    """Whether the role reads ``feature``, read at the first ask and answered from that read after."""
+    role: list[bool] = []
+
+    async def role_reads() -> bool:
+        if not role:
+            role.append(await _role_reads(feature))
+        return role[0]
+
+    return role_reads
+
+
 async def check_act(record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None:
     """Assert the acting principal may do ``act`` on ``record``, the record named ``name`` under ``feature``.
 
@@ -79,9 +91,21 @@ async def check_act(record: OwnedRecord, act: OwnershipAct, *, name: str, featur
     and for a sharee's read of one, :class:`~tai42_contract.ownership.RecordOutOfReachError` for
     every other act the principal does not reach.
     """
-    refusal = await _refusal(_acting(), record, act, lambda: _role_reads(feature))
-    if refusal is not None:
-        raise refusal(record.ownership_kind, name)
+    await check_acts([(name, record)], act, feature=feature)
+
+
+async def check_acts(keyed: Iterable[tuple[str, OwnedRecord]], act: OwnershipAct, *, feature: str) -> None:
+    """Assert the acting principal may do ``act`` on each ``(name, record)`` of ``keyed``, as :func:`check_act` does.
+
+    The first record refused raises its refusal; the role is read once, and only where a record
+    shared with the principal is met.
+    """
+    actor = _acting()
+    role_reads = _role_read_once(feature)
+    for name, record in keyed:
+        refusal = await _refusal(actor, record, act, role_reads)
+        if refusal is not None:
+            raise refusal(record.ownership_kind, name)
 
 
 async def records_permitting[K, R: OwnedRecord](
@@ -93,13 +117,7 @@ async def records_permitting[K, R: OwnedRecord](
     shared with the principal is met.
     """
     actor = _acting()
-    role: list[bool] = []
-
-    async def role_reads() -> bool:
-        if not role:
-            role.append(await _role_reads(feature))
-        return role[0]
-
+    role_reads = _role_read_once(feature)
     return [(key, record) for key, record in keyed if await _refusal(actor, record, act, role_reads) is None]
 
 

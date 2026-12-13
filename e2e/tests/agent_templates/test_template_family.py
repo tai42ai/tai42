@@ -72,7 +72,7 @@ async def test_validate_refuses_an_unknown_tool_and_a_network_above_the_ceiling(
     agent_templates_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     _, api = _person(agent_templates_stack, uniq)
-    assert await api.post("/api/agents/validate", json=_template(tools=["generate_uuid", "docs_*"])) == {"valid": True}
+    assert await api.post("/api/agents/validate", json=_template(tools=["e2e_echo", "docs_*"])) == {"valid": True}
     assert await api.post("/api/agents/validate", json=_template(tools=["no_such_tool"]), expect=400) == {
         "error": "unknown tool no_such_tool",
         "field": "tools",

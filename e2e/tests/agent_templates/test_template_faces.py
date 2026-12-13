@@ -98,7 +98,7 @@ async def test_a_template_beyond_the_calling_session_s_reach_is_refused_and_crea
         name = _name(uniq)
         refused = await turn_tool_call(api, calling, "create_agent", **_body(name, tools))
         assert (refused["ok"], refused["error"]) == (False, refusal)
-        created = await run_now(api, "create_agent", **_body(name, tools))
+        created = await run_now(sessions_stack.api(), "create_agent", **_body(name, tools))
         assert created["name"] == name
     await close(api, calling)
 

@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 from tai42_contract.errors import CompletionOwedError, UnavailableError
 from tests._route_door import TEST_ROUTES_DOOR
@@ -351,6 +352,82 @@ def test_basemodel_result_is_serialized():
     )
     resp = _run(handler(json_request("POST", "/api/things/make", body={})))
     assert response_json(resp) == {"data": {"value": 7}}
+
+
+def test_a_result_nesting_models_is_serialized_each_model_by_its_own_config():
+    reg = OperationRegistry()
+
+    class Stamped(BaseModel):
+        value: int
+        at: datetime
+
+    class Aliased(BaseModel):
+        model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+        schema_: dict[str, Any] = Field(alias="schema")
+
+    class Listing(BaseModel):
+        items: list[dict[str, Any]]
+
+    @operation(summary="List", tags=["things"], registry=reg, response_model=Listing)
+    async def list_made_things() -> dict[str, Any]:
+        """List the things made."""
+        return {
+            "items": [{"thing": Stamped(value=7, at=datetime(2026, 1, 2, tzinfo=UTC)), "shape": Aliased(schema={})}]
+        }
+
+    handler = register_operation_route(
+        SpecApp(),
+        operation_metadata_of(list_made_things),
+        path="/api/things/made",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    resp = _run(handler(json_request("POST", "/api/things/made", body={})))
+    assert response_json(resp) == {
+        "data": {"items": [{"thing": {"value": 7, "at": "2026-01-02T00:00:00Z"}, "shape": {"schema": {}}}]}
+    }
+
+
+class _Part(BaseModel):
+    name: str
+    note: str | None = None
+
+
+class _PartsRequest(BaseModel):
+    parts: list[_Part]
+
+
+def test_a_body_reaches_the_operation_as_its_request_model_validated_it():
+    reg = OperationRegistry()
+    received: list[_Part] = []
+
+    @operation(
+        summary="Take",
+        tags=["things"],
+        request_model=_PartsRequest,
+        registry=reg,
+        no_body_reason="test fixture: response body not under test",
+    )
+    async def take_parts(parts: list[_Part]) -> dict[str, Any]:
+        """Take the parts."""
+        received.extend(parts)
+        return {}
+
+    handler = register_operation_route(
+        SpecApp(),
+        operation_metadata_of(take_parts),
+        path="/api/things/parts",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    body = {"parts": [{"name": "a"}, {"name": "b", "note": None}]}
+    assert _run(handler(json_request("POST", "/api/things/parts", body=body))).status_code == 200
+    assert [(part, part.model_fields_set) for part in received] == [
+        (_Part(name="a"), {"name"}),
+        (_Part(name="b"), {"name", "note"}),
+    ]
 
 
 @pytest.mark.parametrize(
