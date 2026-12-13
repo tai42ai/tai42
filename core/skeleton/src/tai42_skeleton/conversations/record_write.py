@@ -40,9 +40,14 @@ from tai42_skeleton.conversations.record_scripts import (
 )
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
 from tai42_skeleton.conversations.thread_ids import person_id_of
+from tai42_skeleton.utils.finite_json import finite_model_json
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
+
+_DELIVERY_CONTROL = frozenset(
+    {"delivery_status", "sends", "ask_reply", "attempts", "updated_at", "route_missing", "pending_receipt"}
+)
 
 
 class RecordWriteMixin(RecordStoreBase):
@@ -94,23 +99,10 @@ class RecordWriteMixin(RecordStoreBase):
     def _content_blob(self, record: ConversationRecord) -> str:
         """The record's content JSON — every field except the delivery-control ones.
 
-        The delivery-control fields live in their own hash fields.
-        ``allow_nan=False``: a non-finite float renders as bare ``Infinity``/``NaN``, which
-        is not JSON and which no standard parser reads back, so the row would persist
-        unreadable. It raises here, at the write, instead.
+        The delivery-control fields live in their own hash fields. A non-finite float in the record
+        raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`, nothing written.
         """
-        content = record.model_dump(mode="json")
-        for control in (
-            "delivery_status",
-            "sends",
-            "ask_reply",
-            "attempts",
-            "updated_at",
-            "route_missing",
-            "pending_receipt",
-        ):
-            content.pop(control, None)
-        return json.dumps(content, allow_nan=False)
+        return finite_model_json(record, f"conversation record {record.message_id!r}", exclude=_DELIVERY_CONTROL)
 
     def _person_thread_keys(self, thread_id: str) -> list[str]:
         """A person thread's person row, erase-mark and recorded-routes keys; empty for any other thread."""

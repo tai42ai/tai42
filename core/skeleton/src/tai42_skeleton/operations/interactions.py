@@ -118,7 +118,7 @@ def _reply_ttl(request: InteractionRequest) -> int:
     return max(1, remaining)
 
 
-async def _claim_or_serialization_error(
+async def _claim_storable_answer(
     store: InteractionStore,
     r: Any,
     response: InteractionResponse,
@@ -129,15 +129,14 @@ async def _claim_or_serialization_error(
     ticket_ttl: int | None = None,
     continuation_due_ttl: int | None = None,
     continuation_first_attempt_at_ms: int | None = None,
-) -> bool | None:
-    """Call ``record_answer``, converting a serializer blowup on an untrusted answer into a loud-400 signal.
+) -> bool:
+    """Call ``record_answer`` and return its claim result; an answer the store cannot hold is a 400.
 
-    A pathological answer (e.g. a deeply-nested JSON object that parsed fine but exceeds the
-    serializer's depth, or a non-finite number JSON cannot carry) raises when the response is
-    serialized — which happens at the top of ``record_answer`` before any Redis write, so
-    catching it here leaves no partial state.
-    Returns the claim result (``True``/``False``), or ``None`` to signal "serialization
-    failed → answer the caller with a 400".
+    A pathological answer (a deeply-nested JSON object that parsed fine but exceeds the serializer's
+    depth, or a non-finite number JSON cannot carry) raises when the response is serialized, at the
+    top of ``record_answer`` before any Redis write, so nothing is left half-written. It raises a
+    :class:`BadRequestError`: the ``NonFiniteNumberError`` text for a non-finite number, else
+    ``answer payload could not be serialized``.
 
     ``continuation_due_ttl`` / ``continuation_first_attempt_at_ms`` are threaded to
     ``record_answer`` so an async park's durable continuation-due record is enqueued
@@ -154,8 +153,10 @@ async def _claim_or_serialization_error(
             continuation_due_ttl=continuation_due_ttl,
             continuation_first_attempt_at_ms=continuation_first_attempt_at_ms,
         )
-    except (PydanticSerializationError, RecursionError, NonFiniteNumberError):
-        return None
+    except NonFiniteNumberError as exc:
+        raise BadRequestError(str(exc)) from exc
+    except (PydanticSerializationError, RecursionError) as exc:
+        raise BadRequestError("answer payload could not be serialized") from exc
 
 
 async def _held_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
@@ -318,7 +319,7 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
     due_ttl, due_first_attempt_at_ms = (
         continuation_due_timing(interactions_settings()) if state.request.mode == "async" else (None, None)
     )
-    claimed = await _claim_or_serialization_error(
+    claimed = await _claim_storable_answer(
         store,
         r,
         response,
@@ -327,8 +328,6 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
         continuation_due_ttl=due_ttl,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
-    if claimed is None:
-        raise BadRequestError("answer payload could not be serialized")
     if not claimed:
         await _refuse_lost_claim(store, r, interaction_id)
     # This door claimed the answer: if the question is an async park, fire its

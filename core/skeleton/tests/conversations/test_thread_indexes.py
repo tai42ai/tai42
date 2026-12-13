@@ -8,6 +8,7 @@ rows behind them expire.
 
 from __future__ import annotations
 
+import math
 import time
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from .conftest import create_record
 
@@ -765,7 +767,18 @@ async def test_a_transcript_skips_a_corrupt_record_and_keeps_the_readable_ones(
 
 
 async def test_a_non_finite_number_is_refused_at_the_persist_seam(line_record_store):
-    # ``Infinity``/``NaN`` render as bare tokens no standard JSON parser reads back, so the
-    # row would persist unreadable and every later read of it would blow up.
-    with pytest.raises(ValueError, match="not JSON compliant"):
+    # JSON cannot carry the number, so the row is refused rather than stored with a null or a bare token.
+    with pytest.raises(
+        NonFiniteNumberError, match=r"^conversation record 'm1' holds a number JSON cannot carry \(inf\)$"
+    ):
         await create_record(line_record_store, _record("m1", created_at=float("inf")))
+    assert await line_record_store.get_record("m1") is None
+
+
+async def test_a_non_finite_number_nested_in_a_free_form_field_is_refused_at_the_persist_seam(line_record_store):
+    record = _record("m1", created_at=time.time()).model_copy(update={"inbound_form": {"x": [1.5, math.nan]}})
+    with pytest.raises(
+        NonFiniteNumberError, match=r"^conversation record 'm1' holds a number JSON cannot carry \(nan\)$"
+    ):
+        await create_record(line_record_store, record)
+    assert await line_record_store.get_record("m1") is None

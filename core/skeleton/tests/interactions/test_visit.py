@@ -9,6 +9,7 @@ actions, the start-path normalisation, the door state-binding scoping, and the p
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -21,6 +22,7 @@ from tai42_contract.interactions import (
     ResumeItem,
     SuspendedInteraction,
     TakeItem,
+    VisitAct,
     VisitRequestError,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
@@ -392,6 +394,34 @@ async def test_resume_answer_mismatch_raises_nothing_claimed(store, fake_redis):
         )
     entries = {entry["id"]: entry for entry in await store.list_parked_for(fake_redis, _candidates())}
     assert entries["i1"]["status"] == "asking"  # nothing claimed
+
+
+@pytest.mark.parametrize("number", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"])
+async def test_a_resume_answer_holding_a_non_finite_number_is_refused_before_anything_acts(store, fake_redis, number):
+    await _seed_caller(store, fake_redis, "k1", gid="g9", asked_by=["other"])
+    for iid in ("i1", "i2"):
+        free_ask = _park(store, iid, candidates=_candidates()).model_copy(
+            update={"to": "caller", "answer_format": AnswerFormat.FREE}
+        )
+        await store.add(fake_redis, free_ask, idle_ttl=86400, to="caller")
+    acts: list[VisitAct] = []
+
+    async def _on_act(act: VisitAct) -> None:
+        acts.append(act)
+
+    refusal = rf"^the answer of interaction 'i1' holds a number JSON cannot carry \({number}\)$"
+    with state_context(_context(_candidates())), pytest.raises(AnswerMismatchError, match=refusal):
+        await visit_module.visit(
+            target_name="t",
+            cancel=["k1"],
+            resume=[ResumeItem(id="i1", payload={"x": [1.5, number]}), ResumeItem(id="i2", payload={"ok": 1})],
+            start=None,
+            extras={},
+            on_act=_on_act,
+        )
+    assert acts == []
+    entries = {entry["id"]: entry for entry in await store.list_parked_for(fake_redis, _candidates())}
+    assert [entries[iid]["status"] for iid in ("k1", "i1", "i2")] == ["asking", "asking", "asking"]
 
 
 async def test_multi_run_across_two_steps_raises(store, fake_redis):

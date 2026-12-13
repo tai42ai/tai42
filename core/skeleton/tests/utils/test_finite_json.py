@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError, finite_model_json, refuse_non_finite_floats
+from tai42_skeleton.utils.finite_json import (
+    NonFiniteNumberError,
+    finite_json,
+    finite_model_json,
+    refuse_non_finite_floats,
+)
 
 
 class _Reading(BaseModel):
@@ -48,3 +53,23 @@ def test_a_model_nesting_a_non_finite_float_is_refused_never_rendered_as_null():
     model = _Readings(rows=[_Reading(value={"x": [math.nan]})])
     with pytest.raises(NonFiniteNumberError, match=r"the readings holds a number JSON cannot carry \(nan\)"):
         finite_model_json(model, "the readings")
+
+
+def test_a_model_renders_without_its_excluded_fields():
+    model = _Reading(value=1.5)
+    assert finite_model_json(model, "the reading", exclude={"note"}) == '{"value":1.5}'
+
+
+def test_an_excluded_field_is_not_checked():
+    model = _Reading(value=1.5, note="n").model_copy(update={"note": math.nan})
+    assert finite_model_json(model, "the reading", exclude={"note"}) == '{"value":1.5}'
+
+
+def test_a_plain_value_renders_as_json_when_every_number_is_finite():
+    assert finite_json({"a": [1, 2.5, None]}, "the reading") == '{"a": [1, 2.5, null]}'
+
+
+@pytest.mark.parametrize("number", [math.nan, math.inf, -math.inf])
+def test_a_plain_value_holding_a_non_finite_float_is_refused_never_rendered(number: float):
+    with pytest.raises(NonFiniteNumberError, match=r"^the reading holds a number JSON cannot carry"):
+        finite_json({"a": [number]}, "the reading")

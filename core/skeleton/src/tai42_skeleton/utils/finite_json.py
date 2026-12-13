@@ -7,9 +7,14 @@ value refused: a raised :class:`NonFiniteNumberError`, never a silent ``null``.
 
 from __future__ import annotations
 
+import json
 import math
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 
 class NonFiniteNumberError(ValueError):
@@ -33,7 +38,20 @@ def refuse_non_finite_floats(rendered: object, subject: str) -> None:
             pending.extend(value)
 
 
-def finite_model_json(model: BaseModel, subject: str) -> str:
-    """``model`` as JSON; a non-finite float in it raises :class:`NonFiniteNumberError` naming ``subject``."""
-    refuse_non_finite_floats(model.model_dump(), subject)
-    return model.model_dump_json()
+def finite_model_json(model: BaseModel, subject: str, *, exclude: Collection[str] = ()) -> str:
+    """``model`` less its ``exclude`` fields as JSON; a non-finite float in it raises :class:`NonFiniteNumberError`.
+
+    The error names ``subject``.
+    """
+    omitted = set(exclude)
+    refuse_non_finite_floats(model.model_dump(exclude=omitted), subject)
+    return model.model_dump_json(exclude=omitted)
+
+
+def finite_json(value: object, subject: str) -> str:
+    """``value`` as JSON; a non-finite float in it raises :class:`NonFiniteNumberError` naming ``subject``.
+
+    ``value`` is plain containers and scalars.
+    """
+    refuse_non_finite_floats(value, subject)
+    return json.dumps(value)

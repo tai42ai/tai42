@@ -46,6 +46,7 @@ from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.binding import ToolResultEncodingError, find_lone_surrogate
 from tai42_skeleton.tools.run_admission import detached_submit_run
+from tai42_skeleton.utils.finite_json import finite_json
 
 from .models import _DEFAULT_CANCEL_REASON, _FAILED, _PARKED, _SUCCEEDED
 from .store import ToolRunStore
@@ -299,20 +300,12 @@ async def _refresh_liveness_loop(r: Any, store: ToolRunStore, run_id: str, liven
         await asyncio.sleep(cadence)
 
 
-def _stored_json(tool_name: str, part: str, value: object) -> str:
-    """``value`` as the record's JSON; a non-finite float, which JSON cannot carry, raises a ``ValueError``."""
-    try:
-        return json.dumps(value, allow_nan=False)
-    except ValueError as exc:
-        raise ValueError(f"tool {tool_name!r} produced {part} JSON cannot carry: {exc}") from exc
-
-
 def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[str]) -> dict[str, str]:
     """The terminal record of a run whose visit returned: ``succeeded`` with its result, else ``parked``.
 
     Both carry their value with wrapped secrets masked to the placeholder (a background run has no
-    live-caller door to reveal them to). A value JSON cannot carry raises the ``ValueError`` of
-    :func:`_stored_json`.
+    live-caller door to reveal them to). A value holding a non-finite float, which JSON cannot carry,
+    raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`.
     """
     if outcome.kind in ("result", "none"):
         status, value = _SUCCEEDED, outcome.result
@@ -321,7 +314,7 @@ def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[
     return {
         "status": status,
         "finished_at": _pkg._now().isoformat(),
-        "result": _stored_json(tool_name, "a result", mask_secrets(value)),
+        "result": finite_json(mask_secrets(value), f"the result of tool {tool_name!r}"),
         "resumed_interactions": json.dumps(resumed),
     }
 
@@ -332,7 +325,7 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     ``status: failed``, the plain :data:`FAILED_TERMINAL_MESSAGE` under ``error`` and ``outcome`` stored
     whole as JSON. An outcome JSON cannot carry records why under ``error`` and no ``outcome``: one
     holding a lone UTF-16 surrogate the named ``ToolResultEncodingError`` text, one holding a
-    non-finite float the ``ValueError`` text of :func:`_stored_json`.
+    non-finite float the :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` text.
     """
     fields = {
         "status": _FAILED,
@@ -344,7 +337,7 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
         fields["error"] = str(ToolResultEncodingError(tool_name, offending_path))
         return fields
     try:
-        fields["outcome"] = _stored_json(tool_name, "an outcome", outcome)
+        fields["outcome"] = finite_json(outcome, f"the outcome of tool {tool_name!r}")
     except ValueError as exc:
         fields["error"] = str(exc)
     else:

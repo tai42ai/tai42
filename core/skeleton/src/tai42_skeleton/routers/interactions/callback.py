@@ -66,7 +66,7 @@ from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.interactions import (
-    _claim_or_serialization_error,
+    _claim_storable_answer,
     _reply_ttl,
 )
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
@@ -182,19 +182,20 @@ async def _record_callback_answer(
     due_ttl, due_first_attempt_at_ms = (
         continuation_due_timing(settings) if state.request.mode == "async" else (None, None)
     )
-    claimed = await _claim_or_serialization_error(
-        store,
-        r,
-        response,
-        state.group_id,
-        _reply_ttl(state.request),
-        ticket=ticket,
-        ticket_ttl=settings.idle_ttl_seconds,
-        continuation_due_ttl=due_ttl,
-        continuation_first_attempt_at_ms=due_first_attempt_at_ms,
-    )
-    if claimed is None:
-        return callback_json({"error": "answer payload could not be serialized"}, 400)
+    try:
+        claimed = await _claim_storable_answer(
+            store,
+            r,
+            response,
+            state.group_id,
+            _reply_ttl(state.request),
+            ticket=ticket,
+            ticket_ttl=settings.idle_ttl_seconds,
+            continuation_due_ttl=due_ttl,
+            continuation_first_attempt_at_ms=due_first_attempt_at_ms,
+        )
+    except BadRequestError as exc:
+        return callback_json({"error": exc.message}, 400)
     if not claimed:
         return _ended_reply(await store.get_state(r, interaction_id))
     # This door claimed the answer: fire an async park's stored continuation ONCE

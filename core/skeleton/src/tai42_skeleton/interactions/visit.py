@@ -39,6 +39,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     AnswerFormat,
+    AnswerMismatchError,
     FormReactionClosedError,
     InteractionResponse,
     ParkableRunFailedError,
@@ -76,6 +77,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError, refuse_non_finite_floats
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -210,8 +212,9 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
     """Raise for any resume item that is not a live ``to="caller"``, ``asking`` ask of ONE held step.
 
     Every entry exists (the id guard already ran). A ``to="user"`` id, a payload on a
-    ``finished``/``failed`` entry, resume items spanning two steps/runs, or a payload the ask's
-    declared answer format rejects each raise here BEFORE anything is cancelled or resumed.
+    ``finished``/``failed`` entry, resume items spanning two steps/runs, a payload the ask's
+    declared answer format rejects, or an answer holding a non-finite float (which its stored JSON
+    cannot carry) each raise here BEFORE anything is cancelled or resumed.
 
     Returns the EFFECTIVE answer per resume id — what ``check_answer`` returns for the ask's
     format (identical to the raw payload for every format but FORM, whose conditionally-hidden
@@ -237,12 +240,17 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
             raise ParkedEntryGoneError(f"interaction {item.id!r} is no longer asking (status {status!r})")
         asked_by = tuple(entry["asked_by"]) if entry.get("asked_by") is not None else None
         steps.add((entry.get("group_id"), asked_by))
-        effective_answers[item.id] = check_answer(
+        answer = check_answer(
             QuestionFormat(
                 answer_format=AnswerFormat(entry["answer_format"]), format_payload=entry.get("format_payload")
             ),
             item.payload,
         )
+        try:
+            refuse_non_finite_floats(answer, f"the answer of interaction {item.id!r}")
+        except NonFiniteNumberError as exc:
+            raise AnswerMismatchError(str(exc)) from exc
+        effective_answers[item.id] = answer
     if len(steps) > 1:
         raise VisitRequestError(
             "multi_run", "resume items must belong to ONE step of ONE held run (same group_id and asked_by)"

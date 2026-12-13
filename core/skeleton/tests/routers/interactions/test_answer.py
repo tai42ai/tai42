@@ -139,10 +139,13 @@ async def test_answer_deeply_nested_object_400_not_500(wired):
     body = json.dumps({"answer": nested}).encode()
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=body))
     assert resp.status_code == 400
+    assert response_error(resp) == "answer payload could not be serialized"
 
 
-@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity"])
-async def test_an_answer_holding_a_non_finite_number_is_refused_400_and_nothing_is_recorded(wired, number):
+@pytest.mark.parametrize(("number", "shown"), [("NaN", "nan"), ("Infinity", "inf"), ("-Infinity", "-inf")])
+async def test_an_answer_holding_a_non_finite_number_is_refused_400_naming_why_and_nothing_is_recorded(
+    wired, number, shown
+):
     # The body parses (Python's JSON reader takes these tokens), but JSON cannot carry the number:
     # the answer is refused rather than recorded as null, and the ask stays pending.
     req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": {"type": "object"}})
@@ -150,7 +153,7 @@ async def test_an_answer_holding_a_non_finite_number_is_refused_400_and_nothing_
     body = b'{"answer":{"x":[1.5,' + number.encode() + b"]}}"
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=body))
     assert resp.status_code == 400
-    assert response_error(resp) == "answer payload could not be serialized"
+    assert response_error(resp) == f"the answer of interaction 'p1' holds a number JSON cannot carry ({shown})"
     state = await wired.store.get_state(wired.fake, "p1")
     assert state is not None
     assert (state.status, state.response) == ("pending", None)

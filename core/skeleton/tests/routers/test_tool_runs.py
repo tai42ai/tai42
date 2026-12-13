@@ -249,9 +249,7 @@ async def test_a_result_holding_a_non_finite_float_records_a_failed_run_naming_w
     await _drain()
     data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "failed"
-    assert data["error"] == (
-        f"tool 'alpha' produced a result JSON cannot carry: Out of range float values are not JSON compliant: {number}"
-    )
+    assert data["error"] == f"the result of tool 'alpha' holds a number JSON cannot carry ({number})"
     assert "result" not in data
     assert data["finished_at"]
 
@@ -263,9 +261,7 @@ async def test_a_failed_terminal_whose_outcome_holds_a_non_finite_float_records_
     await _drain()
     data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "failed"
-    assert data["error"] == (
-        "tool 'alpha' produced an outcome JSON cannot carry: Out of range float values are not JSON compliant: nan"
-    )
+    assert data["error"] == "the outcome of tool 'alpha' holds a number JSON cannot carry (nan)"
     assert "outcome" not in data
 
 
