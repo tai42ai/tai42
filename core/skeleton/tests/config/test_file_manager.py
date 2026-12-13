@@ -107,6 +107,24 @@ def _stop_leftovers(*procs: BaseProcess) -> None:
             poll_until_blocking(lambda proc=proc: not proc.is_alive())
 
 
+def _until_blocked_on(
+    lock_file: Path,
+    lock_pids: Callable[[Path], tuple[frozenset[int], frozenset[int]]],
+    pid: int | None,
+    entered: Callable[[], bool],
+    message: str,
+) -> None:
+    """Return once ``pid`` is blocked waiting for the lock on *lock_file* that ``lock_pids`` reads;
+    fail with ``message`` the moment it gets in instead."""
+
+    def blocked() -> bool:
+        if entered():
+            pytest.fail(message)
+        return pid in lock_pids(lock_file)[1]
+
+    poll_until_blocking(blocked)
+
+
 def _run_two_writers(target, args_a: tuple, args_b: tuple) -> None:
     """Run ``target`` in two spawned processes, released together by a barrier once both started."""
     ctx = multiprocessing.get_context("spawn")
@@ -841,10 +859,13 @@ def test_write_env_blocks_on_held_sidecar_lock(tmp_path) -> None:
     child, ready = _spawn_reporting(ctx, single_env_write, (str(tmp_path), "A", "1"))
     try:
         _await_ready(("the writer", child, ready))
-        # While the sidecar lock is held the child cannot acquire it: it waits for it, and has written nothing.
-        poll_until_blocking(lambda: child.pid in flock_pids(Path(f"{mgr.env_path}.lock"))[1])
-        assert child.is_alive()
-        assert not (tmp_path / ".env").exists()
+        _until_blocked_on(
+            Path(f"{mgr.env_path}.lock"),
+            flock_pids,
+            child.pid,
+            (tmp_path / ".env").exists,
+            "the writer wrote .env while the sidecar lock was held",
+        )
         # Release the lock; the child now acquires it and completes the write.
         fcntl.flock(fd, fcntl.LOCK_UN)
         _join_after_ready(("the writer", child))
@@ -910,15 +931,8 @@ def test_windows_lock_path_refuses_manifest_seams(monkeypatch, tmp_path) -> None
 
 
 def _until_blocked_on_the_span(config_dir: Path, pid: int | None, entered: Callable[[], bool], message: str) -> None:
-    """Return once ``pid`` is blocked waiting for the record lock of *config_dir*'s write span;
-    fail with ``message`` the moment it enters the span instead."""
-
-    def blocked() -> bool:
-        if entered():
-            pytest.fail(message)
-        return pid in posix_lock_pids(config_dir / ".config-write.lock")[1]
-
-    poll_until_blocking(blocked)
+    """``_until_blocked_on`` for the record lock of *config_dir*'s write span."""
+    _until_blocked_on(config_dir / ".config-write.lock", posix_lock_pids, pid, entered, message)
 
 
 def _hold_span_in_child(ctx: SpawnContext, config_dir: str) -> tuple[BaseProcess, Event]:
