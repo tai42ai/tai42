@@ -22,7 +22,14 @@ import pytest
 
 from tai42_contract.app import AppStorage
 from tai42_contract.manifest import Manifest
-from tai42_contract.storage import ObjectStat, Storage, StoredObject, directory_prefix, is_name_segment
+from tai42_contract.storage import (
+    ObjectStat,
+    Storage,
+    StoredObject,
+    canonical_store_key,
+    directory_prefix,
+    is_name_segment,
+)
 
 
 class _MemoryTextStorage(Storage):
@@ -206,6 +213,31 @@ def test_directory_prefix_refuses_the_root_and_above_it(directory: str):
         match=f"^A directory path is required; {re.escape(repr(directory))} is the storage root or above it.$",
     ):
         directory_prefix(directory)
+
+
+@pytest.mark.parametrize("directory", ["a//b", "a/./b", "a/b/..", "a\x00b", "a\\b", "/a/\x00/"])
+def test_directory_prefix_refuses_a_directory_that_is_no_store_key(directory: str):
+    with pytest.raises(ValueError, match=f"^{re.escape(repr(directory))} is no directory: "):
+        directory_prefix(directory)
+
+
+@pytest.mark.parametrize("key", ["a", "a/b", "....", " ", " . "])
+def test_canonical_store_key_admits_a_key_of_slash_separated_names(key: str):
+    assert canonical_store_key(key) == key
+
+
+@pytest.mark.parametrize("key", ["", "/a", "a/", "a//b", "a/./b", "a/.."])
+def test_canonical_store_key_refuses_a_key_with_a_segment_that_is_no_name(key: str):
+    message = f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        canonical_store_key(key)
+
+
+@pytest.mark.parametrize("key", ["a\\b", "a\x00b"])
+def test_canonical_store_key_refuses_a_key_holding_a_backslash_or_a_nul(key: str):
+    message = f"non-canonical store key {key!r}: a key holds no backslash and no NUL"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        canonical_store_key(key)
 
 
 @pytest.mark.parametrize(

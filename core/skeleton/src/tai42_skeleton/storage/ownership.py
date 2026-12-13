@@ -97,7 +97,8 @@ class StoredFileOwnershipStore(Protocol):
     async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
         """Every stored file whose key starts with ``prefix``: its ``resource_id`` and record, in ``resource_id`` order.
 
-        A record under another key is never read.
+        ``prefix`` is ``""`` or :func:`tai42_contract.storage.directory_prefix` of a directory of
+        store keys. A record under another key is never read.
         """
         ...
 

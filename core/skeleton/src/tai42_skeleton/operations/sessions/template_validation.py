@@ -9,6 +9,8 @@ validated by the kind's schema; then every stored folder is pinned.
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import ValidationError
 from tai42_contract.sessions import AgentTemplateBody, StoredFolder, is_tool_pattern, tools_entry_refusal
 from tai42_contract.storage import is_name_segment
@@ -43,7 +45,9 @@ def _refuse_skill_names(skills: list[StoredFolder]) -> None:
         named.add(skill.name)
 
 
-def _kind_settings_folders(installed: InstalledKind, body: AgentTemplateBody) -> list[TemplateFolder]:
+def _kind_settings_folders(
+    installed: InstalledKind, body: AgentTemplateBody
+) -> tuple[dict[str, Any], list[TemplateFolder]]:
     schema = installed.kind.kind_settings_schema
     try:
         return kind_settings_folders(schema, body.kind_settings)
@@ -69,7 +73,8 @@ async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
     if refusal is not None:
         raise BadRequestError(refusal, extra={"field": "network"})
     _refuse_skill_names(body.skills)
-    return await pinned_template(body, _kind_settings_folders(installed, body))
+    settings, settings_folders = _kind_settings_folders(installed, body)
+    return await pinned_template(body, settings, settings_folders)
 
 
 __all__ = ["checked_template"]

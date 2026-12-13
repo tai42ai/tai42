@@ -6,11 +6,11 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from fastmcp.exceptions import ToolError
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, RootModel
+from pydantic import AliasChoices, AliasPath, BaseModel, BeforeValidator, Field, RootModel, field_serializer
 from pydantic.dataclasses import dataclass
 from starlette.requests import Request
 from starlette.responses import Response
@@ -42,6 +42,7 @@ from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.sessions import kind_registry
 from tai42_skeleton.sessions.template_store import agent_template_store
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from ..._fakes.advisory_locks import FakeAdvisoryLocks
 from ..._fakes.caller_identity import bound_caller_identity
@@ -49,7 +50,11 @@ from ..._fakes.calling_session import CallingTemplate, CallingTurn, stub_calling
 from ..._fakes.live_principals import every_owner_live
 from ..._fakes.local_storage import install_local_storage, install_provider_records
 from ..._fakes.ownership_check import set_ownership_gate
-from ..._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+from ..._fakes.stored_file_ownership import (
+    MemoryStoredFileOwnership,
+    install_over_staged_records,
+    install_stored_file_ownership,
+)
 from ..._http_requests import json_request
 from ..._http_responses import response_json
 from ...versioning.conftest import FakeVersioningPg
@@ -741,28 +746,90 @@ class _ShapedSettings(BaseModel):
     pair: tuple[StoredFolder, ...] = ()
 
 
-class _ShapedKind(NeutralKind):
-    kind_settings_schema = _ShapedSettings
+class _Nested(BaseModel):
+    f: StoredFolder
+    g: int
+
+
+def _copied(value: object) -> object:
+    return dict(value) if isinstance(value, dict) else value
+
+
+def _from_text(value: object) -> object:
+    return {"name": "t", "source": value} if isinstance(value, str) else value
+
+
+class _BuiltSettings(BaseModel):
+    """A kind's settings whose folders its own validators build, or a default holds."""
+
+    either: _Nested | dict[str, Any] | None = None
+    copied: Annotated[StoredFolder | None, BeforeValidator(_copied)] = None
+    texted: Annotated[StoredFolder | None, BeforeValidator(_from_text)] = None
+    fallback: StoredFolder = StoredFolder(name="fb", source="notes")
+
+
+class _RootFolder(RootModel[StoredFolder]):
+    pass
+
+
+class _SubFolder(StoredFolder):
+    pass
+
+
+class _ReshapedSettings(BaseModel):
+    """A kind's settings whose own serializer moves its folder out of the place the schema validated it at."""
+
+    docs: StoredFolder
+
+    @field_serializer("docs")
+    def _wrapped(self, docs: StoredFolder) -> dict[str, Any]:
+        return {"wrapped": docs.model_dump(mode="json")}
+
+
+_KINDS: dict[str, type[BaseModel]] = {
+    "shaped": _ShapedSettings,
+    "built": _BuiltSettings,
+    "root": _RootFolder,
+    "sub": _SubFolder,
+    "reshaped": _ReshapedSettings,
+}
+
+
+class _SchemaKind(NeutralKind):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.kind_settings_schema = _KINDS[name]
 
 
 def _in_shaped_app(body: Callable[[], Awaitable[None]]) -> None:
-    async def with_shaped_kind() -> None:
-        kind_registry.register_agent_kind(_ShapedKind("shaped"), kind_item("shaped"))
+    async def with_shaped_kinds() -> None:
+        for name in _KINDS:
+            kind_registry.register_agent_kind(_SchemaKind(name), kind_item(name))
         await body()
 
-    _in_app(with_shaped_kind)
+    _in_app(with_shaped_kinds)
 
 
 _NOTES = {"name": "n", "source": "notes"}
 _PINNED_NOTES = {**_NOTES, "files": ["notes/n.md"]}
+_SHAPED = {
+    "model": None,
+    "note": None,
+    "deep": None,
+    "by_slot": {},
+    "counts": {},
+    "shelf": None,
+    "held": None,
+    "pair": [],
+}
 
 
 @pytest.mark.parametrize(
     ("kind_settings", "stored"),
     [
-        ({"model_name": _NOTES}, {"model_name": _PINNED_NOTES}),
-        ({"remark": "no folder"}, {"remark": "no folder"}),
-        ({"nested": [{"docs": _NOTES}]}, {"nested": [{"docs": _PINNED_NOTES}]}),
+        ({"model_name": _NOTES}, {"model": _PINNED_NOTES}),
+        ({"remark": "no folder"}, {"note": "no folder"}),
+        ({"nested": [{"docs": _NOTES}]}, {"deep": _PINNED_NOTES}),
         ({"by_slot": {"1": _NOTES}}, {"by_slot": {"1": _PINNED_NOTES}}),
         ({"counts": {"1": 2}}, {"counts": {"1": 2}}),
         ({"shelf": [_NOTES]}, {"shelf": [_PINNED_NOTES]}),
@@ -780,37 +847,157 @@ _PINNED_NOTES = {**_NOTES, "files": ["notes/n.md"]}
         "tuple",
     ],
 )
-def test_a_save_pins_each_folder_at_the_body_member_it_came_from_whatever_the_schema_s_shape(
-    kind_settings: dict[str, Any], stored: dict[str, Any]
+def test_a_save_stores_the_schema_s_dump_with_each_folder_s_files_pinned_whatever_the_schema_s_shape(
+    versioning_pg: FakeVersioningPg, kind_settings: dict[str, Any], stored: dict[str, Any]
 ) -> None:
     async def body() -> None:
         view = await _create("alice", "assistant", kind="shaped", kind_settings=kind_settings)
+        assert view["kind_settings"] == {**_SHAPED, **stored}
+        (version,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
+        assert version["kind_settings"] == view["kind_settings"]
+
+    _in_shaped_app(body)
+
+
+_UNSET_FOLDERS = {"either": None, "copied": None, "texted": None}
+_PINNED_FALLBACK = {"name": "fb", "source": "notes", "files": ["notes/n.md"]}
+
+
+@pytest.mark.parametrize(
+    ("kind", "kind_settings", "stored"),
+    [
+        ("built", {}, {**_UNSET_FOLDERS, "fallback": _PINNED_FALLBACK}),
+        (
+            "built",
+            {"either": {"f": {"name": "a", "source": "nowhere"}, "g": "word"}},
+            {
+                **_UNSET_FOLDERS,
+                "either": {"f": {"name": "a", "source": "nowhere"}, "g": "word"},
+                "fallback": _PINNED_FALLBACK,
+            },
+        ),
+        ("built", {"copied": _NOTES}, {**_UNSET_FOLDERS, "copied": _PINNED_NOTES, "fallback": _PINNED_FALLBACK}),
+        (
+            "built",
+            {"texted": "notes"},
+            {
+                **_UNSET_FOLDERS,
+                "texted": {"name": "t", "source": "notes", "files": ["notes/n.md"]},
+                "fallback": _PINNED_FALLBACK,
+            },
+        ),
+        ("root", _NOTES, _PINNED_NOTES),
+        ("sub", _NOTES, _PINNED_NOTES),
+    ],
+    ids=["default", "discarded-union-branch", "validator-copy", "validator-from-text", "root-folder", "subclass"],
+)
+def test_a_save_pins_every_folder_the_schema_validated_and_none_it_discarded(
+    kind: str, kind_settings: dict[str, Any], stored: dict[str, Any]
+) -> None:
+    async def body() -> None:
+        view = await _create("alice", "assistant", kind=kind, kind_settings=kind_settings)
         assert view["kind_settings"] == stored
 
     _in_shaped_app(body)
 
 
 @pytest.mark.parametrize(
-    ("kind_settings", "refusal"),
+    ("kind", "kind_settings", "refusal"),
     [
-        ({"shelf": [{**_NOTES, "files": ["any-id"]}]}, "kind_settings.shelf[0]: files is the platform's"),
-        ({"held": {"folder": {**_NOTES, "files": ["any-id"]}}}, "kind_settings.held.folder: files is the platform's"),
-        ({"by_slot": {"1": {**_NOTES, "files": None}}}, "kind_settings.by_slot.1: files is the platform's"),
+        ("shaped", {"shelf": [{**_NOTES, "files": ["any-id"]}]}, "kind_settings.shelf[0]: files is the platform's"),
+        (
+            "shaped",
+            {"held": {"folder": {**_NOTES, "files": ["any-id"]}}},
+            "kind_settings.held.folder: files is the platform's",
+        ),
+        ("shaped", {"by_slot": {"1": {**_NOTES, "files": None}}}, "kind_settings.by_slot.1: files is the platform's"),
+        (
+            "built",
+            {"copied": {"name": "n", "source": "nowhere", "files": ["bobs/x.md"]}},
+            "kind_settings.copied: files is the platform's",
+        ),
+        ("root", {**_NOTES, "files": ["any-id"]}, "kind_settings: files is the platform's"),
     ],
-    ids=["root-model", "dataclass", "coerced-key"],
+    ids=["root-model", "dataclass", "coerced-key", "validator-copy", "root-folder"],
 )
 def test_a_folder_carrying_files_is_refused_whatever_the_schema_s_shape(
-    kind_settings: dict[str, Any], refusal: str
+    kind: str, kind_settings: dict[str, Any], refusal: str
 ) -> None:
     async def body() -> None:
         with pytest.raises(BadRequestError) as refused:
             await _as(
-                "alice", lambda: template_writes.validate_agent(**_fields(kind="shaped", kind_settings=kind_settings))
+                "alice", lambda: template_writes.validate_agent(**_fields(kind=kind, kind_settings=kind_settings))
             )
         assert str(refused.value) == f"{refusal}; a save resolves them"
         assert refused.value.extra == {"field": "kind_settings"}
 
     _in_shaped_app(body)
+
+
+def test_a_kind_whose_serializer_moves_a_folder_fails_the_save_loudly_naming_the_kind_and_the_folder() -> None:
+    async def body() -> None:
+        with pytest.raises(
+            RuntimeError,
+            match=r"^kind reshaped: its schema's dump holds no folder n from notes at kind_settings\.docs$",
+        ):
+            await _as(
+                "alice",
+                lambda: template_writes.validate_agent(**_fields(kind="reshaped", kind_settings={"docs": _NOTES})),
+            )
+
+    _in_shaped_app(body)
+
+
+class _RecordingFileOwnership(MemoryStoredFileOwnership):
+    """The stored files' records, keeping each prefix a listing read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.listed: list[str] = []
+
+    async def read_under(self, prefix: str) -> list[tuple[str, StoredFileOwnership]]:
+        self.listed.append(prefix)
+        return await super().read_under(prefix)
+
+
+@pytest.mark.parametrize(
+    "source", ["/notes", "notes/", "notes//", "a\x00b", "a\\b", "./notes", "notes/./n", "x/../notes"]
+)
+def test_a_source_that_is_no_store_key_has_no_stored_file_under_it_and_no_store_is_asked(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership, source: str
+) -> None:
+    recording = install_over_staged_records(monkeypatch, _RecordingFileOwnership(), files)
+
+    async def body() -> None:
+        cases = [
+            ({"skills": [{"name": "s", "source": source}]}, "skill s", "skills"),
+            (
+                {"kind_settings": {"shelf": [{"name": "n", "source": source}]}},
+                "kind_settings.shelf[0]",
+                "kind_settings",
+            ),
+        ]
+        for over, label, field in cases:
+            with pytest.raises(BadRequestError) as refused:
+                await _as("alice", lambda over=over: template_writes.validate_agent(**_fields(**over)))
+            assert str(refused.value) == f"{label}: no stored file under {source}"
+            assert refused.value.extra == {"field": field}
+        assert recording.listed == []
+
+    _in_app(body)
+
+
+def test_a_canonical_source_lists_the_source_and_one_slash(
+    monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
+) -> None:
+    recording = install_over_staged_records(monkeypatch, _RecordingFileOwnership(), files)
+
+    async def body() -> None:
+        view = await _create("alice", "assistant", skills=[{"name": "guide", "source": "guides"}])
+        assert view["skills"] == [{"name": "guide", "source": "guides", "files": _GUIDES}]
+        assert recording.listed == ["guides/"]
+
+    _in_app(body)
 
 
 @pytest.mark.parametrize("source", ["x/../../../etc", "../guides", "."])

@@ -231,15 +231,19 @@ async def test_upload_resource_requires_exactly_one_content(install) -> None:
         await upload_resource("a")
 
 
-_NON_CANONICAL = ["a//b", "./x", "x/.", "x/", "../x"]
+_NAMES = "a key is '/'-separated names with no empty, '.' or '..' segment"
+_NO_BACKSLASH_OR_NUL = "a key holds no backslash and no NUL"
+_NON_CANONICAL = [*((key, _NAMES) for key in ["a//b", "./x", "x/.", "x/", "../x"]), ("a\\b", _NO_BACKSLASH_OR_NUL)]
 
 
-def _non_canonical(key: str) -> str:
-    return f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
+def _non_canonical(key: str, clause: str) -> str:
+    return f"non-canonical store key {key!r}: {clause}"
 
 
-@pytest.mark.parametrize("key", _NON_CANONICAL)
-async def test_every_key_taking_storage_operation_refuses_a_non_canonical_key(install, files, key: str) -> None:
+@pytest.mark.parametrize(("key", "clause"), _NON_CANONICAL)
+async def test_every_key_taking_storage_operation_refuses_a_non_canonical_key(
+    install, files, key: str, clause: str
+) -> None:
     provider = install(_FakeStorage())
     _stage(provider, files, {"x": (b"kept", None), "a/b": (b"kept", None)})
     before = dict(provider.objects)
@@ -252,16 +256,8 @@ async def test_every_key_taking_storage_operation_refuses_a_non_canonical_key(in
     ):
         with pytest.raises(BadRequestError) as caught:
             await call()
-        assert caught.value.message == _non_canonical(key)
+        assert caught.value.message == _non_canonical(key, clause)
     assert provider.objects == before
-
-
-async def test_upload_resource_refuses_a_backslash_key_as_unsafe(install) -> None:
-    provider = install(_FakeStorage())
-    with pytest.raises(BadRequestError) as caught:
-        await upload_resource("a\\b", content_text="t")
-    assert caught.value.message == "unsafe template path: 'a\\\\b'"
-    assert provider.objects == {}
 
 
 async def test_list_resources_lists_only_the_stored_files_and_reaches_no_other_object(install) -> None:

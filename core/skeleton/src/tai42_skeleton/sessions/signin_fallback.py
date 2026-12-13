@@ -69,7 +69,12 @@ def refuse_invalid_signin_fallbacks(changes: Mapping[str, str], stored: Mapping[
         if value is None or value == present_env_value(stored, setting):
             continue
         try:
-            signin_fallback_value(setting, installed_connector(connector_id).connector, value)
+            connector = installed_connector(connector_id).connector
+        except ValueError as exc:
+            refusals.append(f"{setting}: {exc}")
+            continue
+        try:
+            signin_fallback_value(setting, connector, value)
         except ValueError as exc:
             refusals.append(str(exc))
     if refusals:

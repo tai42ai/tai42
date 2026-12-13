@@ -93,9 +93,8 @@ async def test_a_stored_file_s_record_is_claimed_replaced_listed_and_removed(rec
     [
         ("d_r", ["d_r/a.txt", "d_r/b/c.txt"], ["dxr/a.txt", "d_r-x.txt", "d_r"]),
         ("p%", ["p%/a.txt"], ["pz/a.txt", "p%z/a.txt"]),
-        ("b\\", ["b\\/a.txt"], ["b/a.txt", "bz/a.txt"]),
     ],
-    ids=["underscore", "percent", "backslash"],
+    ids=["underscore", "percent"],
 )
 async def test_a_read_under_a_prefix_answers_the_records_whose_key_starts_with_it_and_no_other(
     records: Records, directory: str, under: list[str], beside: list[str]

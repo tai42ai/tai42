@@ -188,7 +188,7 @@ async def test_list_of_a_directory_server_error_propagates(client):
 
 
 async def test_list_of_a_directory_with_a_parent_segment_is_refused_before_any_call(client):
-    with pytest.raises(ValueError, match="path traversal"):
+    with pytest.raises(ValueError, match="is no directory"):
         await GithubStorage().list("d/../e")
     client.get.assert_not_called()
 

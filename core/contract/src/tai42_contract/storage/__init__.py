@@ -6,8 +6,9 @@ exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete``, the set 
 ``delete_objects``, the metadata read ``stat`` (content type and byte size), the bounded
 read ``load_range``, the binary surface ``load_bytes`` / ``upload_bytes`` and the
 whole-object read ``load_object`` (the bytes with their content type). The module-level
-``is_name_segment`` is the one rule of what a store key's segment names; ``assert_not_root``
-(guarding deletes against the store root) and ``directory_prefix`` read it. ``stat`` and
+``canonical_store_key`` is the one rule of what a store key is and ``is_name_segment`` of what
+its segments name; ``assert_not_root`` (guarding deletes against the store root) and
+``directory_prefix`` read them. ``stat`` and
 ``load_range`` are abstract: only the backend knows an object's size and how to read a
 slice of it without reading all of it. ``delete_objects`` ships a default built on
 ``delete``, ``load_bytes`` / ``upload_bytes`` text-bridging defaults and ``load_object`` a
@@ -100,6 +101,20 @@ def is_name_segment(segment: str) -> bool:
     return segment not in ("", ".", "..")
 
 
+def canonical_store_key(key: str) -> str:
+    """Return ``key`` when it is a canonical store key; raise ``ValueError`` naming what it breaks otherwise.
+
+    A store key is ``/``-separated names (:func:`is_name_segment`) with no backslash and no NUL.
+    """
+    if not all(is_name_segment(segment) for segment in key.split("/")):
+        raise ValueError(
+            f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
+        )
+    if "\\" in key or "\x00" in key:
+        raise ValueError(f"non-canonical store key {key!r}: a key holds no backslash and no NUL")
+    return key
+
+
 def _at_or_above_storage_root(path: str) -> bool:
     """Whether the directory ``path`` is the storage root or above it, rather than a directory under it.
 
@@ -134,11 +149,18 @@ def directory_prefix(directory: str) -> str:
 
     Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A ``directory``
     that is the storage root or above it (as :func:`assert_not_root` reads it: ``""``, ``"/"``,
-    ``"."``, ``"a/.."``, ``"../a"``) names no directory and raises ``ValueError``.
+    ``"."``, ``"a/.."``, ``"../a"``) raises ``ValueError`` naming the root; any other whose
+    stripped form is no store key (:func:`canonical_store_key`) raises ``ValueError`` naming the
+    key rule.
     """
     if _at_or_above_storage_root(directory):
         raise ValueError(f"A directory path is required; {directory!r} is the storage root or above it.")
-    return f"{directory.strip('/')}/"
+    stripped = directory.strip("/")
+    try:
+        canonical_store_key(stripped)
+    except ValueError as exc:
+        raise ValueError(f"{directory!r} is no directory: {exc}") from exc
+    return f"{stripped}/"
 
 
 class Storage(ABC):
@@ -175,8 +197,8 @@ class Storage(ABC):
         With no ``directory``, every object in the store. With a ``directory``, only the
         objects beneath it (the paths starting with :func:`directory_prefix` of it), read
         from the backend by that prefix rather than by listing the whole store; a
-        directory holding no objects answers ``[]``. A ``directory`` that is the storage
-        root or above it raises ``ValueError``.
+        directory holding no objects answers ``[]``. A ``directory`` :func:`directory_prefix`
+        refuses raises its ``ValueError``.
         """
         raise NotImplementedError
 
@@ -274,6 +296,7 @@ __all__ = [
     "StoragePathConflictError",
     "StoredObject",
     "assert_not_root",
+    "canonical_store_key",
     "directory_prefix",
     "is_name_segment",
 ]

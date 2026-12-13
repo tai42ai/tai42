@@ -23,14 +23,14 @@ from tai42_contract.tools import TemplateRef
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupMode, import_mode
-from tai42_skeleton.operations import ConflictError, NotFoundError
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
-from tai42_skeleton.storage.stored_files import StoredFileRecordsRemovalError
+from tai42_skeleton.storage.stored_files import StoredFileRecordsRemovalError, stored_files_under
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
@@ -185,6 +185,17 @@ async def test_an_object_the_provider_holds_with_no_record_is_no_stored_file_and
     assert await provider.load("loose.txt") == "another's"
     with pytest.raises(NotFoundError):
         await storage_ops.delete_dir("loose")
+
+
+async def test_the_stored_files_under_a_directory_that_is_no_store_key_are_refused_400_on_the_provider_store(
+    provider: Storage,
+) -> None:
+    assert (await _upload("a/x.txt", "kept")).status_code == 200
+
+    with pytest.raises(BadRequestError, match=r"^'a\\x00b' is no directory: "):
+        await stored_files_under("a\x00b")
+
+    assert await _listed() == ["a/x.txt"]
 
 
 async def test_an_upload_naming_a_directory_of_stored_files_is_refused_as_a_conflict_and_a_fetch_of_it_not_found(

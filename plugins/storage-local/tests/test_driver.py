@@ -1218,13 +1218,24 @@ _EVERY_PATH_METHOD = {
 }
 
 
-@pytest.mark.parametrize("method", list(_EVERY_PATH_METHOD), ids=list(_EVERY_PATH_METHOD))
+_PATHS_IN_THE_STORE_S_OWN_DIRECTORY = {
+    "the-directory": driver_module.PARTIAL_UPLOADS_DIRECTORY,
+    "under-it": _PARTIAL_KEY,
+    "resolving-under-it": f"d/../{_PARTIAL_KEY}",
+}
+
+
+# A ``..`` directory is refused by the contract's ``directory_prefix`` before the driver lists it.
 @pytest.mark.parametrize(
-    "path",
-    [driver_module.PARTIAL_UPLOADS_DIRECTORY, _PARTIAL_KEY, f"d/../{_PARTIAL_KEY}"],
-    ids=["the-directory", "under-it", "resolving-under-it"],
+    ("path", "method"),
+    [
+        pytest.param(path, method, id=f"{path_id}-{method}")
+        for path_id, path in _PATHS_IN_THE_STORE_S_OWN_DIRECTORY.items()
+        for method in _EVERY_PATH_METHOD
+        if (path_id, method) != ("resolving-under-it", "list_recursive")
+    ],
 )
-async def test_a_path_in_the_store_s_own_directory_is_refused(tmp_path, method, path):
+async def test_a_path_in_the_store_s_own_directory_is_refused(tmp_path, path, method):
     (tmp_path / driver_module.PARTIAL_UPLOADS_DIRECTORY).mkdir()
     (tmp_path / _PARTIAL_KEY).write_bytes(b"stale")
 

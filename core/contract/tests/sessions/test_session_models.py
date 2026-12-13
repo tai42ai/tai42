@@ -13,7 +13,6 @@ from tai42_contract.sessions import (
     AGENT_TEMPLATE_KIND,
     SESSION_KIND,
     STORED_FOLDER_ANNOTATION_KEY,
-    STORED_FOLDERS_BUILT_KEY,
     AgentTemplate,
     AgentTemplateBody,
     AgentTemplateOwnership,
@@ -179,23 +178,6 @@ def test_a_stored_folder_is_found_by_its_mark_at_every_site_of_a_kind_s_settings
     assert sites["shelf"]["items"]["$ref"] == ref
     assert {"$ref": ref} in sites["extra"]["anyOf"]
     assert sites["named"]["additionalProperties"]["$ref"] == ref
-
-
-def test_a_validation_reports_each_folder_it_builds_beside_its_input_where_its_context_asks() -> None:
-    class _Settings(BaseModel):
-        docs: StoredFolder
-        shelf: list[StoredFolder]
-
-    docs = {"name": "d", "source": "docs"}
-    shelved = {"name": "s", "source": "shelf", "files": None}
-    built: list[tuple[object, StoredFolder]] = []
-    settings = _Settings.model_validate({"docs": docs, "shelf": [shelved]}, context={STORED_FOLDERS_BUILT_KEY: built})
-    assert [folder for _, folder in built] == [settings.docs, settings.shelf[0]]
-    assert built[0][0] is docs
-    assert built[1][0] is shelved
-    assert "files" in built[1][1].model_fields_set
-    assert _Settings.model_validate({"docs": docs, "shelf": []}, context={"other": built}).docs.name == "d"
-    assert len(built) == 2
 
 
 def test_a_template_version_carries_its_name_and_number() -> None:

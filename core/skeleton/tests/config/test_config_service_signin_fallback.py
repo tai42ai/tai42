@@ -165,3 +165,14 @@ async def test_a_profile_s_apply_of_a_credential_is_applied() -> None:
     await service.apply_replace_env({_SETTING: _VALID}, save_previous=_no_previous, build_and_swap=_no_swap)
 
     assert store.env == {_SETTING: _VALID}
+
+
+async def test_a_save_of_the_setting_whose_connector_is_not_installed_is_refused_naming_the_setting() -> None:
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    service, _admin, _bus = _service(store)
+
+    with connector_registry.registrations_fresh(), pytest.raises(ValueError, match=_SETTING) as refused:
+        await service.apply_env_change({_SETTING: _VALID})
+
+    assert str(refused.value) == f"{_SETTING}: connector neutral_signin is not installed"
+    assert store.env_writes == []
