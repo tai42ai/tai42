@@ -241,6 +241,34 @@ async def test_a_failed_terminal_whose_outcome_cannot_be_encoded_records_the_nam
     assert "outcome" not in data
 
 
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+async def test_a_result_holding_a_non_finite_float_records_a_failed_run_naming_why(wired, number):
+    tools = wired.install_tools()
+    tools.result = {"v": [number]}
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"] == (
+        f"tool 'alpha' produced a result JSON cannot carry: Out of range float values are not JSON compliant: {number}"
+    )
+    assert "result" not in data
+    assert data["finished_at"]
+
+
+async def test_a_failed_terminal_whose_outcome_holds_a_non_finite_float_records_why_and_no_outcome(wired):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": {"n": float("nan")}})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"] == (
+        "tool 'alpha' produced an outcome JSON cannot carry: Out of range float values are not JSON compliant: nan"
+    )
+    assert "outcome" not in data
+
+
 async def test_unknown_tool_is_rejected_404_before_a_record_is_created(wired):
     # An unknown name is resolved against the registry up front and rejected with
     # a loud 404 — no ``running`` record is created and no supervisor is spawned,

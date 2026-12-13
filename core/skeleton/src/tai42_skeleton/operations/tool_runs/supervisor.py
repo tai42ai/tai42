@@ -299,11 +299,20 @@ async def _refresh_liveness_loop(r: Any, store: ToolRunStore, run_id: str, liven
         await asyncio.sleep(cadence)
 
 
-def _visit_terminal_fields(outcome: VisitOutcome, resumed: list[str]) -> dict[str, str]:
+def _stored_json(tool_name: str, part: str, value: object) -> str:
+    """``value`` as the record's JSON; a non-finite float, which JSON cannot carry, raises a ``ValueError``."""
+    try:
+        return json.dumps(value, allow_nan=False)
+    except ValueError as exc:
+        raise ValueError(f"tool {tool_name!r} produced {part} JSON cannot carry: {exc}") from exc
+
+
+def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[str]) -> dict[str, str]:
     """The terminal record of a run whose visit returned: ``succeeded`` with its result, else ``parked``.
 
     Both carry their value with wrapped secrets masked to the placeholder (a background run has no
-    live-caller door to reveal them to).
+    live-caller door to reveal them to). A value JSON cannot carry raises the ``ValueError`` of
+    :func:`_stored_json`.
     """
     if outcome.kind in ("result", "none"):
         status, value = _SUCCEEDED, outcome.result
@@ -312,7 +321,7 @@ def _visit_terminal_fields(outcome: VisitOutcome, resumed: list[str]) -> dict[st
     return {
         "status": status,
         "finished_at": _pkg._now().isoformat(),
-        "result": json.dumps(mask_secrets(value)),
+        "result": _stored_json(tool_name, "a result", mask_secrets(value)),
         "resumed_interactions": json.dumps(resumed),
     }
 
@@ -321,8 +330,9 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     """The terminal record of a run that raised ``RunTerminalFailed`` carrying ``outcome``.
 
     ``status: failed``, the plain :data:`FAILED_TERMINAL_MESSAGE` under ``error`` and ``outcome`` stored
-    whole as JSON. An outcome holding a lone UTF-16 surrogate (the one residual a JSON encode rejects)
-    records the named ``ToolResultEncodingError`` text under ``error`` and no ``outcome``.
+    whole as JSON. An outcome JSON cannot carry records why under ``error`` and no ``outcome``: one
+    holding a lone UTF-16 surrogate the named ``ToolResultEncodingError`` text, one holding a
+    non-finite float the ``ValueError`` text of :func:`_stored_json`.
     """
     fields = {
         "status": _FAILED,
@@ -332,9 +342,13 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     offending_path = find_lone_surrogate(outcome)
     if offending_path is not None:
         fields["error"] = str(ToolResultEncodingError(tool_name, offending_path))
+        return fields
+    try:
+        fields["outcome"] = _stored_json(tool_name, "an outcome", outcome)
+    except ValueError as exc:
+        fields["error"] = str(exc)
     else:
         fields["error"] = FAILED_TERMINAL_MESSAGE
-        fields["outcome"] = json.dumps(outcome)
     return fields
 
 
@@ -429,6 +443,16 @@ async def _supervise(
                                     extras=extras or {},
                                     receives_outcome=False,
                                 )
+                        # ONE terminal-record shaping over the VisitOutcome. A ``result``/``none``
+                        # terminal SUCCEEDED — its wrapped secrets masked to the placeholder before
+                        # they land in the durable record (a background run has no live-caller door
+                        # to reveal them to). An ``asks``/``parked`` terminal did NOT succeed: its
+                        # answer is delivered out of band by the run's own resumer, so it terminates
+                        # PARKED carrying the shared run answer (``kind`` ``asks`` or ``parked``) —
+                        # the SAME shape a poller reads off the sync door, so a caller-ask park is
+                        # answerable through ``resume_parked``. A value JSON cannot carry raises here
+                        # and is recorded as the run's failure below.
+                        fields = _visit_terminal_fields(tool_name, outcome, resumed)
                     except asyncio.CancelledError as cancel:
                         # A drain (process shutdown OR an epoch retire) cancelled this run
                         # mid-flight. Record it as ``failed`` through the same one-way CAS the
@@ -479,16 +503,6 @@ async def _supervise(
                             "error": str(exc),
                             "resumed_interactions": json.dumps(resumed),
                         }
-                    else:
-                        # ONE terminal-record shaping over the VisitOutcome. A ``result``/``none``
-                        # terminal SUCCEEDED — its wrapped secrets masked to the placeholder before
-                        # they land in the durable record (a background run has no live-caller door
-                        # to reveal them to). An ``asks``/``parked`` terminal did NOT succeed: its
-                        # answer is delivered out of band by the run's own resumer, so it terminates
-                        # PARKED carrying the shared run answer (``kind`` ``asks`` or ``parked``) —
-                        # the SAME shape a poller reads off the sync door, so a caller-ask park is
-                        # answerable through ``resume_parked``.
-                        fields = _visit_terminal_fields(outcome, resumed)
                     # Gate the terminal write on the record still being ``running`` so it
                     # can never overwrite a ``lost`` a reader already wrote (one-way lost).
                     persisted = await store.mark_terminal_if_running(
