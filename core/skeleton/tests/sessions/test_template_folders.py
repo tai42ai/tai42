@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, TypedDict
 
 import pytest
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_serializer, model_serializer
@@ -18,7 +18,17 @@ from tai42_skeleton.sessions.template_folders import (
     template_folders,
 )
 
-from ._folder_shapes import Held, Nested, Role, RootFolder, SubFolder, copied_dict, folder_from_text
+from ._folder_shapes import (
+    ComputedFolder,
+    Held,
+    Nested,
+    Role,
+    RootFolder,
+    Stamp,
+    SubFolder,
+    copied_dict,
+    folder_from_text,
+)
 
 #: A path into the stored ``kind_settings``, as a test expects a folder's mapping there.
 type _Path = tuple[str | int, ...]
@@ -243,6 +253,24 @@ class _MixedKeys(BaseModel):
     by: dict[int | str, StoredFolder]
 
 
+class _ExcludedFolder(BaseModel):
+    docs: StoredFolder
+    hidden: StoredFolder = Field(exclude=True)
+
+
+class _ExcludedIfFolder(BaseModel):
+    docs: StoredFolder
+    hidden: StoredFolder = Field(exclude_if=lambda _: True)
+
+
+class _TextedRoot(BaseModel):
+    note: str
+
+    @model_serializer
+    def _texted(self) -> str:
+        return self.note
+
+
 @pytest.mark.parametrize(
     ("schema", "kind_settings", "text"),
     [
@@ -254,8 +282,19 @@ class _MixedKeys(BaseModel):
             "at kind_settings.shelf: 2 members validated, str dumped",
         ),
         (_MixedKeys, {"by": {"1": _FOLDER, 1: _FOLDER}}, "at kind_settings.by: 2 members validated, 1 dumped"),
+        (_ExcludedFolder, {"docs": _FOLDER, "hidden": _FOLDER}, "at kind_settings: no member hidden"),
+        (_ExcludedIfFolder, {"docs": _FOLDER, "hidden": _FOLDER}, "at kind_settings: no member hidden"),
+        (_TextedRoot, {"note": "n"}, "at kind_settings: no mapping there"),
     ],
-    ids=["wrapped-folder", "dropped-member", "list-as-text", "two-keys-one-json-key"],
+    ids=[
+        "wrapped-folder",
+        "dropped-member",
+        "list-as-text",
+        "two-keys-one-json-key",
+        "excluded-folder",
+        "excluded-if-folder",
+        "root-as-text",
+    ],
 )
 def test_a_dump_that_does_not_mirror_what_the_schema_validated_raises_at_the_place(
     schema: type[BaseModel], kind_settings: dict[Any, Any], text: str
@@ -263,3 +302,104 @@ def test_a_dump_that_does_not_mirror_what_the_schema_validated_raises_at_the_pla
     with pytest.raises(UnmirroredDumpError) as raised:
         kind_settings_folders(schema, kind_settings)
     assert str(raised.value) == f"its schema's dump does not mirror what it validated {text}"
+
+
+class _StampedBeside(BaseModel):
+    docs: StoredFolder
+    when: Stamp
+
+
+class _TaggedBeside(BaseModel):
+    docs: StoredFolder
+    tags: list[str]
+
+    @field_serializer("tags")
+    def _texted(self, tags: list[str]) -> str:
+        return ",".join(tags)
+
+
+class _CountedBeside(BaseModel):
+    docs: StoredFolder
+    by: dict[int | str, int]
+
+
+class _NotedBeside(BaseModel):
+    docs: StoredFolder
+    note: str | None = Field(default=None, exclude_if=lambda note: note is None)
+
+
+class _OptionalFolder(BaseModel):
+    docs: StoredFolder | None = Field(default=None, exclude_if=lambda docs: docs is None)
+
+
+class _Pair(TypedDict):
+    a: int
+    b: Annotated[int, Field(exclude=True)]
+
+
+class _PairBeside(BaseModel):
+    docs: StoredFolder
+    pair: _Pair
+
+
+class _StampOnly(BaseModel):
+    when: Stamp
+
+
+_STORED_FOLDER = {**_FOLDER, "files": None}
+
+
+@pytest.mark.parametrize(
+    ("schema", "kind_settings", "stored", "places"),
+    [
+        (
+            _StampedBeside,
+            {"docs": _FOLDER, "when": {"year": 2026, "month": 1}},
+            {"docs": _STORED_FOLDER, "when": "2026-01"},
+            [("kind_settings.docs", ("docs",))],
+        ),
+        (
+            _TaggedBeside,
+            {"docs": _FOLDER, "tags": ["a", "b"]},
+            {"docs": _STORED_FOLDER, "tags": "a,b"},
+            [("kind_settings.docs", ("docs",))],
+        ),
+        (
+            _CountedBeside,
+            {"docs": _FOLDER, "by": {"1": 1, 1: 2}},
+            {"docs": _STORED_FOLDER, "by": {"1": 2}},
+            [("kind_settings.docs", ("docs",))],
+        ),
+        (_NotedBeside, {"docs": _FOLDER}, {"docs": _STORED_FOLDER}, [("kind_settings.docs", ("docs",))]),
+        (_OptionalFolder, {}, {}, []),
+        (
+            _PairBeside,
+            {"docs": _FOLDER, "pair": {"a": 1, "b": 2}},
+            {"docs": _STORED_FOLDER, "pair": {"a": 1}},
+            [("kind_settings.docs", ("docs",))],
+        ),
+        (_StampOnly, {"when": {"year": 2026, "month": 1}}, {"when": "2026-01"}, []),
+        (
+            ComputedFolder,
+            {"source": "s"},
+            {"source": "s", "reference-docs": {"name": "c", "source": "s", "files": None}},
+            [("kind_settings.reference-docs", ("reference-docs",))],
+        ),
+    ],
+    ids=[
+        "member-serialized-as-text",
+        "list-serialized-as-text",
+        "two-keys-one-json-key",
+        "excluded-if-member",
+        "excluded-if-folder-left-unset",
+        "typed-dict-excluded-key",
+        "no-folder-member-serialized-as-text",
+        "computed-folder",
+    ],
+)
+def test_a_dump_reshaped_where_no_folder_is_stored_as_written_with_each_folder_at_its_place(
+    schema: type[BaseModel], kind_settings: dict[Any, Any], stored: dict[str, Any], places: list[tuple[str, _Path]]
+) -> None:
+    settings, found = kind_settings_folders(schema, kind_settings)
+    assert settings == stored
+    _assert_found(settings, found, [(label, "kind_settings", path) for label, path in places])

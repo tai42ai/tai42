@@ -7,13 +7,14 @@ place is the one that dump gives it, read from the validated value by the dump's
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any
 
 from pydantic import BaseModel, RootModel
-from pydantic.fields import FieldInfo
+from pydantic.fields import ComputedFieldInfo, FieldInfo
 from tai42_contract.sessions import AgentTemplateBody, StoredFolder
 
 #: A place in the stored ``kind_settings``: each step a member's key or a list item's index as the dump writes it.
@@ -47,13 +48,21 @@ def _skill_folders(body: AgentTemplateBody) -> Iterator[TemplateFolder]:
         yield TemplateFolder(label=f"skill {skill.name}", field="skills", folder=skill, stored=None)
 
 
-def _dumped_key(name: str, info: FieldInfo | None) -> str | None:
-    """The key a ``by_alias`` dump writes the field ``name`` under; ``None`` for a field it leaves out."""
-    if info is None:
-        return name
-    if info.exclude:
-        return None
-    return info.serialization_alias or name
+@dataclass(frozen=True, slots=True)
+class _Gap:
+    """Where the dump stopped mirroring the validated value, and how: loud only where a folder meets it."""
+
+    place: _Place
+    detail: str
+
+
+def _dumped_key(name: str, info: FieldInfo | ComputedFieldInfo | None) -> str:
+    """The key a ``by_alias`` dump writes the member ``name`` under, where it writes it."""
+    if isinstance(info, FieldInfo):
+        return info.serialization_alias or name
+    if isinstance(info, ComputedFieldInfo):
+        return info.alias or name
+    return name
 
 
 def _dumped_size(dumped: object, shape: type[dict[Any, Any]] | type[list[Any]]) -> str:
@@ -62,47 +71,60 @@ def _dumped_size(dumped: object, shape: type[dict[Any, Any]] | type[list[Any]]) 
 
 
 def _dumped_fields(
-    named: Iterator[tuple[str, FieldInfo | None, object]], dumped: object, place: _Place
+    named: Iterable[tuple[str, FieldInfo | ComputedFieldInfo | None, object]], dumped: object, place: _Place
 ) -> Iterator[tuple[str | int, object, Any]]:
-    """Each named field's value and its node in ``dumped``, under the key the dump writes it at."""
-    if not isinstance(dumped, dict):
-        raise UnmirroredDumpError(place, "no mapping there")
+    """Each named field's value and its node in ``dumped`` under the key the dump writes it at, or the gap there."""
     for name, info, member in named:
         key = _dumped_key(name, info)
-        if key is None:
-            continue
-        if key not in dumped:
-            raise UnmirroredDumpError(place, f"no member {key}")
-        yield key, member, dumped[key]
+        if isinstance(dumped, _Gap):
+            yield key, member, dumped
+        elif not isinstance(dumped, dict):
+            yield key, member, _Gap(place, "no mapping there")
+        elif key in dumped:
+            yield key, member, dumped[key]
+        else:
+            yield key, member, _Gap(place, f"no member {key}")
+
+
+def _gapped(members: Iterable[object], gap: _Gap) -> Iterator[tuple[str | int, object, _Gap]]:
+    """Each of ``members`` by its index, every one under ``gap``."""
+    for index, member in enumerate(members):
+        yield index, member, gap
 
 
 def _members(value: object, dumped: object, place: _Place) -> Iterator[tuple[str | int, object, Any]]:
-    """Each member of ``value``, its key or index and its own node read off ``dumped``, its dump at ``place``."""
+    """Each member of ``value``, its key or index and its node in ``dumped``, its dump at ``place``, or the gap."""
     if isinstance(value, BaseModel):
-        model_fields = type(value).model_fields
-        named = ((name, info, getattr(value, name)) for name, info in model_fields.items())
+        model = type(value)
+        named = ((name, info, getattr(value, name)) for name, info in model.model_fields.items())
+        computed = ((name, info, getattr(value, name)) for name, info in model.model_computed_fields.items())
         extras = ((name, None, member) for name, member in (value.model_extra or {}).items())
-        yield from _dumped_fields(named, dumped, place)
-        yield from _dumped_fields(extras, dumped, place)
+        yield from _dumped_fields(chain(named, computed, extras), dumped, place)
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         infos: Mapping[str, FieldInfo] = getattr(type(value), "__pydantic_fields__", {})
         named = ((each.name, infos.get(each.name), getattr(value, each.name)) for each in dataclasses.fields(value))
         yield from _dumped_fields(named, dumped, place)
     elif isinstance(value, Mapping):
-        if not isinstance(dumped, dict) or len(dumped) != len(value):
-            raise UnmirroredDumpError(place, f"{len(value)} members validated, {_dumped_size(dumped, dict)} dumped")
-        for member, (key, dumped_member) in zip(value.values(), dumped.items(), strict=True):
-            yield key, member, dumped_member
+        if isinstance(dumped, dict) and len(dumped) == len(value):
+            for member, (key, dumped_member) in zip(value.values(), dumped.items(), strict=True):
+                yield key, member, dumped_member
+        else:
+            size = f"{len(value)} members validated, {_dumped_size(dumped, dict)} dumped"
+            yield from _gapped(value.values(), dumped if isinstance(dumped, _Gap) else _Gap(place, size))
     elif isinstance(value, Sequence | AbstractSet) and not isinstance(value, str | bytes | bytearray):
-        if not isinstance(dumped, list) or len(dumped) != len(value):
-            raise UnmirroredDumpError(place, f"{len(value)} members validated, {_dumped_size(dumped, list)} dumped")
-        for index, (member, dumped_member) in enumerate(zip(value, dumped, strict=True)):
-            yield index, member, dumped_member
+        if isinstance(dumped, list) and len(dumped) == len(value):
+            for index, (member, dumped_member) in enumerate(zip(value, dumped, strict=True)):
+                yield index, member, dumped_member
+        else:
+            size = f"{len(value)} members validated, {_dumped_size(dumped, list)} dumped"
+            yield from _gapped(value, dumped if isinstance(dumped, _Gap) else _Gap(place, size))
 
 
 def _found(value: object, dumped: object, place: _Place = ()) -> Iterator[tuple[_Place, StoredFolder, dict[str, Any]]]:
     """Each ``StoredFolder`` ``value`` holds, with its place and its own mapping in ``dumped``, ``value``'s dump."""
     if isinstance(value, StoredFolder):
+        if isinstance(dumped, _Gap):
+            raise UnmirroredDumpError(dumped.place, dumped.detail)
         if not isinstance(dumped, dict) or (dumped.get("name"), dumped.get("source")) != (value.name, value.source):
             raise UnmirroredDumpError(place, f"no folder {value.name} from {value.source} there")
         yield place, value, dumped
@@ -126,11 +148,13 @@ def kind_settings_folders(
 ) -> tuple[dict[str, Any], list[TemplateFolder]]:
     """``kind_settings`` as ``schema`` validated and dumped it, and each folder the validated value holds, at its place.
 
-    A ``kind_settings`` the schema refuses raises its ``ValidationError``; a dump that does not
-    hold what the schema validated raises :class:`UnmirroredDumpError`.
+    A ``kind_settings`` the schema refuses raises its ``ValidationError``; a dump that is no mapping,
+    or does not hold a folder the schema validated at its place, raises :class:`UnmirroredDumpError`.
     """
     validated = schema.model_validate(kind_settings)
-    settings = validated.model_dump(mode="json", by_alias=True)
+    settings: object = validated.model_dump(mode="json", by_alias=True)
+    if not isinstance(settings, dict):
+        raise UnmirroredDumpError((), "no mapping there")
     folders = [
         TemplateFolder(label=_place_text(place), field="kind_settings", folder=folder, stored=stored)
         for place, folder, stored in _found(validated, settings)

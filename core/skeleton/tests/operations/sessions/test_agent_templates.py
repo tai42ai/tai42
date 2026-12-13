@@ -56,7 +56,17 @@ from ..._fakes.stored_file_ownership import (
 )
 from ..._http_requests import json_request
 from ..._http_responses import response_json
-from ...sessions._folder_shapes import Held, Nested, Role, RootFolder, SubFolder, copied_dict, folder_from_text
+from ...sessions._folder_shapes import (
+    ComputedFolder,
+    Held,
+    Nested,
+    Role,
+    RootFolder,
+    Stamp,
+    SubFolder,
+    copied_dict,
+    folder_from_text,
+)
 from ...versioning.conftest import FakeVersioningPg
 from ._kinds import NeutralKind, kind_item
 
@@ -766,6 +776,13 @@ class _ReshapedSettings(BaseModel):
         return {"wrapped": docs.model_dump(mode="json")}
 
 
+class _StampedSettings(BaseModel):
+    """A kind's settings whose own serializer writes a member holding no folder as text."""
+
+    docs: StoredFolder
+    when: Stamp
+
+
 _KINDS: dict[str, type[BaseModel]] = {
     "shaped": _ShapedSettings,
     "built": _BuiltSettings,
@@ -773,6 +790,8 @@ _KINDS: dict[str, type[BaseModel]] = {
     "sub": SubFolder,
     "keyed": _KeyedSettings,
     "reshaped": _ReshapedSettings,
+    "stamped": _StampedSettings,
+    "computed": ComputedFolder,
 }
 
 
@@ -889,6 +908,33 @@ def test_a_save_stores_a_folder_keyed_by_an_enum_under_its_dump_key_with_its_fil
         await _create("alice", "assistant", kind="keyed", kind_settings={"by": {"lead": _NOTES}})
         (version,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
         assert version["kind_settings"] == {"by": {"lead": _PINNED_NOTES}}
+
+    _in_shaped_app(body)
+
+
+@pytest.mark.parametrize(
+    ("kind", "kind_settings", "stored"),
+    [
+        (
+            "stamped",
+            {"docs": _NOTES, "when": {"year": 2026, "month": 1}},
+            {"docs": _PINNED_NOTES, "when": "2026-01"},
+        ),
+        (
+            "computed",
+            {"source": "notes"},
+            {"source": "notes", "reference-docs": {"name": "c", "source": "notes", "files": ["notes/n.md"]}},
+        ),
+    ],
+    ids=["member-serialized-as-text", "computed-folder"],
+)
+def test_a_save_stores_the_dump_as_the_kind_s_serializer_wrote_it_with_each_folder_pinned(
+    kind: str, kind_settings: dict[str, Any], stored: dict[str, Any]
+) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant", kind=kind, kind_settings=kind_settings)
+        view = await _as("alice", lambda: template_reads.get_agent("assistant"))
+        assert view["kind_settings"] == stored
 
     _in_shaped_app(body)
 
