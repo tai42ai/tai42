@@ -1,4 +1,4 @@
-"""A kind's sign-in fall-back value, one credential of its sign-in connector: read, and checked at each write."""
+"""A kind's sign-in fall-back value, one credential of its sign-in connector: checked at each write and resolution."""
 
 from __future__ import annotations
 
@@ -52,12 +52,24 @@ def signin_fallback_value(setting: str, connector: ConnectorDescriptor, raw: str
     return value
 
 
+def installed_signin_fallback_value(setting: str, connector_id: str, raw: str) -> SigninFallbackValue:
+    """``raw``, the value of the fall-back setting ``setting``, read as a credential of the installed ``connector_id``.
+
+    The connector is the installed one the connect reads; one not installed, or a value that is no
+    credential of it, raises ``ValueError`` naming ``setting``.
+    """
+    try:
+        connector = installed_connector(connector_id).connector
+    except ValueError as exc:
+        raise ValueError(f"{setting}: {exc}") from exc
+    return signin_fallback_value(setting, connector, raw)
+
+
 def refuse_invalid_signin_fallbacks(changes: Mapping[str, str], stored: Mapping[str, str]) -> None:
     """Refuse a write setting an installed kind's fall-back setting to a value that is no credential of its connector.
 
-    The connector is the installed one the connect reads. Change-aware: a value the write sets as
-    the stored env holds it is not read again. Raises ``ValueError`` naming every refused setting,
-    one per line, before anything is written.
+    Change-aware: a value the write sets as the stored env holds it is not read again. Raises
+    ``ValueError`` naming every refused setting, one per line, before anything is written.
     """
     refusals: list[str] = []
     for installed in installed_kinds():
@@ -69,16 +81,16 @@ def refuse_invalid_signin_fallbacks(changes: Mapping[str, str], stored: Mapping[
         if value is None or value == present_env_value(stored, setting):
             continue
         try:
-            connector = installed_connector(connector_id).connector
-        except ValueError as exc:
-            refusals.append(f"{setting}: {exc}")
-            continue
-        try:
-            signin_fallback_value(setting, connector, value)
+            installed_signin_fallback_value(setting, connector_id, value)
         except ValueError as exc:
             refusals.append(str(exc))
     if refusals:
         raise ValueError("\n".join(refusals))
 
 
-__all__ = ["SigninFallbackValue", "refuse_invalid_signin_fallbacks", "signin_fallback_value"]
+__all__ = [
+    "SigninFallbackValue",
+    "installed_signin_fallback_value",
+    "refuse_invalid_signin_fallbacks",
+    "signin_fallback_value",
+]

@@ -22,7 +22,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connect_oauth, fallback_credential, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import (
     REPORT_CREDENTIALS,
@@ -159,7 +159,9 @@ async def test_the_sign_in_credential_falls_back_to_the_setting_else_refuses_the
 ) -> None:
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
-    with _settings(sessions_stack, {SIGNIN_FALLBACK_SETTING: "e2e-sign-in-fallback"}):
+    with _settings(
+        sessions_stack, {SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})}
+    ):
         session_id, handed = await credentials_handed(api, agent)
         assert handed == {SIGNIN_FALLBACK_SETTING: None}, handed
         assert await turn_row_connections(api, session_id) == [{"setting": SIGNIN_FALLBACK_SETTING}]
@@ -188,7 +190,9 @@ async def test_a_shared_sign_in_connection_in_a_refusing_state_refuses_the_turn_
             await mcp.call_tool("e2e_age_connection_token", {"connection_id": shared})
         api = person(sessions_stack, uniq)
         agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
-        with _settings(sessions_stack, {SIGNIN_FALLBACK_SETTING: "e2e-sign-in-fallback"}):
+        with _settings(
+            sessions_stack, {SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})}
+        ):
             session_id, refusal = await _refused(api, agent)
             whose = f"the deployment's shared connection for {SIGNIN_CONNECTOR}"
             assert refusal == f"{whose} is error: an administrator must reconnect it"

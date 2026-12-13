@@ -196,6 +196,21 @@ async def test_a_pinned_file_no_longer_the_owner_s_refuses_the_build(
     )
 
 
+async def test_a_pinned_file_gone_since_the_save_refuses_the_build(
+    templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+    files.own("skills/notes.md", OWNER)
+
+    with pytest.raises(StepFailedError) as refused:
+        await check_build_sources(_held(), _template("skills/notes.md", kind_folder_files=("docs/gone.md",)))
+
+    assert (refused.value.code, refused.value.message) == (
+        "build_refused",
+        "file docs/gone.md is not yours or does not exist",
+    )
+
+
 async def test_an_owner_that_cannot_be_bound_refuses_the_build(
     templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
 ) -> None:

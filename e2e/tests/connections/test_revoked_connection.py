@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connect_oauth, fallback_credential, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.principals import disable_principal, enable_principal
@@ -101,7 +101,7 @@ async def test_an_owner_s_revoked_connection_refuses_the_turn_naming_it_with_the
     agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings={"report_credentials": True})
     await _ended_and_enabled(stack, owner)
 
-    stack.restart_with_env({SIGNIN_FALLBACK_SETTING: "e2e-sign-in-fallback"})
+    stack.restart_with_env({SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})})
     try:
         session = await opened(api, agent)
         await api.post(f"/api/sessions/{session}/input", json={"text": "credentials"})

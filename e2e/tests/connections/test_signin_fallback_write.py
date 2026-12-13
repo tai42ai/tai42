@@ -3,11 +3,11 @@ credential of the kind's connector, ``{way, fields}``, refused otherwise with it
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.connections import fallback_credential
 from tai42_e2e.manifests import build_fake_kinds_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import SIGNIN_FALLBACK_SETTING
@@ -24,13 +24,13 @@ async def test_the_fall_back_value_is_written_only_as_a_credential_of_the_kind_s
     refused = [
         ("e2e-sign-in-fallback", f"{_SETTING} must be an object {{way, fields}}"),
         (
-            json.dumps({"way": "paste", "fields": {"token": "t"}}),
+            fallback_credential("paste", {"token": "t"}),
             f"{_SETTING}: no way paste; the ways are form, pair, signin",
         ),
-        (json.dumps({"way": "signin", "fields": {}}), f"{_SETTING}: way signin holds nothing the deployment can set"),
-        (json.dumps({"way": "form", "fields": {}}), f"{_SETTING}: way form requires token"),
+        (fallback_credential("signin", {}), f"{_SETTING}: way signin holds nothing the deployment can set"),
+        (fallback_credential("form", {}), f"{_SETTING}: way form requires token"),
         (
-            json.dumps({"way": "form", "fields": {"token": "t", "pair_key": "p"}}),
+            fallback_credential("form", {"token": "t", "pair_key": "p"}),
             f"{_SETTING}: pair_key is not a field of way form",
         ),
     ]
@@ -39,6 +39,6 @@ async def test_the_fall_back_value_is_written_only_as_a_credential_of_the_kind_s
         assert answer == {"error": refusal}, value
         assert _SETTING not in (await api.get("/api/config/env"))["env"]
 
-    credential = json.dumps({"way": "form", "fields": {"token": "e2e-sign-in-fallback"}})
+    credential = fallback_credential("form", {"token": "e2e-sign-in-fallback"})
     await api.post("/api/config/env", json={"env": {_SETTING: credential}})
     assert _SETTING in (await api.get("/api/config/env"))["env"]

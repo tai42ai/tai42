@@ -6,6 +6,7 @@ first ends any connection the caller holds of it (:func:`disconnect_all`) and th
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -124,3 +125,8 @@ async def connect_shared(api: ApiClient, connector_id: str, fields: dict[str, st
     record = await start_connect(api, connector_id, fields=fields)
     await api.post(f"/api/connections/{record['connection_id']}/share", json={"with": "*"})
     return str(record["connection_id"])
+
+
+def fallback_credential(way: str, fields: dict[str, str]) -> str:
+    """A sign-in fall-back setting's value: one credential ``{way, fields}`` of the kind's sign-in connector."""
+    return json.dumps({"way": way, "fields": fields})
