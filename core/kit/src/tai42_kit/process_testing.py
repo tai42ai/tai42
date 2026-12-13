@@ -87,9 +87,37 @@ def posix_lock_pids(path: Path) -> tuple[frozenset[int], frozenset[int]]:
 
 
 def _lock_pids(path: Path, kind: str) -> tuple[frozenset[int], frozenset[int]]:
-    st = path.stat()
-    subject = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    """The pids holding and awaiting a ``kind`` lock on ``path``.
+
+    ``path`` is opened ``O_PATH``: a plain descriptor closed here would release this process's own
+    record locks on the file.
+    """
+    fd = os.open(path, os.O_PATH)
+    try:
+        fdinfo = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+        subject = _file_identity(fdinfo, Path("/proc/self/mountinfo").read_text().splitlines())
+    finally:
+        os.close(fd)
     return _pids_locking(Path("/proc/locks").read_text().splitlines(), kind, subject)
+
+
+def _file_identity(fdinfo: Iterable[str], mountinfo: Iterable[str]) -> str:
+    """The ``<maj>:<min>:<inode>`` ``/proc/locks`` names the file of a descriptor's ``fdinfo`` by.
+
+    ``/proc/locks`` names a file by its mount's superblock device and its inode; ``stat``'s device is
+    another number on filesystems that give each subvolume its own.
+
+    Raises:
+        LookupError: ``mountinfo`` has no line for the descriptor's mount.
+    """
+    fields = dict(line.split(":\t", 1) for line in fdinfo if ":\t" in line)
+    mount_id, inode = fields["mnt_id"], fields["ino"]
+    for line in mountinfo:
+        mount = line.split()
+        if mount[0] == mount_id:
+            major, minor = (int(number) for number in mount[2].split(":"))
+            return f"{major:02x}:{minor:02x}:{inode}"
+    raise LookupError(f"no mount {mount_id} in mountinfo")
 
 
 def _pids_locking(lines: Iterable[str], kind: str, subject: str) -> tuple[frozenset[int], frozenset[int]]:

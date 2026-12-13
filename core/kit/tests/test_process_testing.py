@@ -1,8 +1,8 @@
 """The host-process test helpers: a kill ends a process or its group and a gone one is no error, a
 group is alive until its last process is killed, a process is gone once reaped and not while it
 runs, a flock's and a POSIX record lock's holder and waiter are named, a lock line names its file by device
-and inode, and the loop serves while a child computes and not
-while a job holds it."""
+and inode, a file is named by its mount's device and its inode, and the loop serves while a child computes
+and not while a job holds it."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import pytest
 
 from tai42_kit import time_testing
 from tai42_kit.process_testing import (
+    _file_identity,
     _pids_locking,
     flock_pids,
     kill_process,
@@ -117,6 +118,17 @@ def test_a_lock_line_names_its_file_by_device_and_inode() -> None:
     ]
     assert _pids_locking(lines, "FLOCK", "08:01:7864554") == (frozenset({2001}), frozenset({1569}))
     assert _pids_locking(lines, "POSIX", "08:01:7864554") == (frozenset({699}), frozenset())
+
+
+def test_a_file_is_named_by_its_mount_device_and_inode() -> None:
+    fdinfo = ["pos:\t0", "flags:\t02", "mnt_id:\t29", "ino:\t7864554"]
+    mountinfo = [
+        "29 1 0:45 /@ / rw,relatime - btrfs /dev/sda2 rw",
+        "30 1 8:1 / /boot rw - ext4 /dev/sda1 rw",
+    ]
+    assert _file_identity(fdinfo, mountinfo) == "00:2d:7864554"
+    with pytest.raises(LookupError):
+        _file_identity(fdinfo, mountinfo[1:])
 
 
 def test_posix_lock_pids_names_the_holder_and_a_process_waiting_for_the_lock(tmp_path: Path) -> None:

@@ -909,9 +909,16 @@ def test_windows_lock_path_refuses_manifest_seams(monkeypatch, tmp_path) -> None
 # --- the store-wide write span ----------------------------------------------
 
 
-def _until_blocked_on_the_span(config_dir: Path, pid: int | None) -> None:
-    """Return once ``pid`` is blocked waiting for the record lock of *config_dir*'s write span."""
-    poll_until_blocking(lambda: pid in posix_lock_pids(config_dir / ".config-write.lock")[1])
+def _until_blocked_on_the_span(config_dir: Path, pid: int | None, entered: Callable[[], bool], message: str) -> None:
+    """Return once ``pid`` is blocked waiting for the record lock of *config_dir*'s write span;
+    fail with ``message`` the moment it enters the span instead."""
+
+    def blocked() -> bool:
+        if entered():
+            pytest.fail(message)
+        return pid in posix_lock_pids(config_dir / ".config-write.lock")[1]
+
+    poll_until_blocking(blocked)
 
 
 def _hold_span_in_child(ctx: SpawnContext, config_dir: str) -> tuple[BaseProcess, Event]:
@@ -930,8 +937,9 @@ def test_the_write_span_excludes_a_second_process_until_the_holder_leaves(tmp_pa
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        _until_blocked_on_the_span(tmp_path, taker.pid)
-        assert not acquired.is_set(), "a second process entered the span while it was held"
+        _until_blocked_on_the_span(
+            tmp_path, taker.pid, acquired.is_set, "a second process entered the span while it was held"
+        )
         release.set()
         assert acquired.wait(WAIT_TIMEOUT_S)
         _join_after_ready(("the holder", holder), ("the taker", taker))
@@ -946,8 +954,9 @@ def test_the_write_span_is_released_when_its_holder_dies(tmp_path) -> None:
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        _until_blocked_on_the_span(tmp_path, taker.pid)
-        assert not acquired.is_set()
+        _until_blocked_on_the_span(
+            tmp_path, taker.pid, acquired.is_set, "a second process entered the span while its holder lived"
+        )
         holder.kill()
         poll_until_blocking(lambda: not holder.is_alive())
         assert acquired.wait(WAIT_TIMEOUT_S), "the span stayed held after its holder died"
@@ -969,8 +978,9 @@ def test_per_file_writes_inside_the_span_leave_it_held(tmp_path) -> None:
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         try:
             _await_ready(("the taker", taker, ready))
-            _until_blocked_on_the_span(tmp_path, taker.pid)
-            assert not acquired.is_set(), "a per-file write inside the span released it"
+            _until_blocked_on_the_span(
+                tmp_path, taker.pid, acquired.is_set, "a per-file write inside the span released it"
+            )
         except BaseException:
             _stop_leftovers(taker)
             raise
@@ -1129,8 +1139,9 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         assert entered.wait(WAIT_TIMEOUT_S), "a third thread could not enter after a foreign-thread exit"
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         _await_ready(("the taker", taker, ready))
-        _until_blocked_on_the_span(tmp_path, taker.pid)
-        assert not acquired.is_set(), "another process entered the span while the third thread held it"
+        _until_blocked_on_the_span(
+            tmp_path, taker.pid, acquired.is_set, "another process entered the span while the third thread held it"
+        )
         release.set()
         poll_until_blocking(lambda: not third.is_alive())
         assert acquired.wait(WAIT_TIMEOUT_S), "another process could not enter after the third thread left"
@@ -1195,14 +1206,19 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
         acquired = ctx.Event()
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         await asyncio.to_thread(_await_ready, ("the taker", taker, ready))
-        await asyncio.to_thread(_until_blocked_on_the_span, tmp_path, taker.pid)
-        held_out = not acquired.is_set()
+        await asyncio.to_thread(
+            _until_blocked_on_the_span,
+            tmp_path,
+            taker.pid,
+            acquired.is_set,
+            "another process entered the span while the next writer held it",
+        )
         done.set()
         await second
-        assert held_out, "another process entered the span while the next writer held it"
         assert await asyncio.to_thread(acquired.wait, WAIT_TIMEOUT_S)
         await asyncio.to_thread(_join_after_ready, ("the taker", taker))
     finally:
+        done.set()
         release.set()
         _stop_leftovers(holder, *([taker] if taker is not None else []))
 
@@ -1234,9 +1250,12 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
                 os._exit(0)
         os.close(write_fd)
         try:
-            _until_blocked_on_the_span(tmp_path, pid)
-            early, _, _ = select.select([read_fd], [], [], 0)
-            assert early == [], "the child entered the span while the parent held it"
+            _until_blocked_on_the_span(
+                tmp_path,
+                pid,
+                lambda: select.select([read_fd], [], [], 0)[0] != [],
+                "the child entered the span while the parent held it",
+            )
             release.set()
             woke, _, _ = select.select([read_fd], [], [], WAIT_TIMEOUT_S)
             assert woke == [read_fd], "the child did not enter the span after the parent left it"
