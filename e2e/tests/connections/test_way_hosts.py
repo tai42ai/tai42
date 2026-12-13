@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -21,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from tai42_e2e import StackConfig, StackResources
-from tai42_e2e.connections import start_connect
+from tai42_e2e.connections import fallback_credential, start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import build_minimal_stack, with_laid_plugin
 from tai42_e2e.plugin_layer import LaidPlugin, lay_fixture_plugin
@@ -134,6 +133,6 @@ async def test_with_no_connection_the_fall_back_setting_s_value_s_way_hosts_are_
 ) -> None:
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind=SIGNIN_KIND)
-    value = json.dumps({"way": "form", "fields": {"token": "e2e-fallback", "region": "ap"}})
+    value = fallback_credential("form", {"token": "e2e-fallback", "region": "ap"})
     with _settings(sessions_stack, {SIGNIN_FALLBACK_SETTING: value}):
         assert await _session_way_hosts(sessions_stack, api, agent) == ["api.ap.signin.e2e.test"]
