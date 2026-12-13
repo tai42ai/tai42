@@ -26,30 +26,6 @@ def test_validate_create_invalid_name_verdict(versioning_pg) -> None:
     asyncio.run(run())
 
 
-def test_validate_create_quarantined_verdict(versioning_pg) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            # A quarantined name whose stored record does not resolve to an active body
-            # (create-mode) yields the quarantine verdict.
-            instance.app.preset_manager._quarantine["qname"] = "occupied"
-            data = await preset_ops.validate_preset(name="qname", base_tool="weather")
-            assert data["valid"] is False
-            assert "quarantined preset" in data["error"]
-
-    asyncio.run(run())
-
-
-def test_validate_create_agent_name_collision_verdict(versioning_pg, monkeypatch) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            monkeypatch.setattr(preset_ops, "_agent_tool_names", lambda: {"agentic"})
-            data = await preset_ops.validate_preset(name="agentic", base_tool="weather")
-            assert data["valid"] is False
-            assert "agent tool name" in data["error"]
-
-    asyncio.run(run())
-
-
 def test_validate_create_base_is_preset_verdict(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):

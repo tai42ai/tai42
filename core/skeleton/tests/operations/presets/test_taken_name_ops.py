@@ -45,11 +45,11 @@ _HELD: dict[str, tuple[str, Callable[[pytest.MonkeyPatch], None], type[Operation
 }
 
 
-async def _create_named(name: str) -> Any:
+async def _create_named(name: str) -> None:
     await _create(name)
 
 
-async def _rename_to(name: str) -> Any:
+async def _rename_to(name: str) -> None:
     await _create("src")
     await preset_ops.rename_preset("src", name)
 
