@@ -174,24 +174,20 @@ def refuse_curation_naming_no_face(config: ApiToolsConfig, faces: Collection[str
             )
 
 
-def _selected_operations(
-    registry: OperationRegistry, config: ApiToolsConfig
-) -> tuple[list[OperationMetadata], list[str]]:
-    """The operations to project plus the tier-1 faces skipped, given ``config``.
+def _selected_operations(registry: OperationRegistry, config: ApiToolsConfig) -> list[OperationMetadata]:
+    """The operations to project, given ``config``.
 
     ``include`` and ``exclude`` name faces; the caller has checked both against the staged faces.
     """
     include = set(config.include)
     exclude = set(config.exclude)
     selected: list[OperationMetadata] = []
-    tier1_skipped: list[str] = []
 
     for op in registry.all_staged():
         face = op.face_name
         reason = _tier1_reason(op)
         if reason is not None:
             # Never projectable — not even when named in include.
-            tier1_skipped.append(face)
             if face in include:
                 logger.warning(
                     "operations projection: %r is a hardcode-blocked %s (tier 1) and is NOT "
@@ -221,7 +217,7 @@ def _selected_operations(
             continue
         selected.append(op)
 
-    return selected, tier1_skipped
+    return selected
 
 
 def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationRegistry | None = None) -> list[str]:
@@ -255,7 +251,7 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
         logger.info("operations projection: api_tools.enabled is false — no operations projected")
         return []
 
-    selected, _ = _selected_operations(reg, config)
+    selected = _selected_operations(reg, config)
 
     projected_names: list[str] = []
     for op in selected:
