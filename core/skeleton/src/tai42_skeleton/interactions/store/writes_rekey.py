@@ -170,7 +170,7 @@ class _StoreRekeyWrites(_StoreKeys):
         request = InteractionRequest.model_validate_json(fields["request"])
         new_ctx = cls._rekey_context(request.continuation_state_context, kind, old_key, new_key)
         if new_ctx is not None:
-            updates["request"] = request.model_copy(update={"continuation_state_context": new_ctx}).model_dump_json()
+            updates["request"] = serde.request_json(request.model_copy(update={"continuation_state_context": new_ctx}))
             updates["continuation_state_context"] = new_ctx.model_dump_json()
         return updates
 

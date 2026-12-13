@@ -78,6 +78,7 @@ from tai42_skeleton.operations.response_models.interactions import (
     InteractionWindow,
     PendingInteractionListing,
 )
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 
 class InteractionAnswer(BaseModel):
@@ -132,8 +133,9 @@ async def _claim_or_serialization_error(
     """Call ``record_answer``, converting a serializer blowup on an untrusted answer into a loud-400 signal.
 
     A pathological answer (e.g. a deeply-nested JSON object that parsed fine but exceeds the
-    serializer's depth) raises when the response is serialized — which happens at the top of
-    ``record_answer`` before any Redis write, so catching it here leaves no partial state.
+    serializer's depth, or a non-finite number JSON cannot carry) raises when the response is
+    serialized — which happens at the top of ``record_answer`` before any Redis write, so
+    catching it here leaves no partial state.
     Returns the claim result (``True``/``False``), or ``None`` to signal "serialization
     failed → answer the caller with a 400".
 
@@ -152,7 +154,7 @@ async def _claim_or_serialization_error(
             continuation_due_ttl=continuation_due_ttl,
             continuation_first_attempt_at_ms=continuation_first_attempt_at_ms,
         )
-    except (PydanticSerializationError, RecursionError):
+    except (PydanticSerializationError, RecursionError, NonFiniteNumberError):
         return None
 
 

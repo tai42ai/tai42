@@ -141,6 +141,21 @@ async def test_answer_deeply_nested_object_400_not_500(wired):
     assert resp.status_code == 400
 
 
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity"])
+async def test_an_answer_holding_a_non_finite_number_is_refused_400_and_nothing_is_recorded(wired, number):
+    # The body parses (Python's JSON reader takes these tokens), but JSON cannot carry the number:
+    # the answer is refused rather than recorded as null, and the ask stays pending.
+    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": {"type": "object"}})
+    await wired.store.add(wired.fake, req, idle_ttl=86400)
+    body = b'{"answer":{"x":[1.5,' + number.encode() + b"]}}"
+    resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=body))
+    assert resp.status_code == 400
+    assert response_error(resp) == "answer payload could not be serialized"
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert (state.status, state.response) == ("pending", None)
+
+
 async def test_answer_invalid_json_body_400(wired):
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=b"not json"))
     assert resp.status_code == 400

@@ -129,16 +129,21 @@ class _StoreAnswerWrites(_StoreWritesBase):
 
         Returns ``True`` when this call claimed the answer, ``False`` when the
         interaction was missing or already answered (a lost duplicate race) —
-        in which case nothing is written and no caller is woken.
+        in which case nothing is written and no caller is woken. An answer holding a
+        non-finite float, which JSON cannot carry, raises
+        :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` before anything is
+        written.
         """
         if ticket is not None and ticket_ttl is None:
             raise ValueError("record_answer(): ticket given without ticket_ttl")
+        response_json = serde.response_json(response)
 
         def queue(pipe: Any, claim: _AnswerClaim) -> None:
             self._queue_answer_writes(
                 pipe,
                 claim,
                 response,
+                response_json,
                 group_id,
                 reply_ttl,
                 ticket,
@@ -177,17 +182,20 @@ class _StoreAnswerWrites(_StoreWritesBase):
         withdrawn ask has no answer.
 
         Returns ``True`` when this call withdrew the ask, ``False`` when it was missing or already
-        resolved — nothing is written then.
+        resolved — nothing is written then. A response holding a non-finite float, which JSON
+        cannot carry, raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`
+        before anything is written.
         """
         if not cause.strip():
             raise ValueError("record_withdrawal(): a withdrawal names its cause")
+        response_json = serde.response_json(response)
         fires = continuation_due_ttl is not None or continuation_first_attempt_at_ms is not None
 
         def queue(pipe: Any, claim: _AnswerClaim) -> None:
             interaction_id = response.interaction_id
             mapping = {"status": "withdrawn", "withdrawn_cause": cause}
             if not claim.sensitive:
-                mapping["response"] = response.model_dump_json()
+                mapping["response"] = response_json
             reason = "cancelled" if cause == "cancelled" else "withdrawn"
             event = events._event_fields(events.REMOVED_EVENT, interaction_id, group_id, claim.address, reason=reason)
             self._queue_resolution(pipe, claim, interaction_id, group_id, mapping, event)
@@ -393,6 +401,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         pipe: Any,
         claim: _AnswerClaim,
         response: InteractionResponse,
+        response_json: str,
         group_id: str,
         reply_ttl: int,
         ticket: str | None,
@@ -409,7 +418,6 @@ class _StoreAnswerWrites(_StoreWritesBase):
         interaction_id = response.interaction_id
         state_key = self.state_key(interaction_id)
         reply_key = self.reply_key(interaction_id)
-        response_json = response.model_dump_json()
         # A sensitive question persists only the answered status — the body is
         # deliberately never written to the durable hash.
         answered_mapping = {"status": "answered"}

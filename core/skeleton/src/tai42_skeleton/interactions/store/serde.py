@@ -1,6 +1,7 @@
-"""Redis value coercion and state-hash deserialization.
+"""Redis value coercion and the stored request and answer JSON.
 
-The bytes/str normalizer and the state-hash-to-model reader shared by every read path.
+The bytes/str normalizer, the request and answer JSON every write path stores, and the
+state-hash-to-model reader shared by every read path.
 """
 
 from __future__ import annotations
@@ -8,6 +9,8 @@ from __future__ import annotations
 from typing import Literal, cast, overload
 
 from tai42_contract.interactions import InteractionRequest, InteractionResponse, InteractionState
+
+from tai42_skeleton.utils.finite_json import finite_model_json
 
 
 @overload
@@ -19,6 +22,16 @@ def as_str(value: str | bytes | bytearray | None) -> str | None:
     if value is None:
         return None
     return value.decode() if isinstance(value, (bytes, bytearray)) else value
+
+
+def request_json(request: InteractionRequest) -> str:
+    """``request`` as its stored JSON; a non-finite float in it raises ``NonFiniteNumberError``."""
+    return finite_model_json(request, f"the request of interaction {request.interaction_id!r}")
+
+
+def response_json(response: InteractionResponse) -> str:
+    """``response`` as its stored JSON; a non-finite float in it raises ``NonFiniteNumberError``."""
+    return finite_model_json(response, f"the answer of interaction {response.interaction_id!r}")
 
 
 def state_from_raw(raw: dict[str | bytes, str | bytes]) -> InteractionState | None:

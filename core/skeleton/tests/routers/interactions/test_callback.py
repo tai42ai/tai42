@@ -275,6 +275,17 @@ async def test_post_deeply_nested_body_400_not_500(wired):
     assert resp.status_code == 400
 
 
+async def test_post_body_holding_a_non_finite_number_400_and_nothing_is_recorded(wired):
+    # JSON cannot carry the number: the callback answer is refused rather than recorded as null.
+    await _seed(wired)
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"x":NaN}'))
+    assert resp.status_code == 400
+    assert response_error(resp) == "answer payload could not be serialized"
+    state = await wired.store.get_state(wired.fake, "i1")
+    assert state is not None
+    assert (state.status, state.response) == ("pending", None)
+
+
 async def test_post_recursive_schema_400_not_500(wired):
     # A self-referential schema recurses to the body's depth; a deeply-nested body
     # under the size cap must yield 400, not a 500 from the validator blowup.

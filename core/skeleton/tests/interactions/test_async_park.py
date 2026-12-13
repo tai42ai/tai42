@@ -10,6 +10,7 @@ so a caller suspended on this run can move its inherited deadline with it.
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -409,3 +410,37 @@ async def test_caller_ask_without_a_state_context_raises(monkeypatch, fake_clien
             await ask("c?", to="caller", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
     finally:
         reset()
+
+
+@pytest.mark.parametrize("number", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"])
+async def test_a_caller_ask_whose_payload_holds_a_non_finite_float_is_refused_and_nothing_parks(
+    monkeypatch, fake_redis, fake_client_ctx, number
+):
+    # JSON has no form for the number: the park is refused out loud rather than stored as null,
+    # and the open slot the ask reserved is released.
+    _wire(monkeypatch, fake_client_ctx)
+    store = InteractionStore(InteractionsSettings().key_prefix)
+    ctx = StateContext(
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a"),
+        thread=None,
+    )
+    reset = _bind_run(with_address=True)
+    try:
+        with (
+            tool_call_frame(),
+            state_context(ctx),
+            pytest.raises(ValueError, match=r"the request of interaction '[^']+' holds a number JSON cannot carry"),
+        ):
+            await ask(
+                "c?",
+                to="caller",
+                mode="async",
+                expiry_at=datetime.now(UTC) + timedelta(hours=1),
+                payload={"reading": [1.0, number]},
+            )
+    finally:
+        reset()
+    assert [key for key in fake_redis._hashes if key.startswith(store.state_key(""))] == []
+    assert fake_redis._streams == {}
+    assert await fake_redis.zcard(store.open_caller_key) == 0
