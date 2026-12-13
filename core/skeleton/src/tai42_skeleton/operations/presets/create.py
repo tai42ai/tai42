@@ -52,6 +52,7 @@ from tai42_skeleton.operations.presets.ownership import (
     seeded_preset_ownership,
 )
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach
+from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
 from tai42_skeleton.operations.presets.views import _create_response
 from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.reference_graph import (
@@ -69,18 +70,15 @@ logger = logging.getLogger(__name__)
 
 # This submodule's own package generation, captured at import time (a reload builds a
 # fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_tool_names``, ``_agent_authoring_error`` and ``advisory_name_lock``
-# are read through it at call time, so a test's ``monkeypatch.setattr`` on the package
-# attribute is honored.
+# package). ``_agent_authoring_error`` and ``advisory_name_lock`` are read through it at
+# call time, so a test's ``monkeypatch.setattr`` on the package attribute is honored.
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
 
 
-async def _check_create_name(name: str, mgr: Any) -> None:
+async def _check_create_name(name: str) -> None:
     """The ordered name pre-checks a create runs before any store write.
 
-    Name safety (tool-name-safe), then the quarantine 409, the live-tool collision
-    409, the agent tool-name collision 400, and the duplicate-preset 409 — the
-    quarantine verdict winning for a name that would also collide. Raises the
+    Name safety (tool-name-safe), then the refusal of a name already held. Raises the
     mapped 400/409.
     """
     # A preset name is a live tool name + a ``{name}`` route segment, so it must be
@@ -89,18 +87,7 @@ async def _check_create_name(name: str, mgr: Any) -> None:
     name_refusal = preset_name_refusal(name)
     if name_refusal is not None:
         raise BadRequestError(name_refusal)
-    if mgr.is_quarantined(name):
-        raise ConflictError(f"a quarantined preset {name!r} exists — delete the quarantined record first")
-    if await mgr.name_conflicts(name):
-        raise ConflictError(f"preset name {name!r} collides with an existing tool")
-    # The same collision guard, extended to the agent-name space: an agent's
-    # registration name is already a live tool (caught above), but its ``tool_name``
-    # may not be — keep the authored name off that set too so one agent-name space
-    # stays unambiguous. Read through the package object so a monkeypatch bites.
-    if name in _pkg._agent_tool_names():
-        raise BadRequestError(f"preset name {name!r} collides with an agent tool name")
-    if mgr.is_registered(name):
-        raise ConflictError(f"preset {name!r} already exists")
+    await refuse_taken_name(name)
 
 
 @dataclass(frozen=True)
@@ -326,7 +313,7 @@ async def _create_preset_core(
     """
     mgr = instance.app.preset_manager
     # Ordered name pre-checks (name safety + the collision cascade) and the base rule.
-    await _check_create_name(name, mgr)
+    await _check_create_name(name)
     await _check_create_base(base_tool, mgr, output_schema, input_schema)
 
     # When the base is an agent tool, this is an authored agent: every baked field

@@ -114,6 +114,40 @@ def test_a_private_preset_is_out_of_another_principal_s_reach_for_every_act() ->
     run_within(instance.app.app_context(_manifest()), body)
 
 
+_CONFLICTED_DOORS: dict[str, Callable[[], Awaitable[Any]]] = {
+    "rename": lambda: preset_ops.rename_preset("relay", "relay2"),
+    "save version": lambda: preset_ops.save_version("relay", None, None, None, False, "new"),
+    "rollback": lambda: preset_ops.rollback_preset("relay", 1),
+    "rename preview": lambda: preset_ops.preset_referees("relay", "rename"),
+    "validate": lambda: preset_ops.validate_preset(name="relay"),
+}
+
+
+@pytest.mark.parametrize("door", list(_CONFLICTED_DOORS))
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
+def test_a_conflicted_record_is_out_of_another_principal_s_reach_and_delete_only_to_its_owner(door: str) -> None:
+    async def body() -> None:
+        await store_preset_body(
+            "relay", "absent_base", ownership=PresetOwnership(owner="alice").model_dump(mode="json")
+        )
+        await instance.app.preset_manager.rehydrate()
+        assert instance.app.preset_manager.is_quarantined("relay")
+        act = _CONFLICTED_DOORS[door]
+
+        with pytest.raises(RecordOutOfReachError, match=r"^preset relay is not yours or does not exist$"):
+            await _as("bob", act)
+
+        refusal = "preset 'relay' is conflicted and is delete-only"
+        if door == "validate":
+            assert await _as("alice", act) == {"valid": False, "error": refusal}
+        else:
+            with pytest.raises(ConflictError) as caught:
+                await _as("alice", act)
+            assert caught.value.message == refusal
+
+    run_within(instance.app.app_context(_manifest()), body)
+
+
 @pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_share_lets_the_named_sharee_read_and_never_write_and_the_unshare_takes_it_back() -> None:
     async def body() -> None:

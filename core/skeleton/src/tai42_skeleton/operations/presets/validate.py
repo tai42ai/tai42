@@ -16,7 +16,7 @@ from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, NotSupportedError, operation
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotSupportedError, operation
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
@@ -29,6 +29,7 @@ from tai42_skeleton.operations.presets.authoring import (
     _output_schema_error,
     _write_validator_error,
 )
+from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.models import PresetValidate
 from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.readers import (
@@ -40,6 +41,7 @@ from tai42_skeleton.operations.presets.readers import (
     read_output_schema,
     read_state_binding,
 )
+from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
 from tai42_skeleton.operations.presets.views import _verdict
 from tai42_skeleton.operations.reference_check import reference_fault_lines
 from tai42_skeleton.operations.reference_graph import (
@@ -53,8 +55,8 @@ from tai42_skeleton.presets.manager import preset_name_refusal
 
 # This submodule's own package generation, captured at import time (a reload builds a
 # fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_tool_names`` / ``_agent_authoring_error`` are read through it at
-# call time, so a test's ``monkeypatch.setattr`` on the package attribute is honored.
+# package). ``_agent_authoring_error`` is read through it at call time, so a test's
+# ``monkeypatch.setattr`` on the package attribute is honored.
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
 
 
@@ -84,16 +86,11 @@ async def _validate_create(
     name_refusal = preset_name_refusal(name)
     if name_refusal is not None:
         return _verdict(name_refusal)
-    mgr = instance.app.preset_manager
-    if mgr.is_quarantined(name):
-        return _verdict(f"a quarantined preset {name!r} exists — delete the quarantined record first")
-    if await mgr.name_conflicts(name):
-        return _verdict(f"preset name {name!r} collides with an existing tool")
-    if name in _pkg._agent_tool_names():
-        return _verdict(f"preset name {name!r} collides with an agent tool name")
-    if mgr.is_registered(name):
-        return _verdict(f"preset {name!r} already exists")
-    base_refusal = mgr.base_refusal(base_tool)
+    try:
+        await refuse_taken_name(name)
+    except (BadRequestError, ConflictError) as exc:
+        return _verdict(exc.message)
+    base_refusal = instance.app.preset_manager.base_refusal(base_tool)
     if base_refusal is not None:
         return _verdict(base_refusal)
     base_faults = await reference_fault_lines(
@@ -275,12 +272,12 @@ async def validate_preset(
             output_map=output_map,
         )
 
-    # VERSION mode. The corresponding write route is save_version, whose FIRST
-    # pre-store gate rejects a quarantined record — mirror that verdict (never a
-    # partial check) so a quarantined-but-still-bindable preset validates as invalid,
-    # not as valid.
-    if instance.app.preset_manager.is_quarantined(name):
-        return _verdict(f"preset {name!r} is conflicted and is delete-only")
+    # VERSION mode. A quarantined-but-still-bindable preset validates as invalid with the
+    # write doors' own refusal of a conflicted record, as a verdict.
+    try:
+        refuse_conflicted(name)
+    except ConflictError as exc:
+        return _verdict(exc.message)
 
     # base_tool carries forward and is not a version field; a provided value that
     # differs is a loud verdict, never ignored.

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import sys
 from typing import Any, NoReturn
 
 from tai42_contract.ownership import OwnershipAct
@@ -28,34 +27,11 @@ from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.models import PresetRename
 from tai42_skeleton.operations.presets.ownership import preset_owner_write
 from tai42_skeleton.operations.presets.read import require_preset
+from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
 from tai42_skeleton.operations.response_models.presets import PresetRenameResult
 from tai42_skeleton.presets.manager import preset_name_refusal
 
 logger = logging.getLogger(__name__)
-
-# This submodule's own package generation, captured at import time (a reload builds a
-# fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_tool_names`` is read through it at call time, so a test's
-# ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
-
-
-async def _check_rename_target(mgr: Any, new_name: str) -> None:
-    """NEW-name pre-checks in create's exact order and codes.
-
-    The quarantine 409 → the live-tool collision 409 → the agent tool-name collision 400 → the
-    duplicate-preset 409. Raises the mapped 400/409. Tool-name safety of ``new_name`` is validated at the
-    top of ``rename_preset``, before any existence check, so it is not repeated here.
-    """
-    if mgr.is_quarantined(new_name):
-        raise ConflictError(f"a quarantined preset {new_name!r} exists — delete the quarantined record first")
-    if await mgr.name_conflicts(new_name):
-        raise ConflictError(f"preset name {new_name!r} collides with an existing tool")
-    # Read the agent-name space through the package object so a monkeypatch bites.
-    if new_name in _pkg._agent_tool_names():
-        raise BadRequestError(f"preset name {new_name!r} collides with an agent tool name")
-    if mgr.is_registered(new_name):
-        raise ConflictError(f"preset {new_name!r} already exists")
 
 
 async def _rebind_new_then_drop_old(mgr: Any, store: Any, name: str, new_name: str, branches: list[str]) -> Any:
@@ -217,11 +193,11 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
         raise BadRequestError("new name must differ from the current name")
 
     mgr = instance.app.preset_manager
-    # Rename must not launder a quarantined record into a clean name.
-    refuse_conflicted(name)
-
     # The owner's edit; a name out of the caller's reach (none on a store-less deploy) is a 404.
     await require_preset(name, OwnershipAct.EDIT)
+
+    # Rename must not launder a quarantined record into a clean name.
+    refuse_conflicted(name)
 
     store = instance.app.presets.store
     try:
@@ -234,7 +210,7 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # The one read of the branch tools the rename moves; the gate and the overlay re-key share it.
     branches = instance.app.tools.branches_of(name)
 
-    await _check_rename_target(mgr, new_name)
+    await refuse_taken_name(new_name)
 
     # Referential integrity: BLOCK (a holder is never rewritten) a rename that would strand
     # any live holder of the name or one of its branches, listing every holder so the
