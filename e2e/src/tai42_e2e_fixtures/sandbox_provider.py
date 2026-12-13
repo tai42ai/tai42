@@ -69,7 +69,6 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
-    ComputeRecord,
     ExecDeadline,
     HostExecHandle,
     HostProcess,
@@ -80,18 +79,17 @@ from tai42_kit.sandbox import (
     SandboxSettings,
     StandingCompute,
     destroy_compute_object,
-    list_compute_directories,
     list_compute_objects,
     make_compute_directory,
     remove_compute_directory,
     run_host_process,
 )
-from tai42_kit.sandbox.host_compute_record import RECORD_NAME
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.session_marker import marker_refusing_filter
 
+from tai42_e2e_fixtures.sandbox_computes import compute_directories, compute_parent
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
 from tai42_e2e_fixtures.sandbox_switches import (
@@ -115,10 +113,8 @@ _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 # genuinely cannot honor durability.
 _EPHEMERAL_ONLY_ENV = "SANDBOX_FAKE_EPHEMERAL_ONLY"
 
-# The control subdirectories under the root, the compute directories' and the prepared
-# environments'; the workspace-key charset forbids a leading dot, so no disk is ever named like
-# one, and a dot, so a compute directory's name parts back into its key and its suffix.
-_COMPUTE_SUBDIR = ".compute"
+# The prepared environments' control subdirectory under the root; the workspace-key charset
+# forbids a leading dot, so no disk is ever named like it.
 _PREPARED_SUBDIR = ".prepared"
 
 # What a prepared environment's directory holds: its definition, and the home a new home disk is
@@ -140,15 +136,6 @@ def _root_from_env() -> str:
     if not root:
         raise SandboxError(f"{ROOT_SETTING} is unset: the fake sandbox provider has no directory for its disks")
     return root
-
-
-def compute_records(root: str, workspace_key: str) -> list[ComputeRecord]:
-    """The records of ``workspace_key``'s computes standing under ``root`` now, as each create wrote it."""
-    return [
-        ComputeRecord.model_validate_json(Path(directory, RECORD_NAME).read_text(encoding="utf-8"))
-        for directory in list_compute_directories(Path(root, _COMPUTE_SUBDIR))
-        if directory.name.partition(".")[0] == workspace_key
-    ]
 
 
 def _remove_tree(path: str) -> None:
@@ -449,15 +436,11 @@ class FakeSandbox(ManagedSandbox):
 
     def compute_dirs(self, workspace_key: str) -> list[str]:
         """The compute directories of ``workspace_key`` there now."""
-        return [
-            str(directory)
-            for directory in list_compute_directories(self._compute_parent())
-            if directory.name.partition(".")[0] == workspace_key
-        ]
+        return [str(directory) for directory in compute_directories(self._root, workspace_key)]
 
     def _compute_parent(self) -> Path:
         """The control directory the compute directories lie in."""
-        return Path(self._root, _COMPUTE_SUBDIR)
+        return compute_parent(self._root)
 
     def prepared_dir(self, cache_key: str) -> str:
         """The directory a prepared environment of ``cache_key`` is materialised in."""

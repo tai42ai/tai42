@@ -28,8 +28,8 @@ from tai42_e2e.plugin_layer import LaidPlugin, lay_fixture_plugin
 from tai42_e2e.session_driving import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants
+from tai42_e2e_fixtures.sandbox_computes import compute_records
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
-from tai42_e2e_fixtures.sandbox_provider import compute_records
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_FALLBACK_SETTING, SIGNIN_KIND
 
 _FIXTURE_SOURCE = Path(__file__).resolve().parents[2] / "fixtures" / "refused_way_hosts"
