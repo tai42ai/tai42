@@ -71,10 +71,8 @@ async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Endin
 async def resolve_credentials(held: HeldSession, identity: Any) -> None:
     """Resolve the kind's credentials fresh for the session's owner into ``held.credentials``.
 
-    The credential settings' values; the sign-in credential in its one order — the owner's
-    connection of the kind's connector (or the deployment's shared one), else the fall-back
-    setting's value where it is set, refused unless it is a credential of that connector, else the
-    refusal —; and each shared connection the kind's ``connections_setting`` lists, resolved as
+    The credential settings' values; the sign-in credential ``signin_order`` reaches, or its
+    refusal; and each shared connection the kind's ``connections_setting`` lists, resolved as
     ``identity`` under the connection's id. A connection the resolver refuses, or a fall-back value
     the order refuses, is ``CredentialUnresolvedError`` with the refusal's text.
     """
